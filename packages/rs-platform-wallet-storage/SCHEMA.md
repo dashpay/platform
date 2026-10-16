@@ -42,7 +42,7 @@ Any `meta_*` row whose parent object does not exist — because it was never cre
 
 A future garbage-collection pass is expected to reap orphan metadata — rows with no live parent object older than approximately one week — but no such GC is implemented yet. Callers should not rely on orphan metadata persisting forever, nor assume it will be cleaned up promptly. `meta_global` is intentionally parentless and always survives.
 
-The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Twelve tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), and `core_locked_outpoints` (V023) — see the [Migrations](#migrations) log for what each adds in the meantime.
+The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Thirteen tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), `core_locked_outpoints` (V023), and `dashpay_backfill` (V025) — see the [Migrations](#migrations) log for what each adds in the meantime.
 
 ## Diagram 1 — Core / L1 (Bitcoin/Dash layer)
 
@@ -506,7 +506,12 @@ finalized. Rows are removed when the transaction becomes confirmed.
 
 One row per wallet, holding monotonically-advancing SPV sync watermarks and
 the last applied ChainLock. `last_processed_height` and `synced_height` are
-NULL until the first block is processed. `last_applied_chain_lock` is NULL
+NULL until the first block is processed. The one exception to the monotonic
+max is a `synced_height` marked `CoreChangeSet::synced_height_is_rewind`: the
+DashPay coreHeight backfill lowers the cursor deliberately, and the
+[`dashpay_backfill`](#dashpay_backfill) record committed in the same
+transaction vouches for the lowered value, so a rewind overwrites the stored
+cursor. `last_applied_chain_lock` is NULL
 until a ChainLock has been applied and flushed.
 
 `chainlock_height` (V007) mirrors `CoreChangeSet::last_applied_chain_lock`
@@ -601,7 +606,10 @@ columns (`alias`, `note`, `is_hidden`, `accepted_accounts`,
 bincode-encoded `Vec<u32>`.
 `payment_channel_broken` is nullable and read as false when NULL; it is set
 when external-account registration permanently fails for a contact and
-cleared on a superseding rotation.
+cleared on a superseding rotation. `external_account_reference` (V025) is the
+outbound-account marker — the account reference the contact's outbound
+account was last built for — written only on established rows, NULL when
+absent; a NULL marker makes the next sweep rebuild that account once.
 
 A request is stored one column per `ContactRequest` field, as
 `outgoing_<field>` and `incoming_<field>` (V024). All of a side's columns are
@@ -615,11 +623,10 @@ Each BLOB request column is bounded by the crate's blob cap
 (`BLOB_SIZE_LIMIT_BYTES`): a write of a larger field is refused, and a row
 holding one is an unreadable row under the load policy.
 
-Three fields of an established contact have no column, because the wallet
-derives them and does not need them stored: `contact_account_label`,
-`external_account_reference` and `contact_shielded_address` (the shielded
-address decrypted from the incoming request's
-`encrypted_shielded_address`). A load restores all three as absent. A
+Two fields of an established contact have no column, because the wallet
+derives them and does not need them stored: `contact_account_label` and
+`contact_shielded_address` (the shielded address decrypted from the incoming
+request's `encrypted_shielded_address`). A load restores both as absent. A
 contact sweep that has the signer rebuilds the external account of a contact
 it is eligible to rebuild (not one whose payment channel is marked broken)
 and derives them again; the shielded address comes back only if the request
@@ -637,6 +644,23 @@ them.
 - Trigger cleanup: `cascade_children_on_identity_delete` brooms by `owner_id` — there is no FK to `identities`.
 - Index: `idx_contacts_owner(owner_id)`, the broom's access path (`owner_id` is not the leading PK column).
 - `state` CHECK: sourced from `sqlite::schema::contacts::CONTACT_STATE_LABELS`.
+
+### `dashpay_backfill`
+
+One row per wallet: the DashPay coreHeight backfill record (DIP-15 §12.6) —
+`floor`, the lowest height it rewound the cursor to, `rewound_from`, the cursor
+it rewound from, and `covered`, the receival accounts it covers in
+`DashPayBackfillRecord::covered_bytes` form (72 bytes per `(owner, contact,
+account_index, covered_from)` entry, the layout the FFI hosts store). Every
+write replaces the whole record; an empty record deletes the row. An absent
+row, or a `covered` blob that is not a whole number of entries, restores the
+empty record, which upstream answers by re-running the backfill
+(dashpay/platform#4302).
+
+- PK: `wallet_id`.
+- FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
+- `covered` CHECK: non-empty and a multiple of 72 bytes.
+- No trigger reaches it on identity delete: coverage for a receival account the wallet no longer restores is dropped upstream on load.
 
 ### `ignored_senders`
 
@@ -949,3 +973,4 @@ table-rebuild migration, as V004 does.
 | V022 | `V022__core_transaction_accounting.rs` | Adds the raw-input index and original-record archive. Backfills all decodable history and repairs accounting from retained TXOs, preserving coins, claims, checkpoints and unrelated wallet state. |
 | V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
+| V025 | `V025__dashpay_backfill.rs` | Adds `dashpay_backfill` (one row per wallet: the DashPay coreHeight backfill's `floor` / `rewound_from` and its `covered` receival accounts as one `covered_bytes` blob), plus nullable `contacts.external_account_reference` (outbound-account marker). Purely additive; an upgraded database reads back "no backfill recorded" and no marker for every wallet, so the first launch re-runs the backfill once (dashpay/platform#4302). |
