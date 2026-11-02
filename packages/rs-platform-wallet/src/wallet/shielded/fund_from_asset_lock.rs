@@ -34,9 +34,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::broadcaster::TransactionBroadcaster;
-use crate::error::is_asset_lock_already_consumed;
-use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
     hold_resumable_lock, out_point_from_proof, verified_network_version, AssetLockFunding,
     FundingResolution, ResolvedFunding,
@@ -54,35 +51,6 @@ struct FundedShield<T> {
     asset_lock_value_credits: Credits,
     pool_fee_credits: Credits,
 }
-
-impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    async fn settle_asset_lock_submit_result<T>(
-        &self,
-        result: Result<T, dash_sdk::Error>,
-        out_point: &OutPoint,
-        effective_proof: &AssetLockProof,
-        chain_lock_timeout: Option<Duration>,
-        drain_operation_id: Option<[u8; 16]>,
-    ) -> WalletResult<Option<T>> {
-        if let (Err(error), Some(operation_id)) = (&result, drain_operation_id) {
-            if is_asset_lock_already_consumed(error, out_point) {
-                self.complete_wallet_drain(*out_point, operation_id)
-                    .await
-                    .map_err(|e| e.after_dispatch().without_held_lock())?;
-                return Ok(None);
-            }
-        }
-        self.reconcile_asset_lock_submit_result(
-            result,
-            out_point,
-            effective_proof,
-            chain_lock_timeout,
-        )
-        .await
-        .map(Some)
-    }
-}
-
 impl PlatformWallet {
     /// Fund one Orchard recipient from a new or tracked Core asset lock. `asset_lock_signer` signs
     /// without exporting the credit-output key and `prover` supplies the Orchard proof. For a new
@@ -536,23 +504,28 @@ impl PlatformWallet {
                 let submitted_pool_fee_credits = bundle_state.lock().await.quote.fee;
                 drop(bundle_state);
 
-                let Some(landed) = self
-                    .asset_locks()
-                    .settle_asset_lock_submit_result(
+// An already-consumed rejection is not evidence that this request
+                // funded its recipient. Keep it nonterminal, including for drains;
+                // outpoint consumption alone cannot identify a competing consumer.
+                let drain_operation_id = self
+                    .asset_locks
+                    .tracked_operation_id(&proof_out_point)
+                    .await;
+                let landed = self
+                    .asset_locks
+                    .reconcile_asset_lock_submit_result(
                         submit_result,
                         &proof_out_point,
                         &effective_proof,
                         cl_wait,
-                        drain_operation_id,
                     )
                     .await?
-                else {
-                    tracing::info!(
-                        outpoint = %proof_out_point,
-                        "wallet drain completed: Platform reports its asset lock already consumed by an earlier attempt"
-                    );
-                    return Ok(None);
-                };
+                        submit_result,
+                        &proof_out_point,
+                        &effective_proof,
+                        cl_wait,
+                    )
+                    .await?;
 
                 // A drain completes only when the verified proof attests the lock
                 // was consumed in full. Checked before any history is written: a
