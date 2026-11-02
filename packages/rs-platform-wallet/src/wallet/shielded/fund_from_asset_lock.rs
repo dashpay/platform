@@ -65,9 +65,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::broadcaster::TransactionBroadcaster;
-use crate::error::is_asset_lock_already_consumed;
-use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
 };
@@ -112,55 +109,6 @@ pub(crate) fn ensure_shield_batch_fits(
         )));
     }
     Ok(())
-}
-
-/// What the funded phase of [`PlatformWallet::shielded_fund_from_asset_lock`]
-/// hands to the bookkeeping that follows Platform's acceptance.
-struct FundedShield<T> {
-    landed: T,
-    drain_operation_id: Option<[u8; 16]>,
-    proof_out_point: OutPoint,
-    asset_lock_value_credits: Credits,
-    pool_fee_credits: Credits,
-}
-
-impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Drain-aware form of [`Self::reconcile_asset_lock_submit_result`].
-    ///
-    /// A drain's lock is single-use and only this wallet holds its key, so
-    /// Platform's exact-outpoint "already consumed" verdict on an
-    /// operation-tagged lock means an earlier Type18 for the same lock landed:
-    /// the drain is completed and `Ok(None)` is returned (nothing landed in
-    /// THIS call, so the caller records no history; the scan surfaces the
-    /// note). Every other outcome, and every lock without an operation,
-    /// defers to the generic reconciliation unchanged.
-    async fn settle_asset_lock_submit_result<T>(
-        &self,
-        result: Result<T, dash_sdk::Error>,
-        out_point: &OutPoint,
-        effective_proof: &AssetLockProof,
-        chain_lock_timeout: Option<Duration>,
-        drain_operation_id: Option<[u8; 16]>,
-    ) -> Result<Option<T>, PlatformWalletError> {
-        if let (Err(error), Some(operation_id)) = (&result, drain_operation_id) {
-            if is_asset_lock_already_consumed(error, out_point) {
-                // Platform consumed the lock: whatever fails while recording
-                // that is never `NotSent`, and the lock is not the way on.
-                self.complete_wallet_drain(*out_point, operation_id)
-                    .await
-                    .map_err(|e| e.after_dispatch().without_held_lock())?;
-                return Ok(None);
-            }
-        }
-        self.reconcile_asset_lock_submit_result(
-            result,
-            out_point,
-            effective_proof,
-            chain_lock_timeout,
-        )
-        .await
-        .map(Some)
-    }
 }
 
 impl PlatformWallet {
@@ -874,31 +822,22 @@ impl PlatformWallet {
                 // awaits below.
                 drop(bundle_state);
 
-                // Platform's verdict settles the lock. For a wallet drain, an
-                // exact-outpoint "already consumed" rejection means an earlier attempt
-                // for the same lock landed: the drain completes with no landed bundle
-                // to record (the scan surfaces the note).
+                // An already-consumed rejection is not evidence that this request
+                // funded its recipient. Keep it nonterminal, including for drains;
+                // outpoint consumption alone cannot identify a competing consumer.
                 let drain_operation_id = self
                     .asset_locks
                     .tracked_operation_id(&proof_out_point)
                     .await;
-                let Some(landed) = self
+                let landed = self
                     .asset_locks
-                    .settle_asset_lock_submit_result(
+                    .reconcile_asset_lock_submit_result(
                         submit_result,
                         &proof_out_point,
                         &effective_proof,
                         cl_wait,
-                        drain_operation_id,
                     )
-                    .await?
-                else {
-                    tracing::info!(
-                        outpoint = %proof_out_point,
-                        "wallet drain completed: Platform reports its asset lock already consumed by an earlier attempt"
-                    );
-                    return Ok(None);
-                };
+                    .await?;
 
                 // A drain completes only when the verified proof attests the lock
                 // was consumed in full. Checked before any history is written: a
