@@ -114,6 +114,66 @@ pub struct NetworkShieldedCoordinator {
     /// / clear, and whenever a re-bind replaces the registration with a different account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
 
+    /// Per-FVK single-flight guards for the one-time-key (L2-invitation)
+    /// claim lifecycle — see `operations::ForeignClaimGuards`. Owned here
+    /// because the coordinator also owns the durable pending-claim record
+    /// store the guard protects: everything that can race on one invitation
+    /// key races through this one instance.
+    foreign_claim_guards: super::operations::ForeignClaimGuards,
+
+    /// Resume checkpoints for foreign-key transient scans — see
+    /// `sync::ForeignScanCheckpointCache`. Owned here (NOT process-global)
+    /// so a checkpoint can never leak between chains: one coordinator = one
+    /// network + one tree store, which also separates two devnets that share
+    /// `Network::Devnet` (#4313 review findings 6118148e4547 / cr-4d2aa8ce).
+    foreign_scan_checkpoints: super::sync::ForeignScanCheckpointCache,
+
+    /// Wallets that were removed but whose per-subwallet store state could
+    /// not be purged, because the fallible `purge_wallet` failed AFTER the
+    /// removal's commit point.
+    ///
+    /// Once `unregister_wallet_with` has run `on_admitted` — which sets the
+    /// wallet's irreversible `shielded_detached` flag — and cleared the
+    /// account, persister and hydration registrations, the removal is
+    /// decided. Reporting the later store I/O failure as an error made
+    /// `remove_wallet_with_teardown` abort with the wallet still in the
+    /// manager's map, so the host kept a live handle that could never bind
+    /// shielded state again and whose coordinator registrations were already
+    /// gone — and the FFI flattens that store error to the generic,
+    /// non-retryable code 6, so the host had no contract for finishing the
+    /// job either (#4313 review finding coordinator.rs:856).
+    ///
+    /// The removal now always completes and the unfinished purge is recorded
+    /// here instead, making the leftover work re-entrant: a later pass
+    /// ([`finish_deferred_purges`](Self::finish_deferred_purges), driven from
+    /// every [`sync`](Self::sync) pass) retries it, and a re-registration of
+    /// the same id finishes it first so a stale watermark can never be
+    /// resurrected under a new bind. Purges are idempotent, so a retry that
+    /// races a completed one is harmless.
+    ///
+    /// This set is the in-memory FAST PATH over a durable tombstone, not the
+    /// record itself. `unregister_wallet_with` writes
+    /// [`ShieldedStore::record_wallet_removal`] before it attempts the purge
+    /// and drops it only once that purge succeeds, so the authority on "does
+    /// this wallet still have orphaned rows" lives in the store's
+    /// `shielded_wallet_removal` table and survives a process death.
+    ///
+    /// It has to. Keeping the deferral only here meant a newly opened
+    /// coordinator started with an EMPTY set and then reported success
+    /// without inspecting any surviving row, so a re-registration after a
+    /// restart could inherit this wallet's decrypted notes, pending claims,
+    /// activity, and a stale `last_synced_note_index` — which, because
+    /// restore advances watermarks monotonically, also made the re-added
+    /// wallet skip historical notes (#4313 review finding 5ca995a0d2aa).
+    ///
+    /// The set is seeded from the store in [`Self::new`] and is otherwise a
+    /// cheap membership check that spares the common (empty) case a SQLite
+    /// read; every path that acts on it reconciles against the durable table.
+    ///
+    /// [`ShieldedStore::record_wallet_removal`]:
+    ///     super::store::ShieldedStore::record_wallet_removal
+    deferred_purges: RwLock<std::collections::BTreeSet<WalletId>>,
+
     clear_generation: std::sync::atomic::AtomicU64,
 
     store_epoch: StoreEpoch,
@@ -331,6 +391,32 @@ impl NetworkShieldedCoordinator {
         let anchor_cache = RecordedAnchorCache::new();
         let _ = anchor_cache.for_sdk(&sdk);
         let balance_change = store.balance_change_signal();
+        // Seed the deferred-purge fast path from the store's durable removal
+        // tombstones, so a coordinator opened by a RELAUNCHED process starts
+        // knowing about the purges an earlier process left unfinished
+        // (#4313 review finding 5ca995a0d2aa). Best-effort: this constructor
+        // is infallible, and every consumer re-reads the durable table anyway,
+        // so a read failure here costs the fast path and nothing else.
+        let deferred_purges = match store.outstanding_wallet_removals() {
+            Ok(ids) => {
+                if !ids.is_empty() {
+                    tracing::info!(
+                        outstanding = ids.len(),
+                        "Shielded store carries wallet removals whose purge did not complete; \
+                         they will be retried from the next sync pass or re-registration"
+                    );
+                }
+                ids.into_iter().collect()
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Could not read shielded wallet-removal tombstones at open; deferred purges \
+                     will still be found by the durable read on each pass"
+                );
+                std::collections::BTreeSet::new()
+            }
+        };
         Self {
             sdk,
             network,
@@ -347,6 +433,9 @@ impl NetworkShieldedCoordinator {
             operation_admission: RwLock::new(()),
             clear_admission_held: AtomicBool::new(false),
             hydrated: RwLock::new(std::collections::BTreeSet::new()),
+            foreign_claim_guards: Default::default(),
+            foreign_scan_checkpoints: Default::default(),
+            deferred_purges: RwLock::new(deferred_purges),
             clear_generation: std::sync::atomic::AtomicU64::new(0),
             balance_change,
             store_epoch: StoreEpoch::default(),
@@ -370,6 +459,18 @@ impl NetworkShieldedCoordinator {
             .keys()
             .map(|id| id.wallet_id)
             .collect()
+    }
+
+    /// The coordinator-owned per-FVK single-flight guards for one-time-key
+    /// claims. See the field doc and `operations::ForeignClaimGuards`.
+    pub fn foreign_claim_guards(&self) -> &super::operations::ForeignClaimGuards {
+        &self.foreign_claim_guards
+    }
+
+    /// The coordinator-owned foreign-scan resume checkpoints. See the field
+    /// doc and `sync::ForeignScanCheckpointCache`.
+    pub fn foreign_scan_checkpoints(&self) -> &super::sync::ForeignScanCheckpointCache {
+        &self.foreign_scan_checkpoints
     }
 
     /// Snapshot of the clear counter, to be taken **before** reading the host's persisted state and
@@ -613,6 +714,23 @@ impl NetworkShieldedCoordinator {
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
     ) -> Result<(), PlatformWalletError> {
+        // Finish any purge an earlier removal of THIS id deferred, before the
+        // new registration is installed. This is the one place where deferred
+        // residue is not merely untidy: the stale `last_synced_note_index`
+        // would make the fresh bind report caught-up and never re-emit its
+        // notes, which is precisely what `purge_wallet` exists to prevent
+        // (#4313 review finding coordinator.rs:856). A purge that still will
+        // not run does not fail the registration: it is logged, and the
+        // wallet's hydration flag stays cleared below, forcing the bind to
+        // re-run its restore rather than trusting the store.
+        if !self.try_finish_deferred_purge(wallet_id).await {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                "Re-registering a wallet whose earlier store purge is still deferred; its stale \
+                 shielded state may survive into this bind"
+            );
+        }
+
         let stale: Vec<(SubwalletId, AccountViewingKeys)> = {
             let accounts = self.accounts.read().await;
             accounts
@@ -864,7 +982,65 @@ impl NetworkShieldedCoordinator {
     /// Remove every account belonging to `wallet_id` from the coordinator's registry, drop the
     /// persister handle, and purge the wallet's per-subwallet store state (decrypted notes, spent
     /// marks, `last_synced_note_index`, nullifier checkpoints).
-    pub async fn unregister_wallet(&self, wallet_id: WalletId) {
+    ///
+    /// # Abort before the commit point, never after it
+    ///
+    /// The removal has exactly one commit point: the moment destructive
+    /// admission is secured. BEFORE it, this either proceeds or changes
+    /// NOTHING, returning [`PlatformWalletError::ShieldedLifecycleBusy`] — it
+    /// used to clear the registries first and merely log when the purge could
+    /// not be admitted, which reported success to
+    /// `remove_wallet_with_teardown` while the wallet's decrypted notes,
+    /// watermarks, activity rows and pending-claim record were all still on
+    /// disk, and, because the manager had by then dropped the wallet, the
+    /// advertised "retry the removal" answered `WalletNotFound` and could
+    /// never finish the job (#4313 review finding coordinator.rs:805).
+    /// Failing before the first mutation is what makes the retry real.
+    ///
+    /// AFTER it, the removal always completes and this returns `Ok`. Once
+    /// `on_admitted` has set the wallet's irreversible `shielded_detached`
+    /// flag and the registries are gone, an error return would abort
+    /// `remove_wallet_with_teardown` with the wallet still in the manager's
+    /// map: a live handle that can never bind shielded state again, whose
+    /// coordinator registrations have already disappeared, reported through
+    /// an FFI code the host cannot retry (#4313 review finding
+    /// coordinator.rs:856). A store purge that fails there is therefore
+    /// deferred to [`Self::finish_deferred_purges`] rather than surfaced —
+    /// the wallet is unregistered either way, so the residue is inert.
+    ///
+    /// [`PlatformWalletError::ShieldedLifecycleBusy`]: crate::error::PlatformWalletError::ShieldedLifecycleBusy
+    pub async fn unregister_wallet(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<(), crate::error::PlatformWalletError> {
+        self.unregister_wallet_with(wallet_id, || {}).await
+    }
+
+    /// [`Self::unregister_wallet`], plus `on_admitted` run at the one instant
+    /// where the removal is committed but nothing has been torn down yet:
+    /// destructive admission is held, the `lifecycle` mutex is held, and no
+    /// registry has been touched.
+    ///
+    /// That instant is exactly where `PlatformWallet::mark_shielded_detached`
+    /// has to go. The flag must be set BEFORE the registries are cleared (an
+    /// in-flight bind would otherwise land its registration after the purge and
+    /// resurrect the state this call exists to drop) but must NOT be set when
+    /// the removal aborts (the wallet survives, and a permanently
+    /// unbindable survivor is its own bug). Running it inside the critical
+    /// section satisfies both without a rollback: binds take the same
+    /// `lifecycle` mutex, so none can interleave, and an abort returns before
+    /// the closure is ever reached.
+    ///
+    /// `on_admitted` is synchronous by design — it runs with locks held, and
+    /// the only caller sets an `AtomicBool`.
+    pub async fn unregister_wallet_with<F>(
+        &self,
+        wallet_id: WalletId,
+        on_admitted: F,
+    ) -> Result<(), crate::error::PlatformWalletError>
+    where
+        F: FnOnce(),
+    {
         // Same lifecycle serialization as an install transaction —
         // without it a concurrent register could interleave between the
         // two map mutations and end up with visible accounts whose
@@ -872,6 +1048,30 @@ impl NetworkShieldedCoordinator {
         // restore could repopulate (and re-mark hydrated) the state
         // purged below after the purge ran.
         let _lifecycle = self.lifecycle.lock().await;
+
+        // STORE-level destructive admission, taken BEFORE any registration is
+        // cleared (#4313). The `lifecycle` mutex above serializes this against
+        // `clear` and against bind installs, but a one-time-key claim never
+        // takes it — and could not be made to, since a second coordinator on
+        // the same SQLite file would hold a different mutex. Admission waits
+        // for claims already in flight and locks out new ones.
+        //
+        // On failure we abort with the claim's own retryable error and leave
+        // the coordinator untouched, exactly as `clear()` does. Forcing the
+        // purge would strand the identity an in-flight claim's transition
+        // creates; doing it half-way — the previous behaviour — reported a
+        // removal that had not happened.
+        let admission = self
+            .acquire_destructive_admission(Some(wallet_id), "unregister_wallet")
+            .await?;
+
+        // Committed: past this point every step is best-effort cleanup, never
+        // a reason to abort. The caller's pre-teardown hook runs here.
+        on_admitted();
+
+        // v5.2-dev: the fan-out lock keeps a sync pass's per-account fan-out
+        // from seeing a half-removed wallet, and the removed ids feed the
+        // store epoch bumps before the purge below.
         let _fan_out = self.fan_out.lock().await;
         let removed: Vec<SubwalletId> = {
             let mut accounts = self.accounts.write().await;
@@ -886,14 +1086,316 @@ impl NetworkShieldedCoordinator {
         self.persisters.write().await.remove(&wallet_id);
         self.hydrated.write().await.remove(&wallet_id);
         self.signal_balance_change();
-        let mut store = self.store.write().await;
-        self.store_epoch.bump_wallet(&mut store, wallet_id);
-        self.store_epoch.bump_purged(&mut store, removed);
-        if let Err(e) = store.purge_wallet(wallet_id) {
-            tracing::warn!(
+
+        // DURABLE tombstone, written past the commit point and BEFORE the
+        // purge it guards (#4313 review finding 5ca995a0d2aa).
+        //
+        // Before the purge, not merely on its failure: a process death *during*
+        // the purge orphans exactly the same rows and leaves no failure to
+        // react to — SQLite rolls the delete back and the removal is simply
+        // forgotten. A tombstone that outlives a purge which actually succeeded
+        // costs one idempotent no-op purge on a later pass; a missing one costs
+        // the rows forever, and a re-registration of this id then inherits
+        // them.
+        //
+        // A failure to WRITE the tombstone cannot abort the removal either —
+        // everything above it is already committed — so it is logged and the
+        // in-memory deferral below still stands. That degrades to exactly the
+        // pre-fix behaviour for this one wallet, which is the best available
+        // when the store will not accept any write at all.
+        if let Err(e) = self.store.write().await.record_wallet_removal(wallet_id) {
+            tracing::error!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
-                "Failed to purge per-subwallet store state on unregister"
+                "Failed to record the shielded removal tombstone; the removal stands, but an \
+                 unfinished purge will not survive a restart"
+            );
+        }
+
+        let purged = {
+            let mut store = self.store.write().await;
+            self.store_epoch.bump_wallet(&mut store, wallet_id);
+            self.store_epoch.bump_purged(&mut store, removed);
+            store.purge_wallet(wallet_id)
+        };
+        self.release_destructive_admission(admission).await;
+        if purged.is_ok() {
+            // The purge really did run, so the tombstone has done its job.
+            // Clearing is best-effort in the other direction: a leftover
+            // tombstone only makes a later pass re-run an idempotent purge
+            // over a wallet that has no rows left, and it stays deferred until
+            // that pass manages to drop it.
+            if let Err(e) = self.store.write().await.clear_wallet_removal(wallet_id) {
+                tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    error = %e,
+                    "Purged the removed wallet's shielded state but could not clear its removal \
+                     tombstone; a later pass will retry the (now no-op) purge"
+                );
+                self.deferred_purges.write().await.insert(wallet_id);
+            }
+        }
+        if let Err(e) = purged {
+            // Past the commit point, so this CANNOT abort the removal. The
+            // registries are already gone and `on_admitted` has set the
+            // wallet's irreversible detach flag; returning an error here made
+            // `remove_wallet_with_teardown` propagate before removing the
+            // wallet from either manager map, handing the host back a live
+            // wallet that can never bind shielded state again — and the FFI
+            // flattens the store error to non-retryable code 6, so nothing
+            // could finish the partial removal
+            // (#4313 review finding coordinator.rs:856).
+            //
+            // Instead the removal completes and the unfinished purge is
+            // deferred: `finish_deferred_purges` retries it from every sync
+            // pass, and a re-registration of this id finishes it before
+            // installing. No sync can run for the wallet in the meantime —
+            // its accounts and persister are unregistered — so the residue is
+            // inert, just not yet deleted.
+            self.deferred_purges.write().await.insert(wallet_id);
+            tracing::error!(
+                wallet_id = %hex::encode(wallet_id),
+                error = %e,
+                "Failed to purge per-subwallet store state on unregister; the wallet removal \
+                 stands and the purge is deferred to a later pass"
+            );
+        }
+        Ok(())
+    }
+
+    /// Retry every purge deferred by [`Self::unregister_wallet_with`], and
+    /// report how many are still outstanding.
+    ///
+    /// Each retry takes its own store-level destructive admission for that
+    /// wallet, so it cannot delete a pending-claim record another process has
+    /// in flight. Unlike [`Self::acquire_destructive_admission`] this is a
+    /// SINGLE non-blocking probe rather than a drain loop: the caller is a
+    /// background pass (or a bind holding the lifecycle mutex), and neither
+    /// may stall for the drain timeout on behalf of cleanup that is already
+    /// inert. A contended or failing attempt simply stays deferred.
+    ///
+    /// Idempotent, and safe to call concurrently with anything: a purge for a
+    /// wallet with no store rows is a no-op, and the id is removed from the
+    /// deferred set only once its purge has actually succeeded.
+    pub async fn finish_deferred_purges(&self) -> usize {
+        let outstanding = self.outstanding_deferred_purges().await;
+        if outstanding.is_empty() {
+            return 0;
+        }
+        for wallet_id in outstanding {
+            self.try_finish_deferred_purge(wallet_id).await;
+        }
+        self.outstanding_deferred_purges().await.len()
+    }
+
+    /// The union of the in-memory deferred-purge set and the store's DURABLE
+    /// removal tombstones, ascending and deduplicated.
+    ///
+    /// The durable half is what makes this survive a restart: a coordinator
+    /// opened by a new process has an empty in-memory set, and reporting "none
+    /// outstanding" from that alone is what left orphaned rows to be inherited
+    /// by a re-registration (#4313 review finding 5ca995a0d2aa). The in-memory
+    /// half still matters for the one case the table cannot cover — a store so
+    /// broken that even the tombstone write failed.
+    async fn outstanding_deferred_purges(&self) -> std::collections::BTreeSet<WalletId> {
+        let mut outstanding = self.deferred_purges.read().await.clone();
+        match self.store.read().await.outstanding_wallet_removals() {
+            Ok(ids) => outstanding.extend(ids),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "Could not read shielded wallet-removal tombstones; falling back to the \
+                 in-memory deferred-purge set for this pass"
+            ),
+        }
+        outstanding
+    }
+
+    /// One non-blocking attempt at `wallet_id`'s deferred purge. Returns
+    /// `true` when the wallet has no deferred purge left — either it never
+    /// had one, or this attempt completed it.
+    ///
+    /// Takes the store lock but no registry lock and never the `lifecycle`
+    /// mutex, so it composes with callers that already hold it.
+    async fn try_finish_deferred_purge(&self, wallet_id: WalletId) -> bool {
+        use super::store::{admission_now_ms, AdmissionToken, DESTRUCTIVE_BARRIER_MS};
+
+        // Membership is decided by the in-memory set alone, and that IS enough
+        // for the restart case because [`Self::new`] seeds the set from the
+        // store's durable tombstones: a relaunched process starts already
+        // knowing every purge an earlier one left unfinished
+        // (#4313 review finding 5ca995a0d2aa).
+        //
+        // Deliberately NOT a durable read here. `register_locked` calls this
+        // first, and it must not touch the store lock: a bind REGISTERS and
+        // only then parks in its restore on that lock, so taking it this early
+        // makes a registration block behind an in-flight bind's transaction —
+        // `viewing_key_bind_tests::a_second_bind_cannot_commit_inside_another_binds_transaction`
+        // pins exactly that ordering, and a durable read here broke it. The
+        // only gap the fast path leaves is a tombstone written by a PEER
+        // coordinator or process after our open, and
+        // [`Self::finish_deferred_purges`] — which does union with the durable
+        // table, off the registration path — closes that from the next sync
+        // pass.
+        if !self.deferred_purges.read().await.contains(&wallet_id) {
+            return true;
+        }
+        let Ok(token) = AdmissionToken::generate() else {
+            return false;
+        };
+        let admitted = {
+            let mut store = self.store.write().await;
+            match store.begin_destructive_admission(
+                Some(wallet_id),
+                token,
+                admission_now_ms(),
+                DESTRUCTIVE_BARRIER_MS,
+            ) {
+                // A live claim for this wallet: leave the record alone and
+                // stay deferred. Deleting it mid-broadcast is what makes a
+                // padded single-note claim's identity unrecoverable.
+                Ok(live) => live == 0,
+                Err(e) => {
+                    tracing::debug!(
+                        wallet_id = %hex::encode(wallet_id),
+                        error = %e,
+                        "Deferred shielded purge could not take admission; still deferred"
+                    );
+                    return false;
+                }
+            }
+        };
+        if !admitted {
+            self.release_destructive_admission(token).await;
+            return false;
+        }
+
+        let purged = self.store.write().await.purge_wallet(wallet_id);
+        self.release_destructive_admission(token).await;
+        match purged {
+            Ok(()) => {
+                // Drop the DURABLE tombstone first, and only report the
+                // deferral finished if that succeeded. Clearing the in-memory
+                // set over a tombstone that is still on disk would report
+                // "nothing outstanding" while the next open still finds one —
+                // the fast path must never claim more than the durable record.
+                if let Err(e) = self.store.write().await.clear_wallet_removal(wallet_id) {
+                    tracing::warn!(
+                        wallet_id = %hex::encode(wallet_id),
+                        error = %e,
+                        "Deferred shielded purge completed but its removal tombstone could not \
+                         be cleared; the (now no-op) purge stays deferred"
+                    );
+                    self.deferred_purges.write().await.insert(wallet_id);
+                    return false;
+                }
+                self.deferred_purges.write().await.remove(&wallet_id);
+                tracing::info!(
+                    wallet_id = %hex::encode(wallet_id),
+                    "Completed a shielded store purge deferred by an earlier wallet removal"
+                );
+                true
+            }
+            Err(e) => {
+                tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    error = %e,
+                    "Deferred shielded purge failed again; still deferred"
+                );
+                false
+            }
+        }
+    }
+
+    /// Take store-level destructive admission over `scope` and wait for
+    /// in-flight one-time-key claims to drain (#4313).
+    ///
+    /// `scope` is `None` for a whole-store operation and `Some(wallet_id)` for
+    /// one wallet. On `Ok` the caller holds the barrier — no NEW claim can be
+    /// admitted for that scope — and no claim is mid-flight inside it; it must
+    /// pass the token to [`Self::release_destructive_admission`] when done.
+    ///
+    /// # Why this is at the store and not here
+    ///
+    /// The coordinator's `lifecycle` mutex is coordinator-local, and
+    /// `FileBackedShieldedStore::open_path` opens independent SQLite
+    /// connections to the same file, so two coordinators (or two processes)
+    /// share the pending-claim records but not any in-process lock. The
+    /// admission table lives in that same SQLite file, and both this call and
+    /// the claim's own admission are single `BEGIN IMMEDIATE` transactions, so
+    /// SQLite's one-writer rule totally orders them: either the claim's lease
+    /// is committed and counted here (we wait), or this barrier is committed
+    /// first and the claim is refused. See `store::LifecycleAdmission`.
+    ///
+    /// # Failing closed
+    ///
+    /// If claims do not drain within
+    /// [`DESTRUCTIVE_DRAIN_TIMEOUT`](super::store::DESTRUCTIVE_DRAIN_TIMEOUT)
+    /// this returns [`PlatformWalletError::ShieldedLifecycleBusy`] and drops
+    /// the barrier. Refusing to purge is the safe direction: a retry costs a
+    /// user gesture, whereas deleting an armed record mid-broadcast makes a
+    /// padded single-note claim's identity unrecoverable forever.
+    ///
+    /// The store write lock is taken only for each individual admission call,
+    /// never across the sleep — a waiting purge must not block the very claims
+    /// it is waiting for.
+    async fn acquire_destructive_admission(
+        &self,
+        scope: Option<WalletId>,
+        operation: &str,
+    ) -> Result<super::store::AdmissionToken, crate::error::PlatformWalletError> {
+        use super::store::{
+            admission_now_ms, AdmissionToken, DESTRUCTIVE_BARRIER_MS, DESTRUCTIVE_DRAIN_POLL,
+            DESTRUCTIVE_DRAIN_TIMEOUT,
+        };
+
+        let token = AdmissionToken::generate()?;
+        // `tokio::time::Instant`, not `std::time::Instant`: the drain wait and
+        // the sleep below must run on the same clock, which also lets tests
+        // drive the whole wait deterministically under a paused runtime.
+        let started = tokio::time::Instant::now();
+        loop {
+            // Re-taking the barrier each pass also REFRESHES its expiry, so a
+            // long drain cannot let the barrier lapse and admit a new claim.
+            let live = {
+                let mut store = self.store.write().await;
+                store
+                    .begin_destructive_admission(
+                        scope,
+                        token,
+                        admission_now_ms(),
+                        DESTRUCTIVE_BARRIER_MS,
+                    )
+                    .map_err(|e| {
+                        crate::error::PlatformWalletError::ShieldedStoreError(format!(
+                            "{operation}: could not take lifecycle admission: {e}"
+                        ))
+                    })?
+            };
+            if live == 0 {
+                return Ok(token);
+            }
+            if started.elapsed() >= DESTRUCTIVE_DRAIN_TIMEOUT {
+                self.release_destructive_admission(token).await;
+                return Err(crate::error::PlatformWalletError::ShieldedLifecycleBusy {
+                    reason: format!(
+                        "{operation}: {live} one-time-key claim(s) still in flight after \
+                             {}s; refusing to purge state a live claim may still need",
+                        DESTRUCTIVE_DRAIN_TIMEOUT.as_secs()
+                    ),
+                });
+            }
+            tokio::time::sleep(DESTRUCTIVE_DRAIN_POLL).await;
+        }
+    }
+
+    /// Drop the destructive barrier taken by
+    /// [`Self::acquire_destructive_admission`]. Best-effort: the barrier also
+    /// expires on its own, so a failure here only delays new claims.
+    async fn release_destructive_admission(&self, token: super::store::AdmissionToken) {
+        if let Err(e) = self.store.write().await.end_destructive_admission(token) {
+            tracing::warn!(
+                error = %e,
+                "Failed to release shielded lifecycle admission; it will expire on its own"
             );
         }
     }
@@ -1376,6 +1878,18 @@ impl NetworkShieldedCoordinator {
         let _pass = self.sync_pass.lock().await;
         let _fan_out = self.fan_out.lock().await;
 
+        // Store-level destructive admission over EVERY wallet (#4313). The
+        // `lifecycle` mutex above excludes binds and `unregister_wallet`, but
+        // one-time-key claims never take it and a second coordinator on the
+        // same SQLite file would not share it anyway. This waits for in-flight
+        // claims and locks out new ones for the duration of the wipe.
+        //
+        // Unlike `unregister_wallet`, a failure here is PROPAGATED rather than
+        // logged: `clear()`'s contract is that the host only wipes its own
+        // per-wallet rows once this returns `Ok`, so reporting success while
+        // the store was left intact would desynchronize the two halves.
+        let admission = self.acquire_destructive_admission(None, "clear").await?;
+
         // Reset the persistent store FIRST and bail before mutating any
         // coordinator registries if it fails. Clearing `accounts` / `persisters`
         // makes the coordinator forget every bound wallet (no syncs until
@@ -1441,6 +1955,11 @@ impl NetworkShieldedCoordinator {
                 store.forget_scan_evidence();
             }
         }
+        // The wipe is done; new claims may be admitted again. Released before
+        // the tail below so a failed clear does not hold the barrier for the
+        // rest of the call.
+        self.release_destructive_admission(admission).await;
+
         // Hydration and snapshot validity go regardless of the outcome.
         // Either reset may fail after changing part of its persistent state,
         // so the next identical bind must not fast-path over a potentially
@@ -1459,6 +1978,34 @@ impl NetworkShieldedCoordinator {
         self.accounts.write().await.clear();
         self.persisters.write().await.clear();
         self.store_epoch.bump_all(&mut self.store.write().await);
+        // `purge_all_subwallets` above covered every wallet, deferred ones
+        // included, so nothing is left for a later pass to finish
+        // (#4313 review finding coordinator.rs:856). Only on the success
+        // path: a failed clear leaves the residue, and the entries with it.
+        //
+        // The DURABLE tombstones go with them, and go FIRST: a tombstone that
+        // outlived the wipe would make every later pass re-run a no-op purge
+        // forever, and after a restart it would be the only outstanding entry
+        // (#4313 review finding 5ca995a0d2aa). One that cannot be dropped
+        // stays in the in-memory set so the retry is not lost either.
+        {
+            let outstanding = self.outstanding_deferred_purges().await;
+            let mut store = self.store.write().await;
+            let mut unfinished = std::collections::BTreeSet::new();
+            for wallet_id in outstanding {
+                if let Err(e) = store.clear_wallet_removal(wallet_id) {
+                    tracing::warn!(
+                        wallet_id = %hex::encode(wallet_id),
+                        error = %e,
+                        "Cleared the shielded store but could not drop this wallet's removal \
+                         tombstone; a later pass will retry the (now no-op) purge"
+                    );
+                    unfinished.insert(wallet_id);
+                }
+            }
+            drop(store);
+            *self.deferred_purges.write().await = unfinished;
+        }
         self.signal_balance_change();
         if let Ok(mut g) = self.last_caught_up_at.lock() {
             *g = None;
@@ -1543,6 +2090,23 @@ impl NetworkShieldedCoordinator {
         }
         if self.within_cooldown(force) {
             return Self::cooldown_skip_summary(self).await;
+        }
+
+        // Finish any purge a removal deferred because the store failed after
+        // that removal's commit point (#4313 review finding
+        // coordinator.rs:856). This is the "later pass" that makes the
+        // deferral re-entrant rather than a leak; it is a cheap no-op set
+        // membership check in the overwhelmingly common empty case, and it
+        // runs before the registry snapshot so a purge and this pass's own
+        // writes cannot interleave over the same subwallet — the deferred
+        // wallet is unregistered, so it contributes nothing to `subwallets`
+        // either way.
+        let still_deferred = self.finish_deferred_purges().await;
+        if still_deferred > 0 {
+            tracing::warn!(
+                still_deferred,
+                "Shielded store purges from earlier wallet removals are still outstanding"
+            );
         }
 
         let mut epoch = self.store_epoch.watch();

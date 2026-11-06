@@ -3063,7 +3063,10 @@ async fn hydration_flag_follows_registration_lifecycle() {
     assert!(!coordinator.is_hydrated(wallet_id).await);
 
     coordinator.mark_hydrated(wallet_id, true).await;
-    coordinator.unregister_wallet(wallet_id).await;
+    coordinator
+        .unregister_wallet(wallet_id)
+        .await
+        .expect("unregister");
     assert!(!coordinator.is_hydrated(wallet_id).await);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3136,7 +3139,10 @@ async fn install_transaction_blocks_unregister_until_it_commits() {
     assert!(!coordinator.registered_subwallets().await.is_empty());
 
     drop(install);
-    remover.await.unwrap();
+    remover
+        .await
+        .unwrap()
+        .expect("unregister must succeed once the install transaction commits");
     assert!(coordinator.registered_subwallets().await.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3852,6 +3858,115 @@ fn should_bound_a_heightless_anchor_s_tree_by_the_notes_spent_on_it() {
     assert!(!evidence(9).recorded_by(&anchor, 9));
 }
 
+// ── Lifecycle admission (#4313 review finding cr-7e6c98b9) ─────────
+//
+// `clear` / `unregister_wallet` hold the coordinator's `lifecycle` mutex;
+// a one-time-key claim holds none of it, and a SECOND coordinator on the
+// same SQLite file could not share it anyway. These tests drive the claim
+// side through the store — exactly as `identity_create_from_one_time_key`
+// does, and exactly as a second coordinator would — and assert the purge
+// refuses rather than deleting the claim's recovery record.
+
+/// The claim side of a one-time-key claim that is in flight: take the
+/// store lease and arm the recovery record under it, leaving both live.
+async fn arm_an_in_flight_claim(
+    coordinator: &NetworkShieldedCoordinator,
+    wallet_id: WalletId,
+) -> (crate::wallet::shielded::store::AdmissionToken, SubwalletId) {
+    use crate::wallet::shielded::store::{
+        admission_now_ms, AdmissionToken, PendingRedrive, CLAIM_LEASE_MS,
+    };
+
+    let id = SubwalletId::new(wallet_id, u32::MAX);
+    let lease = AdmissionToken::new();
+    let mut store = coordinator.store().write().await;
+    assert!(store
+        .begin_claim_admission(wallet_id, lease, admission_now_ms(), CLAIM_LEASE_MS)
+        .expect("claim admission"));
+    assert!(store
+        .arm_redrive_under_claim(
+            id,
+            PendingRedrive {
+                activity_id: [0x5A; 32],
+                anchor: [0x0A; 32],
+                nullifiers: vec![[0x0B; 32]],
+                st_bytes: vec![0xCD; 64],
+                attempts: 0,
+                identity_index: None,
+                identity_nonce_finalized: false,
+                identity_user_abandoned: false,
+                anchor_height: None,
+                spend_context: None,
+            },
+            lease,
+            admission_now_ms(),
+            CLAIM_LEASE_MS,
+        )
+        .expect("arm under lease"));
+    (lease, id)
+}
+
+/// `clear()` must FAIL rather than wipe a record an in-flight claim is
+/// still depending on. Failing is the load-bearing direction: the host
+/// only wipes its own per-wallet rows once `clear()` returns `Ok`, so a
+/// silent skip would desynchronize the two halves — and deleting the
+/// record would strand the identity the claim's transition creates.
+///
+/// Time is paused, so the full drain wait elapses instantly; the lease's
+/// own expiry is wall-clock and therefore does NOT advance, which is what
+/// keeps the claim "live" for the whole wait.
+#[tokio::test(start_paused = true)]
+async fn clear_refuses_while_a_one_time_claim_holds_admission() {
+    let dir = temp_dir("clear_admission_busy");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let (lease, id) = arm_an_in_flight_claim(&coordinator, wallet_id).await;
+
+    let cleared = coordinator.clear().await;
+    assert!(
+        matches!(
+            cleared,
+            Err(crate::error::PlatformWalletError::ShieldedLifecycleBusy { .. })
+        ),
+        "clear() must refuse while a claim holds admission, got {cleared:?}"
+    );
+    assert_eq!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .pending_redrives(id)
+            .expect("records")
+            .len(),
+        1,
+        "the in-flight claim's recovery record must survive the refused clear"
+    );
+
+    // Claim finishes: the very next clear() drains immediately and wipes.
+    coordinator
+        .store()
+        .write()
+        .await
+        .end_claim_admission(lease)
+        .expect("release lease");
+    coordinator
+        .clear()
+        .await
+        .expect("clear must succeed once the claim has released");
+    assert!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .pending_redrives(id)
+            .expect("records")
+            .is_empty(),
+        "an admitted clear is still a FULL wipe — no account is exempted from it"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_skip_network_and_cooldown_when_cancelled_before_scan() {
     let dir = temp_dir("cancel_before_scan");
@@ -3878,6 +3993,95 @@ async fn sdk_with_recorded_anchors(anchors: &[[u8; 32]]) -> dash_sdk::Sdk {
         .await
         .unwrap();
     sdk
+}
+
+/// `unregister_wallet` must REFUSE — all or nothing — while a one-time-key
+/// claim holds destructive admission (#4313 review finding
+/// coordinator.rs:805).
+///
+/// The old behaviour cleared the registries and merely logged the skipped
+/// purge. That reported a successful removal to
+/// `remove_wallet_with_teardown` while the wallet's decrypted notes,
+/// watermarks, activity rows and pending-claim record all stayed on disk —
+/// and since the manager had by then dropped the wallet, the "retry the
+/// removal" the log advised answered `WalletNotFound` forever. So this
+/// asserts the three things that make the retry real: a typed retryable
+/// error, registrations untouched, and the pre-teardown hook never fired.
+#[tokio::test(start_paused = true)]
+async fn unregister_refuses_while_a_one_time_claim_holds_admission() {
+    let dir = temp_dir("unregister_admission_busy");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let (lease, id) = arm_an_in_flight_claim(&coordinator, wallet_id).await;
+
+    let registered_before = coordinator.registered_subwallets().await;
+    assert!(
+        !registered_before.is_empty(),
+        "precondition: the wallet is registered"
+    );
+
+    let mut hook_fired = false;
+    let refused = coordinator
+        .unregister_wallet_with(wallet_id, || hook_fired = true)
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(crate::error::PlatformWalletError::ShieldedLifecycleBusy { .. })
+        ),
+        "unregister must refuse while a claim holds admission, got {refused:?}"
+    );
+    assert!(
+        !hook_fired,
+        "an aborted removal must not run the pre-teardown hook — the wallet survives, \
+         and marking it detached would leave it permanently unbindable"
+    );
+    assert_eq!(
+        coordinator.registered_subwallets().await,
+        registered_before,
+        "a refused removal must leave every registration exactly as it found it"
+    );
+    assert_eq!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .pending_redrives(id)
+            .expect("records")
+            .len(),
+        1,
+        "the in-flight claim's recovery record must survive the refused removal"
+    );
+
+    // Retrying after the claim settles completes the whole removal.
+    coordinator
+        .store()
+        .write()
+        .await
+        .end_claim_admission(lease)
+        .expect("release lease");
+    let mut retry_hook_fired = false;
+    coordinator
+        .unregister_wallet_with(wallet_id, || retry_hook_fired = true)
+        .await
+        .expect("the retry must succeed once the claim has released");
+    assert!(retry_hook_fired, "the committed removal runs the hook");
+    assert!(
+        coordinator.registered_subwallets().await.is_empty(),
+        "the retry drops the registrations it refused to touch before"
+    );
+    assert!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .pending_redrives(id)
+            .expect("records")
+            .is_empty(),
+        "the retry must complete the full purge"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -3966,5 +4170,513 @@ async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
     coordinator.clear().await.unwrap();
 
     assert!(coordinator.anchor_cache().get(0).is_none());
+}
+
+/// A store failure AFTER the removal's commit point must not abort the
+/// removal (#4313 review finding coordinator.rs:856).
+///
+/// By the time `purge_wallet` runs, `on_admitted` has set the wallet's
+/// irreversible `shielded_detached` flag and the account, persister and
+/// hydration registrations are gone. Returning the purge's I/O error there
+/// made `remove_wallet_with_teardown` propagate BEFORE removing the wallet
+/// from either manager map: the host was handed back a live wallet that
+/// could never bind shielded state again, whose coordinator registrations
+/// had already disappeared, reported through an FFI code (generic 6) it
+/// cannot retry.
+///
+/// So this pins the whole post-commit contract: the call returns `Ok`, the
+/// hook ran, the registries are clear, the unfinished purge is REMEMBERED,
+/// and a later pass actually completes it once the store recovers.
+///
+/// `query_only` on the durable connection is what makes the post-commit
+/// failure reachable at all — the branch is dead while the store is
+/// healthy, and the pre-commit admission drain cannot produce it.
+#[tokio::test(start_paused = true)]
+async fn a_purge_failure_after_the_commit_point_completes_the_removal_and_defers_the_purge() {
+    use crate::wallet::shielded::store::PendingRedrive;
+
+    let dir = temp_dir("unregister_purge_failure");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let record_id = SubwalletId::new(wallet_id, u32::MAX);
+
+    // Durable residue that the purge is supposed to delete.
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            record_id,
+            PendingRedrive {
+                activity_id: [0x33; 32],
+                anchor: [0x0A; 32],
+                nullifiers: vec![[0x0D; 32]],
+                st_bytes: vec![0xAB; 32],
+                attempts: 0,
+                identity_index: Some(7),
+                identity_nonce_finalized: false,
+                identity_user_abandoned: false,
+                anchor_height: None,
+                spend_context: None,
+            },
+        )
+        .expect("arm the residue");
+    assert!(
+        !coordinator.registered_subwallets().await.is_empty(),
+        "precondition: the wallet is registered"
+    );
+
+    // Only the purge fails, and it runs after admission is already held —
+    // i.e. strictly past the removal's commit point.
+    coordinator
+        .store()
+        .read()
+        .await
+        .fail_purge_wallet_for_tests();
+
+    let mut hook_fired = false;
+    let removed = coordinator
+        .unregister_wallet_with(wallet_id, || hook_fired = true)
+        .await;
+
+    // RED before the fix: `Err(ShieldedStoreError)`, with the wallet left
+    // registered in the manager by the propagating `?` in
+    // `remove_wallet_with_teardown`.
+    assert!(
+        removed.is_ok(),
+        "a purge failure past the commit point must NOT abort the removal — the detach flag \
+         is already set and the registries are already gone, so the caller cannot be handed \
+         back a live wallet; got {removed:?}"
+    );
+    assert!(
+        hook_fired,
+        "the removal was committed, so the pre-teardown hook must have run"
+    );
+    assert!(
+        coordinator.registered_subwallets().await.is_empty(),
+        "the committed removal drops the registrations"
+    );
+    assert!(
+        coordinator.persisters.read().await.is_empty(),
+        "the committed removal drops the persister"
+    );
+
+    // The unfinished work is remembered, not lost.
+    assert!(
+        coordinator
+            .deferred_purges
+            .read()
+            .await
+            .contains(&wallet_id),
+        "the failed purge must be recorded for a later pass"
+    );
+    assert!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .has_pending_row_for_tests(wallet_id)
+            .expect("count rows"),
+        "precondition for the retry: the residue really did survive the failed purge"
+    );
+
+    // A later pass, once the store is writable again, finishes the job.
+    coordinator
+        .store()
+        .read()
+        .await
+        .allow_purge_wallet_for_tests();
+    assert_eq!(
+        coordinator.finish_deferred_purges().await,
+        0,
+        "the deferred purge must complete once the store accepts writes again"
+    );
+    assert!(
+        !coordinator
+            .store()
+            .read()
+            .await
+            .has_pending_row_for_tests(wallet_id)
+            .expect("count rows"),
+        "the deferred pass must actually delete the residue"
+    );
+    assert!(
+        coordinator.deferred_purges.read().await.is_empty(),
+        "a completed purge is forgotten"
+    );
+
+    // Idempotent: a second pass over an empty set is a no-op.
+    assert_eq!(coordinator.finish_deferred_purges().await, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A deferred purge must survive the PROCESS, not just the coordinator
+/// that deferred it (#4313 review finding 5ca995a0d2aa).
+///
+/// The deferral used to live only in the coordinator's in-memory
+/// `deferred_purges` set. A newly opened coordinator starts with that set
+/// empty, so after a restart `finish_deferred_purges` reported "nothing
+/// outstanding" without inspecting a single surviving row, and
+/// `try_finish_deferred_purge` — which `register_locked` relies on —
+/// returned `true` on its membership check alone. Re-registering the same
+/// wallet id then installed OVER the orphaned rows: the removed wallet's
+/// pending claims and its stale `last_synced_note_index`, which restore
+/// only ever advances, so the re-added wallet would skip the historical
+/// notes the purge existed to force a rescan of.
+///
+/// This drives the real restart: the first coordinator (and its store, and
+/// therefore its SQLite connections and its `fail_purge_wallet` injection)
+/// is DROPPED, and a second coordinator is opened over the same file the
+/// way a relaunched process opens it.
+#[tokio::test(start_paused = true)]
+async fn a_deferred_purge_survives_a_process_restart() {
+    use crate::wallet::shielded::store::PendingRedrive;
+
+    let dir = temp_dir("unregister_purge_restart");
+    let db_path = dir.join("tree.sqlite");
+    let wallet_id: WalletId = [0x11; 32];
+    let record_id = SubwalletId::new(wallet_id, u32::MAX);
+
+    // ---- First process: remove the wallet, and lose the purge. ----
+    {
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        coordinator
+            .store()
+            .write()
+            .await
+            .arm_redrive(
+                record_id,
+                PendingRedrive {
+                    activity_id: [0x55; 32],
+                    anchor: [0x0A; 32],
+                    nullifiers: vec![[0x0F; 32]],
+                    st_bytes: vec![0xEF; 32],
+                    attempts: 0,
+                    identity_index: Some(9),
+                    identity_nonce_finalized: false,
+                    identity_user_abandoned: false,
+                    anchor_height: None,
+                    spend_context: None,
+                },
+            )
+            .expect("arm the residue");
+        coordinator
+            .store()
+            .read()
+            .await
+            .fail_purge_wallet_for_tests();
+        coordinator
+            .unregister_wallet_with(wallet_id, || {})
+            .await
+            .expect("the removal completes despite the purge failure");
+        assert!(
+            coordinator
+                .deferred_purges
+                .read()
+                .await
+                .contains(&wallet_id),
+            "precondition: the first process deferred the purge"
+        );
+        // Process death. Dropping the coordinator drops the store, its
+        // SQLite connections, and the in-memory deferral with them.
+    }
+
+    // ---- Second process: a fresh coordinator over the same file. ----
+    let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("reopen file store");
+    assert!(
+        store
+            .has_pending_row_for_tests(wallet_id)
+            .expect("count rows"),
+        "precondition: the orphaned rows really did survive the restart"
+    );
+    let coordinator = NetworkShieldedCoordinator::new(
+        Arc::new(dash_sdk::Sdk::new_mock()),
+        dashcore::Network::Testnet,
+        db_path.clone(),
+        store,
+    );
+
+    // RED before the fix: the fresh set is empty, so this is 0 and the
+    // orphaned rows below survive untouched.
+    assert!(
+        coordinator
+            .deferred_purges
+            .read()
+            .await
+            .contains(&wallet_id),
+        "the relaunched coordinator must learn the unfinished purge from the store"
+    );
+    assert_eq!(
+        coordinator.finish_deferred_purges().await,
+        0,
+        "the relaunched coordinator must be able to finish it"
+    );
+    assert!(
+        !coordinator
+            .store()
+            .read()
+            .await
+            .has_pending_row_for_tests(wallet_id)
+            .expect("count rows"),
+        "the orphaned rows must actually be deleted after the restart"
+    );
+    assert!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .outstanding_wallet_removals()
+            .expect("read tombstones")
+            .is_empty(),
+        "a completed purge drops its durable tombstone, so a THIRD process starts clean"
+    );
+
+    // And the tombstone is gone for good: a third open sees nothing.
+    drop(coordinator);
+    let reopened = FileBackedShieldedStore::open_path(&db_path, 100).expect("reopen again");
+    assert!(reopened
+        .outstanding_wallet_removals()
+        .expect("read tombstones")
+        .is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The restart sibling of
+/// [`re_registering_a_wallet_finishes_its_deferred_purge_first`]: the
+/// re-registration guard must ALSO hold when the deferral was inherited
+/// from a previous process rather than observed in this one
+/// (#4313 review finding 5ca995a0d2aa).
+///
+/// This is the reviewer's exact harm — `register_locked` relies on
+/// `try_finish_deferred_purge`, which used to short-circuit to `true` on an
+/// in-memory set that a relaunch had emptied.
+#[tokio::test(start_paused = true)]
+async fn re_registering_after_a_restart_still_finishes_the_inherited_purge() {
+    use crate::wallet::shielded::store::PendingRedrive;
+
+    let dir = temp_dir("unregister_purge_restart_rebind");
+    let db_path = dir.join("tree.sqlite");
+    let wallet_id: WalletId = [0x11; 32];
+    let record_id = SubwalletId::new(wallet_id, u32::MAX);
+
+    {
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        coordinator
+            .store()
+            .write()
+            .await
+            .arm_redrive(
+                record_id,
+                PendingRedrive {
+                    activity_id: [0x66; 32],
+                    anchor: [0x0A; 32],
+                    nullifiers: vec![[0x1F; 32]],
+                    st_bytes: vec![0xBE; 32],
+                    attempts: 0,
+                    identity_index: Some(4),
+                    identity_nonce_finalized: false,
+                    identity_user_abandoned: false,
+                    anchor_height: None,
+                    spend_context: None,
+                },
+            )
+            .expect("arm the residue");
+        coordinator
+            .store()
+            .read()
+            .await
+            .fail_purge_wallet_for_tests();
+        coordinator
+            .unregister_wallet_with(wallet_id, || {})
+            .await
+            .expect("the removal completes despite the purge failure");
+    }
+
+    let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("reopen file store");
+    let coordinator = NetworkShieldedCoordinator::new(
+        Arc::new(dash_sdk::Sdk::new_mock()),
+        dashcore::Network::Testnet,
+        db_path,
+        store,
+    );
+
+    // The host re-adds the same wallet id after the relaunch.
+    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
+        .expect("derive viewing keys")
+        .viewing_keys();
+    let mut account_views = BTreeMap::new();
+    account_views.insert(0u32, views);
+    coordinator
+        .register_wallet(
+            wallet_id,
+            account_views,
+            WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .expect("register wallet");
+
+    // RED before the fix: the inherited residue is still there, now under
+    // a live registration.
+    assert!(
+        !coordinator
+            .store()
+            .read()
+            .await
+            .has_pending_row_for_tests(wallet_id)
+            .expect("count rows"),
+        "a re-registration after a restart must finish the inherited purge rather than \
+         install over the removed wallet's rows"
+    );
+    assert!(
+        coordinator.deferred_purges.read().await.is_empty(),
+        "and the deferral is settled once the purge has actually run"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A deferred purge must be finished before the same wallet id is
+/// RE-REGISTERED, or the stale `last_synced_note_index` the purge exists to
+/// delete would make the fresh bind report caught-up and never re-emit its
+/// notes (#4313 review finding coordinator.rs:856).
+#[tokio::test(start_paused = true)]
+async fn re_registering_a_wallet_finishes_its_deferred_purge_first() {
+    use crate::wallet::shielded::store::PendingRedrive;
+
+    let dir = temp_dir("unregister_purge_rebind");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let record_id = SubwalletId::new(wallet_id, u32::MAX);
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            record_id,
+            PendingRedrive {
+                activity_id: [0x44; 32],
+                anchor: [0x0A; 32],
+                nullifiers: vec![[0x0E; 32]],
+                st_bytes: vec![0xCD; 32],
+                attempts: 0,
+                identity_index: Some(3),
+                identity_nonce_finalized: false,
+                identity_user_abandoned: false,
+                anchor_height: None,
+                spend_context: None,
+            },
+        )
+        .expect("arm the residue");
+
+    coordinator
+        .store()
+        .read()
+        .await
+        .fail_purge_wallet_for_tests();
+    coordinator
+        .unregister_wallet_with(wallet_id, || {})
+        .await
+        .expect("the removal completes despite the purge failure");
+    assert!(coordinator
+        .deferred_purges
+        .read()
+        .await
+        .contains(&wallet_id));
+
+    // The host re-binds the same wallet id, and the store is healthy again.
+    coordinator
+        .store()
+        .read()
+        .await
+        .allow_purge_wallet_for_tests();
+    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
+        .expect("derive viewing keys")
+        .viewing_keys();
+    let mut account_views = BTreeMap::new();
+    account_views.insert(0u32, views);
+    coordinator
+        .register_wallet(
+            wallet_id,
+            account_views,
+            WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .expect("register wallet");
+
+    assert!(
+        coordinator.deferred_purges.read().await.is_empty(),
+        "re-registration must finish the deferred purge rather than install over it"
+    );
+    assert!(
+        !coordinator
+            .store()
+            .read()
+            .await
+            .has_pending_row_for_tests(wallet_id)
+            .expect("count rows"),
+        "the stale state must be gone before the new registration is live"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wallet-scoped purge must not be stalled by an UNRELATED wallet's
+/// claim — the fence is scoped like the operation that takes it, so
+/// removing wallet A while wallet B is mid-claim still works.
+#[tokio::test(start_paused = true)]
+async fn unregister_is_not_blocked_by_another_wallets_claim() {
+    let dir = temp_dir("unregister_admission_scope");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let registered: WalletId = [0x11; 32];
+    let other: WalletId = [0x99; 32];
+    let (_lease, other_id) = arm_an_in_flight_claim(&coordinator, other).await;
+
+    use crate::wallet::shielded::store::PendingRedrive;
+
+    let purged_id = SubwalletId::new(registered, u32::MAX);
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            purged_id,
+            PendingRedrive {
+                activity_id: [0x11; 32],
+                anchor: [0x0A; 32],
+                nullifiers: vec![[0x0C; 32]],
+                st_bytes: vec![0xEF; 32],
+                attempts: 0,
+                identity_index: None,
+                identity_nonce_finalized: false,
+                identity_user_abandoned: false,
+                anchor_height: None,
+                spend_context: None,
+            },
+        )
+        .expect("arm an unrelated record");
+
+    coordinator
+        .unregister_wallet(registered)
+        .await
+        .expect("an unrelated wallet's claim must not refuse this removal");
+
+    let store = coordinator.store().read().await;
+    assert!(
+        store
+            .pending_redrives(purged_id)
+            .expect("records")
+            .is_empty(),
+        "the removed wallet's rows must go — an unrelated wallet's claim must not stall it"
+    );
+    assert_eq!(
+        store.pending_redrives(other_id).expect("records").len(),
+        1,
+        "the other wallet's in-flight claim record is untouched"
+    );
+    drop(store);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

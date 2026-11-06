@@ -341,3 +341,112 @@ fn should_find_a_contact_index_only_for_this_accounts_contact_addresses() {
     );
     assert_eq!(other.contact_index_of(&to_bob), None);
 }
+
+/// Round-trip: a freshly generated one-time key's returned address is
+/// exactly what [`orchard_address_from_spending_key`] re-derives from the
+/// returned spending key. This is the invariant the inviter/claimer split
+/// relies on — the inviter funds the returned address; the claimer, given
+/// only the spending key, must re-derive the same recipient.
+#[test]
+fn one_time_key_generate_roundtrips_to_its_address() {
+    let (sk, address) = generate_one_time_orchard_key().expect("OS RNG available");
+    let rederived = orchard_address_from_spending_key(&sk)
+        .expect("a freshly generated sk is a valid Orchard SpendingKey");
+    assert_eq!(
+        address, rederived,
+        "generated address must equal the deriver's output for the same sk"
+    );
+}
+
+/// Ownership: a real Orchard note sent to the generated address is
+/// recognized by the generated key's incoming viewing key (the claimer
+/// discovers it on scan) and its nullifier derives cleanly under that
+/// key's full viewing key (the claimer can spend it). Mirrors the
+/// note-shaping the foreign-key scan in `operations.rs` performs.
+#[test]
+fn generated_key_owns_a_note_sent_to_its_address() {
+    use grovedb_commitment_tree::{
+        ExtractedNoteCommitment, FullViewingKey, Note, NoteValue, RandomSeed, Rho, Scope,
+        SpendingKey,
+    };
+
+    let (sk_bytes, address_bytes) = generate_one_time_orchard_key().expect("OS RNG available");
+
+    // Re-derive exactly the viewing keys a claimer would hold.
+    let sk: SpendingKey = Option::from(SpendingKey::from_bytes(*sk_bytes))
+        .expect("generated sk is a valid Orchard SpendingKey");
+    let fvk = FullViewingKey::from(&sk);
+    let ivk = fvk.to_ivk(Scope::External);
+    let recipient = fvk.address_at(0u32, Scope::External);
+
+    // The generated raw address is precisely this recipient.
+    assert_eq!(
+        recipient.to_raw_address_bytes(),
+        address_bytes,
+        "the generated address is the key's default payment address"
+    );
+
+    // The claimer's IVK owns (recognizes) that address.
+    assert!(
+        ivk.diversifier_index(&recipient).is_some(),
+        "the generated key's ivk must own the generated address"
+    );
+
+    // Build a real note to the address (canonical rho / rseed, exactly as
+    // the foreign-key scan reconstructs one) and confirm it is well-formed
+    // and spendable under the generated fvk: the nullifier derives without
+    // panicking, which is the quantity the claimer's scan stamps.
+    let rho = (1u16..=u16::MAX)
+        .find_map(|n| {
+            let mut b = [0u8; 32];
+            b[0..2].copy_from_slice(&n.to_le_bytes());
+            Rho::from_bytes(&b).into_option()
+        })
+        .expect("a canonical rho exists");
+    let rseed = (1u16..=u16::MAX)
+        .find_map(|m| {
+            let mut b = [0u8; 32];
+            b[2..4].copy_from_slice(&m.to_le_bytes());
+            RandomSeed::from_bytes(b, &rho).into_option()
+        })
+        .expect("a canonical rseed exists");
+    let note = Note::from_parts(recipient, NoteValue::from_raw(10_000_000_000), rho, rseed)
+        .into_option()
+        .expect("valid note parts");
+
+    let _cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
+    let _nullifier = note.nullifier(&fvk).to_bytes();
+    assert_eq!(
+        note.recipient().to_raw_address_bytes(),
+        address_bytes,
+        "the note's recipient is the generated address"
+    );
+}
+
+/// Determinism: the deriver is a pure function of the spending key —
+/// same sk in, same address out — and it agrees with what the generator
+/// returned.
+#[test]
+fn address_from_spending_key_is_deterministic() {
+    let (sk, address) = generate_one_time_orchard_key().expect("OS RNG available");
+    let a = orchard_address_from_spending_key(&sk).expect("valid sk");
+    let b = orchard_address_from_spending_key(&sk).expect("valid sk");
+    assert_eq!(a, b, "same sk must derive the same address");
+    assert_eq!(
+        a, address,
+        "the deriver agrees with the generator for the generated sk"
+    );
+}
+
+/// Two generations draw distinct keys (the OS CSPRNG is not seeded to a
+/// fixed value). A collision here would be a catastrophic RNG failure.
+#[test]
+fn generate_produces_distinct_keys() {
+    let (sk_a, addr_a) = generate_one_time_orchard_key().expect("OS RNG available");
+    let (sk_b, addr_b) = generate_one_time_orchard_key().expect("OS RNG available");
+    assert_ne!(*sk_a, *sk_b, "distinct draws must differ");
+    assert_ne!(
+        addr_a, addr_b,
+        "distinct keys must derive distinct addresses"
+    );
+}

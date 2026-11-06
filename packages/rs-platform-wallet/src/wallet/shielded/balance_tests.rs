@@ -453,7 +453,10 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
         .unwrap()
         .is_empty());
     drop(store);
-    coordinator.unregister_wallet(wallet).await;
+    coordinator
+        .unregister_wallet(wallet)
+        .await
+        .expect("unregister wallet");
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
         ShieldedLocalBalanceState::Unbound

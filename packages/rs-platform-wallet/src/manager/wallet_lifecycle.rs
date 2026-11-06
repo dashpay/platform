@@ -611,6 +611,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// from the public directory. Only remove the directory entry if it still names the old
     /// generation. The shielded coordinator detaches by ID; a new registration has not yet bound
     /// its shielded accounts.
+    ///
+    /// ## Refusal
+    ///
+    /// The removal can be REFUSED, with [`PlatformWalletError::ShieldedLifecycleBusy`], when an
+    /// in-flight one-time-key claim still holds the shielded store's destructive admission. The
+    /// refusal happens before the first mutation, so the wallet is left exactly as it was found —
+    /// registered, bindable, and removable by a retry once the claim settles (#4313 review finding
+    /// coordinator.rs:805).
+    ///
+    /// [`PlatformWalletError::ShieldedLifecycleBusy`]: crate::error::PlatformWalletError::ShieldedLifecycleBusy
     pub async fn remove_wallet_with_teardown<F>(
         &self,
         wallet_id: &WalletId,
@@ -662,13 +672,28 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // Detach under the same gate as bind. Invalidate the handle even without a coordinator,
-        // or it could later bind after removal.
+        // Detach under the same gate as bind. When a coordinator IS installed, the detach mark is
+        // handed to `unregister_wallet_with` rather than done here: that call can ABORT — a
+        // one-time-key claim holding destructive admission makes the whole removal fail with a
+        // retryable `ShieldedLifecycleBusy` (#4313 review finding coordinator.rs:805) — and a
+        // wallet that survives the abort must not be left permanently unbindable. The closure runs
+        // inside the coordinator's critical section, after admission is secured and before any
+        // registry is cleared, so an abort leaves the flag untouched. With no coordinator the
+        // handle is still invalidated (below), or it could later bind after removal.
+        //
+        // The abort must also come BEFORE the id-keyed teardown below and the inner-manager
+        // removal: propagating with `?` is what leaves the wallet fully intact for the retry.
         #[cfg(feature = "shielded")]
-        removed.mark_shielded_detached();
-        #[cfg(feature = "shielded")]
-        if let Some(coordinator) = self.shielded_coordinator().await {
-            coordinator.unregister_wallet(*wallet_id).await;
+        match self.shielded_coordinator().await {
+            Some(coordinator) => {
+                coordinator
+                    .unregister_wallet_with(*wallet_id, || removed.mark_shielded_detached())
+                    .await?;
+            }
+            // No coordinator yet: nothing to unregister and nothing that can
+            // refuse, but the handle must still be barred from binding onto one
+            // a later `configure_shielded` installs.
+            None => removed.mark_shielded_detached(),
         }
 
         for identity_id in &owned_identity_ids {

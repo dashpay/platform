@@ -327,6 +327,76 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Decrypt a contact's `encryptedPublicKey` with `shared_key` and rebuild
+    /// the contact's xpub from it. Any failure means `shared_key` did not
+    /// produce a usable xpub; [`Self::register_external_contact_account`]
+    /// uses that to decide whether to retry with the dashj-legacy key.
+    fn open_contact_xpub(
+        &self,
+        shared_key: &[u8; 32],
+        contact_encrypted_xpub: &[u8],
+    ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
+        // This failing is the most diagnostic event on the whole path, so the
+        // message names what it points at — as a likelihood, not a verdict.
+        // AES-CBC is unauthenticated here and PKCS7 is the only check on the
+        // plaintext, so a padding rejection is consistent with a mismatched
+        // ECDH secret AND with a corrupted or malformed ciphertext; a wrong key
+        // also clears padding roughly 1 in 256 times and lands below instead.
+        // Neither outcome proves which, and stating otherwise would misdirect
+        // exactly the legacy-interop investigation these messages exist to
+        // serve. The ciphertext length is included because a non-96-byte blob
+        // points at a malformed document, which the contract's
+        // minItems/maxItems: 96 should already have prevented.
+        let decrypted_xpub_bytes =
+            platform_encryption::decrypt_extended_public_key(shared_key, contact_encrypted_xpub)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to decrypt contact xpub ({e}); ciphertext {} bytes. PKCS7 rejected \
+                         the plaintext — most likely the ECDH shared secret did not match the \
+                         sender's, though a corrupted ciphertext produces the same symptom (the \
+                         dashj-legacy key, when it differs, was tried as well)",
+                        contact_encrypted_xpub.len()
+                    ))
+                })?;
+
+        // DIP-15 + both reference clients (iOS dash-shared-core, Android dashj)
+        // use the 69-byte COMPACT form (fingerprint ‖ chaincode ‖ pubkey) —
+        // the version/depth/child-number metadata is omitted on the wire and
+        // reconstructed here from the known friendship-path context. Only
+        // chain_code + public_key feed non-hardened ckd_pub, so reconstruction
+        // yields identical payment addresses (pinned by
+        // `reconstructed_xpub_derives_identical_addresses` in crypto::dip14).
+        //
+        // Backward-compat: a locally-stored legacy plaintext could be the old
+        // 78/107-byte BIP32/DIP-14 serialization. Nothing nonconforming has
+        // reached chain, but we keep one cheap fallback branch as insurance.
+        match platform_encryption::parse_compact_xpub(&decrypted_xpub_bytes) {
+            Ok(compact) => crate::wallet::identity::crypto::dip14::reconstruct_contact_xpub(
+                compact,
+                self.sdk.network,
+            ),
+            Err(_) => {
+                key_wallet::bip32::ExtendedPubKey::decode(&decrypted_xpub_bytes).map_err(|e| {
+                    // PKCS7 unpadded cleanly but the plaintext is not a shape we
+                    // know. That is consistent with a correct secret over an
+                    // unexpected LAYOUT, and also with a wrong key whose garbage
+                    // happened to carry valid padding (~1 in 256) — the length
+                    // is the best discriminator available, so it leads the
+                    // message, but it is not proof either way. The bytes
+                    // themselves are never logged: they are the contact's
+                    // payment xpub, and this text reaches an exported log.
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Decrypted contact xpub is {} bytes — neither a 69-byte DIP-15 compact \
+                         form nor a 78/107-byte BIP32/DIP-14 serialization ({e}). PKCS7 accepted \
+                         the plaintext, which suggests the shared secret matched and the layout \
+                         differs, but unauthenticated CBC also lets a wrong key land here",
+                        decrypted_xpub_bytes.len()
+                    ))
+                })
+            }
+        }
+    }
+
     /// Register the contact's watch-only sending account. Provide the fetched identity used to
     /// validate the key indices, the request's encrypted xpub (16-byte IV followed by 80 bytes of
     /// AES-256-CBC ciphertext), and the ECDH shared secret from the crypto provider. The account
@@ -374,48 +444,28 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        let decrypted_xpub_bytes =
-            platform_encryption::decrypt_extended_public_key(&shared_key, contact_encrypted_xpub)
-                .map_err(|e| {
-                Permanent(PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to decrypt contact xpub ({e}); ciphertext {} bytes. PKCS7 rejected \
-                     the plaintext — most likely the ECDH shared secret did not match the \
-                     sender's, though a corrupted ciphertext produces the same symptom",
-                    contact_encrypted_xpub.len()
-                )))
-            })?;
-
-        // --- 3. Reconstruct the ExtendedPubKey from the decrypted plaintext. ---
+        // --- 2+3. Decrypt the contact's xpub and rebuild the ExtendedPubKey. ---
         //
-        // DIP-15 + both reference clients (iOS dash-shared-core, Android dashj)
-        // use the 69-byte COMPACT form (fingerprint ‖ chaincode ‖ pubkey) —
-        // the version/depth/child-number metadata is omitted on the wire and
-        // reconstructed here from the known friendship-path context. Only
-        // chain_code + public_key feed non-hardened ckd_pub, so reconstruction
-        // yields identical payment addresses (pinned by
-        // `reconstructed_xpub_derives_identical_addresses` in crypto::dip14).
-        //
-        // Backward-compat: a locally-stored legacy plaintext could be the old
-        // 78/107-byte BIP32/DIP-14 serialization. Nothing nonconforming has
-        // reached chain, but we keep one cheap fallback branch as insurance.
-        let contact_xpub = match platform_encryption::parse_compact_xpub(&decrypted_xpub_bytes) {
-            Ok(compact) => crate::wallet::identity::crypto::dip14::reconstruct_contact_xpub(
-                compact,
-                self.sdk.network,
-            )
-            .map_err(Permanent)?,
-            Err(_) => {
-                key_wallet::bip32::ExtendedPubKey::decode(&decrypted_xpub_bytes).map_err(|e| {
-                    Permanent(PlatformWalletError::InvalidIdentityData(format!(
-                        "Decrypted contact xpub is {} bytes — neither a 69-byte DIP-15 compact \
-                         form nor a 78/107-byte BIP32/DIP-14 serialization ({e}). PKCS7 accepted \
-                         the plaintext, which suggests the shared secret matched and the layout \
-                         differs, but unauthenticated CBC also lets a wrong key land here",
-                        decrypted_xpub_bytes.len()
-                    )))
-                })?
-            }
-        };
+        // Tried with the standard ECDH key first, then — only if that fails —
+        // with the key dashj derives for the same pair. dashj squeezes the
+        // shared key through a signed BigInteger, which for ~1 pair in 512
+        // (hash starting `ff` + a byte >= 0x80) turns the leading `ff` into
+        // `00`; requests it encrypted for those pairs open only with that key.
+        // See `platform_encryption::dashj_legacy_shared_key`. A failed parse
+        // counts as a failure too: CBC has no integrity check, so a wrong key
+        // gets past the padding check ~1 time in 256.
+        let (contact_xpub, key_variant) =
+            platform_encryption::decrypt_with_dashj_fallback(&shared_key, |key| {
+                self.open_contact_xpub(key, contact_encrypted_xpub)
+            })
+            .map_err(Permanent)?;
+        if key_variant == platform_encryption::SharedKeyVariant::DashjLegacy {
+            tracing::info!(
+                our_identity = %our_identity_id,
+                contact = %contact_identity_id,
+                "Contact xpub decrypted with the dashj-legacy ECDH key"
+            );
+        }
 
         let account_type = AccountType::DashpayExternalAccount {
             index: account_index,

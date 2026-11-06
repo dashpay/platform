@@ -1621,3 +1621,820 @@ fn should_release_its_lock_after_a_failed_open() {
     drop(store);
     remove_store_files(&path);
 }
+
+// ── Lifecycle admission (#4313) ────────────────────────────────────
+//
+// The fence's whole point is that it works between store INSTANCES, which
+// is what a coordinator-local `tokio::sync::Mutex` cannot do: every test
+// below that matters opens two `FileBackedShieldedStore`s on the same file,
+// exactly as two `NetworkShieldedCoordinator`s (or two processes) would.
+
+/// The reserved account claim records live under, mirrored here so these
+/// tests exercise the real key space.
+const CLAIM_ACCOUNT: u32 = u32::MAX;
+
+fn admission_record(activity: u8) -> PendingRedrive {
+    PendingRedrive {
+        activity_id: [activity; 32],
+        anchor: [0x0A; 32],
+        nullifiers: vec![[0x0B; 32]],
+        st_bytes: vec![0xCD; 64],
+        attempts: 0,
+        identity_index: None,
+        identity_nonce_finalized: false,
+        identity_user_abandoned: false,
+        anchor_height: None,
+        spend_context: None,
+    }
+}
+
+/// A destructive barrier taken by one store instance REFUSES a claim
+/// admitted through a different instance on the same file.
+///
+/// This is the interleaving the coordinator-local guard cannot cover: the
+/// two stores share the SQLite file and nothing else.
+#[test]
+fn a_barrier_in_one_store_instance_refuses_a_claim_in_another() {
+    let path = temp_tree_path("admission_barrier_blocks");
+    let wallet_id: WalletId = [0x21; 32];
+    let mut purger = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
+    let mut claimer = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+    let now = 1_000_000;
+
+    let barrier = AdmissionToken::new();
+    assert_eq!(
+        purger
+            .begin_destructive_admission(Some(wallet_id), barrier, now, 60_000)
+            .expect("barrier"),
+        0,
+        "no claim is in flight yet"
+    );
+
+    assert!(
+        !claimer
+            .begin_claim_admission(wallet_id, AdmissionToken::new(), now, 60_000)
+            .expect("claim admission"),
+        "a claim must be refused while another instance holds destructive admission"
+    );
+
+    // Releasing the barrier lets claims back in.
+    purger
+        .end_destructive_admission(barrier)
+        .expect("release barrier");
+    assert!(claimer
+        .begin_claim_admission(wallet_id, AdmissionToken::new(), now, 60_000)
+        .expect("claim admission"));
+
+    drop((purger, claimer));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The other order: a claim lease taken through one instance is COUNTED by
+/// a destructive admission taken through another, so the purge waits
+/// instead of deleting the record out from under an in-flight claim.
+#[test]
+fn a_live_claim_in_one_store_instance_is_counted_by_another() {
+    let path = temp_tree_path("admission_lease_counted");
+    let wallet_id: WalletId = [0x22; 32];
+    let mut claimer = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
+    let mut purger = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+    let now = 1_000_000;
+
+    let lease = AdmissionToken::new();
+    assert!(claimer
+        .begin_claim_admission(wallet_id, lease, now, 60_000)
+        .expect("claim admission"));
+
+    assert_eq!(
+        purger
+            .begin_destructive_admission(Some(wallet_id), AdmissionToken::new(), now, 60_000)
+            .expect("barrier"),
+        1,
+        "the purge must see the other instance's in-flight claim and wait"
+    );
+
+    // Once the claim releases, the next poll drains.
+    claimer.end_claim_admission(lease).expect("release lease");
+    assert_eq!(
+        purger
+            .begin_destructive_admission(Some(wallet_id), AdmissionToken::new(), now, 60_000)
+            .expect("barrier refresh"),
+        0
+    );
+
+    drop((claimer, purger));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Arming is admitted in the SAME step as the lease re-check, and refuses —
+/// writing nothing — once the lease is gone. This is the gap a separate
+/// "check, then write" would leave open for a purge to slot into.
+#[test]
+fn arming_refuses_and_writes_nothing_once_the_lease_is_gone() {
+    let path = temp_tree_path("admission_arm_refuses");
+    let wallet_id: WalletId = [0x23; 32];
+    let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
+    let mut store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+    let now = 1_000_000;
+
+    let lease = AdmissionToken::new();
+    assert!(store
+        .begin_claim_admission(wallet_id, lease, now, 60_000)
+        .expect("claim admission"));
+    assert!(
+        store
+            .arm_redrive_under_claim(id, admission_record(0x01), lease, now, 60_000)
+            .expect("arm under a live lease"),
+        "a live lease must admit the record write"
+    );
+    assert_eq!(store.pending_redrives(id).expect("records").len(), 1);
+
+    // Lease released (or expired): a further arm must be refused outright.
+    store.end_claim_admission(lease).expect("release lease");
+    assert!(
+        !store
+            .arm_redrive_under_claim(id, admission_record(0x02), lease, now, 60_000)
+            .expect("arm without a lease"),
+        "arming without a live lease must be refused"
+    );
+    let records = store.pending_redrives(id).expect("records");
+    assert_eq!(
+        records.len(),
+        1,
+        "the refused arm must not have written anything"
+    );
+    assert_eq!(records[0].activity_id, [0x01; 32]);
+
+    // …and the refusal is durable, not just in-memory: a cold reopen sees
+    // only the admitted record.
+    drop(store);
+    let reopened = FileBackedShieldedStore::open_path(&path, 8).expect("reopen");
+    assert_eq!(reopened.pending_redrives(id).expect("records").len(), 1);
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// An expired lease is a LIVENESS backstop, not a hole: it never removes a
+/// live claim, it only stops a holder that died from blocking wallet
+/// removal forever.
+#[test]
+fn an_expired_lease_stops_blocking_the_purge() {
+    let path = temp_tree_path("admission_lease_expiry");
+    let wallet_id: WalletId = [0x24; 32];
+    let mut store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+    let now = 1_000_000;
+
+    // A lease that is already dead by the time the purge looks.
+    assert!(store
+        .begin_claim_admission(wallet_id, AdmissionToken::new(), now, 10)
+        .expect("claim admission"));
+    assert_eq!(
+        store
+            .begin_destructive_admission(Some(wallet_id), AdmissionToken::new(), now + 5, 60_000)
+            .expect("barrier while the lease is live"),
+        1,
+        "a lease that has not expired yet must still block"
+    );
+    assert_eq!(
+        store
+            .begin_destructive_admission(
+                Some(wallet_id),
+                AdmissionToken::new(),
+                now + 5_000,
+                60_000
+            )
+            .expect("barrier after the lease expired"),
+        0,
+        "an expired lease must be reaped so wallet removal can proceed"
+    );
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Scope: `purge_wallet`'s barrier is wallet-scoped and must not refuse
+/// another wallet's claim, while `clear`'s store-wide barrier refuses both.
+#[test]
+fn barrier_scope_matches_the_lifecycle_operation() {
+    let path = temp_tree_path("admission_scope");
+    let mine: WalletId = [0x25; 32];
+    let theirs: WalletId = [0x26; 32];
+    let mut store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+    let now = 1_000_000;
+
+    let scoped = AdmissionToken::new();
+    store
+        .begin_destructive_admission(Some(mine), scoped, now, 60_000)
+        .expect("scoped barrier");
+    assert!(
+        !store
+            .begin_claim_admission(mine, AdmissionToken::new(), now, 60_000)
+            .expect("own-wallet claim"),
+        "a wallet-scoped barrier must refuse that wallet's claims"
+    );
+    let other_lease = AdmissionToken::new();
+    assert!(
+        store
+            .begin_claim_admission(theirs, other_lease, now, 60_000)
+            .expect("other-wallet claim"),
+        "a wallet-scoped barrier must not refuse an unrelated wallet's claim"
+    );
+    store
+        .end_destructive_admission(scoped)
+        .expect("release scoped");
+    store
+        .end_claim_admission(other_lease)
+        .expect("release other lease");
+
+    // Store-wide (`clear`) refuses everything…
+    let wide = AdmissionToken::new();
+    store
+        .begin_destructive_admission(None, wide, now, 60_000)
+        .expect("store-wide barrier");
+    assert!(!store
+        .begin_claim_admission(mine, AdmissionToken::new(), now, 60_000)
+        .expect("claim under a store-wide barrier"));
+    assert!(!store
+        .begin_claim_admission(theirs, AdmissionToken::new(), now, 60_000)
+        .expect("claim under a store-wide barrier"));
+    store.end_destructive_admission(wide).expect("release wide");
+
+    // …and counts every wallet's claims when deciding whether to wait.
+    assert!(store
+        .begin_claim_admission(mine, AdmissionToken::new(), now, 60_000)
+        .expect("claim"));
+    assert!(store
+        .begin_claim_admission(theirs, AdmissionToken::new(), now, 60_000)
+        .expect("claim"));
+    assert_eq!(
+        store
+            .begin_destructive_admission(None, AdmissionToken::new(), now, 60_000)
+            .expect("store-wide barrier"),
+        2,
+        "clear() must wait for every wallet's in-flight claims"
+    );
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// THE FINDING, end to end at the store: an armed claim record is NOT
+/// deleted by a concurrent purge, because the purge cannot get past the
+/// live lease — even though the purge runs through a different store
+/// instance, which is precisely where the coordinator-local guard failed.
+///
+/// The second half shows the fence is a fence and not a lock-out: once the
+/// claim releases, the purge is admitted and the record goes with it, so
+/// `remove_wallet`'s full-wipe contract is unchanged.
+#[test]
+fn a_purge_cannot_delete_a_record_while_the_claim_that_armed_it_is_live() {
+    let path = temp_tree_path("admission_end_to_end");
+    let wallet_id: WalletId = [0x27; 32];
+    let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
+    let mut claimer = FileBackedShieldedStore::open_path(&path, 8).expect("claimer store");
+    let mut purger = FileBackedShieldedStore::open_path(&path, 8).expect("purger store");
+    let now = 1_000_000;
+
+    let lease = AdmissionToken::new();
+    assert!(claimer
+        .begin_claim_admission(wallet_id, lease, now, 60_000)
+        .expect("claim admission"));
+    assert!(claimer
+        .arm_redrive_under_claim(id, admission_record(0x09), lease, now, 60_000)
+        .expect("arm"));
+
+    // The purge's own admission tells it to wait — so it never calls
+    // `purge_wallet`, and the record survives.
+    assert_eq!(
+        purger
+            .begin_destructive_admission(Some(wallet_id), AdmissionToken::new(), now, 60_000)
+            .expect("barrier"),
+        1,
+        "the purge must be told to wait, not cleared to delete"
+    );
+    assert_eq!(
+        claimer.pending_redrives(id).expect("records").len(),
+        1,
+        "the in-flight claim's recovery record must still be there"
+    );
+
+    // Claim done: the purge drains and the full wipe proceeds as before.
+    claimer.end_claim_admission(lease).expect("release lease");
+    assert_eq!(
+        purger
+            .begin_destructive_admission(Some(wallet_id), AdmissionToken::new(), now, 60_000)
+            .expect("barrier refresh"),
+        0
+    );
+    purger.purge_wallet(wallet_id).expect("purge");
+    drop((claimer, purger));
+
+    let reopened = FileBackedShieldedStore::open_path(&path, 8).expect("reopen");
+    assert!(
+        reopened.pending_redrives(id).expect("records").is_empty(),
+        "once admitted, the purge is still a FULL wipe — no reserved account is exempted"
+    );
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+}
+
+// ── Claim-record identity slot (#4313 5d4d6efa) ────────────────────
+
+/// A database created before `shielded_pending_spends.identity_index`
+/// existed must open, gain the column, and keep its rows — with the slot
+/// reading `None` rather than a back-filled guess a resume would then
+/// enforce. This store versions its schema by `CREATE TABLE IF NOT EXISTS`,
+/// so a `PRAGMA table_info` probe plus `ALTER TABLE` is the matching
+/// idempotent form; the second open below proves it does not re-run.
+#[test]
+fn a_pre_migration_database_gains_the_identity_index_column() {
+    let path = temp_tree_path("pending_spends_migration");
+    let id = SubwalletId::new([0x51; 32], CLAIM_ACCOUNT);
+
+    // Build the OLD schema by hand — no identity_index column — and seed a
+    // record through it, exactly as a shipped build would have left it.
+    {
+        let conn = Connection::open(&path).expect("raw open");
+        conn.execute(
+            "CREATE TABLE shielded_pending_spends (
+                wallet_id     BLOB    NOT NULL,
+                account_index INTEGER NOT NULL,
+                activity_id   BLOB    NOT NULL,
+                anchor        BLOB    NOT NULL,
+                nullifiers    BLOB    NOT NULL,
+                st_bytes      BLOB    NOT NULL,
+                attempts      INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (wallet_id, account_index, activity_id)
+            )",
+            [],
+        )
+        .expect("old table");
+        conn.execute(
+            "INSERT INTO shielded_pending_spends \
+             (wallet_id, account_index, activity_id, anchor, nullifiers, st_bytes, attempts) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                [0x99u8; 32].as_slice(),
+                [0x0Au8; 32].as_slice(),
+                [0x0Bu8; 32].as_slice(),
+                vec![0xCDu8; 64],
+            ],
+        )
+        .expect("old row");
+    }
+
+    let store = FileBackedShieldedStore::open_path(&path, 8).expect("migrating open");
+    let records = store.pending_redrives(id).expect("records");
+    assert_eq!(records.len(), 1, "the pre-migration row must survive");
+    assert_eq!(records[0].activity_id, [0x99; 32]);
+    assert_eq!(
+        records[0].identity_index, None,
+        "a record that predates the column knows no slot, and must say so"
+    );
+    drop(store);
+
+    // Idempotent: opening again must not try to add the column twice.
+    let reopened = FileBackedShieldedStore::open_path(&path, 8).expect("second open");
+    assert_eq!(reopened.pending_redrives(id).expect("records").len(), 1);
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A claim record's slot must round-trip through SQLite, not merely live in
+/// the in-memory mirror: recovering it after a process restart is the only
+/// reason to persist it at all.
+#[test]
+fn a_claim_records_identity_index_survives_a_reopen() {
+    let path = temp_tree_path("pending_spends_slot_roundtrip");
+    let wallet_id: WalletId = [0x52; 32];
+    let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
+    let mut store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+
+    let mut record = admission_record(0x77);
+    record.identity_index = Some(9);
+    store.arm_redrive(id, record).expect("arm");
+    drop(store);
+
+    let reopened = FileBackedShieldedStore::open_path(&path, 8).expect("reopen");
+    let records = reopened.pending_redrives(id).expect("records");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].identity_index, Some(9));
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+}
+
+// ── Per-invitation claim-key reservation (#4313 cr-9d0e1a44) ───────
+//
+// A claim LEASE is per-wallet and admits both claimants of one invitation.
+// These tests cover the reservation that is per-INVITATION, and they open
+// two store instances on the same file for the same reason the tests above
+// do: that is precisely the interleaving the coordinator's per-FVK mutex
+// cannot see.
+
+/// THE BUG: two coordinators (or two processes) on one SQLite file both got
+/// admitted for the same invitation, built transitions with DIFFERENT
+/// padded identity ids, and the second `arm_redrive_under_claim` —
+/// `INSERT OR REPLACE` — overwrote the first's byte-exact recovery row
+/// while the first's transition was already on the wire, stranding that
+/// identity forever.
+///
+/// Exactly one claimant may acquire the key; the loser is told who holds
+/// it, and the storage layer refuses its arm outright so the winner's row
+/// survives byte-for-byte.
+#[test]
+fn two_store_instances_cannot_both_claim_one_invitation() {
+    let path = temp_tree_path("claim_key_race");
+    let wallet_id: WalletId = [0x31; 32];
+    let claim_key = [0xC1; 32];
+    let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
+    let mut first = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
+    let mut second = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+    let now = 1_000_000;
+
+    // Both are admitted by the per-WALLET lease — that is the point: the
+    // lease is not, and was never, mutual exclusion between claimants.
+    let winner = AdmissionToken::new();
+    let loser = AdmissionToken::new();
+    assert!(first
+        .begin_claim_admission(wallet_id, winner, now, 60_000)
+        .expect("first lease"));
+    assert!(
+        second
+            .begin_claim_admission(wallet_id, loser, now, 60_000)
+            .expect("second lease"),
+        "the per-wallet lease admits both claimants; only the claim-key \
+         reservation separates them"
+    );
+
+    // The key, however, admits exactly one.
+    assert_eq!(
+        first
+            .reserve_one_time_claim_key(id, claim_key, winner, now, 60_000)
+            .expect("first reservation")
+            .reservation,
+        ClaimKeyReservation::Acquired
+    );
+    assert_eq!(
+        second
+            .reserve_one_time_claim_key(id, claim_key, loser, now, 60_000)
+            .expect("second reservation")
+            .reservation,
+        ClaimKeyReservation::Held {
+            holder: winner,
+            expires_at: now + 60_000,
+        },
+        "the loser must be handed the DURABLE row, not a fresh one of its own"
+    );
+
+    // The winner arms its byte-exact recovery record.
+    let mut winning_record = admission_record(0xC1);
+    winning_record.activity_id = claim_key;
+    winning_record.st_bytes = vec![0xAA; 96];
+    assert!(first
+        .arm_redrive_under_claim(id, winning_record.clone(), winner, now, 60_000)
+        .expect("winner arms"));
+
+    // The loser's arm — the INSERT OR REPLACE that used to clobber — is
+    // refused at the storage layer, even though its OWN lease is live.
+    let mut losing_record = admission_record(0xC2);
+    losing_record.activity_id = claim_key;
+    losing_record.st_bytes = vec![0xBB; 96];
+    assert!(
+        !second
+            .arm_redrive_under_claim(id, losing_record, loser, now, 60_000)
+            .expect("loser arms"),
+        "a claimant that does not hold the key must not be able to write this record"
+    );
+
+    // The winner's record is intact, byte-for-byte, on a cold reopen.
+    drop((first, second));
+    let reopened = FileBackedShieldedStore::open_path(&path, 8).expect("reopen");
+    let records = reopened.pending_redrives(id).expect("records");
+    assert_eq!(
+        records.len(),
+        1,
+        "exactly one claim record for one invitation"
+    );
+    assert_eq!(records[0].activity_id, claim_key);
+    assert_eq!(
+        records[0].st_bytes,
+        vec![0xAA; 96],
+        "the winner's byte-exact transition must survive the loser's attempt"
+    );
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The reservation is bound to its lease for its whole life: released with
+/// it, re-stamped with it, and otherwise reaped by expiry so a claimant
+/// that died cannot hold an invitation hostage.
+#[test]
+fn a_claim_key_reservation_lives_and_dies_with_its_lease() {
+    let path = temp_tree_path("claim_key_lifetime");
+    let wallet_id: WalletId = [0x32; 32];
+    let claim_key = [0xC3; 32];
+    let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
+    let mut store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+    let now = 1_000_000;
+
+    let first = AdmissionToken::new();
+    assert!(store
+        .begin_claim_admission(wallet_id, first, now, 60_000)
+        .expect("lease"));
+    assert_eq!(
+        store
+            .reserve_one_time_claim_key(id, claim_key, first, now, 60_000)
+            .expect("reserve")
+            .reservation,
+        ClaimKeyReservation::Acquired
+    );
+    // Re-entry by the SAME token is idempotent, never a self-lockout.
+    assert_eq!(
+        store
+            .reserve_one_time_claim_key(id, claim_key, first, now + 1, 60_000)
+            .expect("re-enter")
+            .reservation,
+        ClaimKeyReservation::Acquired
+    );
+
+    // Renewing the lease carries the reservation with it, so a long claim
+    // cannot lose its invitation to expiry while its lease is kept alive.
+    assert!(store
+        .renew_claim_admission(first, now + 30_000, 60_000)
+        .expect("renew"));
+    let second = AdmissionToken::new();
+    assert!(store
+        .begin_claim_admission(wallet_id, second, now + 70_000, 60_000)
+        .expect("second lease"));
+    assert!(
+        !store
+            .reserve_one_time_claim_key(id, claim_key, second, now + 70_000, 60_000)
+            .expect("contend after renewal")
+            .is_acquired(),
+        "the renewed reservation must still be held past the ORIGINAL expiry"
+    );
+
+    // Releasing the lease releases the key in the same step — the next
+    // claimant of this invitation must not wait out a full lease period.
+    store.end_claim_admission(first).expect("release");
+    assert_eq!(
+        store
+            .reserve_one_time_claim_key(id, claim_key, second, now + 70_000, 60_000)
+            .expect("reserve after release")
+            .reservation,
+        ClaimKeyReservation::Acquired
+    );
+
+    // And a holder that dies without releasing ages out rather than
+    // stranding the invitation forever.
+    let third = AdmissionToken::new();
+    assert_eq!(
+        store
+            .reserve_one_time_claim_key(id, claim_key, third, now + 200_000, 60_000)
+            .expect("reserve after expiry")
+            .reservation,
+        ClaimKeyReservation::Acquired,
+        "an expired reservation must be reaped"
+    );
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The claim-key gate must not touch ordinary spend redrives, which never
+/// take a reservation: a different invitation's live hold is irrelevant to
+/// them, and to each other.
+#[test]
+fn the_claim_key_gate_leaves_unreserved_redrives_alone() {
+    let path = temp_tree_path("claim_key_gate_scope");
+    let wallet_id: WalletId = [0x33; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let mut store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+    let now = 1_000_000;
+
+    let holder = AdmissionToken::new();
+    let other = AdmissionToken::new();
+    assert!(store
+        .begin_claim_admission(wallet_id, holder, now, 60_000)
+        .expect("holder lease"));
+    assert!(store
+        .begin_claim_admission(wallet_id, other, now, 60_000)
+        .expect("other lease"));
+    store
+        .reserve_one_time_claim_key(
+            SubwalletId::new(wallet_id, CLAIM_ACCOUNT),
+            [0xC4; 32],
+            holder,
+            now,
+            60_000,
+        )
+        .expect("reserve one invitation");
+
+    // A redrive under a DIFFERENT activity id is unaffected by that hold.
+    assert!(
+        store
+            .arm_redrive_under_claim(id, admission_record(0xD1), other, now, 60_000)
+            .expect("unrelated redrive"),
+        "an unreserved activity id must still arm normally"
+    );
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A pending-claim row armed by store A must come back to store B the
+/// moment B acquires the released reservation — read from SQLITE inside
+/// the reservation's own transaction, never from B's startup-hydrated
+/// mirror (#4313 review finding r3767229122).
+///
+/// This is the exact sequence the reviewer described. A arms a claim,
+/// returns `ShieldedBroadcastUnconfirmed` (record kept, reservation
+/// released) and B takes the freed key. Before the fix B's mirror — loaded
+/// once when B opened, which was BEFORE A armed anything — reported no
+/// record, so B built a SECOND transition with a different padded identity
+/// id and replaced A's row. If A's transition had executed, its randomized
+/// id was then unrecoverable forever.
+#[test]
+fn a_peer_stores_pending_claim_row_comes_back_with_the_reservation() {
+    let path = temp_tree_path("claim_row_handover");
+    let wallet_id: WalletId = [0x34; 32];
+    let claim_key = [0xC7; 32];
+    let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
+    let mut a = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
+    // B opens BEFORE A arms anything: its mirror is hydrated now and never
+    // again, which is precisely the staleness this test exists to defeat.
+    let mut b = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+    let now = 1_000_000;
+
+    // ---- A: lease, reserve, arm, release ----
+    let a_token = AdmissionToken::new();
+    assert!(a
+        .begin_claim_admission(wallet_id, a_token, now, 60_000)
+        .expect("a lease"));
+    let a_out = a
+        .reserve_one_time_claim_key(id, claim_key, a_token, now, 60_000)
+        .expect("a reserve");
+    assert_eq!(a_out.reservation, ClaimKeyReservation::Acquired);
+    assert!(
+        a_out.pending.is_none(),
+        "a fresh invitation has no record to resume"
+    );
+
+    let mut record = admission_record(0xC7);
+    record.activity_id = claim_key;
+    record.st_bytes = vec![0xA7; 128];
+    record.identity_index = Some(9);
+    assert!(a
+        .arm_redrive_under_claim(id, record.clone(), a_token, now, 60_000)
+        .expect("a arms"));
+    // The ShieldedBroadcastUnconfirmed shape: the RECORD is deliberately
+    // kept (its retry needs the declared id) while the lease and its
+    // reservation are released.
+    a.end_claim_admission(a_token).expect("a releases");
+
+    // ---- The precondition: B's mirror is blind to A's row ----
+    assert!(
+        b.pending_redrives(id).expect("b mirror").is_empty(),
+        "precondition: B's startup-hydrated mirror cannot see A's row — if this \
+         ever starts passing by itself the mirror changed, and the assertion \
+         below is no longer testing what it claims"
+    );
+
+    // ---- B: acquires the freed key and MUST be handed A's row ----
+    let b_token = AdmissionToken::new();
+    assert!(b
+        .begin_claim_admission(wallet_id, b_token, now + 1, 60_000)
+        .expect("b lease"));
+    let b_out = b
+        .reserve_one_time_claim_key(id, claim_key, b_token, now + 1, 60_000)
+        .expect("b reserve");
+    assert_eq!(
+        b_out.reservation,
+        ClaimKeyReservation::Acquired,
+        "A released, so the key is B's to take"
+    );
+    let resumed = b_out
+        .pending
+        .expect("B must RESUME A's durable row, not find None and arm a fresh one");
+    assert_eq!(
+        resumed.st_bytes,
+        vec![0xA7; 128],
+        "A's byte-exact transition — the only handle on its padded identity id — \
+         must survive into B's resume"
+    );
+    assert_eq!(resumed.identity_index, Some(9));
+    assert_eq!(resumed.activity_id, claim_key);
+    assert_eq!(resumed.anchor, record.anchor);
+    assert_eq!(resumed.nullifiers, record.nullifiers);
+
+    // The handover also folds the row into B's mirror, so the rest of B's
+    // claim (attempt bumps, finalize/clear) agrees with disk.
+    assert_eq!(
+        b.pending_redrives(id).expect("b mirror after").len(),
+        1,
+        "the resumed row must be visible to B's own later reads"
+    );
+
+    drop((a, b));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The recovery connection runs at `synchronous=FULL`; the commitment
+/// tree's stays at `NORMAL` (#4313 review finding file_store.rs:107).
+///
+/// The asymmetry is the point. A claim record's `st_bytes` carry a
+/// randomized padded identity id that exists nowhere else, and it is
+/// broadcast immediately after the commit — so a commit that returns
+/// before the WAL is on disk can lose an identity permanently. Every row
+/// in the tree, by contrast, is chain-authenticated and rebuildable by
+/// re-running sync, and fsync'ing per `append_commitment` is what made a
+/// 1M-leaf build take minutes instead of seconds.
+#[test]
+fn the_recovery_connection_is_fsync_durable_and_the_tree_connection_is_not() {
+    let path = temp_tree_path("pending_conn_sync_level");
+    let store = FileBackedShieldedStore::open_path(&path, 8).expect("store");
+
+    // 2 == FULL in SQLite's `synchronous` encoding (0 OFF, 1 NORMAL,
+    // 2 FULL, 3 EXTRA).
+    let recovery: i32 = store
+        .pending_conn
+        .lock()
+        .expect("pending_conn mutex")
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .expect("read recovery synchronous");
+    assert_eq!(
+        recovery, 2,
+        "the claim-recovery connection must be synchronous=FULL: its row is \
+         unreconstructable once the transition it describes is on the wire"
+    );
+
+    let tree = FileBackedShieldedStore::open_tuned_connection(&path).expect("tree conn");
+    let tree_level: i32 = tree
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .expect("read tree synchronous");
+    assert_eq!(
+        tree_level, 1,
+        "the commitment-tree connection must stay NORMAL — paying an fsync per \
+         appended cmx is the cost this split exists to avoid"
+    );
+
+    drop(tree);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Two openers racing the `identity_index` migration must both succeed
+/// (#4313 review finding file_store.rs:206).
+///
+/// Probe-then-ALTER used to be two steps, so two processes opening one file
+/// could both read "absent", and the loser's `open_path` failed outright
+/// with `duplicate column name`. Both guards are pinned here: the
+/// sequential double-open (which the `BEGIN IMMEDIATE` orders), and the
+/// classification of the duplicate-column rejection as benign.
+#[test]
+fn the_identity_index_migration_tolerates_a_racing_opener() {
+    let path = temp_tree_path("identity_index_migration_race");
+
+    // A pre-#4313 database: the old table shape, with no identity_index.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("legacy conn");
+        conn.execute(
+            "CREATE TABLE shielded_pending_spends (
+                wallet_id      BLOB    NOT NULL,
+                account_index  INTEGER NOT NULL,
+                activity_id    BLOB    NOT NULL,
+                anchor         BLOB    NOT NULL,
+                nullifiers     BLOB    NOT NULL,
+                st_bytes       BLOB    NOT NULL,
+                attempts       INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (wallet_id, account_index, activity_id)
+            )",
+            [],
+        )
+        .expect("legacy table");
+    }
+
+    let first = FileBackedShieldedStore::open_path(&path, 8).expect("first open migrates");
+    let second = FileBackedShieldedStore::open_path(&path, 8)
+        .expect("a second open must not fail on the column the first one added");
+    drop((first, second));
+
+    // The tolerated error is genuinely recognised — the belt to the
+    // BEGIN IMMEDIATE braces. Matched on SQLite's real message rather than
+    // a hand-written string.
+    let conn = rusqlite::Connection::open(&path).expect("probe conn");
+    let err = conn
+        .execute(
+            "ALTER TABLE shielded_pending_spends ADD COLUMN identity_index INTEGER",
+            [],
+        )
+        .expect_err("the column exists by now, so this must be rejected");
+    assert!(
+        FileBackedShieldedStore::is_duplicate_column(&err),
+        "the duplicate-column rejection must be classified benign, got: {err}"
+    );
+    drop(conn);
+    let _ = std::fs::remove_file(&path);
+}

@@ -193,6 +193,16 @@ async fn assert_receiving_recovery(state: RestoreState) {
             established.payment_channel_broken = channel_broken;
             established.external_account_reference = has_external.then_some(0);
             managed.apply_established_contact(established);
+            // Keep this test about #4740's receiving recovery: the int
+            // line's dashj-legacy ECDH carry also queues a once-per-launch
+            // RegisterExternal re-check for a broken channel without an
+            // external account. That path has its own test
+            // (broken_channel_is_rechecked_once_per_launch_and_heals).
+            if channel_broken {
+                managed
+                    .dashpay_broken_channel_rechecked_mut()
+                    .insert(contact);
+            }
         }
         if has_external {
             let account_type = AccountType::DashpayExternalAccount {

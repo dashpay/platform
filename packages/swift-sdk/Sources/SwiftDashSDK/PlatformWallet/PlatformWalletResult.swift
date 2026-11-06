@@ -265,6 +265,53 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedRecoveryCorrupted = 56
     /// Recovery needs its account and compatible keys; damaged ciphertext can look the same.
     case errorShieldedRecoveryKeysRequired = 57
+    /// A one-time-key (shielded invitation) claim found the invitation note's
+    /// nullifier already spent on chain, with no positive evidence that this
+    /// claim created an identity. TERMINAL and NOT retryable — the note is
+    /// consumed, so no retry can spend it again, and no identity id is
+    /// produced. Surface the invitation as spent.
+    ///
+    /// Raw value 43 — the allocation frontier after the v4.2-dev merge:
+    /// 37-40 are the DPNS username-marketplace block, 41 the shield-capacity
+    /// shortfall, 42 reserved. 43 matches `ErrorShieldedInviteAlreadyClaimed`
+    /// in packages/rs-platform-wallet-ffi/src/error.rs and the
+    /// integration-branch allocation already shipped in QA AARs, so it is
+    /// frozen. (It briefly held 32 — errorTransactionBuild, #4247/#4256 —
+    /// then 37, both now claimed.)
+    case errorShieldedInviteAlreadyClaimed = 43
+    /// A one-time-key (shielded invitation) claim's transient note scan hit
+    /// its per-attempt work budget before finding the invitation's funding
+    /// note. Progress is checkpointed, so a retry RESUMES rather than
+    /// restarts.
+    ///
+    /// RETRYABLE and cheap to retry — the opposite pole from
+    /// `errorShieldedInviteAlreadyClaimed` (43). Nothing was spent, built or
+    /// broadcast; the scan simply has not looked far enough yet. Render it as
+    /// "still searching — try again", NEVER as an invalid, unfunded or
+    /// already-claimed invitation: treating it as terminal strands a genuinely
+    /// funded claim whose note sits deep in the tree.
+    ///
+    /// Raw value 44 — the frontier past the frozen 43. MUST match
+    /// `ErrorShieldedScanBudgetExhausted` in
+    /// packages/rs-platform-wallet-ffi/src/error.rs.
+    case errorShieldedScanBudgetExhausted = 44
+    /// A shielded lifecycle operation was refused admission at the store
+    /// rather than allowed to run concurrently with whatever holds it. Two
+    /// directions reach this one code: a one-time-key claim refused because a
+    /// clear / wallet-removal holds destructive admission over its wallet (or
+    /// another claimant already holds this invitation's claim-record key), and
+    /// a destructive operation refused because in-flight claims did not drain
+    /// within its wait.
+    ///
+    /// RETRYABLE in both directions, and nothing was consumed: the claim
+    /// direction scanned, built and broadcast nothing; the destructive
+    /// direction purged nothing. Render it as "busy — try again", never as an
+    /// invalid or already-claimed invitation and never as a failed wipe.
+    ///
+    /// Raw value 45 — the next free integer past 44 (28, 30, 32 and 33 are
+    /// RESERVED, not reissuable). MUST match `ErrorShieldedLifecycleBusy` in
+    /// packages/rs-platform-wallet-ffi/src/error.rs.
+    case errorShieldedLifecycleBusy = 45
     /// Platform returned no balance. Retrying the read is safe; ownership is unchanged.
     case errorIdentityBalanceUnavailable = 58
     /// SPV startup or teardown panicked. Not retryable: restart the app.
@@ -371,6 +418,30 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// lookup failed, which is not Platform's answer that it does not exist,
     /// 7). Nothing was signed, reserved or broadcast: retry as it is.
     case errorIdentityLookupFailed = 80
+    /// A panic was caught inside the one-time-key (shielded invitation)
+    /// claim, so the outcome is AMBIGUOUS: the panic can strike after the
+    /// Type-20 transition reached the wire, meaning the transition may
+    /// already have executed and the identity may already exist on chain. No
+    /// identity id is produced (unlike `errorShieldedBroadcastUnconfirmed`,
+    /// whose contract delivers one).
+    ///
+    /// RETRYABLE — as a RESUME, not a fresh attempt, and not immediately.
+    /// The claim's durable recovery record survives in the SDK (the only
+    /// holder of the claim's padded identity id), and re-running the SAME
+    /// invitation claim resumes it once the claim lease expires; an
+    /// immediate attempt is refused as `errorShieldedLifecycleBusy`. The
+    /// host MUST preserve the local identity slot — never surface this as
+    /// terminal and never release the slot, either mistake can strand an
+    /// identity that already exists on chain.
+    ///
+    /// Raw value 61 — the fourth claim. 48 shipped upstream as
+    /// `errorAssetLockInputContested`, 58 went to
+    /// `errorIdentityBalanceUnavailable` (#4799), and 59 / 60 went to
+    /// `errorSpvProcessRestartRequired` / `errorAssetLockTooManyInputs`;
+    /// integration builds then carried it as 77 (int38), 78 (int39) and 82
+    /// (int40). MUST match `ErrorShieldedClaimUnconfirmed` in
+    /// packages/rs-platform-wallet-ffi/src/error.rs.
+    case errorShieldedClaimUnconfirmed = 82
     /// The balance history could not read a page of Platform's address
     /// balance changes at a height consistent with the pages it had already
     /// read, within Rust's per-page retry bound: every attempt got a
@@ -591,6 +662,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedRecoveryCorrupted
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_RECOVERY_KEYS_REQUIRED:
             self = .errorShieldedRecoveryKeysRequired
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_INVITE_ALREADY_CLAIMED:
+            self = .errorShieldedInviteAlreadyClaimed
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_SCAN_BUDGET_EXHAUSTED:
+            self = .errorShieldedScanBudgetExhausted
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_LIFECYCLE_BUSY:
+            self = .errorShieldedLifecycleBusy
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_CLAIM_UNCONFIRMED:
+            self = .errorShieldedClaimUnconfirmed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_BALANCE_UNAVAILABLE:
             self = .errorIdentityBalanceUnavailable
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SPV_PROCESS_RESTART_REQUIRED:
@@ -1436,6 +1515,36 @@ public enum PlatformWalletError: LocalizedError {
     case shieldedRecoveryCorrupted(String, payment: PlatformPaymentClass? = nil)
     /// Recovery needs its account and compatible keys; damaged ciphertext can look the same.
     case shieldedRecoveryKeysRequired(String, payment: PlatformPaymentClass? = nil)
+    /// A one-time-key (shielded invitation) claim found the invitation
+    /// note's nullifier already spent on chain, with no positive evidence
+    /// that this claim created an identity. TERMINAL and NOT retryable —
+    /// the note is consumed, so no retry can spend it again, and no
+    /// identity id is produced. Surface the invitation as spent. Kotlin
+    /// parity: `DashSdkError.PlatformWallet.ShieldedInviteAlreadyClaimed`.
+    case shieldedInviteAlreadyClaimed(String, payment: PlatformPaymentClass? = nil)
+    /// A one-time-key (shielded invitation) claim's transient note scan
+    /// consumed its per-attempt work budget before finding the funding note.
+    /// Progress is checkpointed, so a retry RESUMES the scan rather than
+    /// restarting it. RETRYABLE and cheap to retry — nothing was spent, built
+    /// or broadcast. Surface it as "still searching", never as an invalid or
+    /// already-claimed invitation.
+    case shieldedScanBudgetExhausted(String, payment: PlatformPaymentClass? = nil)
+    /// A shielded lifecycle operation was refused admission at the store: a
+    /// claim contending with a clear / wallet-removal (or with another
+    /// claimant of the same invitation), or a destructive operation whose
+    /// in-flight claims did not drain in time. RETRYABLE — nothing was
+    /// consumed, purged or broadcast. Surface it as "busy — try again".
+    case shieldedLifecycleBusy(String, payment: PlatformPaymentClass? = nil)
+    /// A panic was caught inside the one-time-key (shielded invitation)
+    /// claim, so the outcome is AMBIGUOUS — the transition may already be on
+    /// chain — and no identity id is produced. RETRYABLE as a RESUME: the
+    /// SDK retains the claim's durable recovery record (the only holder of
+    /// its padded identity id), so re-running the SAME claim after the claim
+    /// lease expires recovers the identity the first attempt created instead
+    /// of creating a second one. PRESERVE the local identity slot; never
+    /// surface this as terminal. Kotlin parity:
+    /// `DashSdkError.PlatformWallet.ShieldedClaimUnconfirmed`.
+    case shieldedClaimUnconfirmed(String, payment: PlatformPaymentClass? = nil)
     /// The named thing does not exist. For the deferred payment calls this is
     /// the wallet-was-REMOVED case: the token's wallet (or the wallet a payment
     /// was just signed against) is no longer registered in the manager, so there
@@ -1578,6 +1687,10 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedIdentityDebitPending(_, let payment),
              .shieldedRecoveryCorrupted(_, let payment),
              .shieldedRecoveryKeysRequired(_, let payment),
+             .shieldedInviteAlreadyClaimed(_, let payment),
+             .shieldedScanBudgetExhausted(_, let payment),
+             .shieldedLifecycleBusy(_, let payment),
+             .shieldedClaimUnconfirmed(_, let payment),
              .notFound(_, let payment),
              .consensusRejection(_, _, let payment),
              .unknown(_, let payment):
@@ -1651,6 +1764,9 @@ public enum PlatformWalletError: LocalizedError {
              .notForSale(let m, _),
              .assetLockInputConflict(let m, _),
              .assetLockInputContested(let m, _),
+             .shieldedInviteAlreadyClaimed(let m, _),
+             .shieldedScanBudgetExhausted(let m, _), .shieldedLifecycleBusy(let m, _),
+             .shieldedClaimUnconfirmed(let m, _),
              .consensusRejection(_, let m, _),
              .notFound(let m, _), .unknown(let m, _):
             return m
@@ -1996,6 +2112,14 @@ public enum PlatformWalletError: LocalizedError {
             self = .shieldedRecoveryCorrupted(detail, payment: payment)
         case .errorShieldedRecoveryKeysRequired:
             self = .shieldedRecoveryKeysRequired(detail, payment: payment)
+        case .errorShieldedInviteAlreadyClaimed:
+            self = .shieldedInviteAlreadyClaimed(detail, payment: payment)
+        case .errorShieldedScanBudgetExhausted:
+            self = .shieldedScanBudgetExhausted(detail, payment: payment)
+        case .errorShieldedLifecycleBusy:
+            self = .shieldedLifecycleBusy(detail, payment: payment)
+        case .errorShieldedClaimUnconfirmed:
+            self = .shieldedClaimUnconfirmed(detail, payment: payment)
         case .notFound:               self = .notFound(detail, payment: payment)
         // The catch-all, which is where a consensus rejection with no
         // dedicated code lands. When Rust stamped its verdict on the result,

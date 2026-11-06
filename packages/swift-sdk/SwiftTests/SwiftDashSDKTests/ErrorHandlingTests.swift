@@ -1492,6 +1492,81 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, rendered)
     }
 
+    /// The two shielded-lifecycle codes added on dashpay/platform#4313 must
+    /// cross the ABI with their own raw values. There is no compile-time check
+    /// between `PlatformWalletFFIResultCode` (Rust) and
+    /// `PlatformWalletResultCode` (Swift), so a drifted number silently
+    /// reclassifies a retryable refusal as something else — which is the exact
+    /// failure both codes were introduced to end.
+    func testShieldedLifecycleFFIResultMappings() {
+        XCTAssertEqual(
+            PlatformWalletResultCode(
+                ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_SCAN_BUDGET_EXHAUSTED
+            ),
+            .errorShieldedScanBudgetExhausted
+        )
+        XCTAssertEqual(PlatformWalletResultCode.errorShieldedScanBudgetExhausted.rawValue, 44)
+
+        XCTAssertEqual(
+            PlatformWalletResultCode(
+                ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_LIFECYCLE_BUSY
+            ),
+            .errorShieldedLifecycleBusy
+        )
+        XCTAssertEqual(PlatformWalletResultCode.errorShieldedLifecycleBusy.rawValue, 45)
+
+        // Both must reach the typed error family, not `.unknown` — hosts branch
+        // on the case, and both are RETRYABLE.
+        let budget = PlatformWalletError(
+            code: .errorShieldedScanBudgetExhausted,
+            message: "scanned 250000 positions without finding the funding note"
+        )
+        guard case .shieldedScanBudgetExhausted(let budgetMessage, _) = budget else {
+            return XCTFail("expected typed shieldedScanBudgetExhausted error")
+        }
+        XCTAssertEqual(
+            budgetMessage,
+            "scanned 250000 positions without finding the funding note"
+        )
+        XCTAssertEqual(budget.errorDescription, budgetMessage)
+
+        let busy = PlatformWalletError(
+            code: .errorShieldedLifecycleBusy,
+            message: "a one-time-key claim is still in flight"
+        )
+        guard case .shieldedLifecycleBusy(let busyMessage, _) = busy else {
+            return XCTFail("expected typed shieldedLifecycleBusy error")
+        }
+        XCTAssertEqual(busyMessage, "a one-time-key claim is still in flight")
+        XCTAssertEqual(busy.errorDescription, busyMessage)
+    }
+
+    /// The ambiguous-claim code added on dashpay/platform#4313 (review
+    /// finding 4bf998e99652): a panic caught inside the one-time-key claim.
+    /// The raw value is the ABI contract — a drifted number (or a missing
+    /// `init(ffi:)` arm falling to `.errorUnknown`) silently turns
+    /// "preserve the slot, resume later" into a generic failure, which is
+    /// the slot-forfeiting misclassification the code exists to end.
+    func testShieldedClaimUnconfirmedFFIResultMapping() {
+        XCTAssertEqual(
+            PlatformWalletResultCode(
+                ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_CLAIM_UNCONFIRMED
+            ),
+            .errorShieldedClaimUnconfirmed
+        )
+        XCTAssertEqual(PlatformWalletResultCode.errorShieldedClaimUnconfirmed.rawValue, 82)
+
+        let unconfirmed = PlatformWalletError(
+            code: .errorShieldedClaimUnconfirmed,
+            message: "the claim may or may not have been broadcast"
+        )
+        guard case .shieldedClaimUnconfirmed(let message, _) = unconfirmed else {
+            return XCTFail("expected typed shieldedClaimUnconfirmed error")
+        }
+        XCTAssertEqual(message, "the claim may or may not have been broadcast")
+        XCTAssertEqual(unconfirmed.errorDescription, message)
+    }
+
     func testShieldedInsufficientBalanceFFIResultMapping() {
         XCTAssertEqual(
             PlatformWalletResultCode(

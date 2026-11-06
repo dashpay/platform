@@ -732,10 +732,17 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
         let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
-        let (selected, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-                .await
-                .unwrap();
+        let (selected, _, _, reservation) = reserve_notes_covering(
+            &sdk,
+            &store,
+            id,
+            1,
+            2,
+            ShieldedFeeKind::Base,
+            ChangeRequirement::Optional,
+        )
+        .await
+        .unwrap();
         if save_fails {
             rusqlite::Connection::open(&path)
                 .unwrap()
@@ -841,10 +848,17 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
-    let (selected, _, _, reservation) =
-        reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-            .await
-            .unwrap();
+    let (selected, _, _, reservation) = reserve_notes_covering(
+        &sdk,
+        &store,
+        id,
+        1,
+        2,
+        ShieldedFeeKind::Base,
+        ChangeRequirement::Optional,
+    )
+    .await
+    .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
         identifier(0x44),
         "privateContactRequest".to_string(),
@@ -929,10 +943,17 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
             FileBackedShieldedStore::open_path(dir.path().join("tree.sqlite"), 100).unwrap(),
         ));
         store.write().await.save_note(id, &note).unwrap();
-        let (_, _, _, stale) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-                .await
-                .unwrap();
+        let (_, _, _, stale) = reserve_notes_covering(
+            &sdk,
+            &store,
+            id,
+            1,
+            2,
+            ShieldedFeeKind::Base,
+            ChangeRequirement::Optional,
+        )
+        .await
+        .unwrap();
         let mut held = store.write().await;
         drop(stale);
         if wallet_replaced {
@@ -1048,10 +1069,17 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
         let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
         let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
-        let (selected, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-                .await
-                .unwrap();
+        let (selected, _, _, reservation) = reserve_notes_covering(
+            &sdk,
+            &store,
+            id,
+            1,
+            2,
+            ShieldedFeeKind::Base,
+            ChangeRequirement::Optional,
+        )
+        .await
+        .unwrap();
         let started = PaymentStarted::default();
         arm_redrive_before_broadcast(
             &store,
@@ -1252,10 +1280,17 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     store.write().await.save_note(id, &note).unwrap();
     let unspent = || async { store.read().await.get_unspent_notes(id).unwrap().len() };
 
-    let (_, _, _, reservation) =
-        reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-            .await
-            .unwrap();
+    let (_, _, _, reservation) = reserve_notes_covering(
+        &sdk,
+        &store,
+        id,
+        1,
+        2,
+        ShieldedFeeKind::Base,
+        ChangeRequirement::Optional,
+    )
+    .await
+    .unwrap();
     assert_eq!(unspent().await, 0);
     let held = store.write().await;
     drop(reservation);
@@ -1268,9 +1303,17 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     }
     assert_eq!(unspent().await, 1);
 
-    let (_, _, _, mut kept) = reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-        .await
-        .unwrap();
+    let (_, _, _, mut kept) = reserve_notes_covering(
+        &sdk,
+        &store,
+        id,
+        1,
+        2,
+        ShieldedFeeKind::Base,
+        ChangeRequirement::Optional,
+    )
+    .await
+    .unwrap();
     kept.hand_over();
     drop(kept);
     assert_eq!(unspent().await, 0);
@@ -1773,6 +1816,7 @@ impl SpendPath {
             platform_version: sdk.version(),
             fee_kind: ShieldedFeeKind::Base,
             note_count: spend.notes.len(),
+            num_outputs: SPEND_MIN_ACTIONS,
             selected_fee: fee,
             built_fee: fee,
             expected_plan: None,
@@ -1888,10 +1932,17 @@ impl ReservedSpend {
         let sdk = fixtures::mock_sdk();
         let store = Arc::new(RwLock::new(fixtures::open_store(path)));
         store.write().await.save_note(id, &spend_note()).unwrap();
-        let (notes, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-                .await
-                .unwrap();
+        let (notes, _, _, reservation) = reserve_notes_covering(
+            &sdk,
+            &store,
+            id,
+            1,
+            2,
+            ShieldedFeeKind::Base,
+            ChangeRequirement::Optional,
+        )
+        .await
+        .unwrap();
         let entry = pending_entry(activity_id);
         store.write().await.save_activity(id, &entry).unwrap();
         Self {

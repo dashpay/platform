@@ -491,3 +491,189 @@ fn account_purge_retains_wallet_wide_identity_guard_only() {
         vec![(id, identity_guard)]
     );
 }
+
+// ---- claim-lease renewal (#4313 review finding 161a517fce36) ----
+
+fn claim_token(b: u8) -> AdmissionToken {
+    AdmissionToken([b; 16])
+}
+
+/// THE BUG: without renewal a claim that outruns CLAIM_LEASE_MS is reaped,
+/// so a purge sees zero live claims and proceeds to destroy state the
+/// in-flight claim still needs. This is the negative control — it pins the
+/// behaviour the renewal exists to prevent.
+#[test]
+fn an_unrenewed_lease_lapses_and_stops_holding_off_a_purge() {
+    let mut store = InMemoryShieldedStore::new();
+    let wallet = [0xAA; 32];
+    let token = claim_token(0x01);
+    let t0 = 1_000_000u64;
+
+    assert!(store
+        .begin_claim_admission(wallet, token, t0, CLAIM_LEASE_MS)
+        .unwrap());
+    // Still inside the lease: a purge must WAIT.
+    let live = store
+        .begin_destructive_admission(None, claim_token(0x99), t0 + 1, DESTRUCTIVE_BARRIER_MS)
+        .unwrap();
+    assert_eq!(live, 1, "a live claim must hold off a purge");
+    store.end_destructive_admission(claim_token(0x99)).unwrap();
+
+    // One millisecond past the lease, with no renewal, the claim is invisible.
+    let live_after = store
+        .begin_destructive_admission(
+            None,
+            claim_token(0x98),
+            t0 + CLAIM_LEASE_MS + 1,
+            DESTRUCTIVE_BARRIER_MS,
+        )
+        .unwrap();
+    assert_eq!(
+        live_after, 0,
+        "an unrenewed lease lapses — this is exactly what the heartbeat prevents"
+    );
+}
+
+/// THE FIX: renewing keeps the claim counted well past the original lease.
+#[test]
+fn a_renewed_lease_keeps_holding_off_a_purge_past_the_original_window() {
+    let mut store = InMemoryShieldedStore::new();
+    let wallet = [0xAA; 32];
+    let token = claim_token(0x02);
+    let t0 = 1_000_000u64;
+
+    assert!(store
+        .begin_claim_admission(wallet, token, t0, CLAIM_LEASE_MS)
+        .unwrap());
+
+    // Three ticks at the heartbeat interval, as the claim path does.
+    let tick = CLAIM_LEASE_MS / 3;
+    let mut now = t0;
+    for _ in 0..3 {
+        now += tick;
+        assert!(
+            store
+                .renew_claim_admission(token, now, CLAIM_LEASE_MS)
+                .unwrap(),
+            "renewal must succeed while the lease is live"
+        );
+    }
+
+    // Past the ORIGINAL expiry, the claim is still counted.
+    assert!(now > t0 + CLAIM_LEASE_MS - tick);
+    let live = store
+        .begin_destructive_admission(None, claim_token(0x97), now + 1, DESTRUCTIVE_BARRIER_MS)
+        .unwrap();
+    assert_eq!(live, 1, "a renewed claim must still hold off a purge");
+}
+
+/// Renewal must not RESURRECT a lease that already lapsed — a purge may
+/// already have counted it absent and acted on that.
+#[test]
+fn renewal_refuses_to_resurrect_a_lapsed_lease() {
+    let mut store = InMemoryShieldedStore::new();
+    let token = claim_token(0x03);
+    let t0 = 1_000_000u64;
+    assert!(store
+        .begin_claim_admission([0xAA; 32], token, t0, CLAIM_LEASE_MS)
+        .unwrap());
+    assert!(
+        !store
+            .renew_claim_admission(token, t0 + CLAIM_LEASE_MS + 1, CLAIM_LEASE_MS)
+            .unwrap(),
+        "a lapsed lease must not come back"
+    );
+}
+
+/// An unknown token renews nothing, rather than minting a lease.
+#[test]
+fn renewing_an_unknown_token_is_false_not_a_new_lease() {
+    let mut store = InMemoryShieldedStore::new();
+    assert!(!store
+        .renew_claim_admission(claim_token(0x04), 1_000_000, CLAIM_LEASE_MS)
+        .unwrap());
+}
+
+/// The in-memory store must give the SAME answer the file store's
+/// `INSERT ... ON CONFLICT DO NOTHING` gives — the wallet layer branches on
+/// this outcome and cannot tell the two backends apart (#4313
+/// cr-9d0e1a44).
+#[test]
+fn only_one_claimant_acquires_an_invitations_claim_key() {
+    let mut store = InMemoryShieldedStore::new();
+    let wallet: WalletId = [0xAA; 32];
+    let key = [0xC1; 32];
+    let id = SubwalletId::new(wallet, u32::MAX);
+    let winner = claim_token(0x11);
+    let loser = claim_token(0x12);
+    let t0 = 1_000_000u64;
+
+    // Both hold a per-wallet lease — that is not, and never was, mutual
+    // exclusion between two claimants of one invitation.
+    assert!(store
+        .begin_claim_admission(wallet, winner, t0, CLAIM_LEASE_MS)
+        .unwrap());
+    assert!(store
+        .begin_claim_admission(wallet, loser, t0, CLAIM_LEASE_MS)
+        .unwrap());
+
+    assert_eq!(
+        store
+            .reserve_one_time_claim_key(id, key, winner, t0, CLAIM_LEASE_MS)
+            .unwrap()
+            .reservation,
+        ClaimKeyReservation::Acquired
+    );
+    assert_eq!(
+        store
+            .reserve_one_time_claim_key(id, key, loser, t0, CLAIM_LEASE_MS)
+            .unwrap()
+            .reservation,
+        ClaimKeyReservation::Held {
+            holder: winner,
+            expires_at: t0 + CLAIM_LEASE_MS,
+        }
+    );
+
+    // The gate refuses the loser's record write, so the winner's row cannot
+    // be replaced.
+    let record = |b: u8| PendingRedrive {
+        activity_id: key,
+        anchor: [b; 32],
+        nullifiers: vec![[b; 32]],
+        st_bytes: vec![b; 8],
+        attempts: 0,
+        identity_index: None,
+        identity_nonce_finalized: false,
+        identity_user_abandoned: false,
+        anchor_height: None,
+        spend_context: None,
+    };
+    assert!(store
+        .arm_redrive_under_claim(id, record(0xAA), winner, t0, CLAIM_LEASE_MS)
+        .unwrap());
+    assert!(
+        !store
+            .arm_redrive_under_claim(id, record(0xBB), loser, t0, CLAIM_LEASE_MS)
+            .unwrap(),
+        "a claimant without the key must not be able to write this record"
+    );
+    let records = store.pending_redrives(id).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].st_bytes, vec![0xAA; 8]);
+
+    // Release hands the invitation straight over; no lease-length wait —
+    // and the winner's durable record comes back WITH the reservation, so
+    // the new owner resumes it instead of arming a second transition over
+    // it (#4313 review finding r3767229122).
+    store.end_claim_admission(winner).unwrap();
+    let handover = store
+        .reserve_one_time_claim_key(id, key, loser, t0, CLAIM_LEASE_MS)
+        .unwrap();
+    assert_eq!(handover.reservation, ClaimKeyReservation::Acquired);
+    assert_eq!(
+        handover.pending.as_ref().map(|r| r.st_bytes.clone()),
+        Some(vec![0xAA; 8]),
+        "acquiring a released key must hand back the record already armed under it"
+    );
+}

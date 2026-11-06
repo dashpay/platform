@@ -670,6 +670,7 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
                 kind,
                 token_actions,
             },
+            ChangeRequirement::Optional,
             kind.max_fee_notes(token_actions, platform_version).unwrap(),
             platform_version,
         )

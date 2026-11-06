@@ -899,6 +899,94 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedInviteAlreadyClaimed` (native code 43). A one-time-key
+         * (shielded invitation) claim found the invitation note's nullifier
+         * already spent on chain, and could NOT produce positive evidence that
+         * this claim's Type-20 transition created an identity — the spend was
+         * finalized to the creation-failure address, or another holder of the
+         * same bearer one-time key won the race, or the id is not re-derivable.
+         *
+         * TERMINAL and NOT retryable (the inherited [isRetryable] `false`):
+         * the note is consumed, so no retry can spend it again. Distinct from
+         * [ShieldedCreateUnconfirmed], which means "executed, not yet
+         * resolvable, hold the slot". No identity id is produced — this wallet
+         * has no identity to hold a slot for, and claiming one would be the
+         * false-ownership assertion this code exists to prevent. Hosts should
+         * surface the invitation as spent rather than registering an identity.
+         */
+        class ShieldedInviteAlreadyClaimed(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedScanBudgetExhausted` (native code 44,
+         * dashpay/platform#4306). The one-time-key claim's transient note
+         * scan paused at its per-attempt work budget before finding the
+         * invitation's funding note. Progress is checkpointed in the SDK, so
+         * retrying RESUMES the scan where it stopped — attempts compound
+         * until the note is found or the tree is genuinely exhausted.
+         *
+         * RETRYABLE (Rust classes it `NOT_SENT` and retryable, so [isRetryable]
+         * reads `true`) and cheap to retry: nothing was spent, built, or broadcast. The opposite pole from
+         * [ShieldedInviteAlreadyClaimed] — hosts MUST render this as "still
+         * searching — try again", never as an invalid, unfunded, or
+         * already-claimed invitation.
+         */
+        class ShieldedScanBudgetExhausted(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedLifecycleBusy` (native code 45,
+         * dashpay/platform#4313). A shielded lifecycle operation was refused
+         * admission at the store instead of being allowed to run concurrently
+         * with the operation that holds it. Two directions, one code:
+         *
+         * * a one-time-key claim refused because a Clear / wallet removal
+         *   holds destructive admission over its wallet, or because another
+         *   claimant already holds this invitation's claim-record key;
+         * * a Clear / wallet removal refused because in-flight claims did not
+         *   drain within its wait.
+         *
+         * RETRYABLE (Rust classes it `NOT_SENT` and retryable, so [isRetryable]
+         * reads `true`) and nothing was consumed in either direction: the claim scanned, built and broadcast nothing, and the
+         * purge deleted nothing. Hosts MUST render this as "busy — try again"
+         * and MUST NOT surface it as an invalid or already-claimed invitation.
+         */
+        class ShieldedLifecycleBusy(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedClaimUnconfirmed` (native code 82,
+         * dashpay/platform#4313). A panic was caught inside the
+         * one-time-key (shielded invitation) claim, so the outcome is
+         * AMBIGUOUS: the panic can strike after the Type-20 transition
+         * reached the wire, meaning the transition may already have
+         * executed and the identity may already exist on chain. No
+         * identity id is produced (unlike [ShieldedCreateUnconfirmed],
+         * whose contract delivers one).
+         *
+         * A RESUME, not a fresh attempt, and not immediately. Since #6379 /
+         * #6381 [isRetryable] is Rust's payment class, and a caught panic is
+         * `MAYBE_SENT` and not retryable, so [isRetryable] reads `false`
+         * (5.2.0-int02): this TYPE, not the flag, carries the resume rule. The claim's durable recovery
+         * record survives in the SDK (it is the only holder of the
+         * claim's padded identity id), and re-running the SAME
+         * invitation claim resumes it: the rerun recovers the identity
+         * the first attempt created rather than creating a second one.
+         * The host MUST preserve the local identity slot and retry after
+         * the claim lease expires — the panic unwound past the lease
+         * release, so an immediate attempt is refused as
+         * [ShieldedLifecycleBusy]. Never surface this as terminal and
+         * never release the slot: either mistake can strand an identity
+         * that already exists on chain. Before this code, the guard
+         * reported the generic native 99, which arrived here as a
+         * non-retryable [Generic] — exactly the slot-forfeiting
+         * misclassification this type exists to end (#4313 review
+         * finding 4bf998e99652).
+         */
+        class ShieldedClaimUnconfirmed(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShutdownIncomplete` (native code 27). A sync pass or an SPV
          * teardown was still running; nothing was wiped. Retry the stop or
          * clear. An SPV start refused with this needs an SPV stop first.
@@ -1610,6 +1698,23 @@ sealed class DashSdkError(
             56 -> PlatformWallet.ShieldedRecoveryCorrupted(message, cause)
             57 -> PlatformWallet.ShieldedRecoveryKeysRequired(message, cause)
             58 -> PlatformWallet.IdentityBalanceUnavailable(message, cause) // ErrorIdentityBalanceUnavailable
+            // ErrorShieldedInviteAlreadyClaimed. Allocated 43 — 37-40 are the
+            // v4.2-dev DPNS username-marketplace block, 41 the shield-capacity
+            // shortfall, 42 reserved; 43 matches the integration-branch
+            // allocation already shipped in QA AARs, so it is frozen. (It
+            // briefly held 32, which belongs to ErrorTransactionBuild —
+            // dashpay/platform#4247/#4256.)
+            43 -> PlatformWallet.ShieldedInviteAlreadyClaimed(message, cause)
+            // ErrorShieldedScanBudgetExhausted (#4306) — retryable-and-cheap:
+            // the claim scan paused at its per-attempt budget with progress
+            // checkpointed; a retry resumes, it never restarts.
+            44 -> PlatformWallet.ShieldedScanBudgetExhausted(message, cause)
+            // ErrorShieldedLifecycleBusy (#4313) — retryable, and nothing was
+            // consumed: a claim refused admission by a concurrent Clear /
+            // wallet removal or by another claimant holding the same
+            // invitation's claim-record key, or a Clear that refused to purge
+            // while claims are still in flight.
+            45 -> PlatformWallet.ShieldedLifecycleBusy(message, cause)
             59 -> PlatformWallet.SpvProcessRestartRequired(message, cause) // ErrorSpvProcessRestartRequired
             // ErrorPrivateContactRequestNeedsPrivateReply: the explicitly
             // public accept or send refused a contact that went private.
@@ -1627,6 +1732,21 @@ sealed class DashSdkError(
             79 -> PlatformWallet.ShieldedWithdrawalAmountOutOfRange(message, cause) // ErrorShieldedWithdrawalAmountOutOfRange
             80 -> PlatformWallet.IdentityLookupFailed(message, cause) // ErrorIdentityLookupFailed
             81 -> PlatformWallet.NetworkProtocolVersionUnsupported(message, cause) // ErrorNetworkProtocolVersionUnsupported
+            // ErrorShieldedClaimUnconfirmed (#4313) — a panic caught inside
+            // the one-time-key claim: outcome ambiguous (the transition may
+            // already be on chain), retryable as a RESUME of the retained
+            // recovery record once the claim lease expires. Preserve the
+            // identity slot. 61 is the fourth claim: 48 shipped upstream as
+            // ErrorAssetLockInputContested, 58 went to
+            // ErrorIdentityBalanceUnavailable (#4799), which has no Kotlin
+            // mapping yet and so falls through to Generic below, and 59 / 60
+            // went to ErrorSpvProcessRestartRequired / ErrorAssetLockTooManyInputs.
+            // int38: 61 then went to ErrorAssetLockRecipientMismatch (#5762) and
+            // 62-76 are held, so int38 carried it as 77;
+            // int39: 77 went to ErrorIdentityLookupFailed (#5860), so 78;
+            // int40: 77-79 are held for #5865 and 80/81 went to #5860/#5931, so 82;
+            // int41/int42 keep 82 so hosts built against int40 see the same code.
+            82 -> PlatformWallet.ShieldedClaimUnconfirmed(message, cause)
             83 -> PlatformWallet.BalanceHistoryInconsistentHeights(message, cause) // ErrorBalanceHistoryInconsistentHeights
             84 -> PlatformWallet.ShieldedOperationInProgress(message, cause) // ErrorShieldedOperationInProgress
             85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending

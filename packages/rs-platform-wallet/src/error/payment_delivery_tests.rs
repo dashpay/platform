@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 167;
+const VARIANT_COUNT: usize = 171;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -192,6 +192,11 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockRecipientUnknown(_) => 164,
         E::AssetLockConsumptionUnknown(_) => 165,
         E::AssetLockIdentityNotLoaded { .. } => 166,
+        // The one-time-key claim (#4313, carried in 5.2.0-int02..int06).
+        E::ShieldedForeignScanBudgetExhausted { .. } => 167,
+        E::ShieldedInviteAlreadyClaimed { .. } => 168,
+        E::ShieldedClaimBindingMismatch { .. } => 169,
+        E::ShieldedLifecycleBusy { .. } => 170,
     }
 }
 
@@ -758,6 +763,30 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::ShieldedTipPending, NotSent),
+        (
+            E::ShieldedForeignScanBudgetExhausted {
+                scanned_through: 262_144,
+            },
+            NotSent,
+        ),
+        (
+            E::ShieldedInviteAlreadyClaimed {
+                reason: "spent".into(),
+            },
+            MaybeSent,
+        ),
+        (
+            E::ShieldedClaimBindingMismatch {
+                mismatch: "keys".into(),
+            },
+            MaybeSent,
+        ),
+        (
+            E::ShieldedLifecycleBusy {
+                reason: "clear".into(),
+            },
+            NotSent,
+        ),
         (E::ShieldedBalanceBusy, NotSent),
         (E::PlatformAddressStateBusy, NotSent),
         (
@@ -998,6 +1027,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
                 retryable: true,
                 ..
             }
+            | PlatformWalletError::ShieldedForeignScanBudgetExhausted { .. }
+            | PlatformWalletError::ShieldedLifecycleBusy { .. }
     )
 }
 

@@ -630,7 +630,12 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }
-        | E::KeyExchangeNotKept { .. } => false,
+        | E::KeyExchangeNotKept { .. }
+        // The one-time-key claim's errors (#4313, carried) fund no asset lock.
+        | E::ShieldedForeignScanBudgetExhausted { .. }
+        | E::ShieldedInviteAlreadyClaimed { .. }
+        | E::ShieldedClaimBindingMismatch { .. }
+        | E::ShieldedLifecycleBusy { .. } => false,
     }
 }
 

@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use grovedb_commitment_tree::{IncomingViewingKey, PaymentAddress};
+
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote};
 
 /// How an entry's net direction reads relative to the wallet.
@@ -323,9 +325,13 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// Classification (client-side only — Option B), in priority order:
 /// - cluster has OVK outgoing note(s) to a NON-own address → [`Sent`]
 ///   (counterparty / value / memo from the outgoing notes; own receipts
-///   are the change and excluded from the amount). When the rho linkage
-///   (see [`note_rho`]) identifies the consumed note(s), the exact fee
-///   (spent − sent − change) is recovered too.
+///   are the change and excluded from the amount). The amount is the SUM
+///   over every external output, so a multi-output transfer yields one
+///   aggregate row; its `counterparty` / `memo` are filled only when all
+///   those outputs agree (see [`unanimous_bytes`]), matching the live
+///   `transfer_multi` recorder. When the rho linkage (see [`note_rho`])
+///   identifies the consumed note(s), the exact fee (spent − sent −
+///   change) is recovered too.
 /// - rho-linked cluster with no external recipient → [`ShieldedSpend`]
 ///   with direction `Out` and the exact amount that left the pool
 ///   (spent − change). This is provably our own spend (unshield /
@@ -427,12 +433,23 @@ pub fn derive_activity_from_scan_data(
         }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
 
-        let entry = if let Some(send) = external.first() {
+        let entry = if !external.is_empty() {
             // SENT: at least one outgoing note to an address we don't own.
             // Amount = sum of external sends; own receipts in the cluster
             // are the change and are excluded. When the rho linkage
             // identified the consumed note(s), the exact fee falls out:
             // spent − sent − change.
+            //
+            // A multi-output transfer (Type 16 paying several recipients
+            // in one transition) restores as ONE such cluster, so
+            // `counterparty` and `memo` go through the shared
+            // [`unanimous_bytes`] rule: recorded only when every external
+            // output agrees, `None` otherwise. That is the same rule the
+            // live `transfer_multi` recorder applies — literally the same
+            // function — so a restored row names a recipient exactly when
+            // the live row would. Copying `external.first()` here instead
+            // would pin the whole aggregate amount on one of several
+            // distinct recipients.
             let amount: u64 = external.iter().map(|o| o.value).sum();
             let fee = (!linked_nullifiers.is_empty())
                 .then(|| {
@@ -447,8 +464,9 @@ pub fn derive_activity_from_scan_data(
                 direction: ShieldedDirection::Out,
                 amount,
                 fee,
-                counterparty: Some(send.recipient.clone()),
-                memo: non_zero_memo(&send.memo),
+                counterparty: unanimous_bytes(external.iter().map(|o| o.recipient.as_slice())),
+                memo: unanimous_bytes(external.iter().map(|o| o.memo.as_slice()))
+                    .and_then(|m| non_zero_memo(&m)),
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
                 created_at_ms: 0,
@@ -548,11 +566,89 @@ pub fn derive_activity_from_scan_data(
     out
 }
 
+/// Collapse a transfer's per-output byte values into the ONE value that
+/// describes the whole transfer, or `None` when the outputs disagree.
+///
+/// A shielded transfer publishes exactly one activity row per
+/// transition — the row's id is `sha256(sorted visible output cmxs)`
+/// over the WHOLE cluster, so per-recipient rows could never dedupe
+/// against the live row and a rescan would double-count. That single
+/// row's scalar fields (`counterparty`, `memo`) are therefore only
+/// meaningful when EVERY external output agrees on them: the
+/// fund-one-address-with-N-notes shape. When they disagree there is no
+/// honest single answer, and picking one output's value would attribute
+/// the full aggregate amount to one of several distinct recipients.
+/// "The first one" is not even a stable choice — Orchard's builder
+/// shuffles outputs before pairing them into actions, so the winner
+/// varies per build (and, on the restore path, per scan order).
+///
+/// Both the live recorder (`transfer_multi`) and the cold-restore
+/// deriver ([`derive_activity_from_scan_data`]) route their
+/// `counterparty` through this one function over the same canonical
+/// 43-byte raw address encoding, so the two paths reach an identical
+/// verdict for a given transition by construction rather than by two
+/// copies of the rule agreeing.
+///
+/// Returns `None` for an empty iterator (no outputs, nothing to name).
+pub(crate) fn unanimous_bytes<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Option<Vec<u8>> {
+    let mut values = values.into_iter();
+    let first = values.next()?;
+    values.all(|v| v == first).then(|| first.to_vec())
+}
+
 pub(crate) fn non_zero_memo(memo: &[u8]) -> Option<Vec<u8>> {
     if memo.is_empty() || memo.iter().all(|&b| b == 0) {
         None
     } else {
         Some(memo.to_vec())
+    }
+}
+
+/// The live `transfer_multi` activity ROW: classify ONE multi-output
+/// shielded transfer's requested `(recipient, amount)` outputs into the
+/// `(kind, amount, counterparty)` the live recorder writes.
+///
+/// Partition the outputs into EXTERNAL payments vs WALLET-OWNED
+/// receipts by testing each recipient against the account's
+/// `IncomingViewingKey::diversifier_index` — Orchard addresses are
+/// diversified, so a fixed-address comparison cannot work; this is the
+/// same ownership test `coordinator::is_own_orchard_recipient` uses to
+/// build the deriver's own-address set — then derive the row from the
+/// external subset only:
+///
+/// - No external output: nothing was paid to anyone, only the fee left
+///   the pool → (`ShieldedSpend`, `fee`, no counterparty). Mirrors the
+///   deriver's all-own arm, which has no external recipient to
+///   aggregate and can never classify the cluster as `Sent`.
+/// - Otherwise → (`Sent`, sum of the external amounts, counterparty by
+///   the shared [`unanimous_bytes`] rule over the external recipients'
+///   canonical 43-byte raw encodings — the exact form the deriver
+///   recovers from the OVK-decrypted outgoing notes).
+///
+/// `operations::transfer_multi` records its live row through THIS
+/// function, and the `live_and_restored_agree_*` parity tests below run
+/// the same function against [`derive_activity_from_scan_data`] — so
+/// the parity those tests prove binds the production code path, not a
+/// test-local restatement of it (#4312 review finding 379da4cc0ad0).
+pub(crate) fn live_transfer_multi_row(
+    ivk: &IncomingViewingKey,
+    outputs: &[(PaymentAddress, u64)],
+    fee: u64,
+) -> (ShieldedActivityKind, u64, Option<Vec<u8>>) {
+    let external: Vec<&(PaymentAddress, u64)> = outputs
+        .iter()
+        .filter(|(recipient, _)| ivk.diversifier_index(recipient).is_none())
+        .collect();
+    if external.is_empty() {
+        (ShieldedActivityKind::ShieldedSpend, fee, None)
+    } else {
+        let amount = external.iter().map(|(_, amount)| *amount).sum();
+        let recipients: Vec<Vec<u8>> = external
+            .iter()
+            .map(|(recipient, _)| recipient.to_raw_address_bytes().to_vec())
+            .collect();
+        let counterparty = unanimous_bytes(recipients.iter().map(|r| r.as_slice()));
+        (ShieldedActivityKind::Sent, amount, counterparty)
     }
 }
 

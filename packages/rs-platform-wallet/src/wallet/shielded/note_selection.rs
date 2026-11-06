@@ -10,6 +10,7 @@ use dpp::data_contract::associated_token::token_perpetual_distribution::distribu
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::builder::shielded_bundle_action_count;
 use dpp::shielded::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
     compute_shielded_identity_create_fee, compute_shielded_identity_top_up_fee,
@@ -401,6 +402,58 @@ impl ShieldedFeeKind {
     }
 }
 
+/// Whether the spend's builder tolerates a zero-valued change output.
+///
+/// The two shapes differ by exactly one credit at the boundary, and note selection MUST reserve
+/// against the shape its builder actually enforces — otherwise a selection is reserved, the
+/// builder rejects it, and a wallet with sufficient balance reports a failed spend (the
+/// reservation is released, so nothing is stranded, but the spend is refused).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeRequirement {
+    /// The builder tolerates zero change: `build_shielded_transfer_transition` simply omits its
+    /// change output, and `build_unshield_transition` /
+    /// `build_shielded_withdrawal_transition` emit a zero-valued one. All three reject only
+    /// `required > total_spent`, so exact coverage is a fundable selection.
+    Optional,
+    /// The builder ALWAYS emits a change output, which must carry a positive value, so it
+    /// rejects `total_spent == amount + fee` (`build_shielded_transfer_transition_multi` tests
+    /// `required >= total_spent`). Selection must therefore cover `amount + fee + 1`.
+    StrictlyPositive,
+}
+
+impl ChangeRequirement {
+    /// Credits the selection must cover ON TOP of `amount + fee`.
+    fn min_change_credits(self) -> u64 {
+        match self {
+            ChangeRequirement::Optional => 0,
+            ChangeRequirement::StrictlyPositive => 1,
+        }
+    }
+}
+
+/// Action count the builder's bundle layout will publish for `num_spends` spends and
+/// `num_outputs` outputs, via the shared DPP abstraction ([`shielded_bundle_action_count`],
+/// which delegates to Orchard's own `BundleType::num_actions`). This is the SAME entry point
+/// every shielded builder prices its fee from, so the reservation and construction paths
+/// cannot drift — the selector must never re-derive the bundle-layout rule locally (#4312
+/// review finding f5106ba1c721; parity pinned by
+/// `selector_reserved_fee_matches_builder_bundle_layout_across_shapes`).
+///
+/// `extra_envelope_bytes` is passed as 0 deliberately: the envelope only tightens the
+/// size-derived action CEILING the shared gate enforces, never the count it returns, and the
+/// builder re-runs the gate with its real envelope (asset-lock proof / identity key set)
+/// before any proving work. A fragmented selection that exceeds even the zero-envelope
+/// ceiling now fails here — before the notes are reserved — with the same gate error the
+/// builder would have produced.
+fn reserved_action_count(
+    num_spends: usize,
+    num_outputs: usize,
+    platform_version: &PlatformVersion,
+) -> Result<usize, PlatformWalletError> {
+    shielded_bundle_action_count(num_spends, num_outputs, 0, platform_version)
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))
+}
+
 /// Select unspent notes to cover `amount + fee` using a greedy algorithm.
 ///
 /// Notes are sorted by value descending and accumulated until the target is met.
@@ -464,19 +517,51 @@ pub fn select_notes(
 
 /// Select the fewest largest notes that cover `amount` plus their own fee.
 ///
+/// The fee depends on the number of actions, which depends on the number of selected notes, so
+/// the largest-first prefixes are tried in turn and the first whose sum covers `amount` plus the
+/// fee for its own action count (the bundle shape for that many spends and `num_outputs`
+/// outputs) plus the minimum change `change` demands is selected.
+///
+/// For the four credit spends a [`ShieldedSpendPlan`] covers, one transition spends at most
+/// [`max_shielded_actions_per_transition`] notes: an amount that only more notes than that would
+/// cover is refused with [`PlatformWalletError::ShieldedSpendTooManyNotes`]. Other kinds are
+/// capped by their callers.
+///
+/// `num_outputs` is the number of shielded outputs the builder will publish, INCLUDING its
+/// change output (2 for the single-recipient transfer, `recipients + 1` for the multi-output
+/// transfer, 1 for unshield/withdrawal — their only shielded output is the change note). The
+/// action count is derived from that shape through [`reserved_action_count`] — the same shared
+/// DPP entry point the builders price from — so Orchard's bundle-layout rules (the 2-action
+/// minimum padding included) are delegated, never re-derived here.
+///
 /// `fee_kind` selects which consensus fee formula to reserve against: pass
 /// [`ShieldedFeeKind::Withdrawal`] for a ShieldedWithdrawal (so the flat Core
 /// withdrawal-document cost is reserved too), [`ShieldedFeeKind::Unshield`] for an Unshield (so the
 /// flat `AddBalanceToAddress` output-write cost is reserved too), and [`ShieldedFeeKind::Base`] for
 /// ShieldedTransfer. This MUST match the fee the builder/consensus will charge, otherwise the spend
 /// is under-funded.
+///
+/// `change` states whether the builder can omit its change output. Pass
+/// [`ChangeRequirement::StrictlyPositive`] for the multi-output transfer builder, whose change
+/// output is unconditional and must carry a positive value: an exact-coverage selection
+/// (`total_input == amount + fee`) satisfies this function's `>=` test but is then REJECTED by
+/// that builder, so a wallet that could fund the spend by selecting one more note would report a
+/// failure instead. The extra credit is folded into the selection target on every iteration, so
+/// the fee re-computation that follows an added note (and the action count that added note
+/// implies) is applied to the strict target too.
+///
+/// Returns the selected notes, total input value, and the exact fee. The returned fee is the pure
+/// consensus fee — the change-requirement credit is a selection-side floor only and is NOT part
+/// of what the builder carves.
 pub fn select_notes_with_fee<'a>(
     unspent: &'a [ShieldedNote],
     amount: u64,
-    min_actions: usize,
+    num_outputs: usize,
     fee_kind: ShieldedFeeKind,
+    change: ChangeRequirement,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
+    let min_change = change.min_change_credits();
     let sorted = spendable_largest_first(unspent)?;
     let max_notes = max_notes_per_transition(platform_version);
     let mut total = 0u64;
@@ -488,13 +573,30 @@ pub fn select_notes_with_fee<'a>(
             )
         })?;
         let count = index + 1;
-        let actions = count.max(min_actions);
+        // The transition carries this many actions for `count` spends and `num_outputs`
+        // outputs, from the same shared DPP entry point the builders price from (#4312). Past
+        // the size ceiling that entry point refuses the shape; the walk then prices one action
+        // per note so a covering prefix is still told apart from a shortfall: a capped kind is
+        // refused below with `ShieldedSpendTooManyNotes`, any other kind is capped by its
+        // caller (v5.2-dev, #5865).
+        let actions = match reserved_action_count(count, num_outputs, platform_version) {
+            Ok(actions) => actions,
+            Err(_) if count > max_notes => count.max(num_outputs),
+            Err(error) => return Err(error),
+        };
         let fee = fee_kind
             .compute(actions, platform_version)
             .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        required = amount.checked_add(fee).ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError("amount + fee overflows u64".to_string())
-        })?;
+        // `amount + fee + min_change`, CHECKED: saturating would let a store totaling exactly
+        // `u64::MAX` satisfy an unrepresentable requirement.
+        required = amount
+            .checked_add(fee)
+            .and_then(|v| v.checked_add(min_change))
+            .ok_or_else(|| {
+                PlatformWalletError::ShieldedBuildError(
+                    "amount + fee + minimum change overflows u64".to_string(),
+                )
+            })?;
         if total >= required {
             if fee_kind.capped_per_transition() && actions > max_notes {
                 return Err(PlatformWalletError::ShieldedSpendTooManyNotes {
@@ -785,6 +887,7 @@ pub fn plan_spend(
         amount,
         SPEND_MIN_ACTIONS,
         fee_kind,
+        ChangeRequirement::Optional,
         platform_version,
     )?;
     Ok(ShieldedSpendPlan::new(
@@ -870,10 +973,29 @@ pub(crate) fn ensure_allowed_denomination(
 }
 
 /// Select notes for an `IdentityCreateFromShieldedPool` exit of exactly `denomination` credits.
+///
+/// Unlike [`select_notes_with_fee`], this uses the EXACT-EQUALITY model: the whole `denomination`
+/// leaves the pool as the bundle's `value_balance`, and the metered fee is taken FROM the
+/// denomination at execution (the new identity is created holding `denomination - fee`). So the
+/// selection target is `denomination` itself — the fee is NOT added on top.
+///
+/// The function still computes the predicted `compute_shielded_identity_create_fee` (using the
+/// resulting action count and `num_keys`) and rejects up-front if `denomination < predicted_fee`,
+/// since that would create an identity with a negative/zero balance (consensus rejects
+/// `total_fee >= denomination`). The predicted fee is informational — the authoritative fee is
+/// metered at consensus — so a small drift between the predictor and the metered amount does not
+/// affect selection (the full denomination is reserved regardless).
+///
+/// `num_outputs` is the number of shielded outputs the identity-create builder publishes — 1,
+/// its change note (`build_identity_create_from_shielded_pool_transition` prices
+/// `shielded_bundle_action_count(spends, 1, …)`). The action count is derived from that shape
+/// through [`reserved_action_count`], the same shared DPP entry point the builder prices from.
+///
+/// Returns the selected notes, total input value, and the predicted fee.
 pub fn select_notes_for_denomination<'a>(
     unspent: &'a [ShieldedNote],
     denomination: u64,
-    min_actions: usize,
+    num_outputs: usize,
     num_keys: usize,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
@@ -881,7 +1003,7 @@ pub fn select_notes_for_denomination<'a>(
 
     let selected = select_notes(unspent, denomination, 0)?;
     let total: u64 = selected.iter().map(|n| n.value).sum();
-    let num_actions = selected.len().max(min_actions);
+    let num_actions = reserved_action_count(selected.len(), num_outputs, platform_version)?;
     let predicted_fee = ShieldedFeeKind::IdentityCreate { num_keys }
         .compute(num_actions, platform_version)
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
