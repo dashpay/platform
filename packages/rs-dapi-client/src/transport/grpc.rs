@@ -464,8 +464,9 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
-    // A 5.0 node does not know the method.
-    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_1);
+    // Protocol 15 nodes do not uniformly implement this RPC; require the first protocol
+    // version guaranteed to carry it.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
     platform_proto::GetAssetLockOutpointInfoRequest,
     platform_proto::GetAssetLockOutpointInfoResponse,
     PlatformGrpcClient,
