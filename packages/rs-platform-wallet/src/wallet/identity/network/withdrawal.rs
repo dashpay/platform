@@ -17,11 +17,10 @@ use dpp::identity::signer::Signer;
 
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::withdraw_from_identity::{
-    WithdrawFromIdentity, WithdrawFromIdentityWithMetadata,
-};
+use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentityWithMetadata;
 
 use crate::error::PlatformWalletError;
+use crate::WithdrawalOutcome;
 
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
@@ -112,14 +111,14 @@ impl IdentityWallet {
         signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<u64, dash_sdk::Error> {
+    ) -> Result<WithdrawalOutcome, dash_sdk::Error> {
         check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
 
         let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
         let signer = &SigningAttempts::new(&signer);
         let to_address = &to_address;
         let stopped = &self.core.sdk.stopped_key_types();
-        signer
+        let (remaining_credits, metadata) = signer
             .sign_with_a_usable_key(
                 || {
                     ready(
@@ -135,7 +134,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     identity
-                        .withdraw(
+                        .withdraw_with_metadata(
                             &self.core.sdk,
                             to_address.clone(),
                             amount,
@@ -147,7 +146,8 @@ impl IdentityWallet {
                         .await
                 },
             )
-            .await
+            .await?;
+        Ok(WithdrawalOutcome::proved(remaining_credits, metadata))
     }
 }
 

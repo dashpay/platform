@@ -27,6 +27,7 @@ use super::update_service::{display_hex, require_requested_transaction};
 use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
 use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
+use crate::wallet::identity::WithdrawalOutcome;
 use crate::wallet::masternode_withdrawal::{
     drive_payout_script, execute_masternode_withdrawal, MasternodeWithdrawalKey,
     RawSecretCoreSigner,
@@ -900,8 +901,9 @@ impl TrackedMasternodes {
     /// (`role == Owner`; pays the registered payout address, no destination allowed) or the
     /// payout-address key (`role == OwnerPayout`; destination optional, defaults to the payout
     /// address itself). The key is used for this call only — nothing is retained. Returns the
-    /// identity's new balance in credits. Owner withdrawals require a single registered
-    /// payout script. A later payout change can cause a refusal until it can be verified.
+    /// identity's new balance in credits with the block that proved it. Owner withdrawals require a
+    /// single registered payout script. A later payout change can cause a refusal until it can be
+    /// verified.
     pub async fn withdraw(
         &self,
         pro_tx_hash: &[u8; 32],
@@ -909,7 +911,7 @@ impl TrackedMasternodes {
         role: MasternodeKeyRole,
         secret: &[u8; 32],
         destination: Option<String>,
-    ) -> WalletResult<u64> {
+    ) -> WalletResult<WithdrawalOutcome> {
         let tracked = self
             .get(pro_tx_hash)
             .ok_or_else(|| not_tracked(pro_tx_hash))?;
