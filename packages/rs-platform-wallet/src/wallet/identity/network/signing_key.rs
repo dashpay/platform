@@ -256,7 +256,7 @@ pub(super) fn require_available<'a>(
 
 /// The first of the eligible `keys` that `signer` can sign with.
 /// `Ok(None)` means no eligible key; `Err` means eligible keys are unavailable.
-pub(super) fn first_available<'a>(
+pub(crate) fn first_available<'a>(
     keys: impl Iterator<Item = &'a IdentityPublicKey>,
     signer: &impl Signer<IdentityPublicKey>,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {

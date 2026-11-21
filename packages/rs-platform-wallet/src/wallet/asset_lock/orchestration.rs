@@ -832,6 +832,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InvalidParameter(..)
         | E::MasternodeListUnavailable
         | E::MasternodeWithdrawalKeyMismatch { .. }
+        | E::MasternodeWithdrawalKeyAbsent { .. }
         | E::OnlyOutputAddressesFunded { .. }
         | E::OnlyDustInputs { .. }
         | E::ChangeBelowMinimumOutput { .. }

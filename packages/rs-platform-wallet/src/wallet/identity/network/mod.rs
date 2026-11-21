@@ -100,6 +100,7 @@ pub(crate) use key_selection::{
     usable_authentication_key,
 };
 mod withdrawal;
+pub(crate) use signing_key::first_available;
 pub(crate) use withdrawal::SignerRef;
 
 // DashPay-contract operations, namespaced behind `IdentityWallet::dashpay()`.
