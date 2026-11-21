@@ -1050,6 +1050,20 @@ pub enum PlatformWalletError {
     #[error("the masternode list is not available yet")]
     MasternodeListUnavailable,
 
+    /// A masternode withdrawal's key is not one the owner identity holds,
+    /// enabled, for the withdrawal's purpose: not the node's current owner
+    /// or payout key. Nothing was broadcast. FFI maps it to the
+    /// invalid-parameter code, as the key is caller input.
+    #[error(
+        "this key is not the current {purpose} key of masternode identity {identity_id}; \
+         nothing was sent. Use the node's current owner or payout key (it may have been \
+         rotated)"
+    )]
+    MasternodeWithdrawalKeyMismatch {
+        identity_id: Identifier,
+        purpose: Purpose,
+    },
+
     #[error(
         "no selectable inputs: only funded addresses appear as destinations \
          (funded_outputs={funded_outputs:?}, sub_min_count={sub_min_count}, \
@@ -2005,6 +2019,7 @@ impl PlatformWalletError {
             | Self::MessageSigningFailed { .. }
             | Self::InvalidParameter(_)
             | Self::MasternodeListUnavailable
+            | Self::MasternodeWithdrawalKeyMismatch { .. }
             | Self::MasternodeVotingKeyNotInWallet { .. }
             | Self::AddressNotFound(_)
             | Self::WalletLocked
@@ -2408,6 +2423,7 @@ impl PlatformWalletError {
                 | Self::MessageSigningFailed { .. }
                 | Self::InvalidParameter(_)
                 | Self::MasternodeListUnavailable
+                | Self::MasternodeWithdrawalKeyMismatch { .. }
                 | Self::MasternodeVotingKeyNotInWallet { .. }
                 | Self::AddressNotFound(_)
                 | Self::WalletLocked
@@ -3578,7 +3594,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 140;
+    const VARIANT_COUNT: usize = 141;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3727,6 +3743,7 @@ mod payment_delivery_tests {
             E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::MasternodeWithdrawalKeyMismatch { .. } => 140,
         }
     }
 
@@ -4052,6 +4069,13 @@ mod payment_delivery_tests {
             (E::AddressOperation(s()), MaybeSent),
             (E::InvalidParameter(s()), NotSent),
             (E::MasternodeListUnavailable, NotSent),
+            (
+                E::MasternodeWithdrawalKeyMismatch {
+                    identity_id: id(),
+                    purpose: Purpose::TRANSFER,
+                },
+                NotSent,
+            ),
             (
                 E::OnlyOutputAddressesFunded {
                     funded_outputs: vec![PlatformAddress::P2pkh([7; 20])],
