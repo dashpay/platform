@@ -102,6 +102,9 @@ impl IdentityWallet {
     }
 
     /// Withdraw credits using an externally-provided identity and signer.
+    // TODO: test that `proved_at` is the wait response's metadata. The rs-sdk
+    // mock cannot be given a WaitForStateTransitionResult proof expectation
+    // from outside rs-sdk, and without one it verifies a real proof.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
