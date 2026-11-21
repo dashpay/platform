@@ -19,12 +19,10 @@ use dpp::identity::signer::Signer;
 
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::withdraw_from_identity::{
-    WithdrawFromIdentity, WithdrawFromIdentityWithMetadata,
-};
+use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentityWithMetadata;
 
 use crate::error::PlatformWalletError;
-use crate::BlockTime;
+use crate::{BlockTime, WithdrawalOutcome};
 
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
@@ -196,7 +194,8 @@ impl IdentityWallet {
     /// the platform-wallet `IdentityManager` (e.g. evo-tool's
     /// `QualifiedIdentity`).
     ///
-    /// Returns the remaining credit balance after the withdrawal.
+    /// Returns the remaining credit balance after the withdrawal, with the
+    /// block that proved it.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
@@ -206,7 +205,7 @@ impl IdentityWallet {
         signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<u64, dash_sdk::Error> {
+    ) -> Result<WithdrawalOutcome, dash_sdk::Error> {
         check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
 
         // Automatic selection considers OWNER only for the identity's payout address.
@@ -216,7 +215,7 @@ impl IdentityWallet {
         // first. A key the caller named is never replaced.
         let signer = &SigningAttempts::new(&signer);
         let to_address = &to_address;
-        signer
+        let (remaining_credits, metadata) = signer
             .sign_with_a_usable_key(
                 || {
                     ready(
@@ -231,7 +230,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     identity
-                        .withdraw(
+                        .withdraw_with_metadata(
                             &self.sdk,
                             to_address.clone(),
                             amount,
@@ -243,7 +242,8 @@ impl IdentityWallet {
                         .await
                 },
             )
-            .await
+            .await?;
+        Ok(WithdrawalOutcome::proved(remaining_credits, metadata))
     }
 }
 
