@@ -110,7 +110,7 @@ pub use wallet::identity::{
     ContactRequest, ContactXpubData, DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo,
     EstablishedContact, IdentityLocation, IdentityManager, IdentityStatus, KeyStorage,
     ManagedIdentity, PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate,
-    RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
+    RegistrationIndex, WithdrawalOutcome, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub use wallet::masternode_withdrawal::{
     MasternodeWithdrawalKey, MasternodeWithdrawalKeys, MasternodeWithdrawalRequest,

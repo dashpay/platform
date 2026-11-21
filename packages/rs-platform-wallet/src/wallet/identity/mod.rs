@@ -39,5 +39,5 @@ pub use types::{
     normalize_persisted_profile, ContactProfileEntry, ContactRequest, DashPayProfile,
     DashpayAddressMatch, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityStatus, KeyStorage,
     PaymentAddressUpdate, PaymentDirection, PaymentEntry, PaymentStatus, PrivateKeyData,
-    ProfileUpdate,
+    ProfileUpdate, WithdrawalOutcome,
 };
