@@ -84,7 +84,7 @@ pub use masternode::{
     aggregate_masternodes, ListMembership, MasternodeKeyRole, MasternodeRecord, MasternodeSource,
     MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
-pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
+pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey, MasterKeyProvider};
 pub use wallet::identity::network::IdentityFundingInputs;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
@@ -128,7 +128,8 @@ pub use wallet::identity::{
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
-    MasternodeWithdrawalKey, MasternodeWithdrawalKeys, MasternodeWithdrawalRequest,
+    MasternodeKeySource, MasternodeWithdrawalError, MasternodeWithdrawalKey,
+    MasternodeWithdrawalKeys, MasternodeWithdrawalRequest,
 };
 pub use wallet::mnemonic::{
     first_receive_address_for_mnemonic, master_key_for_mnemonic, parse_mnemonic_any_language,
