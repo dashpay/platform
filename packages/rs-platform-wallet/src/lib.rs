@@ -77,9 +77,8 @@ pub use wallet::signed_payment_registry::{
 // `identity::crypto::*` internally).
 pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
 pub use masternode::{
-    aggregate_masternodes, CurrentMasternodeList, ListMembership, MasternodeKeyRole,
-    MasternodeRecord, MasternodeSource, MasternodeStatus, TrackedMasternode,
-    TrackedMasternodeSnapshot, WalletMasternodes,
+    aggregate_masternodes, ListMembership, MasternodeKeyRole, MasternodeRecord, MasternodeSource,
+    MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
