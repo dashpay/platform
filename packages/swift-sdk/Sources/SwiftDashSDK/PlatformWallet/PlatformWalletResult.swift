@@ -359,6 +359,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// lookup failed, which is not Platform's answer that it does not exist,
     /// 7). Nothing was signed, reserved or broadcast: retry as it is.
     case errorIdentityLookupFailed = 80
+    /// A creation key uses a format (a version 1 key, or one bound to a
+    /// contract group) the wallet's protocol version does not admit. Nothing
+    /// was funded, signed or broadcast; register with keys it admits.
+    case errorIdentityKeyFormatNotActive = 82
     /// The balance history could not read a page of Platform's address
     /// balance changes at a height consistent with the pages it had already
     /// read, within Rust's per-page retry bound: every attempt got a
@@ -581,6 +585,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorNetworkProtocolVersionUnsupported
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_LOOKUP_FAILED:
             self = .errorIdentityLookupFailed
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEY_FORMAT_NOT_ACTIVE:
+            self = .errorIdentityKeyFormatNotActive
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_BALANCE_HISTORY_INCONSISTENT_HEIGHTS:
             self = .errorBalanceHistoryInconsistentHeights
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS:
@@ -912,6 +918,11 @@ public enum PlatformWalletError: LocalizedError {
     /// broadcast. Not sent, so it may be retried as it is; unlike an unmapped
     /// SDK error it is never a possibly delivered operation.
     case identityLookupFailed(String)
+    /// A creation key's format is not active at the wallet's protocol version
+    /// (code 82). Nothing was funded, signed or broadcast. On an unpinned SDK
+    /// the network refuses the format and it lifts when the network upgrades;
+    /// meanwhile register with the Rust identity key layout's keys.
+    case identityKeyFormatNotActive(String)
     /// `ManagedPlatformAddressWallet.balanceHistory(includeCompacted:)` kept
     /// getting a page of Platform's address balance changes proved below a
     /// height it had already read, within Rust's per-page retry bound, so it
@@ -1212,6 +1223,7 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedSpendTooManyNotes(let m), .shieldedWithdrawalAmountOutOfRange(let m),
              .networkProtocolVersionUnsupported(let m),
              .identityLookupFailed(let m),
+             .identityKeyFormatNotActive(let m),
              .balanceHistoryInconsistentHeights(let m),
              .shieldedOperationInProgress(let m),
              .shieldedTipPending(let m), .shieldedTipRecipientMismatch(let m),
@@ -1391,6 +1403,8 @@ public enum PlatformWalletError: LocalizedError {
             self = .networkProtocolVersionUnsupported(detail)
         case .errorIdentityLookupFailed:
             self = .identityLookupFailed(detail)
+        case .errorIdentityKeyFormatNotActive:
+            self = .identityKeyFormatNotActive(detail)
         case .errorBalanceHistoryInconsistentHeights:
             self = .balanceHistoryInconsistentHeights(detail)
         case .errorShieldedOperationInProgress:

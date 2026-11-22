@@ -960,6 +960,18 @@ sealed class DashSdkError(
         }
 
         /**
+         * `ErrorIdentityKeyFormatNotActive` (native code 82). A creation key
+         * uses a format (a version 1 key, or one bound to a contract group)
+         * the wallet's protocol version does not admit. Nothing was funded,
+         * signed or broadcast. On an unpinned SDK the network refuses the
+         * format and it lifts when the network upgrades; meanwhile register
+         * with the Rust identity key layout's keys.
+         * ← Swift `PlatformWalletError.identityKeyFormatNotActive`.
+         */
+        class IdentityKeyFormatNotActive(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorBalanceHistoryInconsistentHeights` (native code 83). The
          * Platform address balance history kept getting one page of
          * Platform's address balance changes proved below a height it had
@@ -1268,6 +1280,7 @@ sealed class DashSdkError(
             79 -> PlatformWallet.ShieldedWithdrawalAmountOutOfRange(message, cause) // ErrorShieldedWithdrawalAmountOutOfRange
             80 -> PlatformWallet.IdentityLookupFailed(message, cause) // ErrorIdentityLookupFailed
             81 -> PlatformWallet.NetworkProtocolVersionUnsupported(message, cause) // ErrorNetworkProtocolVersionUnsupported
+            82 -> PlatformWallet.IdentityKeyFormatNotActive(message, cause) // ErrorIdentityKeyFormatNotActive
             83 -> PlatformWallet.BalanceHistoryInconsistentHeights(message, cause) // ErrorBalanceHistoryInconsistentHeights
             84 -> PlatformWallet.ShieldedOperationInProgress(message, cause) // ErrorShieldedOperationInProgress
             85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending
