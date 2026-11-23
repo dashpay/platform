@@ -454,6 +454,26 @@ fn reserved_action_count(
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))
 }
 
+/// The action count `fee_kind`'s fee is computed at for `num_spends` notes.
+///
+/// A `TokenPurchaseFromShieldedPool` fee bundle has `max(notes, 2)` actions and is not a
+/// shielded transfer bundle, so the transfer-shaped size check of [`reserved_action_count`]
+/// does not describe it: its size bound is [`max_token_purchase_fee_notes`], which the purchase
+/// applies to the selection and refuses with `ShieldedTooManyNotes`. Every other kind is priced
+/// by [`reserved_action_count`].
+fn fee_action_count(
+    fee_kind: ShieldedFeeKind,
+    num_spends: usize,
+    num_outputs: usize,
+    platform_version: &PlatformVersion,
+) -> Result<usize, PlatformWalletError> {
+    if matches!(fee_kind, ShieldedFeeKind::TokenPurchase) {
+        Ok(num_spends.max(num_outputs))
+    } else {
+        reserved_action_count(num_spends, num_outputs, platform_version)
+    }
+}
+
 /// Select unspent notes to cover `amount + fee` using a greedy algorithm.
 ///
 /// Notes are sorted by value descending and accumulated until the target is met.
@@ -579,7 +599,7 @@ pub fn select_notes_with_fee<'a>(
         // per note so a covering prefix is still told apart from a shortfall: a capped kind is
         // refused below with `ShieldedSpendTooManyNotes`, any other kind is capped by its
         // caller (v5.2-dev, #5865).
-        let actions = match reserved_action_count(count, num_outputs, platform_version) {
+        let actions = match fee_action_count(fee_kind, count, num_outputs, platform_version) {
             Ok(actions) => actions,
             Err(_) if count > max_notes => count.max(num_outputs),
             Err(error) => return Err(error),

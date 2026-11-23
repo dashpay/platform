@@ -782,7 +782,10 @@ async fn empty_pool_coordinator() -> (Arc<NetworkShieldedCoordinator>, usize) {
     );
     let batches_per_pass = calls.load(Ordering::SeqCst);
     assert!(batches_per_pass > 0);
-    coordinator.unregister_wallet([0x30; 32]).await;
+    coordinator
+        .unregister_wallet([0x30; 32])
+        .await
+        .expect("unregister");
     (coordinator, batches_per_pass)
 }
 
@@ -795,7 +798,10 @@ async fn should_retry_sync_superseded_by_wallet_removal_without_resurrecting_it(
     register(&coordinator, removed, &[0]).await;
     let calls = hook_tree_progress(&coordinator, move |coordinator, call| async move {
         if call == 0 {
-            coordinator.unregister_wallet(removed).await;
+            coordinator
+                .unregister_wallet(removed)
+                .await
+                .expect("unregister");
         }
     });
 

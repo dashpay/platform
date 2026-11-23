@@ -1819,7 +1819,10 @@ async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
         .record_token_pool_watch(wallet_id, watch)
         .await
         .unwrap();
-    coordinator.unregister_wallet(wallet_id).await;
+    coordinator
+        .unregister_wallet(wallet_id)
+        .await
+        .expect("unregister");
     let left = coordinator
         .store()
         .read()
@@ -2158,7 +2161,10 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     assert!(watch.still_current(&pass));
     register(other_wallet, &[0]).await.unwrap();
     restore(other_wallet, 0).await.unwrap();
-    coordinator.unregister_wallet(other_wallet).await;
+    coordinator
+        .unregister_wallet(other_wallet)
+        .await
+        .expect("unregister");
     assert!(watch.still_current(&pass));
 
     register(wallet_id, &[0]).await.unwrap();
@@ -2169,7 +2175,10 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
-    coordinator.unregister_wallet(wallet_id).await;
+    coordinator
+        .unregister_wallet(wallet_id)
+        .await
+        .expect("unregister");
     assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
@@ -2286,7 +2295,10 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     );
 
     let epoch = coordinator.store_epoch.watch();
-    coordinator.unregister_wallet(wallet_id).await;
+    coordinator
+        .unregister_wallet(wallet_id)
+        .await
+        .expect("unregister");
     let same_keys = rebind(&[0]).await;
     queue_pass(epoch, &[0]).await;
     assert!(delivered(&same_keys).is_empty());
