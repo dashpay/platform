@@ -1775,6 +1775,12 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::NoUsableSigningKey { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
+            // A payout refused because the load could not restore the contact's
+            // pool. Deliberately the code its `TransactionBuild` predecessor
+            // produced; a dedicated code goes through the same registry.
+            PlatformWalletError::ContactPayoutPoolNotRestored { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
             // An address-nonce mismatch, which proves nothing about an earlier
             // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;

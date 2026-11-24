@@ -5,6 +5,7 @@
 //! the pool, so the FFI layer only marshals them.
 
 use std::collections::BTreeSet;
+use std::ops::RangeBounds;
 
 use key_wallet::bip32::ChildIndex;
 use key_wallet::error::Error as KeyWalletError;
@@ -42,6 +43,17 @@ pub(crate) enum GapRows {
     /// Marked used, for pools whose usage the chain cannot show: a lost row
     /// may hold a key already handed out.
     Used,
+    /// As [`GapRows::Used`], for pools another wallet watches: when rows were
+    /// lost, only the addresses through the highest used or lost row are
+    /// marked used, so issuance stays inside the gap-limit window it watches.
+    UsedThroughHighestUsed,
+}
+
+impl GapRows {
+    /// Whether the rows derived to close a gap are marked used.
+    pub(crate) fn marks_used(self) -> bool {
+        self != Self::Available
+    }
 }
 
 /// The restored and refused row counts and the cutoff from [`restore_address_rows`].
@@ -79,11 +91,15 @@ pub fn derive_through(
 ///
 /// Rows missing below a row's index (a lost persistence round) are derived
 /// from `key_source` first, at most [`MAX_RESTORE_GAP_FILL`] per call, so the
-/// row is watched and its index is never handed out again. The cutoff is the
-/// highest valid normal index in the persisted rows, even if its row is refused.
-/// Any address at or below the cutoff that no row restored is left as `gap_rows`
-/// specifies, including pre-derived addresses and addresses derived to fill gaps.
-/// Hardened pools, which cannot derive, accept sparse rows at valid indices.
+/// row is watched and its index is never handed out again. The derived rows
+/// are stored as `gap_rows` says. The cutoff is the highest valid normal index
+/// in the persisted rows, even if its row is refused. With [`GapRows::Used`],
+/// a gap, or an address at or below the cutoff that no row restored, shows
+/// rows were lost, so every address in the pool is marked used as well and,
+/// when no row was refused, the pool derives fresh addresses above them;
+/// [`GapRows::UsedThroughHighestUsed`] marks only the addresses through the
+/// highest used or lost row. Hardened pools, which cannot derive, accept
+/// sparse rows at valid indices.
 ///
 /// A row is refused, counted and skipped when the gap below it cannot be
 /// derived or exceeds the bound, its address is already stored at another
@@ -99,6 +115,8 @@ pub(crate) fn restore_address_rows(
     let mut outcome = AddressRowsRestore::default();
     let mut first_refusal: Option<(u32, RowRefusal)> = None;
     let mut budget = MAX_RESTORE_GAP_FILL;
+    let mut lost_rows = false;
+    let mut highest_used_or_lost: Option<u32> = None;
     for mut row in rows {
         let index = row.index;
         let gap_fill = match ChildIndex::new(index) {
@@ -108,20 +126,31 @@ pub(crate) fn restore_address_rows(
             }
             Err(error) => Err(RowRefusal::Refused(KeyWalletError::Bip32(error))),
         };
-        if let Err(error) = gap_fill {
-            outcome.refused += 1;
-            first_refusal.get_or_insert((index, error));
-            continue;
+        match gap_fill {
+            Ok(true) => {
+                lost_rows = true;
+                highest_used_or_lost = highest_used_or_lost.max(index.checked_sub(1));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                outcome.refused += 1;
+                first_refusal.get_or_insert((index, error));
+                continue;
+            }
         }
         if row.public_key.is_none() {
             if let Some(existing) = pool.addresses().get(&index) {
                 row.public_key = existing.public_key.clone();
             }
         }
+        let used = row.is_used();
         match pool.insert(row) {
             Ok(()) => {
                 outcome.restored += 1;
                 restored.insert(index);
+                if used {
+                    highest_used_or_lost = highest_used_or_lost.max(Some(index));
+                }
             }
             Err(error) => {
                 outcome.refused += 1;
@@ -129,15 +158,41 @@ pub(crate) fn restore_address_rows(
             }
         }
     }
-    if let (GapRows::Used, Some(cutoff)) = (gap_rows, outcome.highest_valid_index) {
-        let missing: Vec<_> = pool
+    // Missing persisted rows inside the pre-derived window also prove loss.
+    if let Some(cutoff) = outcome.highest_valid_index {
+        if let Some(missing) = pool
             .addresses()
             .range(..=cutoff)
-            .filter(|(index, _)| !restored.contains(*index))
-            .map(|(_, info)| info.address.clone())
-            .collect();
-        for address in missing {
-            pool.mark_used(&address);
+            .rev()
+            .find_map(|(index, _)| (!restored.contains(index)).then_some(*index))
+        {
+            lost_rows = true;
+            highest_used_or_lost = highest_used_or_lost.max(Some(missing));
+        }
+    }
+    // Any row of a store that lost rows may call a key unused that was handed
+    // out: hosts store the rows a refill derives over it, a lost or refused
+    // row's index included.
+    if gap_rows.marks_used() && lost_rows {
+        match gap_rows {
+            GapRows::UsedThroughHighestUsed => {
+                if let Some(highest) = highest_used_or_lost {
+                    mark_used_in(pool, ..=highest);
+                }
+            }
+            GapRows::Used => mark_used_in(pool, ..),
+            GapRows::Available => {}
+        }
+        // Deriving past a refused row would pass it off as restored.
+        if first_refusal.is_none() {
+            if let Err(error) = pool.maintain_gap_limit(key_source) {
+                tracing::debug!(
+                    pool_type = ?pool.pool_type(),
+                    %error,
+                    "load: could not derive unused addresses above an address pool's lost rows; \
+                     the pool hands out none until it derives more"
+                );
+            }
         }
     }
     if let Some((address_index, error)) = first_refusal {
@@ -153,15 +208,16 @@ pub(crate) fn restore_address_rows(
     outcome
 }
 
+/// Derive the addresses missing below `index`; returns whether any were.
 fn fill_gap_below(
     pool: &mut AddressPool,
     key_source: &KeySource,
     index: u32,
     budget: &mut u32,
-) -> Result<(), RowRefusal> {
+) -> Result<bool, RowRefusal> {
     let next = pool.highest_generated().map_or(0, |highest| highest + 1);
     if pool.pool_type() == AddressPoolType::AbsentHardened || index <= next {
-        return Ok(());
+        return Ok(false);
     }
     let gap = index - next;
     if gap > *budget {
@@ -172,7 +228,18 @@ fn fill_gap_below(
     }
     derive_through(pool, key_source, index - 1).map_err(RowRefusal::GapUnderivable)?;
     *budget -= gap;
-    Ok(())
+    Ok(true)
+}
+
+fn mark_used_in(pool: &mut AddressPool, indexes: impl RangeBounds<u32>) {
+    let addresses: Vec<_> = pool
+        .addresses()
+        .range(indexes)
+        .map(|(_, info)| info.address.clone())
+        .collect();
+    for address in addresses {
+        pool.mark_used(&address);
+    }
 }
 
 #[cfg(test)]

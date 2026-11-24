@@ -769,6 +769,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)
+        | E::ContactPayoutPoolNotRestored { .. }
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)
         | E::IdentityNotFound(..)

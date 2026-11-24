@@ -96,6 +96,16 @@ pub enum PlatformWalletError {
     #[error("{0}; nothing was sent — prepare the payment again")]
     PreparedPaymentAddressTaken(String),
 
+    /// The load could not restore the contact's payout address pool past
+    /// `floor`, so any address up to it may already have been paid. Nothing
+    /// was reserved or sent.
+    #[error(
+        "the payout addresses up to index {floor} for contact {contact} may already have been \
+         paid, but the wallet's stored addresses could not be restored that far; payments to \
+         this contact are refused"
+    )]
+    ContactPayoutPoolNotRestored { contact: Identifier, floor: u32 },
+
     #[error("Wallet already exists: {0}")]
     WalletAlreadyExists(String),
 
@@ -1986,6 +1996,7 @@ impl PlatformWalletError {
             | Self::DashpayAccountBuild { .. }
             | Self::WalletRemovedBeforeSend(_)
             | Self::PreparedPaymentAddressTaken(_)
+            | Self::ContactPayoutPoolNotRestored { .. }
             | Self::WalletAlreadyExists(_)
             | Self::IdentityAlreadyExists(_)
             | Self::IdentityNotFound(_)
@@ -2390,6 +2401,7 @@ impl PlatformWalletError {
                 | Self::DashpayAccountBuild { .. }
                 | Self::WalletRemovedBeforeSend(_)
                 | Self::PreparedPaymentAddressTaken(_)
+                | Self::ContactPayoutPoolNotRestored { .. }
                 | Self::WalletAlreadyExists(_)
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
@@ -3578,7 +3590,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 140;
+    const VARIANT_COUNT: usize = 141;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3727,6 +3739,7 @@ mod payment_delivery_tests {
             E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::ContactPayoutPoolNotRestored { .. } => 140,
         }
     }
 
@@ -3773,6 +3786,13 @@ mod payment_delivery_tests {
                 NotSent,
             ),
             (E::PreparedPaymentAddressTaken(s()), NotSent),
+            (
+                E::ContactPayoutPoolNotRestored {
+                    contact: id(),
+                    floor: 1,
+                },
+                NotSent,
+            ),
             (E::WalletAlreadyExists(s()), NotSent),
             (E::IdentityAlreadyExists(id()), NotSent),
             (E::IdentityNotFound(id()), NotSent),
