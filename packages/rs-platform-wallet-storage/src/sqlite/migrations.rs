@@ -446,10 +446,19 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// over the current rows. That includes every request column of `contacts`
 /// (V024 and whatever later migration added one); the requests in them are
 /// lost, so only a database with no contact requests rewinds without loss.
+/// Reapplying the asset-lock migration (V025) cannot preserve newer revision
+/// data, so the database must hold no asset locks.
 #[cfg(test)]
 pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
 
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM asset_locks", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "Core migration fixtures must not contain asset locks"
+    );
     let request_columns: String = [RequestSide::Outgoing, RequestSide::Incoming]
         .iter()
         .flat_map(|side| side.columns().iter())
