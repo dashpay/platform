@@ -46,7 +46,8 @@ data class AssetLockEntity(
     /**
      * `AssetLockStatus` discriminant: 0 Built, 1 Broadcast,
      * 2 InstantSendLocked, 3 ChainLocked, 4 Consumed,
-     * 5 RecoveredFromChain, 6 DrainCompleted.
+     * 5 RecoveredFromChain, 6 DrainCompleted, 7 Conflicted.
+     * Conflicted is not finalized or resumable.
      *
      * `4` and `6` are terminal (`6` is the receipt of a finished wallet
      * drain, and the only status that reports its operation as completed);

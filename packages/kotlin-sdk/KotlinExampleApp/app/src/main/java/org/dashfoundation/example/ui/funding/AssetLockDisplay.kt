@@ -74,6 +74,7 @@ val AssetLockEntity.statusLabel: String
         5 -> "RecoveredFromChain"
         // The receipt of a finished Core to shielded Max (a wallet drain).
         6 -> "DrainCompleted"
+        7 -> "Funding conflicted"
         else -> "Unknown($statusRaw)"
     }
 
