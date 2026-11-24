@@ -99,6 +99,52 @@ final class DashReleasedSchemaTests: XCTestCase {
         }
     }
 
+    /// V6 → V7 adds the per-wallet accounting entity: rows of the published
+    /// V6 store start without one and keep their stored amount, and a row
+    /// written after the migration survives a reopen and cascades with its
+    /// transaction.
+    @MainActor
+    // TODO(macOS-validation): Run the V6-to-V7 SwiftData migration test on macOS.
+    func testShouldMigrateV6ToPerWalletAccountingRows() throws {
+        let fixture = try XCTUnwrap(DashReleasedSchemaRegistry.fixtures.first {
+            $0.version.versionIdentifier == Schema.Version(6, 0, 0)
+        })
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("accounting.store")
+        try FileManager.default.copyItem(at: source(fixture), to: url)
+        XCTAssertEqual(try DashLegacySchemaBridge.identity(at: url).versions, ["6.0.0"])
+        let txid = Data(repeating: 0x32, count: 32)
+        let walletId = Data(repeating: 0x07, count: 32)
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let row = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<PersistentTransaction>())
+                .first { $0.txid == txid })
+            XCTAssertTrue(row.walletAccounting.isEmpty, "V6 rows carry no per-wallet accounting yet")
+            XCTAssertNil(row.netAmount(for: walletId), "Global V6 accounting is not wallet-scoped")
+            let accounting = PersistentTransactionAccounting(
+                walletId: walletId, txid: txid, netAmount: -1_234,
+                direction: CoreDirectionCode.outgoing, fee: 34, transaction: nil
+            )
+            container.mainContext.insert(accounting)
+            row.walletAccounting.append(accounting)
+            try container.mainContext.save()
+        }
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let row = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<PersistentTransaction>())
+                .first { $0.txid == txid })
+            XCTAssertEqual(row.netAmount(for: walletId), -1_234)
+            XCTAssertEqual(row.direction(for: walletId), CoreDirectionCode.outgoing)
+            XCTAssertEqual(row.fee(for: walletId), 34)
+            XCTAssertEqual(try DashLegacySchemaBridge.identity(at: url).versions, ["7.0.0"])
+            container.mainContext.delete(row)
+            try container.mainContext.save()
+            XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PersistentTransactionAccounting>()).isEmpty)
+        }
+    }
+
     @MainActor
     func testRuntimePlanHasNoDuplicateModelChecksums() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

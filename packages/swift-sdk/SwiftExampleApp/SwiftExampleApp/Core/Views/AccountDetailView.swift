@@ -154,7 +154,7 @@ struct AccountDetailView: View {
         .navigationTitle(account.accountTypeName)
         .navigationBarTitleDisplayMode(.large)
         .sheet(item: $selectedTransaction) { transaction in
-            TransactionDetailView(transaction: transaction)
+            TransactionDetailView(transaction: transaction, walletId: wallet.walletId)
         }
         .onAppear { appUIState.showWalletsSyncDetails = false }
         .onDisappear { clearRevealedKeys() }
@@ -459,7 +459,7 @@ struct AccountDetailView: View {
                     Button {
                         selectedTransaction = tx
                     } label: {
-                        TransactionRowView(transaction: tx)
+                        TransactionRowView(transaction: tx, walletId: wallet.walletId)
                     }
                     .buttonStyle(.plain)
                     if idx < txs.count - 1 {

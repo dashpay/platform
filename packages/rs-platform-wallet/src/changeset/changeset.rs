@@ -17,7 +17,7 @@ use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo};
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
-use crate::changeset::wallet_accounting::apply_wallet_accounting;
+use crate::changeset::wallet_accounting::{apply_wallet_accounting, has_missing_accounting_inputs};
 use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -274,10 +274,18 @@ fn fold_groups(records: &mut Vec<TransactionRecord>) {
     let mut drop_idx: BTreeSet<usize> = BTreeSet::new();
     let mut folded: BTreeMap<usize, TransactionRecord> = BTreeMap::new();
     for group in by_txid.values().filter(|g| g.len() >= 2) {
+        // Prefer complete funding evidence, then a restored funding record
+        // whose missing inputs must not be mistaken for a receipt.
         let base_pos = group
             .iter()
             .copied()
             .find(|&i| !records[i].input_details.is_empty())
+            .or_else(|| {
+                group
+                    .iter()
+                    .copied()
+                    .find(|&i| has_missing_accounting_inputs(&records[i]))
+            })
             .unwrap_or(group[0]);
         let mut merged = records[base_pos].clone();
         let mut net: i64 = 0;

@@ -636,13 +636,15 @@ final class DashModelMigrationTests: XCTestCase {
     }
 
     /// V7 adds one optional contact-request column, one optional asset-lock
-    /// column and the post-quantum Platform address table to the published V6.
-    func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
+    /// column, the post-quantum Platform address table, the per-wallet
+    /// transaction accounting table and the wallet's accounting backfill
+    /// marker to the published V6.
+    func testV7AddsAccountReferencePostQuantumAddressesAndTransactionAccountingToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
         XCTAssertEqual(
             Set(v7.entities.map(\.name)).symmetricDifference(v6.entities.map(\.name)),
-            ["PersistentPlatformP2pqkhAddress"])
+            ["PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting"])
         let name = "PersistentDashpayContactRequest"
         let published = try XCTUnwrap(v6.entities.first { $0.name == name })
         let added = try XCTUnwrap(v7.entities.first { $0.name == name })
@@ -656,11 +658,17 @@ final class DashModelMigrationTests: XCTestCase {
             Set(addedLock.attributesByName.keys).symmetricDifference(publishedLock.attributesByName.keys),
             ["identityRecipient"])
         XCTAssertEqual(addedLock.attributesByName["identityRecipient"]?.isOptional, true)
+        let publishedWallet = try XCTUnwrap(v6.entities.first { $0.name == "PersistentWallet" })
+        let wallet = try XCTUnwrap(v7.entities.first { $0.name == "PersistentWallet" })
+        XCTAssertEqual(
+            Set(wallet.attributesByName.keys).symmetricDifference(publishedWallet.attributesByName.keys),
+            ["transactionAccountingBackfilled"])
     }
 
     /// V5 adds the payment-address, locked-outpoint and private-contact
-    /// entities, and V7 the post-quantum Platform addresses. Payment addresses
-    /// live in their own table, preserving the published V4 profile columns.
+    /// entities, and V7 the post-quantum Platform addresses and the transaction
+    /// accounting. Payment addresses live in their own table, preserving the
+    /// published V4 profile columns.
     func testV5AddsPaymentAddressesAndPrivateContactEntitiesToPublishedV4() throws {
         let v4 = Schema(versionedSchema: DashSchemaV4.self)
         let current = DashModelContainer.schema
@@ -668,7 +676,8 @@ final class DashModelMigrationTests: XCTestCase {
             Set(current.entities.map(\.name)).subtracting(v4.entities.map(\.name)),
             ["PersistentDashpayPaymentAddresses", "PersistentLockedOutpoint",
              "PersistentPlatformP2pqkhAddress",
-             "PersistentPrivateContactRequestsPosition", "PersistentPrivateShieldedAddress"])
+             "PersistentPrivateContactRequestsPosition", "PersistentPrivateShieldedAddress",
+             "PersistentTransactionAccounting"])
         XCTAssertEqual(Set(v4.entities.map(\.name)).subtracting(current.entities.map(\.name)), [])
         for name in ["PersistentDashpayProfile", "PersistentDashpayContactProfile"] {
             let published = try XCTUnwrap(v4.entities.first { $0.name == name })

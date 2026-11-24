@@ -99,7 +99,8 @@ public enum DashModelContainer {
             PersistentPrivateShieldedAddress.self,
             PersistentLockedOutpoint.self,
             PersistentDashpayPaymentAddresses.self,
-            PersistentPlatformP2pqkhAddress.self
+            PersistentPlatformP2pqkhAddress.self,
+            PersistentTransactionAccounting.self
         ]
     }
 
@@ -432,10 +433,13 @@ public enum DashSchemaV6: VersionedSchema {
 /// Current schema: a DashPay contact request keeps the request reference its
 /// contact's outbound payment account was built from
 /// (`externalAccountReference`), a wallet's own post-quantum Platform
-/// addresses have a table (`PersistentPlatformP2pqkhAddress`), and an asset
+/// addresses have a table (`PersistentPlatformP2pqkhAddress`), an asset
 /// lock records the optional identity of its unbound identity top-up
-/// (`identityRecipient`). The columns are optional and the table starts
-/// empty, so a lightweight migration preserves every existing row.
+/// (`identityRecipient`), and wallets store per-wallet transaction accounting
+/// (`PersistentTransactionAccounting`) and the accounting backfill marker
+/// (`PersistentWallet.transactionAccountingBackfilled`, default `false`). Every
+/// new column is optional or defaulted and the new tables start empty, so a
+/// lightweight migration preserves every existing row.
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }
