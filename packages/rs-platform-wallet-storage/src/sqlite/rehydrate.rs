@@ -20,7 +20,9 @@ use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
 use platform_wallet::registered_collaterals;
 use platform_wallet::wallet::address_pool_restore::derive_through;
 
-use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, PlatformNodePoolError};
+use platform_wallet::wallet::provider_key_at_index::{
+    insert_platform_node_key, PlatformNodePoolError,
+};
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
@@ -155,8 +157,8 @@ pub(crate) fn restore_provider_platform_node_pool(
                 continue;
             }
         };
-        insert_platform_node_pool_entry(wallet_info, network, index, address, public_key, used)
-            .map_err(|error| match error {
+        insert_platform_node_key(wallet_info, network, index, address, public_key, used).map_err(
+            |error| match error {
                 PlatformNodePoolError::NoManagedAccount => {
                     WalletStorageError::blob_decode("provider platform account is not managed")
                 }
@@ -174,7 +176,8 @@ pub(crate) fn restore_provider_platform_node_pool(
                     );
                     WalletStorageError::AccountRecordInvalid { e: source }
                 }
-            })?;
+            },
+        )?;
     }
     Ok(())
 }
