@@ -130,8 +130,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             })
     }
 
-    /// The wallet-drain operation a tracked lock belongs to, if any.
-    #[cfg(feature = "shielded")]
+    /// The wallet-drain operation a tracked lock belongs to, if any. Set when
+    /// the lock is built and never changed afterwards.
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)

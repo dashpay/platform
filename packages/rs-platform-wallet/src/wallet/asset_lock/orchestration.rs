@@ -276,7 +276,9 @@ pub(crate) enum ExistingLockAuthority {
     RoleMatch,
     /// Additionally admits an `AssetLockShieldedAddressTopUp` lock consumed
     /// as an `AssetLockAddressTopUp`: recovering the remaining credit value
-    /// Platform left on a shielded-funding lock into Platform addresses.
+    /// Platform left on a shielded-funding lock into Platform addresses. A
+    /// lock that belongs to a wallet drain (it carries an operation id) is
+    /// not admitted.
     ShieldedRemainderToAddresses,
 }
 
@@ -1365,12 +1367,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     consume_invitation_voucher,
                 );
                 // A shielded-funding lock passes as an address top-up only
-                // under the shielded-remainder authority.
+                // under the shielded-remainder authority, and never while it
+                // belongs to a wallet drain: only the drain's own flow can
+                // settle such a lock, so it falls through to the role check
+                // and is refused as a funding mismatch.
                 let shielded_remainder = authorized_shielded_remainder_to_addresses(
                     actual_funding_type,
                     funding_type,
                     authority,
-                );
+                ) && self.tracked_operation_id(&out_point).await.is_none();
                 if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,

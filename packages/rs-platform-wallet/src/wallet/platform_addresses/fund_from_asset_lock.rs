@@ -309,10 +309,12 @@ impl PlatformAddressWallet {
     /// | any other (including `IdentityInvitation`) | refused | refused |
     ///
     /// A consumed lock (`Consumed` or `DrainCompleted`) is refused with
-    /// `AssetLockAlreadyConsumed`. Any shielded lock qualifies, including
-    /// one never submitted to Platform (a `Built` lock is broadcast by the
-    /// resume); spending it here moves its value to transparent addresses
-    /// and gives up the shielding. The wallet cannot see Drive's remaining
+    /// `AssetLockAlreadyConsumed`. A lock that belongs to a wallet drain (it
+    /// carries an operation id) is refused with `AssetLockFundingMismatch`:
+    /// only the drain's own flow settles it. Any other shielded lock
+    /// qualifies, including one never submitted to Platform (a `Built` lock
+    /// is broadcast by the resume); spending it here moves its value to
+    /// transparent addresses and gives up the shielding. The wallet cannot see Drive's remaining
     /// value, so a lock whose remaining value is below the address-funding
     /// fee is refused by Platform rather than locally. No local amount is
     /// checked against the L1 output value; Platform spends the lock's
@@ -2070,6 +2072,49 @@ mod tests {
         .await;
         assert!(reached_resume(fixture.generic_resume().await));
         assert!(reached_resume(fixture.shielded_remainder().await));
+    }
+
+    /// A wallet drain's lock is a shielded lock with an operation id. The address-funding
+    /// path cannot settle it, so the shielded-remainder entry point refuses it at the
+    /// resume's entry, as a lock of another role, and leaves it as it was.
+    #[tokio::test]
+    async fn should_refuse_a_wallet_drain_lock_from_the_shielded_remainder_entry_point() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::ChainLocked] {
+            let fixture = tracked_lock_fixture(
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                status.clone(),
+            )
+            .await;
+            fixture
+                .wallet
+                .wallet_manager()
+                .write()
+                .await
+                .get_wallet_info_mut(&fixture.wallet.wallet_id())
+                .expect("wallet registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("the tracked lock")
+                .operation_id = Some([7; 16]);
+
+            let error = fixture
+                .shielded_remainder()
+                .await
+                .expect_err("a pending wallet drain's lock is not admitted");
+
+            assert!(
+                matches!(
+                    error,
+                    PlatformWalletError::AssetLockFundingMismatch {
+                        expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                        actual_funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+            assert_eq!(fixture.tracked_status().await, Some(status));
+        }
     }
 
     #[tokio::test]
