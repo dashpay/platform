@@ -235,9 +235,38 @@ pub(crate) async fn broadcast_tracking_endpoint(
     use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 
     let single_dispatch = single_dispatch_settings(None);
+    track_endpoint(sdk, state_transition, |address| async move {
+        match address {
+            // With no live address to select, the shared SDK reports why.
+            None => state_transition.broadcast(sdk, Some(single_dispatch)).await,
+            Some(address) => {
+                let scoped = sdk.scoped_to_address(address);
+                state_transition
+                    .broadcast(&scoped, Some(single_dispatch))
+                    .await
+            }
+        }
+    })
+    .await
+}
+
+/// The node selection and classification [`broadcast_tracking_endpoint`]
+/// makes, over the outcomes `dispatch` returns: one call per single
+/// dispatch, with the node it is sent to, or `None` when there is no live
+/// address to select and the dispatch goes through the shared SDK, which
+/// keeps no node.
+pub(crate) async fn track_endpoint<F, Fut>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatch: F,
+) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>)
+where
+    F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
     let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
     let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
-    let (reached_ref, tried_ref) = (&reached, &tried);
+    let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
     let delivery = track_delivery(
         state_transition,
         spend_broadcast_dispatches(sdk, None),
@@ -261,18 +290,12 @@ pub(crate) async fn broadcast_tracking_endpoint(
                 }
                 address
             };
-            // With no live address to select, the shared SDK reports why;
-            // no node is kept from that dispatch.
-            let Some(address) = address else {
-                return state_transition.broadcast(sdk, Some(single_dispatch)).await;
-            };
-            let scoped = sdk.scoped_to_address(address.clone());
-            let result = state_transition
-                .broadcast(&scoped, Some(single_dispatch))
-                .await;
-            if dispatch_reached_node(&result) {
-                if let Ok(mut reached) = reached_ref.lock() {
-                    *reached = Some(address);
+            let result = dispatch_ref(address.clone()).await;
+            if let Some(address) = address {
+                if dispatch_reached_node(&result) {
+                    if let Ok(mut reached) = reached_ref.lock() {
+                        *reached = Some(address);
+                    }
                 }
             }
             result
@@ -455,6 +478,17 @@ pub(crate) mod test_sdks {
     /// before anything is sent.
     pub(crate) fn sdk_without_addresses() -> dash_sdk::Sdk {
         sdk(AddressList::new())
+    }
+
+    /// A network SDK with `nodes` addresses, never connected to: for tests
+    /// that replace the dispatch.
+    pub(crate) fn sdk_with_nodes(nodes: usize) -> dash_sdk::Sdk {
+        sdk((0..nodes)
+            .map(|n| {
+                dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
+                    .expect("an address")
+            })
+            .collect::<AddressList>())
     }
 
     /// A loopback port that refuses every connection for as long as this is
@@ -869,6 +903,88 @@ mod tests {
             node,
             "the shared list neither loses nor bans the node"
         );
+    }
+
+    /// The nodes [`track_endpoint`] sends `transition`'s dispatches to, in
+    /// order, the outcome `outcome` gives each by dispatch number, from 0,
+    /// and what it returns, over an SDK with `nodes` addresses.
+    async fn tracked_endpoint(
+        nodes: usize,
+        outcome: impl Fn(usize) -> Result<(), dash_sdk::Error>,
+    ) -> (
+        BroadcastDelivery,
+        Option<dash_sdk::sdk::Address>,
+        Vec<Option<dash_sdk::sdk::Address>>,
+    ) {
+        let sdk = test_sdks::sdk_with_nodes(nodes);
+        let sent = Mutex::new(Vec::new());
+        let (delivery, endpoint) = track_endpoint(&sdk, &withdrawal(), |address| {
+            let mut sent = sent.lock().expect("sent");
+            let result = outcome(sent.len());
+            sent.push(address);
+            std::future::ready(result)
+        })
+        .await;
+        (delivery, endpoint, sent.into_inner().expect("sent"))
+    }
+
+    /// A node that admits the first dispatch is the node returned: the
+    /// success path every identity create from the shielded pool reads its
+    /// outcome through.
+    #[tokio::test]
+    async fn should_return_the_node_that_admitted_the_transition() {
+        let (delivery, endpoint, sent) = tracked_endpoint(2, |_| Ok(())).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::Admitted),
+            "{delivery:?}"
+        );
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].is_some(), "the dispatch went to a selected node");
+        assert_eq!(endpoint, sent[0]);
+    }
+
+    /// A dispatch that may have been delivered without an answer keeps no
+    /// node; the next goes to a node not tried yet, and the node that admits
+    /// it, or answers that it already holds it, is the node returned.
+    #[tokio::test]
+    async fn should_return_the_later_node_that_admitted_after_an_ambiguous_dispatch() {
+        let admissions = [
+            || Ok(()),
+            || {
+                Err(dash_sdk::Error::AlreadyExists(
+                    "state transition already in mempool".to_string(),
+                ))
+            },
+        ];
+        for admission in admissions {
+            let (delivery, endpoint, sent) = tracked_endpoint(2, |dispatch| match dispatch {
+                0 => Err(grpc(Code::Unavailable)),
+                _ => admission(),
+            })
+            .await;
+            assert!(
+                matches!(delivery, BroadcastDelivery::Admitted),
+                "{delivery:?}"
+            );
+            assert_eq!(sent.len(), 2);
+            let (first, second) = (sent[0].clone(), sent[1].clone());
+            assert!(first.is_some() && second.is_some());
+            assert_ne!(first, second, "the second dispatch went to another node");
+            assert_eq!(endpoint, second, "the node that admitted it, not the first");
+        }
+    }
+
+    /// With no live address, the dispatch goes through the shared SDK and
+    /// keeps no node, even when it is admitted.
+    #[tokio::test]
+    async fn should_keep_no_node_from_a_dispatch_through_the_shared_sdk() {
+        let (delivery, endpoint, sent) = tracked_endpoint(0, |_| Ok(())).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::Admitted),
+            "{delivery:?}"
+        );
+        assert_eq!(sent, vec![None]);
+        assert!(endpoint.is_none());
     }
 
     /// Only an admission or a node's answer that it already holds the
