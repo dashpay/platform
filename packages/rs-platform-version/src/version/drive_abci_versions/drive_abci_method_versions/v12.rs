@@ -15,8 +15,13 @@ use super::{
 ///   `withdrawals.dequeue_and_build_unsigned_withdrawal_transactions` (1 rather than 0) and
 ///   `withdrawals.pool_withdrawals_into_transactions_queue` (3 rather than 2): each does
 ///   nothing in a block where the `StopTransfersToCore` switch is paused or off, and what its
-///   previous generation does otherwise. Queued and pooled withdrawals stay where they are and
-///   resume when the pause ends.
+///   previous generation does otherwise, except for what follows. Queued and pooled withdrawals
+///   stay where they are and resume when the pause ends.
+/// - `withdrawals.pool_withdrawals_into_transactions_queue` 3 also passes over a queued
+///   withdrawal that does not fit what the withdrawal limits have left and pools the ones
+///   behind it, among the first `withdrawal_pooling_candidates_per_block_limit` it reads,
+///   where version 2 stops at the first that does not fit: protocol version 16 lets a
+///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
     voting: DriveAbciVotingMethodVersions {
         evaluate_emergency_switches: Some(0),

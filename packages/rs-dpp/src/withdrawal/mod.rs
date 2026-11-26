@@ -3,8 +3,10 @@ mod core_dust_threshold;
 pub mod daily_withdrawal_limit;
 #[cfg(all(feature = "withdrawals-contract", feature = "system_contracts"))]
 mod document_try_into_asset_unlock_base_transaction_info;
+mod max_withdrawal_amount_with_core_fee;
 
 pub use core_dust_threshold::core_dust_threshold_duffs;
+pub use max_withdrawal_amount_with_core_fee::max_withdrawal_amount_with_core_fee;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
 use serde_repr::{Deserialize_repr, Serialize_repr};
@@ -145,6 +147,27 @@ pub fn validate_core_fee_per_byte_is_non_zero_fibonacci(
     }
 }
 
+/// [`max_withdrawal_amount_with_core_fee`] for a stateless validation, which reports a method
+/// version it does not know as the consensus error its own dispatcher reports.
+#[cfg(feature = "state-transitions")]
+pub fn max_withdrawal_amount_with_core_fee_or_unsupported(
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, ConsensusError> {
+    max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version).map_err(|_| {
+        BasicError::UnsupportedVersionError(UnsupportedVersionError::new(
+            platform_version
+                .dpp
+                .methods
+                .max_withdrawal_amount_with_core_fee
+                .unwrap_or_default(),
+            0,
+            0,
+        ))
+        .into()
+    })
+}
+
 /// Rejects a `reserved_amount` (what a withdrawal reserves for Core) outside
 /// `[minimum_reserved_amount, maximum_reserved_amount]`.
 #[cfg(feature = "state-transitions")]
@@ -226,7 +249,9 @@ impl ShieldedWithdrawalReserve {
 /// non-zero Fibonacci rate always; from the generation that caps the rate also the cap, and a
 /// reserve above the floor plus the Core fee. Before it the reserve must lie in
 /// `[min_withdrawal_amount, max_withdrawal_amount]`, which drive enforces on the net amount
-/// there. The accounting follows the generation of `try_into_asset_unlock_base_transaction_info`.
+/// there. The most it may reserve is [`max_withdrawal_amount_with_core_fee`] at every
+/// generation: `max_withdrawal_amount` up to protocol version 15, that plus the Core fee from
+/// protocol version 16. The accounting follows the generation of `try_into_asset_unlock_base_transaction_info`.
 /// The reserve is gross: what the withdrawal debits is not changed by the result.
 #[cfg(feature = "state-transitions")]
 pub fn preflight_shielded_withdrawal(
@@ -235,6 +260,8 @@ pub fn preflight_shielded_withdrawal(
     platform_version: &PlatformVersion,
 ) -> Result<ShieldedWithdrawalReserve, ConsensusError> {
     let limits = &platform_version.system_limits;
+    let maximum_reserved_amount =
+        max_withdrawal_amount_with_core_fee_or_unsupported(core_fee_per_byte, platform_version)?;
     let mut result = validate_core_fee_per_byte_is_non_zero_fibonacci(core_fee_per_byte);
     match platform_version
         .dpp
@@ -247,7 +274,7 @@ pub fn preflight_shielded_withdrawal(
                 result = validate_withdrawal_reserved_amount_range(
                     reserved_amount,
                     limits.min_withdrawal_amount,
-                    limits.max_withdrawal_amount,
+                    maximum_reserved_amount,
                 );
             }
         }
@@ -259,7 +286,7 @@ pub fn preflight_shielded_withdrawal(
                 result = validate_withdrawal_reserved_amount_range(
                     reserved_amount,
                     min_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version),
-                    limits.max_withdrawal_amount,
+                    maximum_reserved_amount,
                 );
             }
         }

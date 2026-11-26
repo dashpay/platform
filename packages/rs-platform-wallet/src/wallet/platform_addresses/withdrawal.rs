@@ -8,7 +8,9 @@ use dpp::state_transition::address_credit_withdrawal_transition::{
     AddressCreditWithdrawalTransition, MIN_CORE_FEE_PER_BYTE,
 };
 use dpp::version::PlatformVersion;
-use dpp::withdrawal::{min_withdrawal_amount_with_core_fee, Pooling};
+use dpp::withdrawal::{
+    max_withdrawal_amount_with_core_fee, min_withdrawal_amount_with_core_fee, Pooling,
+};
 
 use super::InputSelection;
 use crate::error::promote_address_nonce_error_or_sdk;
@@ -437,7 +439,7 @@ where
 /// validator stay in lockstep: the selected input count must not exceed
 /// `platform_version.dpp.state_transitions.max_address_inputs`
 /// (`TransitionOverMaxInputsError`), and the net withdrawal must not exceed
-/// `platform_version.system_limits.max_withdrawal_amount`
+/// the most a withdrawal may reserve, `max_withdrawal_amount_with_core_fee`
 /// (`WithdrawalBelowMinAmountError`, the range error). Both surface as typed
 /// "can't fund" errors with consolidate/split guidance rather than auto-capping
 /// (which would change the "withdraw the full withdrawable balance" semantics).
@@ -541,15 +543,23 @@ fn reserve_withdrawal_fee_on_largest_input(
         .address_funds
         .min_input_amount;
     let min_withdrawal_amount = min_withdrawal_amount_for(core_fee_per_byte, platform_version);
-    // DPP rejects `withdrawal_amount > max_withdrawal_amount` (50_000_000_000_000
-    // = 500 DASH on v1/v2 system_limits) with `WithdrawalBelowMinAmountError`
-    // (the range error carries both bounds) — see `validate_structure` in
+    // DPP rejects a `withdrawal_amount` above the most a withdrawal may reserve
+    // with `WithdrawalBelowMinAmountError` (the range error carries both bounds)
+    // — see `validate_structure` in
     // `address_credit_withdrawal_transition/v0/state_transition_validation.rs`.
+    // That maximum is `max_withdrawal_amount` (500 DASH) up to protocol version
+    // 15 and `max_withdrawal_amount` (4000 DASH) plus the Core fee from 16,
+    // where the limit applies to the output; read it through the same helper
+    // the validator reads.
     // The auto path withdraws the full withdrawable balance, so an account whose
     // aggregate-minus-fee exceeds the maximum would otherwise preflight as
     // withdrawable, sign, then fail structure validation. Fold the max into the
     // same range check as the min below.
-    let max_withdrawal_amount = platform_version.system_limits.max_withdrawal_amount;
+    let max_withdrawal_amount = max_withdrawal_amount_with_core_fee(
+        core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE),
+        platform_version,
+    )
+    .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))?;
 
     let withdraw_total = accumulated.saturating_sub(estimated_fee);
     if accumulated <= estimated_fee || withdraw_total < min_withdrawal_amount {
@@ -1008,17 +1018,24 @@ mod tests {
         }
     }
 
-    /// A withdrawal whose net (aggregate − fee) exceeds
-    /// `system_limits.max_withdrawal_amount` (500 DASH) must NOT preflight as
-    /// withdrawable: DPP's v0 validator rejects the transition with the
-    /// `WithdrawalBelowMinAmountError` range error once
-    /// `withdrawal_amount > max_withdrawal_amount`. A single input keeps the
-    /// input-count gate trivially satisfied, isolating the max-amount check.
+    /// A withdrawal whose net (aggregate − fee) exceeds the most a withdrawal
+    /// may reserve (`max_withdrawal_amount_with_core_fee`) must NOT preflight
+    /// as withdrawable: DPP's v0 validator rejects the transition with the
+    /// `WithdrawalBelowMinAmountError` range error once the amount is above it.
+    /// A single input keeps the input-count gate trivially satisfied, isolating
+    /// the max-amount check. A net exactly at the maximum is plannable.
     #[test]
     fn plan_aggregate_above_max_withdrawal_cant_fund() {
         let pv = PlatformVersion::latest();
         let fee = estimated_fee(1, pv);
-        let max_withdrawal = pv.system_limits.max_withdrawal_amount;
+        let max_withdrawal =
+            max_withdrawal_amount_with_core_fee(1, pv).expect("expected the maximum");
+        assert!(max_withdrawal > pv.system_limits.max_withdrawal_amount);
+
+        let mut at_the_maximum = BTreeMap::new();
+        at_the_maximum.insert(addr(7), fee + max_withdrawal);
+        reserve_withdrawal_fee_on_largest_input(at_the_maximum, 1, pv)
+            .expect("a net at the maximum withdrawal is withdrawable");
 
         // Net = balance − fee = max_withdrawal + 1, i.e. one credit over the
         // maximum while a single input keeps the count gate satisfied.

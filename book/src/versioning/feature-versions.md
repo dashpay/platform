@@ -340,6 +340,8 @@ pub struct SystemLimits {
     pub max_state_transition_size: u64,
     pub max_transitions_in_documents_batch: u16,
     pub withdrawal_transactions_per_block_limit: u16,
+    /// `None` for the protocol versions whose pooling stops at the first withdrawal that does not fit.
+    pub withdrawal_pooling_candidates_per_block_limit: Option<u16>,
     pub retry_signing_expired_withdrawal_documents_per_block_limit: u16,
     pub max_withdrawal_amount: u64,
     /// `None` for the protocol versions that predate the relative rule.
@@ -422,7 +424,8 @@ every time the number moves. A new method version is warranted only when the
 *logic* changes. `daily_withdrawal_limit` in `rs-dpp` is the reference case:
 `v0` derives the limit from the current total credits, `v2` reads
 `daily_withdrawal_limit_percent` from `SystemLimits`. Raising the percentage
-later is a `SYSTEM_LIMITS_V5`, not a `v3`.
+later is a new `SYSTEM_LIMITS_V*` table, not a new method version; `v3` exists
+because what the limit is floored at changed.
 
 ## How Subsystem Version Constants Compose
 

@@ -16,7 +16,7 @@ use crate::state_transition::address_credit_withdrawal_transition::v0::AddressCr
 use crate::state_transition::address_credit_withdrawal_transition::MIN_CORE_FEE_PER_BYTE;
 use crate::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
 use crate::validation::SimpleConsensusValidationResult;
-use crate::withdrawal::Pooling;
+use crate::withdrawal::{max_withdrawal_amount_with_core_fee_or_unsupported, Pooling};
 use platform_version::version::PlatformVersion;
 use std::collections::HashSet;
 
@@ -224,16 +224,29 @@ impl AddressCreditWithdrawalTransitionV0 {
             );
         }
 
+        // In-place change to a shipped generation, inert: the maximum is read through
+        // `max_withdrawal_amount_with_core_fee`, whose gate is `None` at every protocol version
+        // up to 15, where it returns `system_limits.max_withdrawal_amount` whatever the rate,
+        // the number this check compared against and reported before. Protocol version 16
+        // sets the gate and reaches this generation through version 1.
+        let max_withdrawal_amount = match max_withdrawal_amount_with_core_fee_or_unsupported(
+            self.core_fee_per_byte,
+            platform_version,
+        ) {
+            Ok(max_withdrawal_amount) => max_withdrawal_amount,
+            Err(error) => return SimpleConsensusValidationResult::new_with_error(error),
+        };
+
         // Validate withdrawal amount meets minimum and maximum
         let withdrawal_amount = input_sum - output_amount; // Safe: checked input_sum > output_amount above
         if withdrawal_amount < platform_version.system_limits.min_withdrawal_amount
-            || withdrawal_amount > platform_version.system_limits.max_withdrawal_amount
+            || withdrawal_amount > max_withdrawal_amount
         {
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::WithdrawalBelowMinAmountError(WithdrawalBelowMinAmountError::new(
                     withdrawal_amount,
                     platform_version.system_limits.min_withdrawal_amount,
-                    platform_version.system_limits.max_withdrawal_amount,
+                    max_withdrawal_amount,
                 ))
                 .into(),
             );
