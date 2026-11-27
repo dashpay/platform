@@ -479,16 +479,31 @@ class IdentityCredits internal constructor(
      * ([IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]),
      * and a store that does not keep identity recipients.
      *
-     * [onAssetLockBuilt] receives the outpoint of the lock this call built,
-     * once the native call returns and before its balance is returned or its
-     * error thrown; it is not called when nothing was built, so a failure
-     * without it is safe to retry. After it is called, a failure may leave
-     * the lock tracked, recording [identityId]
-     * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
-     * says so): never retry with a new lock; resume that outpoint's
+     * The outpoint the native call reports, not the error, tells a failure
+     * that sent nothing from one that may have (a failed lookup and a failed
+     * Platform submit can share a code). [onAssetLockBuilt] receives the
+     * outpoint of the lock this call built, once the native call returns
+     * and before its balance is returned or its error thrown. It is not
+     * called when native reports no lock (an all-zero outpoint): nothing was
+     * built, or the lock was built but its row could not be stored and it
+     * was removed, with its inputs released, before anything was sent
+     * (native reports that as an unknown error, code 99). Either way nothing
+     * was paid, and a failure without the callback is safe to retry.
+     *
+     * After it is called, a failure may leave the lock tracked, recording
+     * [identityId]: never retry with a new lock; resume that outpoint's
      * [TrackedAssetLock] with [resumeTopUpToRecordedRecipient], or the
-     * identity may be paid twice. It runs off the main thread, inside the
-     * call; an exception it throws replaces the call's outcome.
+     * identity may be paid twice.
+     * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * means the lock may be on the network: resume it, after the next launch
+     * if it is not tracked now. The one exception is
+     * [TransactionBroadcastRejected][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastRejected]:
+     * Core definitively rejected the lock, it was removed and its inputs
+     * released, so a new call is safe. A resume refused with
+     * [AssetLockNotTracked][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockNotTracked]
+     * does not show that nothing was sent, so it is no reason to pay again.
+     * The callback runs off the main thread, inside the call; an exception
+     * it throws replaces the call's outcome.
      *
      * The native call cannot observe cancellation, so a top-up can complete
      * after the caller was cancelled; its balance is then still returned
@@ -580,21 +595,30 @@ class IdentityCredits internal constructor(
      * alone, and only once that commits can a resume pay it: on any failure
      * nothing was stored, and any identity may be assigned again.
      *
-     * A lock rebuilt from the chain (status `RECOVERED_FROM_CHAIN`, not
-     * flagged [TrackedAssetLock.identityRecipientUnassigned]) may already have
-     * been used on Platform, which the wallet cannot tell. It is assigned only
-     * with [acknowledgeUnknownConsumption], after telling the user so, and is
+     * A lock that records no recipient was not built with one (it was
+     * rebuilt from the chain or recovered from a stored record), so Platform
+     * may already have used it, whatever its status, and the wallet cannot
+     * tell. Assigning such a lock needs [acknowledgeUnknownConsumption]: a
+     * host sets it only after telling the user the lock may already be
+     * spent; without it the call is
      * [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown]
-     * otherwise. Platform uses an outpoint once: if it already used this one,
-     * the resume is refused there with
+     * and nothing is assigned. That covers both a lock flagged
+     * [TrackedAssetLock.identityRecipientUnassigned] (a live status) and an
+     * unflagged one at status `RECOVERED_FROM_CHAIN`, which every past top-up
+     * rebuilt from the seed carries and which Platform has most likely used.
+     * Re-assigning the identity the lock already records needs no
+     * acknowledgement. Platform uses an outpoint once: if it already used
+     * this one, the resume is refused there with
      * [AssetLockAlreadyConsumed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAlreadyConsumed],
-     * and nothing is paid twice.
+     * so the acknowledgement risks no second payment, only the user's choice
+     * of identity. It has no default, so no caller passes it without
+     * deciding.
      */
     suspend fun assignTopUpRecipient(
         walletHandle: Long,
         lock: TrackedAssetLock,
         identityId: ByteArray,
-        acknowledgeUnknownConsumption: Boolean = false,
+        acknowledgeUnknownConsumption: Boolean,
     ): Unit = gate.op {
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"

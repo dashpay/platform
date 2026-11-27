@@ -459,9 +459,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
 ///
 /// `out_outpoint` (a `byte[36]`) receives the built lock's outpoint
 /// (`txid[32] ‖ vout_le[4]`, the wire order `TrackedAssetLock` carries) on
-/// every outcome, success, error or panic, before any exception is thrown;
-/// all zero means nothing was built and a retry is safe. It is checked before
-/// the call, so a malformed one builds nothing.
+/// every outcome, success, error or panic, before any exception is thrown.
+/// All zero means nothing was sent and a retry is safe: nothing was built, or
+/// the lock was built but removed with its inputs released before it was sent
+/// (an `ErrorUnknown` (99) with a zeroed outpoint). Non-zero with an error
+/// means reconcile or resume that outpoint, never pay again. It is checked
+/// before the call, so a malformed one builds nothing.
 ///
 /// Wraps `platform_wallet_top_up_external_identity_with_funding_signer`. Its
 /// errors cross unchanged: `ErrorInvalidParameter` below the top-up minimum,
@@ -555,7 +558,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
 /// (`([BJ)V`) carrying the identity paid and its proved new balance.
 ///
 /// Wraps `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`;
-/// `ErrorAssetLockRecipientUnknown` (81) means the lock records no identity
+/// `ErrorAssetLockRecipientUnknown` (89) means the lock records no identity
 /// (assign one with `assignTopUpRecipient` first).
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeTopUpToRecordedRecipient(
@@ -612,8 +615,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeT
 /// `ErrorIdentityNotFound` (7) for an identity Platform does not know (nothing
 /// assigned), `ErrorAssetLockRecipientMismatch` (61) when the lock already
 /// records another identity (the same one again is a no-op), and
-/// `ErrorAssetLockConsumptionUnknown` (82) for a lock rebuilt from the chain
-/// unless `acknowledge_unknown_consumption` is set.
+/// `ErrorAssetLockConsumptionUnknown` (90) for a lock that records no
+/// recipient, whatever its status, unless `acknowledge_unknown_consumption`
+/// is set.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_assignTopUpRecipient(
     mut env: JNIEnv,

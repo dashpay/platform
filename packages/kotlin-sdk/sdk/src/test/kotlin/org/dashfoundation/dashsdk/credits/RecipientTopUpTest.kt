@@ -154,6 +154,51 @@ class RecipientTopUpTest {
         assertTrue(failure is DashSdkError.NotFound)
     }
 
+    /**
+     * A lock built but removed before anything was sent (its row could not be
+     * stored) comes back as an unknown error with an all-zero outpoint: the
+     * callback is not called, which tells the host a retry is safe.
+     */
+    @Test
+    fun shouldNotReportAnOutpointForALockAbandonedBeforeItWasSent() = runTest {
+        val native = FakeNative(
+            failure = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99,
+                "asset lock abandoned before it was sent",
+            ),
+            built = ByteArray(36),
+        )
+        val failure = runCatching {
+            IdentityCredits(native = native)
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) {
+                    fail("nothing was sent")
+                }
+        }.exceptionOrNull()
+
+        assertTrue(failure is DashSdkError)
+    }
+
+    /**
+     * Assigning a lock that records no recipient without the acknowledgement
+     * is refused natively with 90, typed for the host to ask the user.
+     */
+    @Test
+    fun shouldSurfaceAnUnacknowledgedAssignmentAsAssetLockConsumptionUnknown() = runTest {
+        val native = FakeNative(
+            failure = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 90, "may already be spent"),
+        )
+        val failure = runCatching {
+            IdentityCredits(native = native).assignTopUpRecipient(
+                1L,
+                lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND, unassigned = true),
+                ByteArray(32) { 4 },
+                acknowledgeUnknownConsumption = false,
+            )
+        }.exceptionOrNull()
+
+        assertTrue(failure is DashSdkError.PlatformWallet.AssetLockConsumptionUnknown)
+    }
+
     @Test
     fun shouldResumeEveryIdentityTopUpLockByOutpointWithoutNamingAnIdentity() = runTest {
         val paid = ByteArray(32) { 7 }
@@ -184,7 +229,7 @@ class RecipientTopUpTest {
     @Test
     fun shouldSurfaceAnUnassignedLockRefusalAsAssetLockRecipientUnknown() = runTest {
         val native = FakeNative(
-            failure = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 81, "assign a recipient"),
+            failure = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 89, "assign a recipient"),
         )
         val failure = runCatching {
             IdentityCredits(native = native).resumeTopUpToRecordedRecipient(
@@ -203,7 +248,12 @@ class RecipientTopUpTest {
         val native = FakeNative()
         val unassigned = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND, unassigned = true)
 
-        IdentityCredits(native = native).assignTopUpRecipient(1L, unassigned, identity)
+        IdentityCredits(native = native).assignTopUpRecipient(
+            1L,
+            unassigned,
+            identity,
+            acknowledgeUnknownConsumption = false,
+        )
         IdentityCredits(native = native).assignTopUpRecipient(
             1L,
             unassigned,
@@ -223,7 +273,12 @@ class RecipientTopUpTest {
             failure = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 61, "cannot be resumed to"),
         )
         val failure = runCatching {
-            IdentityCredits(native = mismatch).assignTopUpRecipient(1L, unassigned, identity)
+            IdentityCredits(native = mismatch).assignTopUpRecipient(
+                1L,
+                unassigned,
+                identity,
+                acknowledgeUnknownConsumption = true,
+            )
         }.exceptionOrNull()
         assertTrue(failure is DashSdkError.PlatformWallet.AssetLockRecipientMismatch)
     }
@@ -244,6 +299,7 @@ class RecipientTopUpTest {
                     1L,
                     lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND),
                     ByteArray(33),
+                    acknowledgeUnknownConsumption = true,
                 )
             }.exceptionOrNull() is IllegalArgumentException,
         )

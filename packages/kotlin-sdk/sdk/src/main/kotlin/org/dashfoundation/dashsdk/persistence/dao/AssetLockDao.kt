@@ -166,37 +166,49 @@ interface AssetLockDao {
     )
     suspend fun fundingTypeForTxid(txidHex: String): Int?
 
-    /** The row of [walletId] at [outPointHex], for the staged sidecar write. */
-    @Query("SELECT * FROM asset_locks WHERE walletId = :walletId AND outPointHex = :outPointHex")
-    suspend fun getByWalletAndOutPointHex(walletId: ByteArray, outPointHex: String): AssetLockEntity?
-
     /**
-     * The sidecar columns of the row of [walletId] at [outPointHex], without
-     * its transaction and proof blobs; null when there is no such row.
-     */
-    @Query(
-        "SELECT operationId, shieldedRecipientRaw43, identityRecipientId, statusRaw FROM asset_locks " +
-            "WHERE walletId = :walletId AND outPointHex = :outPointHex"
-    )
-    suspend fun getSidecarsByWalletAndOutPointHex(
-        walletId: ByteArray,
-        outPointHex: String,
-    ): AssetLockSidecars?
-
-    /**
-     * Whether another row of [walletId] already records [operationId]: the
-     * `(walletId, operationId)` uniqueness the index enforces, checked first so
-     * the persist callback can refuse it as a constraint violation.
+     * How many OTHER locks of [walletId] already carry [operationId]. An
+     * operation id names one lock, so anything above zero refuses the write
+     * (`onPersistAssetLockOperationId`).
      */
     @Query(
         "SELECT COUNT(*) FROM asset_locks WHERE walletId = :walletId " +
             "AND operationId = :operationId AND outPointHex != :outPointHex"
     )
-    suspend fun countOtherRowsWithOperationId(
+    suspend fun countOtherLocksWithOperationId(
         walletId: ByteArray,
         operationId: ByteArray,
         outPointHex: String,
     ): Int
+
+    /**
+     * Associate [operationId] with the lock at [outPointHex]
+     * (`onPersistAssetLockOperationId`). Returns the number of rows changed.
+     */
+    @Query("UPDATE asset_locks SET operationId = :operationId WHERE outPointHex = :outPointHex")
+    suspend fun setOperationId(outPointHex: String, operationId: ByteArray): Int
+
+    /**
+     * Associate the shielded [recipientRaw43] with the lock at [outPointHex]
+     * (`onPersistAssetLockShieldedRecipient`). Returns the number of rows
+     * changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET shieldedRecipientRaw43 = :recipientRaw43 " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setShieldedRecipient(outPointHex: String, recipientRaw43: ByteArray): Int
+
+    /**
+     * Associate the 32-byte [identityId] an unbound identity top-up pays with
+     * the lock at [outPointHex] (`onPersistAssetLockIdentityRecipient`).
+     * Returns the number of rows changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET identityRecipientId = :identityId " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setIdentityRecipient(outPointHex: String, identityId: ByteArray): Int
 
     @Upsert
     suspend fun upsert(assetLock: AssetLockEntity)
@@ -206,10 +218,11 @@ interface AssetLockDao {
 
     /**
      * Asset-lock removal path (`onPersistAssetLockRemoval`). The
-     * `statusRaw NOT IN (4, 6)` guard is the same terminal rule SQLite's DELETE
-     * (`status != 'consumed'`, which both terminal statuses project to) and
-     * Swift's `statusRaw == 4 || statusRaw == 6` skip apply: a Consumed or
-     * DrainCompleted row is deliberately retained for historical lookup, and
+     * `statusRaw NOT IN (4, 6)` guard is the same terminal rule SQLite's
+     * DELETE (`status != 'consumed'`, to which DrainCompleted also projects)
+     * and Swift's `statusRaw == 4 || statusRaw == 6` skip apply: a
+     * Consumed row is deliberately retained for historical lookup, and a
+     * DrainCompleted row is the receipt that reports its drain as finished;
      * neither removal producer can legitimately name one — a Built row
      * rejected at broadcast never got that far, and a sweep of the funding
      * transaction only tombstones entries still tracked, which a consumed
@@ -233,14 +246,3 @@ interface AssetLockDao {
     @Query("SELECT COUNT(*) FROM asset_locks WHERE walletId = :walletId")
     fun countByWallet(walletId: ByteArray): Flow<Long>
 }
-
-/**
- * The sidecar columns of one [AssetLockEntity] row, with its lifecycle
- * [statusRaw], which decides whether a conflicting recipient is stale.
- */
-class AssetLockSidecars(
-    val operationId: ByteArray?,
-    val shieldedRecipientRaw43: ByteArray?,
-    val identityRecipientId: ByteArray?,
-    val statusRaw: Int,
-)

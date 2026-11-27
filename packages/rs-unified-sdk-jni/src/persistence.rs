@@ -60,8 +60,9 @@ use platform_wallet_ffi::{
     PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
-    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI, UtxoEntryFFI,
-    UtxoRestoreEntryFFI, WalletChangeSetFFI, WalletRestoreEntryFFI,
+    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI,
+    UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI,
+    WalletRestoreEntryFFI,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -224,6 +225,35 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// coverage would stay on disk while the wallet is published without it.
 /// With the slot unwired that invalidation is refused instead, and the
 /// publication fails closed.
+///
+/// The asset-lock operation-id pair is wired only when the bridge OVERRIDES
+/// `onPersistAssetLockOperationId`, `onLoadAssetLockOperationId` and
+/// `onPersistAssetLockUpsert`, the callback that keeps the row the id is
+/// stored on. `FFIPersister` derives `ASSET_LOCK_OPERATION_IDS` from the two
+/// slots, and a wallet drain reads "no row carries this id" as "not sent":
+/// an inherited no-op store would acknowledge an id it never kept, and an
+/// inherited load would answer "no id" for a lock that has one. Unwired, the
+/// capability is not derived and a drain is refused before any Core funds
+/// move.
+///
+/// The shielded-recipient pair is wired the same way, only when the bridge
+/// OVERRIDES `onPersistAssetLockShieldedRecipient`,
+/// `onLoadAssetLockShieldedRecipient` and `onPersistAssetLockUpsert`.
+/// `FFIPersister` derives `ASSET_LOCK_SHIELDED_RECIPIENTS` from the two
+/// slots: an inherited no-op load would answer "no recipient" for a lock
+/// built to pay one, and a resume would then accept any recipient. Unwired,
+/// the recipient is not persisted and a resume names it, as before the slots
+/// existed.
+///
+/// The identity-recipient pair is wired the same way, only when the bridge
+/// OVERRIDES `onPersistAssetLockIdentityRecipient`,
+/// `onLoadAssetLockIdentityRecipient` and `onPersistAssetLockUpsert`.
+/// `FFIPersister` derives `ASSET_LOCK_IDENTITY_RECIPIENTS` from the two
+/// slots: an inherited no-op store would acknowledge an assignment it never
+/// kept, and an inherited load would answer "no recipient" for a lock built
+/// to pay one identity, so a resume would pay whichever identity it is
+/// handed. Unwired, the wallet builds no unbound top-up lock and assigns no
+/// recipient.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
     extension_for(BridgeOverrides {
         sweeps: bridge_overrides(
@@ -265,39 +295,55 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistContactUpsert",
             CONTACT_UPSERT_DESCRIPTOR,
         ),
-        asset_lock_operation_ids: overrides_sidecar(
+        asset_lock_operation_ids: bridge_overrides(
             env,
             bridge,
-            &ASSET_LOCK_SIDECARS[OPERATION_ID],
+            "onPersistAssetLockOperationId",
+            PERSIST_ASSET_LOCK_OPERATION_ID_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadAssetLockOperationId",
+            LOAD_ASSET_LOCK_OPERATION_ID_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockUpsert",
+            ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
-        asset_lock_shielded_recipients: overrides_sidecar(
+        asset_lock_shielded_recipients: bridge_overrides(
             env,
             bridge,
-            &ASSET_LOCK_SIDECARS[SHIELDED_RECIPIENT],
+            "onPersistAssetLockShieldedRecipient",
+            PERSIST_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadAssetLockShieldedRecipient",
+            LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockUpsert",
+            ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
-        asset_lock_identity_recipients: overrides_sidecar(
+        asset_lock_identity_recipients: bridge_overrides(
             env,
             bridge,
-            &ASSET_LOCK_SIDECARS[IDENTITY_RECIPIENT],
+            "onPersistAssetLockIdentityRecipient",
+            PERSIST_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadAssetLockIdentityRecipient",
+            LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockUpsert",
+            ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
     })
-}
-
-/// Whether `bridge` overrides both the persist and the load method of
-/// `sidecar`: an inherited no-op persist would acknowledge a value it never
-/// stored, and an inherited load would report every row as recording none.
-fn overrides_sidecar(env: &mut JNIEnv, bridge: &JObject, sidecar: &AssetLockSidecar) -> bool {
-    bridge_overrides(
-        env,
-        bridge,
-        sidecar.persist_method,
-        ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR,
-    ) && bridge_overrides(
-        env,
-        bridge,
-        sidecar.load_method,
-        ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR,
-    )
 }
 
 /// Leave the account-registration and address-pool slots of `vtable` unwired
@@ -345,7 +391,7 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
 
 /// Which optional `NativePersistenceBridge` callbacks the concrete bridge
 /// supplies its own body for (see [`bridge_overrides`]).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct BridgeOverrides {
     /// `onWalletChangesetTransactionsSwept`.
     sweeps: bool,
@@ -360,13 +406,17 @@ struct BridgeOverrides {
     /// vouches for the contact requests read before it, which an inherited
     /// no-op contact upsert never keeps.
     private_contact_scan_state: bool,
-    /// `onPersistAssetLockOperationId` and `onLoadAssetLockOperationId`.
+    /// `onPersistAssetLockOperationId`, `onLoadAssetLockOperationId` and
+    /// `onPersistAssetLockUpsert`: an operation id is stored on the asset
+    /// lock's row, which an inherited no-op upsert never keeps.
     asset_lock_operation_ids: bool,
-    /// `onPersistAssetLockShieldedRecipient` and
-    /// `onLoadAssetLockShieldedRecipient`.
+    /// `onPersistAssetLockShieldedRecipient`,
+    /// `onLoadAssetLockShieldedRecipient` and `onPersistAssetLockUpsert`: a
+    /// recipient is stored on the asset lock's row too.
     asset_lock_shielded_recipients: bool,
-    /// `onPersistAssetLockIdentityRecipient` and
-    /// `onLoadAssetLockIdentityRecipient`.
+    /// `onPersistAssetLockIdentityRecipient`,
+    /// `onLoadAssetLockIdentityRecipient` and `onPersistAssetLockUpsert`:
+    /// the identity an unbound top-up pays is stored on the row as well.
     asset_lock_identity_recipients: bool,
 }
 
@@ -403,27 +453,31 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_private_contact_scan_state_wallets_free_fn: overrides
             .private_contact_scan_state
             .then_some(tramp_load_private_contact_scan_state_wallets_free),
-        // Each sidecar pair is wired whole or not at all: `FFIPersister`
-        // attests a sidecar capability only when both of its slots are
-        // present, and the host declares the bit.
         on_persist_asset_lock_operation_id_fn: overrides
             .asset_lock_operation_ids
-            .then_some(tramp_persist_asset_lock_sidecar::<OPERATION_ID>),
+            .then_some(tramp_persist_asset_lock_operation_id),
         on_load_asset_lock_operation_id_fn: overrides
             .asset_lock_operation_ids
-            .then_some(tramp_load_asset_lock_sidecar::<OPERATION_ID>),
+            .then_some(tramp_load_asset_lock_operation_id),
         on_persist_asset_lock_shielded_recipient_fn: overrides
             .asset_lock_shielded_recipients
-            .then_some(tramp_persist_asset_lock_sidecar::<SHIELDED_RECIPIENT>),
+            .then_some(tramp_persist_asset_lock_shielded_recipient),
         on_load_asset_lock_shielded_recipient_fn: overrides
             .asset_lock_shielded_recipients
-            .then_some(tramp_load_asset_lock_sidecar::<SHIELDED_RECIPIENT>),
+            .then_some(tramp_load_asset_lock_shielded_recipient),
         on_persist_asset_lock_identity_recipient_fn: overrides
             .asset_lock_identity_recipients
-            .then_some(tramp_persist_asset_lock_sidecar::<IDENTITY_RECIPIENT>),
+            .then_some(tramp_persist_asset_lock_identity_recipient),
         on_load_asset_lock_identity_recipient_fn: overrides
             .asset_lock_identity_recipients
-            .then_some(tramp_load_asset_lock_sidecar::<IDENTITY_RECIPIENT>),
+            .then_some(tramp_load_asset_lock_identity_recipient),
+        // Wired for every bridge: the base class's no-op body is exactly
+        // the behaviour of a host without the slot (verdicts only ever
+        // refine what the changeset callback writes), so there is no
+        // capability to strip the way the sweep slot has.
+        on_persist_wallet_changeset_utxo_verdicts_fn: Some(
+            tramp_persist_wallet_changeset_utxo_verdicts,
+        ),
         ..Default::default()
     }
 }
@@ -681,6 +735,32 @@ fn bytes_opt<'l>(
     }
     Ok(bytes(env, ptr, len)?.into())
 }
+
+/// A profile payment address as an optional JVM `byte[]`: the fixed buffer
+/// when `present`, JVM null otherwise.
+fn address_opt<'l>(
+    env: &JNIEnv<'l>,
+    present: bool,
+    address: &[u8],
+) -> Result<JObject<'l>, jni::errors::Error> {
+    if !present {
+        return Ok(JObject::null());
+    }
+    Ok(env.byte_array_from_slice(address)?.into())
+}
+
+/// `NativePersistenceBridge.onPersistIdentityUpsert`. The own DashPay
+/// profile's three payment addresses ride last as nullable `byte[]`s
+/// (Core, Platform, shielded); null means the profile publishes none.
+const IDENTITY_UPSERT_DESCRIPTOR: &str =
+    "([B[BJJZIBZ[B[Ljava/lang/String;[JZLjava/lang/String;Ljava/lang/String;\
+     Ljava/lang/String;[BZ[BZLjava/lang/String;[B[B[B)I";
+
+/// `NativePersistenceBridge.onPersistContactProfileDelta`. The contact
+/// profile's three payment addresses ride last as nullable `byte[]`s.
+const CONTACT_PROFILE_DELTA_DESCRIPTOR: &str =
+    "([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;\
+     [BZ[BZLjava/lang/String;J[B[B[B)I";
 
 // ── Bracketing + notification slots ───────────────────────────────────
 
@@ -1327,6 +1407,62 @@ unsafe extern "C" fn tramp_persist_private_contact_scan_state(
     })
 }
 
+/// Descriptor of `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`:
+/// `(walletId, outpoints, verdicts, spentAtHeights, count)`. Outpoints ride
+/// as ONE flat `byte[]` of 36-byte keys (`pack_outpoint_key`, the shape the
+/// handler stores them in), the verdict codes as one `byte[]` and the
+/// observed-spent heights as one `int[]`, all N long — the same flat packing
+/// as the sweep batches, since the count is chain-controlled and this runs
+/// inside the atomic persistence callback.
+const WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR: &str = "([B[B[B[II)I";
+
+/// Deliver the round's credit verdicts (see
+/// `PersistWalletChangesetUtxoVerdictsFn`): every `Received` / `Change`
+/// output of the round's records the engine did NOT credit, with the
+/// reason. Fired by `store()` inside the begin/end bracket BEFORE the
+/// changeset callback and only on rounds that carry a verdict, so the
+/// handler has them in hand when the round's `utxos_added` entries arrive.
+/// One bridge call for the whole set, in the slot's outpoint order.
+unsafe extern "C" fn tramp_persist_wallet_changeset_utxo_verdicts(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    verdicts: *const UtxoCreditVerdictFFI,
+    verdicts_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        // A null buffer that claims entries fails the round: read as "no
+        // verdicts", it would let the round's `utxos_added` persist a coin
+        // without the veto the producer meant to deliver.
+        let entries = slice_or_fail(verdicts, verdicts_count)?;
+        let mut packed_outpoints = Vec::with_capacity(entries.len() * 36);
+        let mut codes = Vec::with_capacity(entries.len());
+        let mut heights = Vec::with_capacity(entries.len());
+        for entry in entries {
+            packed_outpoints.extend_from_slice(&pack_outpoint_key(&entry.outpoint));
+            codes.push(entry.verdict);
+            heights.push(jint_height(entry.spent_at_height)?);
+        }
+        let outpoints_arr = env.byte_array_from_slice(&packed_outpoints)?;
+        let codes_arr = env.byte_array_from_slice(&codes)?;
+        let heights_arr = env.new_int_array(heights.len() as i32)?;
+        env.set_int_array_region(&heights_arr, 0, &heights)?;
+        env.call_method(
+            bridge,
+            "onWalletChangesetUtxoVerdicts",
+            WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR,
+            &[
+                (&wid).into(),
+                (&outpoints_arr).into(),
+                (&codes_arr).into(),
+                (&heights_arr).into(),
+                JValue::Int(entries.len() as i32),
+            ],
+        )?
+        .i()
+    })
+}
+
 /// Hand Rust a wallet's stored scan state (see
 /// `LoadPrivateContactScanStateFn`). The rows are staged in owned buffers
 /// and minted as raw arrays only once the whole read succeeded; a failed
@@ -1800,13 +1936,27 @@ unsafe fn persist_identity_upsert(
     let public_message = cstr_opt(env, e.dashpay_profile_public_message)?;
     let avatar_hash = env.byte_array_from_slice(&e.dashpay_profile_avatar_hash)?;
     let avatar_fp = env.byte_array_from_slice(&e.dashpay_profile_avatar_fingerprint)?;
+    let core_address = address_opt(
+        env,
+        e.dashpay_profile_core_payment_address_present,
+        &e.dashpay_profile_core_payment_address,
+    )?;
+    let platform_address = address_opt(
+        env,
+        e.dashpay_profile_platform_payment_address_present,
+        &e.dashpay_profile_platform_payment_address,
+    )?;
+    let shielded_address = address_opt(
+        env,
+        e.dashpay_profile_shielded_address_present,
+        &e.dashpay_profile_shielded_address,
+    )?;
 
     let code = env
         .call_method(
             bridge,
             "onPersistIdentityUpsert",
-            "([B[BJJZIBZ[B[Ljava/lang/String;[JZLjava/lang/String;Ljava/lang/String;\
-             Ljava/lang/String;[BZ[BZLjava/lang/String;)I",
+            IDENTITY_UPSERT_DESCRIPTOR,
             &[
                 wid.into(),
                 (&identity_id).into(),
@@ -1828,6 +1978,9 @@ unsafe fn persist_identity_upsert(
                 (&avatar_fp).into(),
                 JValue::Bool(e.dashpay_profile_avatar_fingerprint_present as u8),
                 (&public_message).into(),
+                (&core_address).into(),
+                (&platform_address).into(),
+                (&shielded_address).into(),
             ],
         )?
         .i()?;
@@ -1851,11 +2004,22 @@ unsafe fn persist_identity_upsert(
             let public_message = cstr_opt(env, row.public_message)?;
             let avatar_hash = env.byte_array_from_slice(&row.avatar_hash)?;
             let avatar_fp = env.byte_array_from_slice(&row.avatar_fingerprint)?;
+            let core_address = address_opt(
+                env,
+                row.core_payment_address_present,
+                &row.core_payment_address,
+            )?;
+            let platform_address = address_opt(
+                env,
+                row.platform_payment_address_present,
+                &row.platform_payment_address,
+            )?;
+            let shielded_address =
+                address_opt(env, row.shielded_address_present, &row.shielded_address)?;
             env.call_method(
                 bridge,
                 "onPersistContactProfileDelta",
-                "([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;\
-                 [BZ[BZLjava/lang/String;J)I",
+                CONTACT_PROFILE_DELTA_DESCRIPTOR,
                 &[
                     wid.into(),
                     (&identity_id).into(),
@@ -1870,6 +2034,9 @@ unsafe fn persist_identity_upsert(
                     JValue::Bool(row.avatar_fingerprint_present as u8),
                     (&public_message).into(),
                     JValue::Long(row.checked_at_ms as i64),
+                    (&core_address).into(),
+                    (&platform_address).into(),
+                    (&shielded_address).into(),
                 ],
             )?
             .i()
@@ -2197,6 +2364,253 @@ unsafe fn persist_contact_removal(
 
 // ── Asset locks ───────────────────────────────────────────────────────
 
+/// Descriptor of `NativePersistenceBridge.onPersistAssetLockUpsert`.
+const ASSET_LOCK_UPSERT_DESCRIPTOR: &str = "([B[B[BIBIJB[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onPersistAssetLockOperationId`:
+/// `(walletId, outPoint, operationId)`.
+const PERSIST_ASSET_LOCK_OPERATION_ID_DESCRIPTOR: &str = "([B[B[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadAssetLockOperationId`:
+/// `(walletId, outPoint) -> operationId`, JVM null when the row has none.
+const LOAD_ASSET_LOCK_OPERATION_ID_DESCRIPTOR: &str = "([B[B)[B";
+
+/// Descriptor of `NativePersistenceBridge.onPersistAssetLockShieldedRecipient`:
+/// `(walletId, outPoint, recipientRaw43)`.
+const PERSIST_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR: &str = "([B[B[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadAssetLockShieldedRecipient`:
+/// `(walletId, outPoint) -> recipientRaw43`, JVM null when the row has none.
+const LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR: &str = "([B[B)[B";
+
+/// Width of a raw Orchard recipient address (`SHIELDED_RECIPIENT_SIZE`).
+const ASSET_LOCK_SHIELDED_RECIPIENT_LEN: usize = 43;
+
+/// Descriptor of `NativePersistenceBridge.onPersistAssetLockIdentityRecipient`:
+/// `(walletId, outPoint, identityId)`.
+const PERSIST_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR: &str = "([B[B[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadAssetLockIdentityRecipient`:
+/// `(walletId, outPoint) -> identityId`, JVM null when the row has none.
+const LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR: &str = "([B[B)[B";
+
+/// Width of an identity id.
+const ASSET_LOCK_IDENTITY_RECIPIENT_LEN: usize = 32;
+
+/// Width of an asset-lock operation id (a UUID's bytes).
+const ASSET_LOCK_OPERATION_ID_LEN: usize = 16;
+
+/// Width of a raw outpoint: the txid in wire order, then the vout.
+const RAW_OUT_POINT_LEN: usize = 36;
+
+/// Associate an operation id with a tracked asset lock (see
+/// `PersistAssetLockOperationIdFn`). Fires after the lock's upsert, inside
+/// the same round, so the row and its id commit or roll back together.
+unsafe extern "C" fn tramp_persist_asset_lock_operation_id(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    operation_id: *const u8,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let operation_id = bytes(env, operation_id, ASSET_LOCK_OPERATION_ID_LEN)?;
+        env.call_method(
+            bridge,
+            "onPersistAssetLockOperationId",
+            PERSIST_ASSET_LOCK_OPERATION_ID_DESCRIPTOR,
+            &[(&wid).into(), (&out_point).into(), (&operation_id).into()],
+        )?
+        .i()
+    })
+}
+
+/// Whether a non-null array an asset-lock sidecar load
+/// (`onLoadAssetLockOperationId`, `onLoadAssetLockShieldedRecipient`,
+/// `onLoadAssetLockIdentityRecipient`) returned has the value's width. JVM null is "this lock has none"; an
+/// array of any other length is a malformed row, which fails the load and
+/// is never copied.
+fn sidecar_length_accepted<const N: usize>(length: i32) -> bool {
+    usize::try_from(length) == Ok(N)
+}
+
+/// Call the bridge's `(walletId, outPoint) -> ByteArray?` sidecar load
+/// `method` for one restored asset lock and hand its `N`-byte value to Rust.
+/// A thrown exception (an unreadable store, a row that is gone) or a value
+/// of another length returns `ERR_JNI`, which fails the whole load.
+///
+/// # Safety
+/// `wallet_id` and `out_point` must be readable for 32 and 36 bytes,
+/// `out_value` writable for `N` bytes, as the FFI load slots promise.
+unsafe fn load_asset_lock_sidecar<const N: usize>(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_value: *mut u8,
+    method: &str,
+    descriptor: &str,
+) -> i32 {
+    // A caller that cannot receive the answer gets a failed load, never a
+    // value read as absent.
+    if out_found.is_null() || out_value.is_null() {
+        return ERR_JNI;
+    }
+    *out_found = false;
+    let loaded = with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let returned = env
+            .call_method(
+                bridge,
+                method,
+                descriptor,
+                &[(&wid).into(), (&out_point).into()],
+            )?
+            .l()?;
+        if returned.is_null() {
+            return Ok(Ok(None));
+        }
+        let returned: JByteArray = returned.into();
+        // The width first: a malformed value is refused without copying it.
+        if !sidecar_length_accepted::<N>(env.get_array_length(&returned)?) {
+            return Ok(Err(()));
+        }
+        let mut value = [0i8; N];
+        env.get_byte_array_region(&returned, 0, &mut value)?;
+        Ok(Ok(Some(value.map(|b| b as u8))))
+    });
+    let Some(loaded) = loaded else {
+        return ERR_JNI;
+    };
+    match loaded {
+        Ok(Some(value)) => {
+            ptr::copy_nonoverlapping(value.as_ptr(), out_value, N);
+            *out_found = true;
+            0
+        }
+        Ok(None) => 0,
+        Err(()) => ERR_JNI,
+    }
+}
+
+/// Read a restored asset lock's operation id (see
+/// `LoadAssetLockOperationIdFn`). A failed or malformed read fails the whole
+/// load: an id read as absent would let a drain's status report "not sent"
+/// for a lock that was dispatched.
+unsafe extern "C" fn tramp_load_asset_lock_operation_id(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_operation_id: *mut u8,
+) -> i32 {
+    load_asset_lock_sidecar::<ASSET_LOCK_OPERATION_ID_LEN>(
+        context,
+        wallet_id,
+        out_point,
+        out_found,
+        out_operation_id,
+        "onLoadAssetLockOperationId",
+        LOAD_ASSET_LOCK_OPERATION_ID_DESCRIPTOR,
+    )
+}
+
+/// Associate the Orchard recipient of a shielded funding with its tracked
+/// asset lock (see `PersistAssetLockShieldedRecipientFn`). Fires after the
+/// lock's upsert, inside the same round, so the row and its recipient commit
+/// or roll back together.
+unsafe extern "C" fn tramp_persist_asset_lock_shielded_recipient(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    recipient_raw_43: *const u8,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let recipient = bytes(env, recipient_raw_43, ASSET_LOCK_SHIELDED_RECIPIENT_LEN)?;
+        env.call_method(
+            bridge,
+            "onPersistAssetLockShieldedRecipient",
+            PERSIST_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
+            &[(&wid).into(), (&out_point).into(), (&recipient).into()],
+        )?
+        .i()
+    })
+}
+
+/// Read a restored asset lock's shielded recipient (see
+/// `LoadAssetLockShieldedRecipientFn`). A failed or malformed read fails the
+/// whole load: a recipient read as absent would let a resume pay whatever
+/// recipient its caller names.
+unsafe extern "C" fn tramp_load_asset_lock_shielded_recipient(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_recipient_raw_43: *mut u8,
+) -> i32 {
+    load_asset_lock_sidecar::<ASSET_LOCK_SHIELDED_RECIPIENT_LEN>(
+        context,
+        wallet_id,
+        out_point,
+        out_found,
+        out_recipient_raw_43,
+        "onLoadAssetLockShieldedRecipient",
+        LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
+    )
+}
+
+/// Store the identity an unbound top-up pays on its tracked asset lock (see
+/// `PersistAssetLockIdentityRecipientFn`). Fires after the lock's upsert in
+/// the same round, or alone in a recipient-only assignment round; either
+/// way the row and its recipient commit or roll back together. The bridge's
+/// non-zero return (no row, or the row records another identity) fails the
+/// round.
+unsafe extern "C" fn tramp_persist_asset_lock_identity_recipient(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    identity_id_32: *const u8,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let identity = bytes(env, identity_id_32, ASSET_LOCK_IDENTITY_RECIPIENT_LEN)?;
+        env.call_method(
+            bridge,
+            "onPersistAssetLockIdentityRecipient",
+            PERSIST_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
+            &[(&wid).into(), (&out_point).into(), (&identity).into()],
+        )?
+        .i()
+    })
+}
+
+/// Read a restored asset lock's identity recipient (see
+/// `LoadAssetLockIdentityRecipientFn`). A failed or malformed read fails the
+/// whole load: a recipient read as absent would let a resume pay whatever
+/// identity its caller names.
+unsafe extern "C" fn tramp_load_asset_lock_identity_recipient(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_identity_id_32: *mut u8,
+) -> i32 {
+    load_asset_lock_sidecar::<ASSET_LOCK_IDENTITY_RECIPIENT_LEN>(
+        context,
+        wallet_id,
+        out_point,
+        out_found,
+        out_identity_id_32,
+        "onLoadAssetLockIdentityRecipient",
+        LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
+    )
+}
+
 unsafe extern "C" fn tramp_persist_asset_locks(
     context: *mut c_void,
     wallet_id: *const u8,
@@ -2215,7 +2629,7 @@ unsafe extern "C" fn tramp_persist_asset_locks(
                 env.call_method(
                     bridge,
                     "onPersistAssetLockUpsert",
-                    "([B[B[BIBIJB[B)I",
+                    ASSET_LOCK_UPSERT_DESCRIPTOR,
                     &[
                         (&wid).into(),
                         (&outpoint).into(),
@@ -2251,153 +2665,6 @@ unsafe extern "C" fn tramp_persist_asset_locks(
         }
         Ok(0)
     })
-}
-
-// ── Asset-lock sidecars ───────────────────────────────────────────────
-
-/// Descriptor of the three `NativePersistenceBridge.onPersistAssetLock*`
-/// sidecar methods: `(walletId, outPoint, value) -> rc`.
-const ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR: &str = "([B[B[B)I";
-
-/// Descriptor of the three `NativePersistenceBridge.onLoadAssetLock*` sidecar
-/// methods: `(walletId, outPoint) -> value`, null when the row records none.
-const ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR: &str = "([B[B)[B";
-
-/// One additive asset-lock sidecar (`PersistAssetLock*Fn` /
-/// `LoadAssetLock*Fn` in `platform_wallet_ffi::persistence`): the bridge
-/// methods that persist and load it and its fixed width, which is both the
-/// width persist reads and the only width load accepts.
-struct AssetLockSidecar {
-    persist_method: &'static str,
-    load_method: &'static str,
-    len: usize,
-}
-
-/// Index in [`ASSET_LOCK_SIDECARS`] of the 16-byte operation UUID
-/// (`ASSET_LOCK_OPERATION_IDS`).
-const OPERATION_ID: usize = 0;
-/// Index in [`ASSET_LOCK_SIDECARS`] of the raw 43-byte Orchard recipient
-/// (`ASSET_LOCK_SHIELDED_RECIPIENTS`, `out_recipient_raw_43`).
-const SHIELDED_RECIPIENT: usize = 1;
-/// Index in [`ASSET_LOCK_SIDECARS`] of the 32-byte identity an unbound
-/// top-up pays (`ASSET_LOCK_IDENTITY_RECIPIENTS`).
-const IDENTITY_RECIPIENT: usize = 2;
-
-/// Every asset-lock sidecar, indexed by [`OPERATION_ID`],
-/// [`SHIELDED_RECIPIENT`] and [`IDENTITY_RECIPIENT`]; the trampolines take
-/// the index as a const generic.
-const ASSET_LOCK_SIDECARS: [AssetLockSidecar; 3] = [
-    AssetLockSidecar {
-        persist_method: "onPersistAssetLockOperationId",
-        load_method: "onLoadAssetLockOperationId",
-        len: 16,
-    },
-    AssetLockSidecar {
-        persist_method: "onPersistAssetLockShieldedRecipient",
-        load_method: "onLoadAssetLockShieldedRecipient",
-        len: 43,
-    },
-    AssetLockSidecar {
-        persist_method: "onPersistAssetLockIdentityRecipient",
-        load_method: "onLoadAssetLockIdentityRecipient",
-        len: 32,
-    },
-];
-
-/// `PersistAssetLock*Fn` for the sidecar at index `S` of
-/// [`ASSET_LOCK_SIDECARS`]. The bridge's return is the callback's: non-zero
-/// (a different value already stored, no row, no open round) fails the
-/// round.
-///
-/// # Safety
-/// `wallet_id` points to 32 readable bytes, `out_point` to 36 and `value` to
-/// the sidecar's `len`, for the duration of the call.
-unsafe extern "C" fn tramp_persist_asset_lock_sidecar<const S: usize>(
-    context: *mut c_void,
-    wallet_id: *const u8,
-    out_point: *const u8,
-    value: *const u8,
-) -> i32 {
-    // An out-of-range `S` fails to compile rather than panicking across the FFI.
-    let sidecar = const { &ASSET_LOCK_SIDECARS[S] };
-    if wallet_id.is_null() || out_point.is_null() || value.is_null() {
-        return ERR_JNI;
-    }
-    with_bridge(context, |env, bridge| {
-        let wid = id32(env, wallet_id)?;
-        let outpoint = bytes(env, out_point, 36)?;
-        let value = bytes(env, value, sidecar.len)?;
-        env.call_method(
-            bridge,
-            sidecar.persist_method,
-            ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR,
-            &[(&wid).into(), (&outpoint).into(), (&value).into()],
-        )?
-        .i()
-    })
-}
-
-/// `LoadAssetLock*Fn` for the sidecar at index `S` of
-/// [`ASSET_LOCK_SIDECARS`]: ask the bridge for the value and write it out. A
-/// JVM `null` is a row recording none (`*out_found = false`, success). An
-/// exception (a missing or unreadable row) or a value of the wrong width
-/// returns `ERR_JNI`, which fails the whole native load rather than reading
-/// as a lock without the value.
-///
-/// # Safety
-/// `wallet_id` points to 32 readable bytes and `out_point` to 36;
-/// `out_found` is writable and `out_value` points to the sidecar's `len`
-/// writable bytes.
-unsafe extern "C" fn tramp_load_asset_lock_sidecar<const S: usize>(
-    context: *mut c_void,
-    wallet_id: *const u8,
-    out_point: *const u8,
-    out_found: *mut bool,
-    out_value: *mut u8,
-) -> i32 {
-    // An out-of-range `S` fails to compile rather than panicking across the FFI.
-    let sidecar = const { &ASSET_LOCK_SIDECARS[S] };
-    if wallet_id.is_null() || out_point.is_null() || out_found.is_null() || out_value.is_null() {
-        return ERR_JNI;
-    }
-    *out_found = false;
-    let loaded = with_bridge_load(context, |env, bridge| {
-        let wid = id32(env, wallet_id)?;
-        let outpoint = bytes(env, out_point, 36)?;
-        let value = env
-            .call_method(
-                bridge,
-                sidecar.load_method,
-                ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR,
-                &[(&wid).into(), (&outpoint).into()],
-            )?
-            .l()?;
-        if value.is_null() {
-            return Ok(None);
-        }
-        env.convert_byte_array(JByteArray::from(value)).map(Some)
-    });
-    let Some(loaded) = loaded else {
-        return ERR_JNI;
-    };
-    match sidecar_value(loaded, sidecar.len) {
-        Ok(None) => 0,
-        Ok(Some(value)) => {
-            ptr::copy_nonoverlapping(value.as_ptr(), out_value, sidecar.len);
-            *out_found = true;
-            0
-        }
-        Err(()) => ERR_JNI,
-    }
-}
-
-/// The `len`-byte value a sidecar load returned: `None` for a row recording
-/// none, an error for a value of any other width.
-fn sidecar_value(loaded: Option<Vec<u8>>, len: usize) -> Result<Option<Vec<u8>>, ()> {
-    match loaded {
-        Some(value) if value.len() != len => Err(()),
-        loaded => Ok(loaded),
-    }
 }
 
 // ── Invitations (DIP-13) ──────────────────────────────────────────────
@@ -4148,6 +4415,16 @@ fn build_contact_profile_restore(
             Ok(f) => (f, true),
             Err(_) => ([0u8; 8], false),
         };
+    // A stored address of any other length restores as absent; the wallet
+    // decides at restore whether the bytes it gets are an address
+    // (`normalize_persisted_profile`).
+    let (core_payment_address, core_payment_address_present) =
+        fixed_bytes::<21>(&read_bytes_field_vec(env, holder, "corePaymentAddress")?);
+    let (platform_payment_address, platform_payment_address_present) = fixed_bytes::<21>(
+        &read_bytes_field_vec(env, holder, "platformPaymentAddress")?,
+    );
+    let (shielded_address, shielded_address_present) =
+        fixed_bytes::<43>(&read_bytes_field_vec(env, holder, "shieldedAddress")?);
 
     Ok(ContactProfileRestoreStaged {
         row: ContactProfileRestoreEntryFFI {
@@ -4159,6 +4436,12 @@ fn build_contact_profile_restore(
             avatar_hash_present,
             avatar_fingerprint,
             avatar_fingerprint_present,
+            core_payment_address,
+            core_payment_address_present,
+            platform_payment_address,
+            platform_payment_address_present,
+            shielded_address,
+            shielded_address_present,
             public_message: ptr::null(),
             checked_at_ms,
         },
@@ -4167,6 +4450,16 @@ fn build_contact_profile_restore(
         avatar_url,
         public_message,
     })
+}
+
+/// Copy `bytes` into a fixed `N`-byte buffer with its presence flag; any
+/// other length is absent with a zeroed buffer, the shape the restore FFI
+/// struct carries.
+fn fixed_bytes<const N: usize>(bytes: &[u8]) -> ([u8; N], bool) {
+    match <[u8; N]>::try_from(bytes) {
+        Ok(buffer) => (buffer, true),
+        Err(_) => ([0; N], false),
+    }
 }
 
 /// Rebuild one DashPay contact row from a Kotlin `ContactRequestRestoreData`
@@ -5069,12 +5362,27 @@ unsafe extern "C" fn tramp_get_core_tx_record_free(
 ///
 /// # Safety
 /// `ptr` must point to `count` valid `T`s (or be null with `count == 0`).
-unsafe fn slice_or_empty<'a, T>(ptr: *const T, count: usize) -> &'a [T] {
+pub(crate) unsafe fn slice_or_empty<'a, T>(ptr: *const T, count: usize) -> &'a [T] {
     if ptr.is_null() || count == 0 {
         &[]
     } else {
         std::slice::from_raw_parts(ptr, count)
     }
+}
+
+/// As [`slice_or_empty`], except that a null pointer with a non-zero
+/// count is an error rather than an empty slice — for a slot whose entries
+/// must not be dropped silently (`with_bridge` maps the error to
+/// `ERR_JNI`, failing the round).
+///
+/// # Safety
+/// A non-null `ptr` must be readable for `count` elements for the callback
+/// window.
+unsafe fn slice_or_fail<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], jni::errors::Error> {
+    if ptr.is_null() && count > 0 {
+        return Err(jni::errors::Error::NullPtr("a non-empty callback slice"));
+    }
+    Ok(slice_or_empty(ptr, count))
 }
 
 /// Pack an [`OutPointFFI`] into the 36-byte key (raw txid ‖ little-endian
@@ -5440,6 +5748,13 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     // literal at the `call_method` site in
     // `tramp_persist_wallet_changeset_chain_lock_height`.
     ("onWalletChangesetChainLockHeight", "([BI)I"),
+    // Same drift risk again: this slot fires only on rounds that carry a
+    // credit verdict. The same constant is bound at the `call_method` site
+    // in `tramp_persist_wallet_changeset_utxo_verdicts`.
+    (
+        "onWalletChangesetUtxoVerdicts",
+        WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR,
+    ),
     (
         "onWalletChangesetDashPayBackfill",
         WALLET_CHANGESET_DASHPAY_BACKFILL_DESCRIPTOR,
@@ -5458,16 +5773,11 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onLoadPrivateContactScanStateWallets",
         LOAD_PRIVATE_CONTACT_SCAN_STATE_WALLETS_DESCRIPTOR,
     ),
-    (
-        "onPersistIdentityUpsert",
-        "([B[BJJZIBZ[B[Ljava/lang/String;[JZLjava/lang/String;Ljava/lang/String;\
-         Ljava/lang/String;[BZ[BZLjava/lang/String;)I",
-    ),
+    ("onPersistIdentityUpsert", IDENTITY_UPSERT_DESCRIPTOR),
     ("onPersistIdentityRemoval", "([B[B)I"),
     (
         "onPersistContactProfileDelta",
-        "([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;\
-         [BZ[BZLjava/lang/String;J)I",
+        CONTACT_PROFILE_DELTA_DESCRIPTOR,
     ),
     ("onPersistIdentityKeyUpsert", IDENTITY_KEY_UPSERT_DESCRIPTOR),
     ("onPersistIdentityKeyRemoval", "([B[BI)I"),
@@ -5477,34 +5787,38 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     ("onPersistContactUpsert", CONTACT_UPSERT_DESCRIPTOR),
     ("onPersistContactRemovalSent", "([B[B[B)I"),
     ("onPersistContactRemovalIncoming", "([B[B[B)I"),
-    ("onPersistAssetLockUpsert", "([B[B[BIBIJB[B)I"),
+    ("onPersistAssetLockUpsert", ASSET_LOCK_UPSERT_DESCRIPTOR),
     ("onPersistAssetLockRemoval", "([B[B)I"),
-    // Wired only for a bridge that overrides both of a pair
-    // (`overrides_sidecar`), so a drifted descriptor would silently drop the
-    // slots and the capability.
+    // Wired only for a bridge that overrides both (`bridge_overrides`), so a
+    // drifted descriptor would silently drop the slots, the capability and
+    // with it every wallet drain.
     (
-        ASSET_LOCK_SIDECARS[OPERATION_ID].persist_method,
-        ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR,
+        "onPersistAssetLockOperationId",
+        PERSIST_ASSET_LOCK_OPERATION_ID_DESCRIPTOR,
     ),
     (
-        ASSET_LOCK_SIDECARS[OPERATION_ID].load_method,
-        ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR,
+        "onLoadAssetLockOperationId",
+        LOAD_ASSET_LOCK_OPERATION_ID_DESCRIPTOR,
+    ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // recipient slots and the capability.
+    (
+        "onPersistAssetLockShieldedRecipient",
+        PERSIST_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
     ),
     (
-        ASSET_LOCK_SIDECARS[SHIELDED_RECIPIENT].persist_method,
-        ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR,
+        "onLoadAssetLockShieldedRecipient",
+        LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
+    ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // identity-recipient slots, the capability and every unbound top-up.
+    (
+        "onPersistAssetLockIdentityRecipient",
+        PERSIST_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
     ),
     (
-        ASSET_LOCK_SIDECARS[SHIELDED_RECIPIENT].load_method,
-        ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR,
-    ),
-    (
-        ASSET_LOCK_SIDECARS[IDENTITY_RECIPIENT].persist_method,
-        ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR,
-    ),
-    (
-        ASSET_LOCK_SIDECARS[IDENTITY_RECIPIENT].load_method,
-        ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR,
+        "onLoadAssetLockIdentityRecipient",
+        LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
     ),
     ("onPersistInvitationUpsert", "([B[BIJIIZI)I"),
     ("onPersistInvitationRemoval", "([B[B)I"),
@@ -5598,6 +5912,24 @@ mod tests {
     use dashcore::{ScriptBuf, Transaction, Txid};
 
     use super::*;
+
+    #[test]
+    fn should_restore_only_exact_length_profile_addresses() {
+        assert_eq!(fixed_bytes::<21>(&[0x11; 21]), ([0x11; 21], true));
+        assert_eq!(fixed_bytes::<43>(&[0x22; 43]), ([0x22; 43], true));
+        assert_eq!(fixed_bytes::<21>(&[]), ([0; 21], false));
+        assert_eq!(fixed_bytes::<21>(&[0x33; 20]), ([0; 21], false));
+        assert_eq!(fixed_bytes::<43>(&[0x33; 21]), ([0; 43], false));
+    }
+
+    #[test]
+    fn should_append_the_three_payment_addresses_to_the_profile_descriptors() {
+        let compact = |d: &str| d.split_whitespace().collect::<String>();
+        assert!(compact(IDENTITY_UPSERT_DESCRIPTOR).ends_with("Ljava/lang/String;[B[B[B)I"));
+        assert!(compact(CONTACT_PROFILE_DELTA_DESCRIPTOR).ends_with("Ljava/lang/String;J[B[B[B)I"));
+        assert!(!IDENTITY_UPSERT_DESCRIPTOR.contains(' '));
+        assert!(!CONTACT_PROFILE_DELTA_DESCRIPTOR.contains(' '));
+    }
 
     fn valid_provider_transaction() -> Transaction {
         let payload = ProviderUpdateServicePayload {
@@ -5708,7 +6040,9 @@ mod tests {
                 header,
                 backfill,
                 private_contact_scan_state: false,
-                ..BridgeOverrides::default()
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+                asset_lock_identity_recipients: false,
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -5721,7 +6055,9 @@ mod tests {
             header: false,
             backfill: false,
             private_contact_scan_state: false,
-            ..BridgeOverrides::default()
+            asset_lock_operation_ids: false,
+            asset_lock_shielded_recipients: false,
+            asset_lock_identity_recipients: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
@@ -5739,7 +6075,9 @@ mod tests {
                 header: false,
                 backfill: false,
                 private_contact_scan_state: wired,
-                ..BridgeOverrides::default()
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+                asset_lock_identity_recipients: false,
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -5793,20 +6131,106 @@ mod tests {
         );
     }
 
-    /// Each asset-lock sidecar pair is wired only for a bridge that overrides
-    /// both of its methods, independently of the others, and `FFIPersister`
-    /// attests the matching capability (declared by the host) only with the
-    /// pair wired: an inherited no-op persist would acknowledge a value it
-    /// never stored, an inherited load would report every row as recording
-    /// none.
+    /// The operation-id pair is wired together or not at all: `FFIPersister`
+    /// derives `ASSET_LOCK_OPERATION_IDS` from both slots, and a bridge that
+    /// inherits either no-op must not attest it.
     #[test]
-    fn should_wire_each_asset_lock_sidecar_pair_only_for_a_bridge_that_overrides_both() {
+    fn should_wire_the_operation_id_slots_only_for_a_bridge_that_stores_and_loads_them() {
+        for wired in [false, true] {
+            let extension = extension_for(BridgeOverrides {
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: wired,
+                asset_lock_shielded_recipients: false,
+                asset_lock_identity_recipients: false,
+            });
+            assert_eq!(
+                extension.on_persist_asset_lock_operation_id_fn.is_some(),
+                wired
+            );
+            assert_eq!(
+                extension.on_load_asset_lock_operation_id_fn.is_some(),
+                wired
+            );
+            // The shielded-recipient sidecar is a separate capability this
+            // bridge does not implement.
+            assert!(extension
+                .on_persist_asset_lock_shielded_recipient_fn
+                .is_none());
+            assert!(extension.on_load_asset_lock_shielded_recipient_fn.is_none());
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B", "[B"]), "int"),
+            PERSIST_ASSET_LOCK_OPERATION_ID_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "[B"),
+            LOAD_ASSET_LOCK_OPERATION_ID_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(
+                &names(&["[B", "[B", "[B", "int", "byte", "int", "long", "byte", "[B"]),
+                "int"
+            ),
+            ASSET_LOCK_UPSERT_DESCRIPTOR
+        );
+    }
+
+    /// The shielded-recipient pair is wired together or not at all, and
+    /// apart from the operation-id pair: `FFIPersister` derives
+    /// `ASSET_LOCK_SHIELDED_RECIPIENTS` from both slots, and a bridge that
+    /// inherits either no-op must not attest it.
+    #[test]
+    fn should_wire_the_shielded_recipient_slots_only_for_a_bridge_that_stores_and_loads_them() {
+        for wired in [false, true] {
+            let extension = extension_for(BridgeOverrides {
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: wired,
+                asset_lock_identity_recipients: false,
+            });
+            assert_eq!(
+                extension
+                    .on_persist_asset_lock_shielded_recipient_fn
+                    .is_some(),
+                wired
+            );
+            assert_eq!(
+                extension.on_load_asset_lock_shielded_recipient_fn.is_some(),
+                wired
+            );
+            assert!(extension.on_persist_asset_lock_operation_id_fn.is_none());
+            assert!(extension.on_load_asset_lock_operation_id_fn.is_none());
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B", "[B"]), "int"),
+            PERSIST_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "[B"),
+            LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR
+        );
+    }
+
+    /// The identity-recipient pair is wired together or not at all, and
+    /// apart from the other sidecars; `FFIPersister` attests
+    /// `ASSET_LOCK_IDENTITY_RECIPIENTS` (declared by the host) only with both
+    /// slots wired, since an inherited no-op store would acknowledge an
+    /// assignment it never kept and an inherited load would read every row as
+    /// paying no one.
+    #[test]
+    fn should_wire_the_identity_recipient_slots_only_for_a_bridge_that_stores_and_loads_them() {
         use platform_wallet_ffi::manager::effective_persistence_capabilities;
         use platform_wallet_ffi::{
             PersistenceCapabilitiesFFI, PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS as IDENTITY,
-            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_OPERATION_IDS as OPERATION,
-            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS as SHIELDED,
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS,
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS,
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE,
@@ -5817,144 +6241,83 @@ mod tests {
             bits: PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS
                 | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE
                 | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS
-                | OPERATION
-                | SHIELDED
                 | IDENTITY,
         };
-        for (operation, shielded, identity) in [
-            (false, false, false),
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-            (true, true, true),
-        ] {
+        for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
-                asset_lock_operation_ids: operation,
-                asset_lock_shielded_recipients: shielded,
-                asset_lock_identity_recipients: identity,
-                ..BridgeOverrides::default()
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+                asset_lock_identity_recipients: wired,
             });
-            assert_eq!(
-                extension.on_persist_asset_lock_operation_id_fn.is_some(),
-                operation
-            );
-            assert_eq!(
-                extension.on_load_asset_lock_operation_id_fn.is_some(),
-                operation
-            );
-            assert_eq!(
-                extension
-                    .on_persist_asset_lock_shielded_recipient_fn
-                    .is_some(),
-                shielded
-            );
-            assert_eq!(
-                extension.on_load_asset_lock_shielded_recipient_fn.is_some(),
-                shielded
-            );
             assert_eq!(
                 extension
                     .on_persist_asset_lock_identity_recipient_fn
                     .is_some(),
-                identity
+                wired
             );
             assert_eq!(
                 extension.on_load_asset_lock_identity_recipient_fn.is_some(),
-                identity
+                wired
             );
+            assert!(extension.on_persist_asset_lock_operation_id_fn.is_none());
+            assert!(extension
+                .on_persist_asset_lock_shielded_recipient_fn
+                .is_none());
 
             let mut vtable = build_vtable(ptr::null_mut());
             // `release_fn` must not run on the null context.
             vtable.release_fn = None;
             let bits =
                 unsafe { effective_persistence_capabilities(vtable, &declared, &extension) }.bits();
-            assert_eq!(bits & OPERATION != 0, operation, "operation ids");
-            assert_eq!(bits & SHIELDED != 0, shielded, "shielded recipients");
-            assert_eq!(bits & IDENTITY != 0, identity, "identity recipients");
+            assert_eq!(bits & IDENTITY != 0, wired);
         }
-    }
-
-    /// The override probe and the trampolines use one descriptor per shape,
-    /// matching `NativePersistenceBridge`'s `(ByteArray, ByteArray, ByteArray)
-    /// -> Int` persists and `(ByteArray, ByteArray) -> ByteArray?` loads.
-    #[test]
-    fn should_describe_the_asset_lock_sidecar_methods_as_the_bridge_declares_them() {
         let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         assert_eq!(
             method_descriptor(&names(&["[B", "[B", "[B"]), "int"),
-            ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR
+            PERSIST_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR
         );
         assert_eq!(
             method_descriptor(&names(&["[B", "[B"]), "[B"),
-            ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR
+            LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR
         );
-        // Every sidecar's pair is in the table the descriptor smoke test
-        // resolves against the bridge class.
-        for sidecar in &ASSET_LOCK_SIDECARS {
-            for (name, descriptor) in [
-                (
-                    sidecar.persist_method,
-                    ASSET_LOCK_SIDECAR_PERSIST_DESCRIPTOR,
-                ),
-                (sidecar.load_method, ASSET_LOCK_SIDECAR_LOAD_DESCRIPTOR),
-            ] {
-                assert!(
-                    BRIDGE_METHOD_TABLE.contains(&(name, descriptor)),
-                    "{name} {descriptor} is checked by the descriptor smoke test"
-                );
-            }
+    }
+
+    /// A loaded identity recipient is accepted only at 32 bytes; any other
+    /// length fails the load before the array is copied.
+    #[test]
+    fn should_accept_a_loaded_identity_recipient_only_at_32_bytes() {
+        let accepted = sidecar_length_accepted::<ASSET_LOCK_IDENTITY_RECIPIENT_LEN>;
+        assert!(accepted(32));
+        for length in [0, 31, 33, 43, -1, i32::MAX] {
+            assert!(!accepted(length), "length {length}");
         }
     }
 
-    /// A sidecar load reads a JVM `null` as "the row records none" and
-    /// refuses a value of any other width, which fails the native load.
+    /// A loaded operation id is accepted only at 16 bytes; any other length
+    /// fails the load before the array is copied.
     #[test]
-    fn should_accept_only_a_null_or_an_exact_width_sidecar_value() {
-        assert_eq!(sidecar_value(None, 32), Ok(None));
-        assert_eq!(sidecar_value(Some(vec![7; 32]), 32), Ok(Some(vec![7; 32])));
-        assert_eq!(sidecar_value(Some(vec![7; 31]), 32), Err(()));
-        assert_eq!(sidecar_value(Some(vec![7; 33]), 32), Err(()));
-        assert_eq!(sidecar_value(Some(Vec::new()), 16), Err(()));
+    fn should_accept_a_loaded_operation_id_only_at_sixteen_bytes() {
+        let accepted = sidecar_length_accepted::<ASSET_LOCK_OPERATION_ID_LEN>;
+        assert!(accepted(16));
+        for length in [0, 15, 17, -1, i32::MAX] {
+            assert!(!accepted(length), "length {length}");
+        }
     }
 
-    /// Null pointers from native are refused before the JVM is reached.
+    /// A loaded shielded recipient is accepted only at 43 bytes; any other
+    /// length fails the load before the array is copied.
     #[test]
-    fn should_refuse_a_sidecar_callback_with_a_null_pointer() {
-        let id = [0u8; 32];
-        let out_point = [0u8; 36];
-        let mut found = true;
-        let mut value = [0u8; 32];
-        unsafe {
-            assert_eq!(
-                tramp_persist_asset_lock_sidecar::<IDENTITY_RECIPIENT>(
-                    ptr::null_mut(),
-                    id.as_ptr(),
-                    out_point.as_ptr(),
-                    ptr::null(),
-                ),
-                ERR_JNI
-            );
-            assert_eq!(
-                tramp_load_asset_lock_sidecar::<IDENTITY_RECIPIENT>(
-                    ptr::null_mut(),
-                    id.as_ptr(),
-                    out_point.as_ptr(),
-                    &mut found,
-                    ptr::null_mut(),
-                ),
-                ERR_JNI
-            );
-            assert_eq!(
-                tramp_load_asset_lock_sidecar::<IDENTITY_RECIPIENT>(
-                    ptr::null_mut(),
-                    ptr::null(),
-                    out_point.as_ptr(),
-                    &mut found,
-                    value.as_mut_ptr(),
-                ),
-                ERR_JNI
-            );
+    fn should_accept_a_loaded_shielded_recipient_only_at_43_bytes() {
+        let accepted = sidecar_length_accepted::<ASSET_LOCK_SHIELDED_RECIPIENT_LEN>;
+        assert!(accepted(43));
+        for length in [0, 42, 44, -1, i32::MAX] {
+            assert!(!accepted(length), "length {length}");
         }
+        assert!(!accepted(16), "an operation id is not a recipient");
     }
 
     /// A read position and a shielded address survive the packed arrays the
@@ -6051,11 +6414,31 @@ mod tests {
     }
 
     #[test]
+    fn a_null_verdict_buffer_that_claims_entries_fails_the_round() {
+        let none: *const UtxoCreditVerdictFFI = ptr::null();
+        assert!(unsafe { slice_or_fail(none, 0) }.unwrap().is_empty());
+        assert!(unsafe { slice_or_fail(none, 2) }.is_err());
+        let values = [7u8, 8];
+        assert_eq!(
+            unsafe { slice_or_fail(values.as_ptr(), 2) }.unwrap(),
+            &values
+        );
+    }
+
+    #[test]
     fn sweeps_callback_descriptor_ships_flat_arrays_and_an_explicit_height_pair() {
         // walletId, packed txids + count, winner, packed released outpoints
         // + count, (hasWinnerMinedHeight, winnerMinedHeight) — must match
         // `NativePersistenceBridge.onWalletChangesetTransactionsSwept`.
         assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZI)I");
+    }
+
+    #[test]
+    fn utxo_verdicts_callback_descriptor_ships_flat_arrays_and_a_count() {
+        // walletId, packed 36-byte outpoints, verdict codes, observed-spent
+        // heights, count — must match
+        // `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`.
+        assert_eq!(WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR, "([B[B[B[II)I");
     }
 
     #[test]

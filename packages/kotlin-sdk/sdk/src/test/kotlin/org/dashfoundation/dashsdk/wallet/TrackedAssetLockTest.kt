@@ -31,6 +31,7 @@ class TrackedAssetLockTest {
                 row(4, 2), // address top-up
                 row(0, 4), // consumed: terminal tombstone, never recoverable
                 row(1, 5), // recovered from chain: user-driven recovery allowed
+                row(2, 6), // drain completed: terminal, never recoverable
                 row(0, 2, txidSize = 31),
             ),
         )

@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.credits
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -11,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,6 +43,7 @@ import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
@@ -82,9 +86,9 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    val identity by container.database.identityDao()
-        .observeByIdentityId(idBytes)
-        .collectAsStateWithLifecycle(initialValue = null)
+    val identity by remember(idBytes) {
+        container.database.identityDao().observeByIdentityId(idBytes)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
     val wallet = rememberManagedWalletFor(identity?.walletId)
 
     var amountText by rememberSaveable { mutableStateOf("50000000") } // 0.5 DASH in duffs
@@ -99,6 +103,7 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     var selectedUnassignedLock by remember { mutableStateOf<TrackedAssetLock?>(null) }
     var assignIdentityHex by rememberSaveable(identityIdHex) { mutableStateOf(identityIdHex) }
     var isAssigning by remember { mutableStateOf(false) }
+    var spentRiskAcknowledged by remember { mutableStateOf(false) }
     var paidIdentityHex by remember { mutableStateOf<String?>(null) }
     // Bumped after an assignment so the tracked-lock snapshot is re-read.
     var reloadKey by remember { mutableStateOf(0) }
@@ -209,6 +214,8 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                             identityHex = assignIdentityHex,
                             onIdentityHexChange = { assignIdentityHex = it },
                             isAssigning = isAssigning,
+                            spentRiskAcknowledged = spentRiskAcknowledged,
+                            onSpentRiskAcknowledgedChange = { spentRiskAcknowledged = it },
                             onAssign = assign@{
                                 val mgr = manager ?: return@assign
                                 val w = wallet ?: return@assign
@@ -219,7 +226,11 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                                             walletHandle = w.handle,
                                             lock = selectedLock,
                                             identityId = assignIdentityHex.hexToBytes(),
+                                            // The user ticked the box under the
+                                            // warning that the lock may be spent.
+                                            acknowledgeUnknownConsumption = spentRiskAcknowledged,
                                         )
+                                        spentRiskAcknowledged = false
                                         reloadKey++
                                     } catch (e: Exception) {
                                         error = e.message ?: "Assigning the identity failed"
@@ -301,7 +312,10 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
 /**
  * Unbound top-up locks that record no identity: Rust refuses to resume them
  * until the user assigns the identity they pay, which is permanent. The id is
- * entered as hex and defaults to the screen's identity.
+ * entered as hex and defaults to the screen's identity. Such a lock was not
+ * built with a recipient, so Platform may already have used it: the user
+ * must acknowledge that before assigning, and the acknowledgement is what
+ * `assignTopUpRecipient` receives.
  */
 @Composable
 private fun UnassignedTopUpLocks(
@@ -311,6 +325,8 @@ private fun UnassignedTopUpLocks(
     identityHex: String,
     onIdentityHexChange: (String) -> Unit,
     isAssigning: Boolean,
+    spentRiskAcknowledged: Boolean,
+    onSpentRiskAcknowledgedChange: (Boolean) -> Unit,
     onAssign: () -> Unit,
 ) {
     Text(
@@ -319,7 +335,7 @@ private fun UnassignedTopUpLocks(
         modifier = Modifier.testTag("topUpIdentityFromCore.unassigned.header"),
     )
     Text(
-        "These locks were rebuilt from the chain and do not record which identity they top up. " +
+        "These locks do not record which identity they top up. " +
             "Assign one (permanently) before resuming it.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -339,10 +355,22 @@ private fun UnassignedTopUpLocks(
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("topUpIdentityFromCore.unassigned.identity"),
     )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = spentRiskAcknowledged,
+            onCheckedChange = onSpentRiskAcknowledgedChange,
+            modifier = Modifier.testTag("topUpIdentityFromCore.unassigned.acknowledge"),
+        )
+        Text(
+            "I understand Platform may already have used this lock and its funds may already " +
+                "be spent. If so, the resume is refused and nothing is paid twice.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
     SubmitButton(
         text = "Assign identity",
         isLoading = isAssigning,
-        enabled = !isAssigning && isIdentityIdHex(identityHex),
+        enabled = !isAssigning && spentRiskAcknowledged && isIdentityIdHex(identityHex),
         modifier = Modifier.fillMaxWidth().testTag("topUpIdentityFromCore.unassigned.assign"),
         onClick = onAssign,
     )

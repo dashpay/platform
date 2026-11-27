@@ -15,23 +15,13 @@ import java.util.Date
  * No FK to `wallets`: the Swift model declares no relationship — rows are
  * deleted manually by wallet teardown (`deleteWalletData`), which the
  * `AssetLockDao.deleteByWallet` mirror covers.
- *
- * The three sidecar columns ([operationId], [shieldedRecipientRaw43],
- * [identityRecipientId]) are written by their own persistence callbacks,
- * which native fires after the row's upsert in the same changeset (see the
- * `PersistAssetLock*Fn` typedefs in
- * `packages/rs-platform-wallet-ffi/src/persistence.rs`). Each is immutable
- * once stored: the handler refuses a different value, and the
- * `asset_locks_*_immutable` triggers [DashDatabase] installs refuse one at
- * the SQL layer too, as the SQLite store's V019, V020 and V023 triggers do. A later
- * upsert of the row carries them forward rather than clearing them.
- * `(walletId, operationId)` is unique, as SQLite's
- * `asset_locks_wallet_operation_id` index is (NULLs never collide).
  */
 @Entity(
     tableName = "asset_locks",
     indices = [
         Index(value = ["walletId"]),
+        // One lock per operation id within a wallet. SQLite treats NULLs as
+        // distinct in a unique index, so locks without an id are unaffected.
         Index(value = ["walletId", "operationId"], unique = true),
     ],
 )
@@ -58,8 +48,9 @@ data class AssetLockEntity(
      * 2 InstantSendLocked, 3 ChainLocked, 4 Consumed,
      * 5 RecoveredFromChain, 6 DrainCompleted.
      *
-     * `4` and `6` are terminal (`6`, a proven wallet-drain consumption, is
-     * the stronger: only another `6` overwrites it); `5` is NOT, its higher discriminant
+     * `4` and `6` are terminal (`6` is the receipt of a finished wallet
+     * drain, and the only status that reports its operation as completed);
+     * `5` is NOT, its higher discriminant
      * notwithstanding. `5` means Core finality is proven while
      * Platform-side consumption is unknown — what the restore scan and the
      * chainlock-promotion path write — so it belongs in every "still
@@ -76,31 +67,40 @@ data class AssetLockEntity(
     val recipientPlatformAddressHash: ByteArray? = null,
     /** 0 = P2PKH, 1 = P2SH; Swift `UInt8?` → [Int]?. Null iff hash is null. */
     val recipientPlatformAddressType: Int? = null,
+    /**
+     * The 16-byte operation id of the wallet drain this lock was built for
+     * (Swift `PersistentAssetLock.operationId`), or null for every other
+     * lock. Written by `onPersistAssetLockOperationId` in the same round as
+     * the row, never changed afterwards, and kept through later status
+     * upserts and on the terminal row: Rust finds a drain's lock by it
+     * after a restart, and reads its absence as "not sent".
+     */
+    val operationId: ByteArray? = null,
     val createdAt: Date = Date(),
     /** Swift names this `updatedAt` (not `lastUpdated`). */
     val updatedAt: Date = Date(),
     /**
-     * 16-byte operation UUID native correlates a wallet drain with
-     * (`PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS`, bit 13; SQLite
-     * `V019__asset_lock_operation_id`, Swift
-     * `PersistentAssetLock.operationId`). Null for a lock built without one.
-     */
-    val operationId: ByteArray? = null,
-    /**
-     * Raw 43-byte Orchard address a shielded funding (`fundingTypeRaw == 5`)
-     * was built to pay, so a resume after restart pays the recipient the user
-     * confirmed (`ASSET_LOCK_SHIELDED_RECIPIENTS`, bit 14; SQLite
-     * `V020__asset_lock_shielded_recipient`, Swift
-     * `PersistentAssetLock.shieldedRecipientRaw43`).
+     * The raw 43-byte Orchard recipient a shielded funding
+     * (`fundingTypeRaw == 5`) was built to pay (Swift
+     * `PersistentAssetLock.shieldedRecipientRaw43`), or null for other
+     * funding types and for shielded locks tracked before the recipient was
+     * recorded. Written by `onPersistAssetLockShieldedRecipient` in the same
+     * round as the row, never changed afterwards, and kept through later
+     * status upserts and on the terminal row: a resume after a restart pays
+     * this recipient and refuses another. Last, so positional calls that
+     * pass the timestamps keep compiling.
      */
     val shieldedRecipientRaw43: ByteArray? = null,
     /**
-     * 32-byte id of the identity an unbound identity top-up
-     * (`fundingTypeRaw == 2`) was built or assigned to pay, so a resume after
-     * restart pays that identity and refuses another
-     * (`ASSET_LOCK_IDENTITY_RECIPIENTS`, bit 17; SQLite
-     * `V023__asset_lock_identity_recipient`). Null for every other lock, and
-     * for an unbound lock rebuilt from the chain until the user assigns one.
+     * The 32-byte id of the identity an unbound identity top-up
+     * (`fundingTypeRaw == 2`) was built or assigned to pay (SQLite
+     * `V024__asset_lock_identity_recipient`), or null for every other lock
+     * and for an unbound lock rebuilt from the chain until the user assigns
+     * one. Written by `onPersistAssetLockIdentityRecipient`, after the row's
+     * upsert in the same round or alone in an assignment round, never
+     * changed afterwards, and kept through later status upserts and on the
+     * terminal row: a resume after a restart pays this identity and refuses
+     * another.
      */
     val identityRecipientId: ByteArray? = null,
 )

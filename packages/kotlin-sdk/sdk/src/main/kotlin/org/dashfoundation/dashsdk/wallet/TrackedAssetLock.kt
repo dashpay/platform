@@ -32,11 +32,14 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  *   ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]),
  *   rather than resuming it into one of the wallet's identities. False for a
  *   recipient-less [Status.RECOVERED_FROM_CHAIN] lock, which every past top-up
- *   rebuilt after a restore from the seed carries: Platform may have used it
- *   long ago and no query tells the wallet, so do not present it as
- *   recoverable; assigning one is refused with
- *   [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown].
- *   Rust decides it; this model only carries it.
+ *   rebuilt after a restore from the seed carries: Platform has most likely
+ *   used it and no query tells the wallet, so do not present it as
+ *   recoverable. It may still be assigned the same way, if the host says
+ *   the funds may already be spent. Every assignment of a lock recording no
+ *   identity, flagged or not, needs `acknowledgeUnknownConsumption` and is
+ *   refused with
+ *   [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown]
+ *   without it. Rust decides the flag; this model only carries it.
  *
  * The shielded recipient a type-5 lock records is not carried: this model
  * admits identity locks only, and the entry it is copied from has no such
@@ -64,8 +67,10 @@ data class TrackedAssetLock(
         BROADCAST(1),
         INSTANT_SEND_LOCKED(2),
         CHAIN_LOCKED(3),
-        // 4 (CONSUMED) stays deliberately unmapped: consumed rows are
-        // terminal tombstones and must never surface as recoverable.
+        // 4 (CONSUMED) and 6 (DRAIN_COMPLETED) stay deliberately unmapped:
+        // both are terminal (native's status field documents 0-6), and a
+        // terminal row must never surface as recoverable, so
+        // `eligibleFromNative` drops it.
 
         /** Rebuilt by the restore scan from a chain-locked record —
          * finality proven (chain proof attached Rust-side), consumption

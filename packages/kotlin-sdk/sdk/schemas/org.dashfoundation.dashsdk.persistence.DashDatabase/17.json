@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 17,
-    "identityHash": "120850a8bfaeaa6bf4bb04b91c941ff7",
+    "identityHash": "5f6ba3505479dfa25d9a4aa2aa6e0714",
     "entities": [
       {
         "tableName": "wallets",
@@ -797,7 +797,7 @@
       },
       {
         "tableName": "asset_locks",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outPointHex` TEXT NOT NULL, `walletId` BLOB NOT NULL, `transactionBytes` BLOB NOT NULL, `fundingTypeRaw` INTEGER NOT NULL, `identityIndexRaw` INTEGER NOT NULL, `accountIndexRaw` INTEGER NOT NULL, `amountDuffs` INTEGER NOT NULL, `statusRaw` INTEGER NOT NULL, `proofBytes` BLOB, `recipientPlatformAddressHash` BLOB, `recipientPlatformAddressType` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `operationId` BLOB, `shieldedRecipientRaw43` BLOB, `identityRecipientId` BLOB, PRIMARY KEY(`outPointHex`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outPointHex` TEXT NOT NULL, `walletId` BLOB NOT NULL, `transactionBytes` BLOB NOT NULL, `fundingTypeRaw` INTEGER NOT NULL, `identityIndexRaw` INTEGER NOT NULL, `accountIndexRaw` INTEGER NOT NULL, `amountDuffs` INTEGER NOT NULL, `statusRaw` INTEGER NOT NULL, `proofBytes` BLOB, `recipientPlatformAddressHash` BLOB, `recipientPlatformAddressType` INTEGER, `operationId` BLOB, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`outPointHex`))",
         "fields": [
           {
             "fieldPath": "outPointHex",
@@ -863,6 +863,11 @@
             "affinity": "INTEGER"
           },
           {
+            "fieldPath": "operationId",
+            "columnName": "operationId",
+            "affinity": "BLOB"
+          },
+          {
             "fieldPath": "createdAt",
             "columnName": "createdAt",
             "affinity": "INTEGER",
@@ -873,21 +878,6 @@
             "columnName": "updatedAt",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "operationId",
-            "columnName": "operationId",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "shieldedRecipientRaw43",
-            "columnName": "shieldedRecipientRaw43",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "identityRecipientId",
-            "columnName": "identityRecipientId",
-            "affinity": "BLOB"
           }
         ],
         "primaryKey": {
@@ -4299,11 +4289,70 @@
             "contactId"
           ]
         }
+      },
+      {
+        "tableName": "wallet_drain_operations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`operationId` BLOB NOT NULL, `walletId` BLOB NOT NULL, `networkRaw` INTEGER NOT NULL, `fundingAccountIndex` INTEGER NOT NULL, `recipientRaw43` BLOB NOT NULL, `createdAtMillis` INTEGER NOT NULL, PRIMARY KEY(`operationId`))",
+        "fields": [
+          {
+            "fieldPath": "operationId",
+            "columnName": "operationId",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "walletId",
+            "columnName": "walletId",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "networkRaw",
+            "columnName": "networkRaw",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fundingAccountIndex",
+            "columnName": "fundingAccountIndex",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientRaw43",
+            "columnName": "recipientRaw43",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMillis",
+            "columnName": "createdAtMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "operationId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_wallet_drain_operations_walletId",
+            "unique": false,
+            "columnNames": [
+              "walletId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_wallet_drain_operations_walletId` ON `${TABLE_NAME}` (`walletId`)"
+          }
+        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '120850a8bfaeaa6bf4bb04b91c941ff7')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5f6ba3505479dfa25d9a4aa2aa6e0714')"
     ]
   }
 }
