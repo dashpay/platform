@@ -57,9 +57,10 @@ mod references;
 #[cfg(test)]
 mod tests;
 
-/// The keys a document schema may hold, for the tests guarding what reads them.
+/// The keys a document schema may hold under any generation of the native check (generation
+/// 2's, which hold generation 1's), for the tests guarding what reads them.
 #[cfg(test)]
-pub(in crate::data_contract) use document_type::ROOT_KEYS as DOCUMENT_SCHEMA_ROOT_KEYS;
+pub(in crate::data_contract) use document_type::ROOT_KEYS_V2 as DOCUMENT_SCHEMA_ROOT_KEYS;
 
 /// The meta-schema's pattern of a name: 1 to 64 ASCII letters, digits and underscores.
 const WORD_PATTERN: &str = "^[a-zA-Z0-9_]{1,64}$";
@@ -240,6 +241,20 @@ pub(super) fn check_document_type_schema(
         )
     })?;
     Checker::new(platform_version).root(&root)
+}
+
+/// [`check_document_type_schema`] of generation 2: the same rules, with `permissions` among
+/// the keys a document schema may hold.
+pub(super) fn check_document_type_schema_admitting_permissions(
+    root: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let root = root.try_to_validating_json().map_err(|e| {
+        ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
+        )
+    })?;
+    Checker::new(platform_version).root_closed_to(&root, &document_type::ROOT_KEYS_V2)
 }
 
 /// Requires the type whose expanded schema is `schema`, with the contract's expanded

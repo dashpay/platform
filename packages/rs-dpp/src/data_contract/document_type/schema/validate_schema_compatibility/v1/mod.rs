@@ -57,6 +57,7 @@
 //! spelling to the other is no change. Only this generation does: the
 //! shorthands exist from protocol version 14, the only version selecting it.
 
+use crate::data_contract::document_type::permissions::PERMISSIONS;
 use crate::data_contract::document_type::property_names::{
     ACTION_FEES, CAN_BE_ERASED, CONTAINS, DELETE_CONSTRAINTS, DOCUMENTS_AVERAGEABLE,
     DOCUMENTS_COUNTABLE, DOCUMENTS_SUMMABLE, ENTRY_PAYLOAD, INDEX_ONLY, KEEPS_PRICING_HISTORY,
@@ -169,7 +170,17 @@ static OPTIONS: Lazy<Options> = Lazy::new(|| {
 /// A keyword missing from this list is still refused, by the fallback in
 /// [`validate_schema_compatibility_v1`], but only the first change under it is
 /// reported: the list keeps every change reported at its own path.
-const FROZEN_KEYWORDS_WITHOUT_A_SHARED_RULE: [&str; 19] = [
+///
+/// `permissions` is in the list for the native schema check that admits it
+/// (`check_document_type_schema` 2). Its entry changes nothing a shipped
+/// protocol version decides: the differ takes a key as a keyword only where a
+/// keyword stands (the names under `properties` and `$defs` are skipped), and
+/// no schema those versions admit holds a `permissions` keyword: their
+/// meta-schemas and native check 1 close the document schema and every
+/// property schema, and the contracts admitted under meta-schema v0, which left
+/// the document schema open, carry no such stray key
+/// (`meta_schema_v0_stray_keyword_tests`).
+const FROZEN_KEYWORDS_WITHOUT_A_SHARED_RULE: [&str; 20] = [
     TOKEN_COST,
     TTL,
     ACTION_FEES,
@@ -189,6 +200,7 @@ const FROZEN_KEYWORDS_WITHOUT_A_SHARED_RULE: [&str; 19] = [
     MIN_PROPERTIES,
     MAX_PROPERTIES,
     CONTAINS,
+    PERMISSIONS,
 ];
 
 /// The document type's own top-level keys whose changes are validated by
@@ -976,7 +988,7 @@ mod tests {
             // key one to one, so no diff reaching this generation changes it; a rule added
             // here would change what shipped protocol version 14 reports for a contract's
             // `$defs`, which may carry the name
-            if schema_versions.check_document_type_schema == 1 {
+            if schema_versions.check_document_type_schema >= 1 {
                 for keyword in DOCUMENT_SCHEMA_ROOT_KEYS {
                     if keyword == "$schema"
                         || keyword == PRIVATE

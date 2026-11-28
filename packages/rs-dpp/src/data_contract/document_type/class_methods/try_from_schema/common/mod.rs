@@ -738,8 +738,9 @@ pub(super) fn refuse_a_repeated_doctype_key(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 2 => {
             let mut values_read = 0;
             let walked = native_schema::refuse_a_repeated_doctype_key(
                 schema,
@@ -752,7 +753,7 @@ pub(super) fn refuse_a_repeated_doctype_key(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -778,8 +779,9 @@ fn refuse_a_contest_not_decided_by_index_values(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 2 => {
             if index.contest_is_decided_by_index_values(flattened_document_properties) {
                 Ok(())
             } else {
@@ -796,7 +798,7 @@ fn refuse_a_contest_not_decided_by_index_values(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -820,8 +822,9 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 2 => {
             if index.contest_is_keyed_by_top_level_properties() {
                 Ok(())
             } else {
@@ -837,7 +840,7 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -870,9 +873,13 @@ fn check_document_type_schema(
             ctx.platform_version,
         ),
         1 => native_schema::check_document_type_schema(root_schema, ctx.platform_version),
+        2 => native_schema::check_document_type_schema_admitting_permissions(
+            root_schema,
+            ctx.platform_version,
+        ),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -897,13 +904,14 @@ pub(super) fn require_validation_schema(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 requires what generation 1 does
         0 => Ok(None),
-        1 => {
+        1 | 2 => {
             native_schema::check_validation_schema(schema, schema_defs, platform_version).map(Some)
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
