@@ -39,6 +39,7 @@ use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::OWNER_ID;
 use crate::version::PlatformVersion;
+use platform_value::Identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The contract-wide registration checks of document permissions, versioned on
@@ -46,6 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::data_contract) fn validate_contract_permissions(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
+    data_contract_id: Identifier,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     match platform_version
@@ -56,7 +58,12 @@ pub(in crate::data_contract) fn validate_contract_permissions(
         .validate_permissions
     {
         None => Ok(()),
-        Some(0) => validate_contract_permissions_v0(document_types, config, platform_version),
+        Some(0) => validate_contract_permissions_v0(
+            document_types,
+            config,
+            data_contract_id,
+            platform_version,
+        ),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "validate_permissions version {version} is not supported"
         ))),
@@ -66,6 +73,7 @@ pub(in crate::data_contract) fn validate_contract_permissions(
 fn validate_contract_permissions_v0(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
+    data_contract_id: Identifier,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let limits = &platform_version.system_limits;
@@ -170,7 +178,7 @@ fn validate_contract_permissions_v0(
         }
     }
 
-    validate_consumes(document_types, &types)?;
+    validate_consumes(document_types, &types, data_contract_id)?;
     validate_commitment_targets(&types)?;
     Ok(())
 }
@@ -475,11 +483,13 @@ fn owner_check_error(
     ))
 }
 
-/// Every reference of the contract consuming a document of a type of it that has permissions
-/// needs that type to grant `$owner` an unconditional delete.
+/// Every reference of the contract `data_contract_id` consuming a document of a type of it that
+/// has permissions needs that type to grant `$owner` an unconditional delete. A reference
+/// naming the contract's own id is one within it.
 fn validate_consumes(
     document_types: &BTreeMap<String, DocumentType>,
     types: &BTreeMap<&str, &DocumentTypeV2>,
+    data_contract_id: Identifier,
 ) -> Result<(), DataContractError> {
     for (name, document_type) in document_types {
         for (holder, reference) in document_type.as_ref().reference_declarations() {
@@ -491,7 +501,11 @@ fn validate_consumes(
                     continue;
                 };
                 let consumes = declaration.lookup.is_some_and(|lookup| lookup.consume);
-                if !consumes || declaration.contract_id.is_some() {
+                // A `contractId` naming this contract is a reference within it
+                let in_contract = declaration
+                    .contract_id
+                    .is_none_or(|contract_id| contract_id == data_contract_id);
+                if !consumes || !in_contract {
                     continue;
                 }
                 let Some(consumed) = types.get(declaration.document_type_name) else {

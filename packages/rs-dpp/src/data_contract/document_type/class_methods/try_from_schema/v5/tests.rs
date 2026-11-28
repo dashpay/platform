@@ -1145,3 +1145,26 @@ fn should_hold_a_role_to_the_limits_of_a_reference_expression() {
     let error = register(&contract).expect_err("a list of too many operands is refused");
     assert!(error.to_string().contains("operands"), "{error}");
 }
+
+/// A consume naming the contract's own id is a consume within the contract: it is held to the
+/// rule a consume without `contractId` is.
+#[test]
+fn should_refuse_a_consume_naming_the_contracts_own_id_without_an_unconditional_owner_delete() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["domain"]
+        .as_object_mut()
+        .expect("domain is an object")
+        .remove("permissions");
+    contract["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
+    contract["documentSchemas"]["preorder"]["permissions"]["ownerDeletes"]["when"] =
+        json!({ "greaterThan": ["$createdAtBlockHeight", 0] });
+    refused(&contract, "grants $owner no unconditional delete");
+    // With the unconditional delete, the same consume registers
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["domain"]
+        .as_object_mut()
+        .expect("domain is an object")
+        .remove("permissions");
+    contract["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
+    accepted(&contract);
+}

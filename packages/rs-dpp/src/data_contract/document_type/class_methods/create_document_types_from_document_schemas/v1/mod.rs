@@ -375,6 +375,7 @@ impl DocumentType {
         validate_contract_permissions(
             &contract_document_types,
             data_contact_config,
+            data_contract_id,
             platform_version,
         )
         .map_err(consensus_or_protocol_data_contract_error)?;
