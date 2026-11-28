@@ -1468,3 +1468,18 @@ fn should_hold_a_condition_to_the_node_limit() {
         json!({ "allOf": titles });
     refused(&contract, "nodes, above the maximum of");
 }
+
+/// A commitment naming the contract's own id is a commitment within it, judged as one that
+/// omits the id; one naming another contract is not in commitment form.
+#[test]
+fn should_take_a_commitment_naming_the_contracts_own_id_as_one_within_it() {
+    let mut own = dpns_like();
+    own["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
+    accepted(&own);
+    let mut foreign = dpns_like();
+    foreign["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(3));
+    refused(
+        &foreign,
+        "in membership form, which answers who writes: it finds a document of another contract",
+    );
+}

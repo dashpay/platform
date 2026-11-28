@@ -712,7 +712,7 @@ fn validate_document_type_permissions_v0(
         let Some(target) = reference else {
             continue;
         };
-        if let Some((leaf, reason)) = membership_leaf(target) {
+        if let Some((leaf, reason)) = membership_leaf(target, document_type.data_contract_id) {
             let at = if leaf.is_empty() {
                 String::new()
             } else {
@@ -748,9 +748,13 @@ fn validate_document_type_permissions_v0(
 /// with why; `None` when every leaf is in commitment form, as far as the declaring type can
 /// tell: a document lookup whose `findBy` holds a function reading a property of the referring
 /// document, finding a document of the writer's own (a `findBy` or `where` entry
-/// `"$ownerId": "$ownerId"`). That the found type never changes hands is checked with the
+/// `"$ownerId": "$ownerId"`), in the contract `data_contract_id` (a `contractId` naming it is a
+/// reference within it). That the found type never changes hands is checked with the
 /// contract's other types ([`contract`]).
-fn membership_leaf(target: &DocumentPropertyReferenceTarget) -> Option<(String, &'static str)> {
+fn membership_leaf(
+    target: &DocumentPropertyReferenceTarget,
+    data_contract_id: Identifier,
+) -> Option<(String, &'static str)> {
     for (leaf_path, leaf) in target.leaves_with_paths() {
         let reason = match leaf.as_any_document_reference() {
             Some(declaration) => match declaration.lookup {
@@ -770,7 +774,10 @@ fn membership_leaf(target: &DocumentPropertyReferenceTarget) -> Option<(String, 
                         )
                     } else if !writers_own {
                         Some("it does not find a document of the writer's own")
-                    } else if declaration.contract_id.is_some() {
+                    } else if declaration
+                        .contract_id
+                        .is_some_and(|contract_id| contract_id != data_contract_id)
+                    {
                         Some("it finds a document of another contract")
                     } else {
                         None
