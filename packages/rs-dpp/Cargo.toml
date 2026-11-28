@@ -108,6 +108,9 @@ dpp = { path = ".", default-features = false, features = [
   "token-reward-explanations",
 ] }
 assert_matches = "1.5.0"
+platform-version = { path = "../rs-platform-version", features = [
+  "mock-versions",
+] }
 once_cell = "1.7"
 env_logger = { version = "0.11.8" }
 log = { version = "0.4.27" }

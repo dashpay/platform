@@ -6,6 +6,7 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
@@ -263,6 +264,21 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Parses the `when` of a document type's `permissions` rules
+    /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
+    /// `$actorId`, the identity signing the transition, whose every read of a value the
+    /// document may leave out is guarded, and whose reads fit the actions the rule grants.
+    /// `None` on versions whose parser does not read `permissions`. Read by parser
+    /// generation 5.
+    pub parse_permission_condition: OptionalFeatureVersion,
+    /// The registration checks of document permissions: of each document type's
+    /// `permissions` against its own schema (run by parser generation 5 under full
+    /// validation), and of the rules and the contract's shared roles (`config.roles`)
+    /// against the contract's other document types, once all are parsed
+    /// (`create_document_types_from_document_schemas`). `None` on versions that parse no
+    /// permissions: the contract-wide check refuses nothing there, so the shipped
+    /// generation of `create_document_types_from_document_schemas` that calls it is inert.
+    pub validate_permissions: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,
     pub recursive_schema_validator_versions: RecursiveSchemaValidatorVersions,

@@ -3,6 +3,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -199,6 +200,21 @@ pub struct SystemLimits {
     /// only, like `max_property_constraints`. Read by document type parser generation 3
     /// (protocol version 14) and never reached before.
     pub max_property_constraint_aggregates: u16,
+    /// Maximum number of named rules one document type's `permissions` may declare. Every
+    /// rule granting an action may be evaluated on each document action of the type, so
+    /// this and `max_property_constraint_nodes` bound the evaluation one action causes.
+    /// Refused under full validation only, by `validate_permissions` 0 (parser generation
+    /// 5); `None` in the tables of versions that parse no permissions.
+    pub max_permission_rules_per_document_type: Option<u16>,
+    /// Maximum number of shared roles a contract may declare in `config.roles`. Refused
+    /// under full validation only, by `validate_permissions` 0; `None` in the tables of
+    /// versions that parse no permissions.
+    pub max_contract_roles: Option<u16>,
+    /// The longest chain of roles a role may be closed through, the role closed directly by
+    /// the contract owner counting as 1: a role whose closedness needs a longer chain, or a
+    /// cycle, is open. Read by `validate_permissions` 0; `None` in the tables of versions
+    /// that parse no permissions.
+    pub max_role_delegation_depth: Option<u16>,
     /// Max size of a state transition in bytes.
     ///
     /// NOTE: This must be equal to the `max-tx-bytes` in the Tenderdash config
