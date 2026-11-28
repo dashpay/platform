@@ -458,6 +458,12 @@ fn is_frozen(document_type: &DocumentTypeV2, path: &str) -> bool {
     !document_type.documents_mutable || document_type.immutable_fields.contains(top_level)
 }
 
+/// Whether the system value `name` of a document is fixed once the document is written: its
+/// id, its creator and the times and heights of its creation.
+fn system_value_is_frozen(name: &str) -> bool {
+    matches!(name, "$id" | "$creatorId") || name.starts_with("$createdAt")
+}
+
 /// Whether the type's documents can change hands: transferred or traded.
 fn changes_hands(document_type: DocumentTypeRef) -> bool {
     document_type.documents_transferable() != Transferable::Never
@@ -683,6 +689,31 @@ fn validate_document_type_permissions_v0(
             "reads {aggregate_count} distinct countOf and sumOf totals in its conditions, above \
              the maximum of {max_aggregates}"
         )));
+    }
+
+    // Each role the rules name is looked up for every action it judges: its leaves count
+    // against the type's reference budget, and its expression is held to the limits of any
+    let max_references = limits.max_references_per_document;
+    let declared_references = as_ref
+        .reference_declarations()
+        .map(|(_, reference)| reference.max_references())
+        .fold(0u32, u32::saturating_add);
+    let role_leaves = permissions
+        .roles
+        .values()
+        .map(|target| u32::try_from(target.leaves_with_paths().len()).unwrap_or(u32::MAX))
+        .fold(0u32, u32::saturating_add);
+    let references = declared_references.saturating_add(role_leaves);
+    if references > u32::from(max_references) {
+        return Err(error(format!(
+            "names roles of {role_leaves} leaves, which with the type's references read up to \
+             {references} documents per action, above the maximum of {max_references}"
+        )));
+    }
+    for (role, target) in &permissions.roles {
+        if let Some(reason) = roles::expression_limits_error(target, platform_version) {
+            return Err(error(format!("names the role \"@{role}\", which {reason}")));
+        }
     }
 
     for (keyword, reference) in [

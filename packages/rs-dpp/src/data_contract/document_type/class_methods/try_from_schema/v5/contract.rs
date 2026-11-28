@@ -20,7 +20,10 @@
 //!   the commitment answers who may commit.
 
 use super::roles::{is_role_name, parse_role_target};
-use super::{carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners};
+use super::{
+    carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
+    system_value_is_frozen,
+};
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
@@ -34,7 +37,7 @@ use crate::data_contract::document_type::property_constraints::STORED_OWNER_ID;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
-use crate::document::property_names::{ID, OWNER_ID};
+use crate::document::property_names::OWNER_ID;
 use crate::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -240,8 +243,10 @@ fn validate_role_sources(
         for key in lookup.keys.keys() {
             let frozen = if key == OWNER_ID {
                 !changes_hands(source_ref)
+            } else if key.starts_with('$') {
+                system_value_is_frozen(key)
             } else {
-                key == ID || key.starts_with('$') || is_frozen(source, key)
+                is_frozen(source, key)
             };
             if !frozen {
                 return Err(error(
@@ -373,8 +378,21 @@ fn leaf_is_closed(
     if !creates_trusted {
         return false;
     }
+    let replaces_trusted = || {
+        permissions
+            .rules_granting(DocumentAction::Replace)
+            .all(|(_, rule)| rule.subjects.iter().all(trusted))
+    };
     reads.iter().all(|read| {
-        if read.starts_with('$') || is_frozen(source, read) {
+        // The owner of a source that never changes hands is fixed; its update times, heights
+        // and revision move with every replace
+        if *read == OWNER_ID || system_value_is_frozen(read) {
+            return true;
+        }
+        if read.starts_with('$') {
+            return replaces_trusted();
+        }
+        if is_frozen(source, read) {
             return true;
         }
         let top_level = read.split('.').next().unwrap_or(read);

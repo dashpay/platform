@@ -1122,3 +1122,26 @@ fn should_select_the_permission_generations_together() {
 }
 
 mod freeze_tests;
+
+/// A role is a reference expression looked up for every action it judges: it is held to the
+/// limit on the operands of a list.
+#[test]
+fn should_hold_a_role_to_the_limits_of_a_reference_expression() {
+    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let leaves: Vec<Value> = (0..=max_operands)
+        .map(|index| {
+            json!({
+                "type": "deletableDocument",
+                "documentType": "admin",
+                "findBy": { "identityId": "." },
+                "where": { "identityId": { "notEqual": { "const": base58(100 + index as u8) } } }
+            })
+        })
+        .collect();
+    let mut contract = club();
+    contract["config"]["roles"]["many"] = json!({ "anyOf": leaves });
+    contract["documentSchemas"]["event"]["permissions"]["many"] =
+        json!({ "roles": "@many", "actions": ["delete"] });
+    let error = register(&contract).expect_err("a list of too many operands is refused");
+    assert!(error.to_string().contains("operands"), "{error}");
+}
