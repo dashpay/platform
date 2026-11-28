@@ -10,7 +10,9 @@ use crate::execution::validation::state_transition::state_transitions::tests::se
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
@@ -18,10 +20,10 @@ use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGette
 use dpp::data_contract::DataContract;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identifier::Identifier;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
-use dpp::identifier::Identifier;
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
@@ -180,7 +182,7 @@ async fn should_register_the_worked_examples_with_their_permissions() {
         let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
         assert_executed(&outcome, name);
 
-        // The contract state holds keeps the rules and the roles they name
+        // The contract in state keeps the rules and the roles they name
         let fetched = owner
             .platform
             .drive
@@ -215,7 +217,7 @@ async fn should_refuse_the_worked_examples_at_the_latest_protocol_version() {
             PlatformVersion::latest(),
         );
         assert_refused_unpaid_as_not_active(&outcome, "DataContractCreate");
-        assert!(outcome.nonce_after == outcome.nonce_before, "{name}");
+        assert_eq!(outcome.nonce_after, outcome.nonce_before, "{name}");
     }
 }
 
@@ -266,16 +268,25 @@ async fn should_refuse_permissions_without_roles_at_the_latest_protocol_version(
     )
     .await;
     let outcome = process_create(&owner, bytes, PlatformVersion::latest());
-    // The mempool admits it as it admits any key its first check does not read; the block
-    // refuses it, charging the owner
-    let block = format!("{:?}", outcome.block);
-    assert!(
-        matches!(
-            outcome.block,
-            StateTransitionExecutionResult::PaidConsensusError { .. }
-        ) && block.contains("permissions"),
-        "block: {block}"
+    // The mempool admits it as it admits any key its first check does not read: check_tx
+    // parses the contract without full validation. The block refuses it, charging the owner
+    assert_eq!(
+        outcome.check_tx,
+        Ok(vec![]),
+        "check_tx admits the transition"
     );
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::BasicError(BasicError::JsonSchemaError(error)),
+            ..
+        } => assert!(
+            error.to_string().contains(
+                "additional properties are not allowed ([\"permissions\"] were unexpected)"
+            ),
+            "{error}"
+        ),
+        result => panic!("expected a paid schema refusal of `permissions`, got {result:?}"),
+    }
 }
 
 /// The rules and the roles are frozen: an update keeping them, and adding a type with
