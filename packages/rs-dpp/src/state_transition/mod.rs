@@ -1130,11 +1130,16 @@ fn active_version_range_for_keys_in_creation(
 ///
 /// Format version 2, the stored format, is active at no protocol version, whatever its config:
 /// only state holds it, and decoding a contract transition refuses one carrying it.
+///
+/// A config of version 3 carries the contract's shared roles, which only document permissions
+/// read. It is active at no protocol version: no protocol version admits permissions, and an
+/// earlier binary could not decode the config.
 fn active_version_range_for_contract(
     contract: &DataContractInSerializationFormat,
 ) -> RangeInclusive<ProtocolVersion> {
     match contract {
         DataContractInSerializationFormat::V2(_) => NO_VERSION,
+        _ if matches!(contract.config(), DataContractConfig::V3(_)) => NO_VERSION,
         _ if matches!(contract.config(), DataContractConfig::V2(_)) => 14..=LATEST_VERSION,
         DataContractInSerializationFormat::V0(_) => ALL_VERSIONS,
         DataContractInSerializationFormat::V1(_) => 9..=LATEST_VERSION,
@@ -3612,6 +3617,71 @@ mod tests {
     // without the format cannot decode a transition carrying one, so a contract transition's own
     // decoding refuses one too: every decoder of a transition, bincode at every protocol version
     // and serde.
+    #[test]
+    fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version() {
+        use crate::data_contract::config::v3::{ContractRoleDeclaration, DataContractConfigV3};
+        use crate::serialization::PlatformSerializable;
+
+        use crate::version::TryIntoPlatformVersioned;
+        let carried: DataContractInSerializationFormat = sample_data_contract()
+            .try_into_platform_versioned(PlatformVersion::latest())
+            .expect("expected the contract to convert");
+        let DataContractInSerializationFormat::V1(mut carried) = carried else {
+            panic!("the latest version carries contracts in format 1");
+        };
+        carried.config = DataContractConfig::V3(DataContractConfigV3 {
+            roles: [(
+                "member".to_string(),
+                ContractRoleDeclaration(platform_value::platform_value!({
+                    "type": "deletableDocument",
+                    "documentType": "member",
+                    "findBy": { "identityId": "." }
+                })),
+            )]
+            .into(),
+            ..DataContractConfigV3::default()
+        });
+        let carried = DataContractInSerializationFormat::V1(carried);
+        let transitions = [
+            StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                DataContractCreateTransitionV0 {
+                    data_contract: carried.clone(),
+                    identity_nonce: 1,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 2,
+                    signature: BinaryData::new(vec![0xAB; 65]),
+                },
+            )),
+            StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                DataContractUpdateTransitionV0 {
+                    identity_contract_nonce: 4,
+                    data_contract: carried,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 6,
+                    signature: BinaryData::new(vec![0xCD; 65]),
+                },
+            )),
+        ];
+        for transition in transitions {
+            // The roles serve document permissions, which no protocol version admits
+            assert!(transition.active_version_range().is_empty());
+            let bytes =
+                PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("known version");
+                assert!(
+                    StateTransition::deserialize_from_bytes_untrusted_in_version(
+                        &bytes,
+                        platform_version
+                    )
+                    .is_err(),
+                    "protocol version {protocol_version}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn should_refuse_a_contract_transition_carrying_the_stored_format_in_every_decoder() {
         use crate::serialization::{
