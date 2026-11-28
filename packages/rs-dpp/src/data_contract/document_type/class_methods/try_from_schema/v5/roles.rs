@@ -204,45 +204,6 @@ fn writer_bound(
     None
 }
 
-/// Why the role `target` breaks the limits on reference expressions, `None` when it keeps
-/// them: at most `max_reference_expression_depth` combinators on any path to a leaf, and at
-/// most `max_reference_operands` operands in a list.
-pub(super) fn expression_limits_error(
-    target: &DocumentPropertyReferenceTarget,
-    platform_version: &PlatformVersion,
-) -> Option<String> {
-    fn walk(
-        target: &DocumentPropertyReferenceTarget,
-        depth: u16,
-        max_depth: u16,
-        max_operands: u16,
-    ) -> Option<String> {
-        let (_, operands) = target.combinator()?;
-        let depth = depth.saturating_add(1);
-        if depth > max_depth {
-            return Some(format!(
-                "nests more than {max_depth} anyOf or allOf on a path to a leaf"
-            ));
-        }
-        if operands.operands().len() > usize::from(max_operands) {
-            return Some(format!(
-                "lists more than {max_operands} operands in one anyOf or allOf"
-            ));
-        }
-        operands
-            .operands()
-            .iter()
-            .find_map(|operand| walk(operand, depth, max_depth, max_operands))
-    }
-    let limits = &platform_version.system_limits;
-    walk(
-        target,
-        0,
-        limits.max_reference_expression_depth,
-        limits.max_reference_operands,
-    )
-}
-
 /// The role `role`, declared as `declaration`, as the document type `declaring`, named
 /// `type_name`, reads it: its target ([`parse_role_target`]), every value it reads of the
 /// acted-on document a stored, required single value of the type, frozen once written and not

@@ -694,7 +694,8 @@ fn validate_document_type_permissions_v0(
     }
 
     // Each role the rules name is looked up for every action it judges: its leaves count
-    // against the type's reference budget, and its expression is held to the limits of any
+    // against the type's reference budget. Its expression is held to the limits of any once
+    // the contract is parsed, with every declared role
     let max_references = limits.max_references_per_document;
     let declared_references = as_ref
         .reference_declarations()
@@ -711,11 +712,6 @@ fn validate_document_type_permissions_v0(
             "names roles of {role_leaves} leaves, which with the type's references read up to \
              {references} documents per action, above the maximum of {max_references}"
         )));
-    }
-    for (role, target) in &permissions.roles {
-        if let Some(reason) = roles::expression_limits_error(target, platform_version) {
-            return Err(error(format!("names the role \"@{role}\", which {reason}")));
-        }
     }
 
     for (keyword, reference) in [

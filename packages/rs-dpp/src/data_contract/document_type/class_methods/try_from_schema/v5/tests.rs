@@ -24,6 +24,13 @@ fn base58(byte: u8) -> String {
     Identifier::from([byte; 32]).to_string(Encoding::Base58)
 }
 
+/// A distinct identifier for each `seed`, in base58.
+fn base58_of(seed: u16) -> String {
+    let mut bytes = [0u8; 32];
+    bytes[..2].copy_from_slice(&seed.to_be_bytes());
+    Identifier::from(bytes).to_string(Encoding::Base58)
+}
+
 fn register_on(
     contract: &Value,
     platform_version: &PlatformVersion,
@@ -1123,27 +1130,46 @@ fn should_select_the_permission_generations_together() {
 
 mod freeze_tests;
 
-/// A role is a reference expression looked up for every action it judges: it is held to the
-/// limit on the operands of a list.
+/// A role is a reference expression the contract keeps: every declared role, named by a rule or
+/// not, is held to the limits of any, the operands of a list and the repeat of one included.
 #[test]
-fn should_hold_a_role_to_the_limits_of_a_reference_expression() {
+fn should_hold_every_declared_role_to_the_limits_of_a_reference_expression() {
     let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
-    let leaves: Vec<Value> = (0..=max_operands)
-        .map(|index| {
-            json!({
-                "type": "deletableDocument",
-                "documentType": "admin",
-                "findBy": { "identityId": "." },
-                "where": { "identityId": { "notEqual": { "const": base58(100 + index as u8) } } }
-            })
+    let leaf = |seed: u16| {
+        json!({
+            "type": "deletableDocument",
+            "documentType": "admin",
+            "findBy": { "identityId": "." },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
         })
-        .collect();
+    };
+    let many: Vec<Value> = (0..=max_operands).map(leaf).collect();
+    let too_many = format!(
+        "config.roles role \"many\" declares a reference anyOf of {} operands, above the maximum \
+         of {max_operands}",
+        max_operands + 1
+    );
+    // Named by a rule
     let mut contract = club();
-    contract["config"]["roles"]["many"] = json!({ "anyOf": leaves });
+    contract["config"]["roles"]["many"] = json!({ "anyOf": many });
     contract["documentSchemas"]["event"]["permissions"]["many"] =
         json!({ "roles": "@many", "actions": ["delete"] });
-    let error = register(&contract).expect_err("a list of too many operands is refused");
-    assert!(error.to_string().contains("operands"), "{error}");
+    refused(&contract, &too_many);
+    // Named by none
+    let mut contract = club();
+    contract["config"]["roles"]["many"] = json!({ "anyOf": many });
+    refused(&contract, &too_many);
+    // A list repeating an operand
+    let mut contract = club();
+    contract["config"]["roles"]["twice"] = json!({ "anyOf": [leaf(1), leaf(1)] });
+    refused(
+        &contract,
+        "config.roles role \"twice\" declares a reference anyOf whose operand 1 repeats an earlier one",
+    );
+    // Within the limits
+    let mut contract = club();
+    contract["config"]["roles"]["either"] = json!({ "anyOf": [leaf(1), leaf(2)] });
+    accepted(&contract);
 }
 
 /// A consume naming the contract's own id is a consume within the contract: it is held to the

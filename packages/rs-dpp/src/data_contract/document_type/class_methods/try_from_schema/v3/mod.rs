@@ -1931,40 +1931,58 @@ fn validate_reference_expressions(
             ReferenceHolder::Property(path) => format!("property \"{path}\""),
             ReferenceHolder::Owner | ReferenceHolder::Creator => holder.describe(),
         };
-        let refuse = |reason: String| {
-            Err(consensus_or_protocol_data_contract_error(
+        if let Some(reason) =
+            reference_expression_error(target, contract_id, max_depth, max_operands)
+        {
+            return Err(consensus_or_protocol_data_contract_error(
                 DataContractError::InvalidContractStructure(format!(
                     "{subject} of document type \"{name}\" declares a refersTo {reason}"
                 )),
-            ))
-        };
-        let depth = target.expression_depth();
-        if depth > usize::from(max_depth) {
-            return refuse(format!(
-                "expression nested {depth} deep, above the maximum of {max_depth}"
             ));
-        }
-        for (list_path, operands) in operand_lists(target, String::new()) {
-            let count = operands.len();
-            if count > usize::from(max_operands) {
-                return refuse(format!(
-                    "{list_path} of {count} operands, above the maximum of {max_operands}"
-                ));
-            }
-            let normalized: Vec<DocumentPropertyReferenceTarget> = operands
-                .iter()
-                .map(|operand| with_own_contract_id_omitted(operand, contract_id))
-                .collect();
-            for (index, operand) in normalized.iter().enumerate() {
-                if normalized[..index].contains(operand) {
-                    return refuse(format!(
-                        "{list_path} whose operand {index} repeats an earlier one"
-                    ));
-                }
-            }
         }
     }
     Ok(())
+}
+
+/// Why the reference expression `target`, declared in the contract `contract_id`, breaks the
+/// registration limits on expressions, `None` when it keeps them: at most `max_depth`
+/// combinators on any path to a leaf, at most `max_operands` operands in a list, and no operand
+/// repeating an earlier one of its list, a leaf naming `contract_id` taken as the same as one
+/// that omits it. A single target keeps them. Shared by the references of a document type
+/// ([`validate_reference_expressions`]) and the shared roles of a contract.
+#[cfg(feature = "validation")]
+pub(super) fn reference_expression_error(
+    target: &DocumentPropertyReferenceTarget,
+    contract_id: Identifier,
+    max_depth: u16,
+    max_operands: u16,
+) -> Option<String> {
+    let depth = target.expression_depth();
+    if depth > usize::from(max_depth) {
+        return Some(format!(
+            "expression nested {depth} deep, above the maximum of {max_depth}"
+        ));
+    }
+    for (list_path, operands) in operand_lists(target, String::new()) {
+        let count = operands.len();
+        if count > usize::from(max_operands) {
+            return Some(format!(
+                "{list_path} of {count} operands, above the maximum of {max_operands}"
+            ));
+        }
+        let normalized: Vec<DocumentPropertyReferenceTarget> = operands
+            .iter()
+            .map(|operand| with_own_contract_id_omitted(operand, contract_id))
+            .collect();
+        for (index, operand) in normalized.iter().enumerate() {
+            if normalized[..index].contains(operand) {
+                return Some(format!(
+                    "{list_path} whose operand {index} repeats an earlier one"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Every operand list of a reference expression, with where it sits

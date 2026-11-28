@@ -19,6 +19,8 @@
 //!   commitment of the contract whose documents never change hands, so that only the type of
 //!   the commitment answers who may commit.
 
+#[cfg(feature = "validation")]
+use super::super::v3::reference_expression_error;
 use super::roles::{is_role_name, parse_role_target};
 use super::{
     carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
@@ -105,6 +107,20 @@ fn validate_contract_permissions_v0(
             }
             let target = parse_role_target(&declaration.0, platform_version)
                 .map_err(|message| structure(format!("config.roles role \"{name}\" {message}")))?;
+            // Every declared role, named by a rule or not, is a reference expression the
+            // contract keeps, held to the limits of any, as the references are where the
+            // build validates
+            #[cfg(feature = "validation")]
+            if let Some(reason) = reference_expression_error(
+                &target,
+                data_contract_id,
+                limits.max_reference_expression_depth,
+                limits.max_reference_operands,
+            ) {
+                return Err(structure(format!(
+                    "config.roles role \"{name}\" declares a reference {reason}"
+                )));
+            }
             roles.insert(name.clone(), target);
         }
     }
