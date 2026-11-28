@@ -1432,3 +1432,5 @@ fn should_select_the_permission_generations_together() {
         "no version admitting `permissions` was judged"
     );
 }
+
+mod freeze_tests;
