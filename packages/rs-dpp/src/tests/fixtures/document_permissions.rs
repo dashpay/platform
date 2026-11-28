@@ -7,7 +7,8 @@ use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
 use serde_json::{json, Value};
 
-fn base58(byte: u8) -> String {
+/// The base58 text of the identifier of 32 bytes `byte`.
+pub fn base58(byte: u8) -> String {
     Identifier::from([byte; 32]).to_string(Encoding::Base58)
 }
 

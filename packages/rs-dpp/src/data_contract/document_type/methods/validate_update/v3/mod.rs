@@ -42,3 +42,72 @@ impl DocumentTypeRef<'_> {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::document_type::DocumentType;
+    use crate::data_contract::DataContract;
+    use crate::tests::fixtures::document_permissions::club;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+    /// The club's `event` type, parsed at the permission tables.
+    fn event() -> DocumentType {
+        let value = platform_value::to_value(club()).expect("the club converts");
+        let contract =
+            DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the club registers");
+        contract
+            .document_type_cloned_for_name("event")
+            .expect("the event type")
+    }
+
+    /// The parsed rules decide on their own: two types whose schemas are the same but whose
+    /// parsed permissions differ are refused by this generation, which generation 2 admits.
+    #[test]
+    fn should_refuse_a_change_of_the_parsed_permissions_the_schema_does_not_show() {
+        let stored = event();
+        let mut changed = stored.clone();
+        let DocumentType::V2(v2) = &mut changed else {
+            panic!("the permission tables parse a type V2");
+        };
+        let permissions = v2
+            .permissions
+            .as_mut()
+            .expect("the event type has permissions");
+        permissions.rules.remove("adminsCancel");
+        assert_eq!(stored.schema(), changed.schema());
+
+        let result = stored
+            .as_ref()
+            .validate_update_v2(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .expect("generation 2 judges the update");
+        assert!(
+            result.is_valid(),
+            "generation 2 sees no change: {:?}",
+            result.errors
+        );
+
+        let result = stored
+            .as_ref()
+            .validate_update_v3(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .expect("generation 3 judges the update");
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        assert_eq!(result.errors[0].code(), 40212, "{:?}", result.errors);
+        assert!(
+            result.errors[0]
+                .to_string()
+                .contains("document type can not change its permissions"),
+            "{:?}",
+            result.errors
+        );
+
+        let result = stored
+            .as_ref()
+            .validate_update_v3(stored.as_ref(), 2, &TEST_PLATFORM_V5)
+            .expect("generation 3 judges the update");
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+}

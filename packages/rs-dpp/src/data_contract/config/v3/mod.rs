@@ -150,3 +150,85 @@ impl From<DataContractConfigV3> for DataContractConfigV2 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_contract::config::v3::DataContractConfigGettersV3;
+    use crate::data_contract::config::DataContractConfig;
+    use crate::version::PlatformVersion;
+    use platform_value::platform_value;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+    fn with_a_role() -> DataContractConfig {
+        DataContractConfig::V3(DataContractConfigV3 {
+            roles: BTreeMap::from([(
+                "member".to_string(),
+                ContractRoleDeclaration(platform_value!({
+                    "type": "deletableDocument",
+                    "documentType": "member",
+                    "findBy": { "identityId": "." },
+                })),
+            )]),
+            ..DataContractConfigV3::default()
+        })
+    }
+
+    /// A config V3 is tagged `"3"`, and its roles travel by name.
+    #[test]
+    fn should_round_trip_a_config_v3_through_json() {
+        let config = with_a_role();
+        let json = serde_json::to_value(&config).expect("the config serializes");
+        assert_eq!(json["$formatVersion"], "3");
+        assert_eq!(json["roles"]["member"]["documentType"], "member");
+        let read_back: DataContractConfig =
+            serde_json::from_value(json).expect("the config deserializes");
+        assert_eq!(read_back, config);
+        // A V3 without roles leaves the key out
+        let empty = serde_json::to_value(DataContractConfig::V3(DataContractConfigV3::default()))
+            .expect("the config serializes");
+        assert!(empty.get("roles").is_none(), "{empty}");
+    }
+
+    /// Where the maximum config is below 3, a V3 is lowered to V2, which only one declaring no
+    /// roles may be, since a config with roles is refused first; where it is 3, it stays.
+    #[test]
+    fn should_lower_a_config_v3_only_where_the_version_cannot_carry_it() {
+        let latest = PlatformVersion::latest();
+        let empty = DataContractConfig::V3(DataContractConfigV3::default());
+        assert_eq!(
+            empty
+                .clone()
+                .config_valid_for_platform_version(latest)
+                .version(),
+            2
+        );
+        assert_eq!(
+            empty
+                .config_valid_for_platform_version(&TEST_PLATFORM_V5)
+                .version(),
+            3
+        );
+        let roles = with_a_role();
+        assert!(roles.ensure_admitted_by_platform_version(latest).is_err());
+        assert!(roles
+            .ensure_admitted_by_platform_version(&TEST_PLATFORM_V5)
+            .is_ok());
+        assert_eq!(
+            roles
+                .config_valid_for_platform_version(&TEST_PLATFORM_V5)
+                .version(),
+            3
+        );
+    }
+
+    /// Declaring moderation keeps a V3 config V3, its roles included.
+    #[test]
+    fn should_keep_a_config_v3_and_its_roles_when_declaring_moderation() {
+        let config = with_a_role().with_moderation(None);
+        assert_eq!(config.version(), 3);
+        assert!(config
+            .roles()
+            .is_some_and(|roles| roles.contains_key("member")));
+    }
+}

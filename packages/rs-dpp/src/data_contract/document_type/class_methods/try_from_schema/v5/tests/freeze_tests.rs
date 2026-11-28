@@ -1,6 +1,12 @@
 //! Permissions and shared roles are frozen on contract update.
 
 use super::*;
+use crate::block::block_info::BlockInfo;
+use crate::consensus::codes::ErrorWithCode;
+use crate::data_contract::accessors::v0::DataContractV0Setters;
+use crate::data_contract::config::v2::DataContractConfigV2;
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
 
 fn updated(mut contract: Value) -> Value {
     contract["version"] = json!(2);
@@ -8,9 +14,6 @@ fn updated(mut contract: Value) -> Value {
 }
 
 fn update_errors(old: &Value, new: &Value) -> Vec<u32> {
-    use crate::block::block_info::BlockInfo;
-    use crate::consensus::codes::ErrorWithCode;
-    use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
     let old = accepted(old);
     let new = accepted(new);
     old.validate_update(&new, &BlockInfo::default(), &TEST_PLATFORM_V5)
@@ -82,12 +85,6 @@ fn should_refuse_adding_permissions_to_a_type_without_them() {
 
 #[test]
 fn should_refuse_changing_the_roles_or_lowering_the_config() {
-    use crate::block::block_info::BlockInfo;
-    use crate::consensus::codes::ErrorWithCode;
-    use crate::data_contract::accessors::v0::DataContractV0Setters;
-    use crate::data_contract::config::v2::DataContractConfigV2;
-    use crate::data_contract::config::DataContractConfig;
-    use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
     let old = club();
     // A role added to a contract
     let mut new = updated(old.clone());

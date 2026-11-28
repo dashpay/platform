@@ -3613,15 +3613,10 @@ mod tests {
         }))
     }
 
-    // Format version 2 of a contract is the stored format, which only state holds. Software
-    // without the format cannot decode a transition carrying one, so a contract transition's own
-    // decoding refuses one too: every decoder of a transition, bincode at every protocol version
-    // and serde.
     #[test]
     fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version() {
         use crate::data_contract::config::v3::{ContractRoleDeclaration, DataContractConfigV3};
         use crate::serialization::PlatformSerializable;
-
         use crate::version::TryIntoPlatformVersioned;
         let carried: DataContractInSerializationFormat = sample_data_contract()
             .try_into_platform_versioned(PlatformVersion::latest())
@@ -3670,18 +3665,27 @@ mod tests {
             for protocol_version in 1..=LATEST_VERSION {
                 let platform_version =
                     PlatformVersion::get(protocol_version).expect("known version");
+                let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
+                    &bytes,
+                    platform_version,
+                );
                 assert!(
-                    StateTransition::deserialize_from_bytes_untrusted_in_version(
-                        &bytes,
-                        platform_version
-                    )
-                    .is_err(),
-                    "protocol version {protocol_version}"
+                    matches!(
+                        decoded,
+                        Err(ProtocolError::StateTransitionError(
+                            StateTransitionIsNotActiveError { .. }
+                        ))
+                    ),
+                    "protocol version {protocol_version}: {decoded:?}"
                 );
             }
         }
     }
 
+    // Format version 2 of a contract is the stored format, which only state holds. Software
+    // without the format cannot decode a transition carrying one, so a contract transition's own
+    // decoding refuses one too: every decoder of a transition, bincode at every protocol version
+    // and serde.
     #[test]
     fn should_refuse_a_contract_transition_carrying_the_stored_format_in_every_decoder() {
         use crate::serialization::{
