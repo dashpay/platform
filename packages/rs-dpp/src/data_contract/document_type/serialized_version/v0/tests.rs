@@ -236,7 +236,7 @@ fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     unknown_generation
         .dpp
         .contract_versions
-        .contract_storage_document_type_version = 1;
+        .contract_storage_document_type_version = 2;
     assert!(compile(&unknown_generation).is_err());
 }
 

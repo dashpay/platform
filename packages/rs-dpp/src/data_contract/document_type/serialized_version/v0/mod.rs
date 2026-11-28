@@ -17,11 +17,12 @@ mod costs;
 mod index;
 mod nested;
 mod property;
-mod rules;
+pub(super) mod rules;
 mod storage;
 mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -161,6 +162,27 @@ impl DocumentTypeInSerializationFormatV0 {
         schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        // This generation stores no permissions, so a type that has them is never stored in
+        // it: reading it back would drop them. Only parser generation 5 sets them, and every
+        // protocol version selecting it stores generation 1, so this refuses nothing a
+        // protocol version selecting this generation parses.
+        if document_type.permissions().is_some() {
+            return Err(ProtocolError::NotSupported(
+                "a document type with permissions is not stored in generation 0 of the \
+                 compiled document type, which has no place for them"
+                    .to_string(),
+            ));
+        }
+        Self::compile(document_type, schema_defs, platform_version)
+    }
+
+    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled in this
+    /// generation's form, its permissions left out: generation 1 stores them beside it.
+    pub(super) fn compile(
+        document_type: DocumentTypeRef,
+        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         let index_builder = platform_version
             .dpp
             .contract_versions
@@ -244,6 +266,7 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_ttl_seconds,
             derived_index_properties,
             private_document,
+            permissions: _,
         } = document_type.as_ref();
         Ok(DocumentTypeInSerializationFormatV0 {
             properties: stored_properties(properties),
@@ -330,6 +353,36 @@ impl DocumentTypeInSerializationFormatV0 {
                 DocumentTypeRef::V1(v1) => v1.clone().into(),
                 DocumentTypeRef::V2(v2) => v2.clone(),
             };
+            let read_back = self.clone().into_document_type(
+                &parsed.name,
+                parsed.data_contract_id,
+                parsed.schema.clone(),
+            )?;
+            Ok(read_back == DocumentType::V2(parsed))
+        }
+    }
+
+    /// Whether this stored form is what `document_type` compiles to in this generation's form
+    /// with its permissions left out ([`Self::compile`]), what generation 1 stores beside them.
+    pub(super) fn is_compiled_from_ignoring_permissions(
+        &self,
+        document_type: DocumentTypeRef,
+        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        #[cfg(feature = "validation")]
+        {
+            Ok(*self == Self::compile(document_type, schema_defs, platform_version)?)
+        }
+        #[cfg(not(feature = "validation"))]
+        {
+            let _ = (schema_defs, platform_version);
+            let mut parsed: DocumentTypeV2 = match document_type {
+                DocumentTypeRef::V0(v0) => v0.clone().into(),
+                DocumentTypeRef::V1(v1) => v1.clone().into(),
+                DocumentTypeRef::V2(v2) => v2.clone(),
+            };
+            parsed.permissions = None;
             let read_back = self.clone().into_document_type(
                 &parsed.name,
                 parsed.data_contract_id,
@@ -520,6 +573,7 @@ impl DocumentTypeInSerializationFormatV0 {
                 .map(|(name, derived)| Ok((name, derived.try_into()?)))
                 .collect::<Result<_, ProtocolError>>()?,
             private_document,
+            permissions: None,
         }))
     }
 }
