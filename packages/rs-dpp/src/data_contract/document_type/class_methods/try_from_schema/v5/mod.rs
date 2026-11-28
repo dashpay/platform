@@ -1,0 +1,804 @@
+//! Document-type parser **generation 5**: generation 4 plus document permissions.
+//!
+//! A document type may declare `permissions` ([`DocumentPermissions`]), named rules granting
+//! document actions to subjects, limited to top-level fields and to a condition, and its rules
+//! may name the contract's shared roles (`config.roles`) as `@<name>`. Generation 5 reads the
+//! keyword on every parse, validating or not, as every doctype-level keyword: the rules, their
+//! subjects, actions and fields, their `when` conditions (`parse_permission_condition`), and
+//! each role a rule names, parsed with this type as the declaring one. Under full validation it
+//! then holds the rules to the type ([`validate_document_type_permissions`]); what the rules
+//! and roles say about the contract's other types is checked once all are parsed
+//! ([`contract::validate_contract_permissions`]).
+//!
+//! Everything else is generation 4's, which this generation runs first.
+
+pub(in crate::data_contract) mod contract;
+mod roles;
+
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::permissions::{
+    DocumentAction, DocumentPermissions, PermissionFields, PermissionRule, PermissionSubject,
+    ACTOR_ID, ALL_FIELDS, PERMISSIONS, RULE_ACTIONS, RULE_FIELDS, RULE_ROLES, RULE_WHEN,
+};
+use crate::data_contract::document_type::property::{
+    DocumentPropertyReferenceTarget, LookupKeySource,
+};
+use crate::data_contract::document_type::property_constraints::{
+    parse_permission_condition, stored_version_path, ConstraintComparison, PropertyConstraint,
+};
+use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
+use crate::data_contract::document_type::v2::DocumentTypeV2;
+use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
+use crate::data_contract::errors::DataContractError;
+use crate::data_contract::{TokenConfiguration, TokenContractPosition};
+use crate::document::property_names::{OWNER_ID, REVISION};
+use crate::document::transfer::Transferable;
+use crate::nft::TradeMode;
+use crate::validation::operations::ProtocolValidationOperation;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use platform_value::{Identifier, Value, ValueMapHelper};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{aggregate_state_reads, property_equality_kind, validate_property_constraint_reads};
+
+/// The longest rule name: 1 to 64 letters, digits or underscores, as `propertyConstraints`
+/// names its rules.
+const MAX_RULE_NAME_LENGTH: usize = 64;
+
+/// Parses a document type schema through the generation-5 grammar: generation 4's, then the
+/// type's `permissions`.
+///
+/// This parser is reachable only from a protocol version whose tables select it
+/// (`CONTRACT_VERSIONS_V8`).
+#[allow(clippy::too_many_arguments)]
+fn try_from_schema_generation_5(
+    data_contract_id: Identifier,
+    data_contract_system_version: u16,
+    contract_config_version: u16,
+    name: &str,
+    schema: Value,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+    data_contact_config: &DataContractConfig,
+    full_validation: bool,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentTypeV2, ProtocolError> {
+    let mut document_type = super::v4::try_from_schema_generation_4(
+        data_contract_id,
+        data_contract_system_version,
+        contract_config_version,
+        name,
+        schema,
+        schema_defs,
+        token_configurations,
+        data_contact_config,
+        full_validation,
+        validation_operations,
+        platform_version,
+    )?;
+    let permissions =
+        parse_permissions(&document_type, name, data_contact_config, platform_version)
+            .map_err(consensus_or_protocol_data_contract_error)?;
+    let Some(permissions) = permissions else {
+        return Ok(document_type);
+    };
+    document_type.permissions = Some(permissions);
+    if full_validation {
+        validate_document_type_permissions(
+            &document_type,
+            name,
+            schema_defs,
+            data_contract_system_version,
+            contract_config_version,
+            platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+    }
+    Ok(document_type)
+}
+
+impl DocumentType {
+    /// Dispatches to this module's generation-5 parser and wraps the result.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_schema_v5(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        schema: Value,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        try_from_schema_generation_5(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            schema,
+            schema_defs,
+            token_configurations,
+            data_contact_config,
+            full_validation,
+            validation_operations,
+            platform_version,
+        )
+        .map(DocumentType::V2)
+    }
+}
+
+/// The refusal of the type `type_name`'s `permissions`, `message` saying why.
+fn permissions_error(type_name: &str, message: impl std::fmt::Display) -> DataContractError {
+    DataContractError::InvalidContractStructure(format!(
+        "document type \"{type_name}\" {PERMISSIONS} {message}"
+    ))
+}
+
+/// Whether `name` can name a permission rule: 1 to 64 letters, digits or underscores.
+fn is_rule_name(name: &str) -> bool {
+    (1..=MAX_RULE_NAME_LENGTH).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Reads the `permissions` keyword of `document_type`, named `type_name`, whose contract's
+/// config is `config`: `None` when the schema declares none. The rules' shape is checked here,
+/// on every parse: an object of rules by name (an empty one grants nothing), each naming one
+/// subject or a list of them, no two alike, a list of actions, no two alike, `fields` exactly
+/// when it grants a create or a replace, and an optional `when`; each role a rule names is one
+/// the config declares, parsed with this type as the declaring one ([`roles::parse_role`]).
+pub(super) fn parse_permissions(
+    document_type: &DocumentTypeV2,
+    type_name: &str,
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<Option<DocumentPermissions>, DataContractError> {
+    // A schema that is not an object carries no keyword: the core parser refuses it
+    let Ok(schema_map) = document_type.schema.to_map() else {
+        return Ok(None);
+    };
+    let Some(declaration) = schema_map.get_optional_key(PERMISSIONS) else {
+        return Ok(None);
+    };
+    let error = |message: String| permissions_error(type_name, message);
+    let Value::Map(rules) = declaration else {
+        return Err(error("must be an object of rules by name".to_string()));
+    };
+    let contested = document_type
+        .indices
+        .values()
+        .any(|index| index.contested_index.is_some());
+    let property_kind =
+        |path: &str| property_equality_kind(&document_type.flattened_properties, path);
+    let absent_able = |path: &str| may_be_absent(document_type, path);
+    let declared_roles = config.roles();
+
+    let mut parsed_rules = BTreeMap::new();
+    let mut named_roles = BTreeSet::new();
+    for (name, rule) in rules {
+        let Some(name) = name.as_text().filter(|name| is_rule_name(name)) else {
+            return Err(error(format!(
+                "names a rule \"{}\", but a rule name is 1 to 64 letters, digits or underscores",
+                name.non_qualified_string_representation()
+            )));
+        };
+        let rule_error = |message: String| error(format!("rule \"{name}\" {message}"));
+        let Value::Map(entries) = rule else {
+            return Err(rule_error("must be an object".to_string()));
+        };
+        let mut subjects_value = None;
+        let mut actions_value = None;
+        let mut fields_value = None;
+        let mut when_value = None;
+        for (key, value) in entries {
+            let slot = match key.as_text() {
+                Some(RULE_ROLES) => &mut subjects_value,
+                Some(RULE_ACTIONS) => &mut actions_value,
+                Some(RULE_FIELDS) => &mut fields_value,
+                Some(RULE_WHEN) => &mut when_value,
+                _ => {
+                    return Err(rule_error(format!(
+                        "declares \"{}\", but a rule declares only {RULE_ROLES}, {RULE_ACTIONS}, \
+                         {RULE_FIELDS} and {RULE_WHEN}",
+                        key.non_qualified_string_representation()
+                    )))
+                }
+            };
+            if slot.replace(value).is_some() {
+                return Err(rule_error(format!(
+                    "declares \"{}\" twice",
+                    key.non_qualified_string_representation()
+                )));
+            }
+        }
+        let subjects = parse_subjects(subjects_value, &rule_error)?;
+        for role in subjects.iter().filter_map(PermissionSubject::role) {
+            let declared = declared_roles.is_some_and(|roles| roles.contains_key(role));
+            if !declared {
+                return Err(rule_error(format!(
+                    "names the role \"@{role}\", which the contract's config.roles does not \
+                     declare"
+                )));
+            }
+            named_roles.insert(role.to_string());
+        }
+        let actions = parse_actions(actions_value, &rule_error)?;
+        let fields = parse_fields(fields_value, &actions, &rule_error)?;
+        let when = when_value
+            .map(|condition| {
+                parse_permission_condition(
+                    condition,
+                    &actions,
+                    contested,
+                    type_name,
+                    &property_kind,
+                    &absent_able,
+                    platform_version,
+                )
+                .map_err(|message| rule_error(format!("{RULE_WHEN} {message}")))
+            })
+            .transpose()?;
+        let rule = PermissionRule {
+            subjects,
+            actions,
+            fields,
+            when,
+        };
+        if parsed_rules.insert(name.to_string(), rule).is_some() {
+            return Err(error(format!("declares rule \"{name}\" twice")));
+        }
+    }
+
+    let mut parsed_roles = BTreeMap::new();
+    for role in named_roles {
+        let Some(declaration) = declared_roles.and_then(|roles| roles.get(&role)) else {
+            // Every role a rule names was found among the declared ones above
+            continue;
+        };
+        let target = roles::parse_role(
+            document_type,
+            type_name,
+            &role,
+            &declaration.0,
+            platform_version,
+        )?;
+        parsed_roles.insert(role, target);
+    }
+    Ok(Some(DocumentPermissions {
+        rules: parsed_rules,
+        roles: parsed_roles,
+    }))
+}
+
+/// The subjects of a rule, `value` being its `roles`: one subject or a non-empty list of
+/// them, no two alike.
+fn parse_subjects(
+    value: Option<&Value>,
+    rule_error: &dyn Fn(String) -> DataContractError,
+) -> Result<Vec<PermissionSubject>, DataContractError> {
+    let Some(value) = value else {
+        return Err(rule_error(format!(
+            "must name its subjects in {RULE_ROLES}"
+        )));
+    };
+    let names: Vec<&Value> = match value {
+        Value::Text(_) => vec![value],
+        Value::Array(names) if !names.is_empty() => names.iter().collect(),
+        _ => {
+            return Err(rule_error(format!(
+                "{RULE_ROLES} must be one subject or a non-empty list of subjects"
+            )))
+        }
+    };
+    let mut subjects = Vec::with_capacity(names.len());
+    for name in names {
+        let subject = name
+            .as_text()
+            .and_then(PermissionSubject::from_wire_name)
+            .ok_or_else(|| {
+                rule_error(format!(
+                    "{RULE_ROLES} names \"{}\", which is no subject: a subject is \
+                     {}, {}, {}, {} or @ and the name of a role of the contract",
+                    name.non_qualified_string_representation(),
+                    PermissionSubject::CONTRACT_OWNER,
+                    PermissionSubject::OWNER,
+                    PermissionSubject::CREATOR,
+                    PermissionSubject::AUTHENTICATED,
+                ))
+            })?;
+        if subjects.contains(&subject) {
+            return Err(rule_error(format!("{RULE_ROLES} names {subject} twice")));
+        }
+        subjects.push(subject);
+    }
+    Ok(subjects)
+}
+
+/// The actions of a rule, `value` being its `actions`: a non-empty list, no two alike, each
+/// spelled as `tokenCost` spells its keys, or `erase`.
+fn parse_actions(
+    value: Option<&Value>,
+    rule_error: &dyn Fn(String) -> DataContractError,
+) -> Result<BTreeSet<DocumentAction>, DataContractError> {
+    let Some(Value::Array(names)) = value else {
+        return Err(rule_error(format!(
+            "must list the actions it grants in {RULE_ACTIONS}"
+        )));
+    };
+    if names.is_empty() {
+        return Err(rule_error(format!("{RULE_ACTIONS} must list an action")));
+    }
+    let mut actions = BTreeSet::new();
+    for name in names {
+        let action = name
+            .as_text()
+            .and_then(DocumentAction::from_wire_name)
+            .ok_or_else(|| {
+                rule_error(format!(
+                    "{RULE_ACTIONS} lists \"{}\", which is no action: an action is one of {}",
+                    name.non_qualified_string_representation(),
+                    DocumentAction::ALL
+                        .iter()
+                        .map(|action| action.wire_name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+        if !actions.insert(action) {
+            return Err(rule_error(format!("{RULE_ACTIONS} lists {action} twice")));
+        }
+    }
+    Ok(actions)
+}
+
+/// The fields of a rule granting `actions`, `value` being its `fields`: required when it grants
+/// a create or a replace and refused otherwise; exactly `["*"]`, or a non-empty list of
+/// top-level property names, no two alike, none a `$` name. Whether the names are properties
+/// of the type is checked under full validation.
+fn parse_fields(
+    value: Option<&Value>,
+    actions: &BTreeSet<DocumentAction>,
+    rule_error: &dyn Fn(String) -> DataContractError,
+) -> Result<Option<PermissionFields>, DataContractError> {
+    let takes_fields = actions.iter().any(|action| action.takes_fields());
+    let Some(value) = value else {
+        if takes_fields {
+            return Err(rule_error(format!(
+                "grants a create or a replace, so it must list the top-level properties it \
+                 covers in {RULE_FIELDS}, or [\"{ALL_FIELDS}\"]"
+            )));
+        }
+        return Ok(None);
+    };
+    if !takes_fields {
+        return Err(rule_error(format!(
+            "lists {RULE_FIELDS}, but grants neither a create nor a replace, which alone set or \
+             change properties"
+        )));
+    }
+    let Value::Array(names) = value else {
+        return Err(rule_error(format!(
+            "{RULE_FIELDS} must be a list of top-level property names"
+        )));
+    };
+    if names.is_empty() {
+        return Err(rule_error(format!(
+            "{RULE_FIELDS} must list a property, or [\"{ALL_FIELDS}\"]"
+        )));
+    }
+    let mut fields = BTreeSet::new();
+    for name in names {
+        let Some(field) = name.as_text() else {
+            return Err(rule_error(format!(
+                "{RULE_FIELDS} must be a list of top-level property names"
+            )));
+        };
+        if field == ALL_FIELDS {
+            if names.len() != 1 {
+                return Err(rule_error(format!(
+                    "{RULE_FIELDS} lists \"{ALL_FIELDS}\" beside names: it is written alone"
+                )));
+            }
+            return Ok(Some(PermissionFields::All));
+        }
+        if field.starts_with('$') || field.contains('.') || field.is_empty() {
+            return Err(rule_error(format!(
+                "{RULE_FIELDS} lists \"{field}\", but a field is a top-level property of the \
+                 type: no $ name, which no write sets, and no dotted path"
+            )));
+        }
+        if !fields.insert(field.to_string()) {
+            return Err(rule_error(format!("{RULE_FIELDS} lists \"{field}\" twice")));
+        }
+    }
+    Ok(Some(PermissionFields::Named(fields)))
+}
+
+/// Whether `document_type` may hold a document without the value at `path`, read through
+/// `$old.` or not: a property one of whose enclosing names is not required; a time or height
+/// the type does not require, and the times and heights of a transfer, which a document never
+/// transferred lacks. The owner, the actor, the id and the revision are always there.
+fn may_be_absent(document_type: &DocumentTypeV2, path: &str) -> bool {
+    let path = stored_version_path(path).unwrap_or(path);
+    if matches!(path, OWNER_ID | ACTOR_ID | REVISION | "$id") {
+        return false;
+    }
+    if path.starts_with("$transferredAt") {
+        return true;
+    }
+    if path.starts_with('$') {
+        return !document_type.required_fields.contains(path);
+    }
+    let mut prefix = String::new();
+    for segment in path.split('.') {
+        if !prefix.is_empty() {
+            prefix.push('.');
+        }
+        prefix.push_str(segment);
+        if !document_type.required_fields.contains(&prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the top-level property of `path` is frozen once written on `document_type`: the
+/// type's documents are never replaced, or `immutable` lists it without a condition.
+fn is_frozen(document_type: &DocumentTypeV2, path: &str) -> bool {
+    let top_level = path.split('.').next().unwrap_or(path);
+    !document_type.documents_mutable || document_type.immutable_fields.contains(top_level)
+}
+
+/// Whether the type's documents can change hands: transferred or traded.
+fn changes_hands(document_type: DocumentTypeRef) -> bool {
+    document_type.documents_transferable() != Transferable::Never
+        || document_type.trade_mode() != TradeMode::None
+}
+
+/// The registration checks of `document_type`'s permissions against the type itself, under
+/// full validation, versioned on `validate_permissions`.
+fn validate_document_type_permissions(
+    document_type: &DocumentTypeV2,
+    type_name: &str,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    data_contract_system_version: u16,
+    contract_config_version: u16,
+    platform_version: &PlatformVersion,
+) -> Result<(), DataContractError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .validate_permissions
+    {
+        Some(0) => validate_document_type_permissions_v0(
+            document_type,
+            type_name,
+            schema_defs,
+            data_contract_system_version,
+            contract_config_version,
+            platform_version,
+        ),
+        None => Err(DataContractError::Unsupported(
+            "document permissions are not validated at this protocol version".to_string(),
+        )),
+        Some(version) => Err(DataContractError::Unsupported(format!(
+            "validate_permissions version {version} is not supported"
+        ))),
+    }
+}
+
+/// The checks of [`validate_document_type_permissions`], generation 0:
+///
+/// * the type is neither indexOnly nor private, declares no `creationRestrictionMode` (the
+///   create rules answer who creates) and no `canBeDeleted: "onlyWhenConsumed"`;
+/// * at most `max_permission_rules_per_document_type` rules, each granting only what the type
+///   can do (`replace` a mutable type, `delete` a deletable one, `erase` an erasable one,
+///   `transfer` a transferable one, `update_price` and `purchase` a traded one), covering only
+///   its top-level properties and none its moderators change;
+/// * `$owner` and `$creator`, who on a create are the writer, never in a create rule, and
+///   `$creator` only where the type records a creator, or never changes hands;
+/// * each `when` reads what a `propertyConstraints` rule may read of the type, within the
+///   limits on rules and totals;
+/// * an `ownerRefersTo` or `creatorRefersTo` is in commitment form, every leaf finding a
+///   document of the writer's by a function over the referring document; whether the found
+///   type never changes hands is checked with the contract's other types;
+/// * a type whose moderators delete has a create rule for someone beside the contract owner,
+///   as a shortcut type needs a creation mode other than the contract owner's or nobody's.
+fn validate_document_type_permissions_v0(
+    document_type: &DocumentTypeV2,
+    type_name: &str,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    data_contract_system_version: u16,
+    contract_config_version: u16,
+    platform_version: &PlatformVersion,
+) -> Result<(), DataContractError> {
+    let error = |message: String| permissions_error(type_name, message);
+    let Some(permissions) = &document_type.permissions else {
+        return Ok(());
+    };
+    let limits = &platform_version.system_limits;
+    let unsupported = |limit: &str| {
+        DataContractError::Unsupported(format!(
+            "{limit} is not set at this protocol version, which validates document permissions"
+        ))
+    };
+    let max_rules = limits
+        .max_permission_rules_per_document_type
+        .ok_or_else(|| unsupported("max_permission_rules_per_document_type"))?;
+    if permissions.rules.len() > usize::from(max_rules) {
+        return Err(error(format!(
+            "declares {} rules, above the maximum of {max_rules}",
+            permissions.rules.len()
+        )));
+    }
+
+    if document_type.index_only {
+        return Err(error(
+            "is declared on an indexOnly type, whose deletes rebuild its entries with the \
+             signer as their owner"
+                .to_string(),
+        ));
+    }
+    if document_type.private_document.is_some() {
+        return Err(error(
+            "is declared on a private type, whose documents no one replaces or deletes".to_string(),
+        ));
+    }
+    let declares_creation_mode = document_type
+        .schema
+        .to_map()
+        .ok()
+        .and_then(|map| {
+            map.get_optional_key(property_names::CREATION_RESTRICTION_MODE)
+                .map(|_| ())
+        })
+        .is_some();
+    if declares_creation_mode {
+        return Err(error(format!(
+            "is declared beside {}, which answers who creates: the create rules answer it on a \
+             type with permissions",
+            property_names::CREATION_RESTRICTION_MODE
+        )));
+    }
+    if document_type.documents_deleted_only_when_consumed {
+        return Err(error(
+            "is declared on a type whose documents are deleted only when consumed: a consume \
+             into a type with permissions needs its owner's unconditional delete, which needs \
+             `canBeDeleted: true`"
+                .to_string(),
+        ));
+    }
+
+    let as_ref = DocumentTypeRef::V2(document_type);
+    let records_creator = as_ref
+        .should_use_creator_id(
+            data_contract_system_version,
+            contract_config_version,
+            platform_version,
+        )
+        .map_err(|error| DataContractError::Unsupported(error.to_string()))?;
+    let moderator_fields = &document_type.moderator_changeable_fields;
+    let max_nodes = limits.max_property_constraint_nodes;
+    let mut aggregates = BTreeSet::new();
+    for (name, rule) in &permissions.rules {
+        let rule_error = |message: String| error(format!("rule \"{name}\" {message}"));
+        for action in &rule.actions {
+            let capable = match action {
+                DocumentAction::Create => true,
+                DocumentAction::Replace => document_type.documents_mutable,
+                DocumentAction::Delete => document_type.documents_can_be_deleted,
+                DocumentAction::Erase => document_type.documents_can_be_erased,
+                DocumentAction::Transfer => {
+                    document_type.documents_transferable != Transferable::Never
+                }
+                DocumentAction::UpdatePrice | DocumentAction::Purchase => {
+                    document_type.trade_mode != TradeMode::None
+                }
+            };
+            if !capable {
+                return Err(rule_error(format!(
+                    "grants {action}, which the type can not do: a rule never widens what a \
+                     type's documents can be"
+                )));
+            }
+        }
+        if let Some(PermissionFields::Named(fields)) = &rule.fields {
+            for field in fields {
+                if !document_type.properties.contains_key(field) {
+                    return Err(rule_error(format!(
+                        "{RULE_FIELDS} lists \"{field}\", which is no top-level property of \
+                         the type"
+                    )));
+                }
+                if moderator_fields.contains(field) {
+                    return Err(rule_error(format!(
+                        "{RULE_FIELDS} lists \"{field}\", which the type's moderators change \
+                         (moderatorAbilities.changeFields): no rule grants a moderator's field"
+                    )));
+                }
+            }
+        }
+        if rule.grants(DocumentAction::Create) {
+            for subject in [PermissionSubject::Owner, PermissionSubject::Creator] {
+                if rule.names(&subject) {
+                    return Err(rule_error(format!(
+                        "grants a create to {subject}, who on a create is the writer, so it \
+                         would grant every identity: name {} instead",
+                        PermissionSubject::AUTHENTICATED
+                    )));
+                }
+            }
+        }
+        if rule.names(&PermissionSubject::Creator) && changes_hands(as_ref) && !records_creator {
+            return Err(rule_error(format!(
+                "names {}, but the type's documents change hands and its contract records no \
+                 creator for them",
+                PermissionSubject::CREATOR
+            )));
+        }
+        if let Some(when) = &rule.when {
+            let subject = format!("rule \"{name}\" {RULE_WHEN}");
+            let when_error = |message: String| permissions_error(type_name, message);
+            validate_property_constraint_reads(
+                document_type,
+                schema_defs,
+                &subject,
+                &when.with_actor_read_as_owner(),
+                true,
+                false,
+                &when_error,
+            )?;
+            let nodes = when.node_count();
+            if nodes > usize::from(max_nodes) {
+                return Err(rule_error(format!(
+                    "{RULE_WHEN} has {nodes} nodes, above the maximum of {max_nodes}"
+                )));
+            }
+            if let Some((repeat, earlier)) = when.repeated_condition() {
+                return Err(rule_error(format!(
+                    "{RULE_WHEN} at {repeat} repeats the condition at {earlier}"
+                )));
+            }
+            aggregates.extend(when.aggregate_reads());
+        }
+    }
+    let max_aggregates = limits.max_property_constraint_aggregates;
+    let aggregate_count = aggregates
+        .into_iter()
+        .map(|read| aggregate_state_reads(read, &document_type.flattened_properties))
+        .fold(0usize, usize::saturating_add);
+    if aggregate_count > usize::from(max_aggregates) {
+        return Err(error(format!(
+            "reads {aggregate_count} distinct countOf and sumOf totals in its conditions, above \
+             the maximum of {max_aggregates}"
+        )));
+    }
+
+    for (keyword, reference) in [
+        (
+            property_names::OWNER_REFERS_TO,
+            &document_type.owner_reference,
+        ),
+        (
+            property_names::CREATOR_REFERS_TO,
+            &document_type.creator_reference,
+        ),
+    ] {
+        let Some(target) = reference else {
+            continue;
+        };
+        if let Some((leaf, reason)) = membership_leaf(target) {
+            let at = if leaf.is_empty() {
+                String::new()
+            } else {
+                format!(" {leaf}")
+            };
+            return Err(error(format!(
+                "is declared beside {keyword}{at} in membership form, which answers who writes: \
+                 {reason}. Declare who writes as a role in the create rules instead"
+            )));
+        }
+    }
+
+    if document_type.documents_can_be_deleted_by_moderators {
+        let others_create = permissions
+            .rules_granting(DocumentAction::Create)
+            .any(|(_, rule)| {
+                rule.subjects
+                    .iter()
+                    .any(|subject| *subject != PermissionSubject::ContractOwner)
+            });
+        if !others_create {
+            return Err(error(
+                "is declared on a type whose moderators delete, but no create rule names anyone \
+                 beside the contract owner, whose documents moderators do not delete"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The first leaf of the `ownerRefersTo` or `creatorRefersTo` `target` in membership form,
+/// with why; `None` when every leaf is in commitment form, as far as the declaring type can
+/// tell: a document lookup whose `findBy` holds a function reading a property of the referring
+/// document, finding a document of the writer's own (a `findBy` or `where` entry
+/// `"$ownerId": "$ownerId"`). That the found type never changes hands is checked with the
+/// contract's other types ([`contract`]).
+fn membership_leaf(target: &DocumentPropertyReferenceTarget) -> Option<(String, &'static str)> {
+    for (leaf_path, leaf) in target.leaves_with_paths() {
+        let reason = match leaf.as_any_document_reference() {
+            Some(declaration) => match declaration.lookup {
+                Some(lookup) => {
+                    let reads_document = lookup
+                        .hash_key()
+                        .is_some_and(|(_, key)| key.properties_read().next().is_some());
+                    let writers_own = lookup.keys.get(OWNER_ID) == Some(&LookupKeySource::OwnerId)
+                        || declaration
+                            .property_agreement
+                            .get(OWNER_ID)
+                            .is_some_and(|referenced| referenced == OWNER_ID);
+                    if !reads_document {
+                        Some(
+                            "its findBy holds no function reading a property of the referring \
+                             document, so it finds a document by the writer alone",
+                        )
+                    } else if !writers_own {
+                        Some("it does not find a document of the writer's own")
+                    } else if declaration.contract_id.is_some() {
+                        Some("it finds a document of another contract")
+                    } else {
+                        None
+                    }
+                }
+                None => Some("it finds a document by id, not by findBy"),
+            },
+            None => Some("it holds of the writer, whatever the document says"),
+        };
+        if let Some(reason) = reason {
+            return Some((leaf_path, reason));
+        }
+    }
+    None
+}
+
+/// Whether `condition` is, or holds as a direct child of a top-level `allOf`, the equality
+/// of `$actorId` and `owner` (`$old.$ownerId` or `$ownerId`), either way round.
+fn carries_owner_check(condition: Option<&PropertyConstraint>, owner: &str) -> bool {
+    let is_check = |condition: &PropertyConstraint| match condition {
+        PropertyConstraint::IdentifierCompareProperties {
+            comparison,
+            left,
+            right,
+        } => {
+            *comparison == ConstraintComparison::Equal
+                && ((left == ACTOR_ID && right == owner) || (left == owner && right == ACTOR_ID))
+        }
+        _ => false,
+    };
+    match condition {
+        None => false,
+        Some(PropertyConstraint::AllOf(conditions)) => conditions.iter().any(is_check),
+        Some(condition) => is_check(condition),
+    }
+}
+
+/// The `creationRestrictionMode` a shortcut type closes its creation with: the contract
+/// owner's alone.
+fn shortcut_creation_is_contract_owners(document_type: DocumentTypeRef) -> bool {
+    document_type.creation_restriction_mode() == CreationRestrictionMode::OwnerOnly
+}
+
+#[cfg(test)]
+mod tests;

@@ -47,7 +47,7 @@ use super::common;
 /// revisions to be purged, and it refuses a keep-history type that carries a
 /// contested index.
 #[allow(clippy::too_many_arguments)]
-fn try_from_schema_generation_4(
+pub(super) fn try_from_schema_generation_4(
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     contract_config_version: u16,

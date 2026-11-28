@@ -61,6 +61,7 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+mod v5;
 
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use native_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
@@ -72,6 +73,7 @@ pub(in crate::data_contract) use v3::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
 };
+pub(in crate::data_contract) use v5::contract::validate_contract_permissions;
 
 const NOT_ALLOWED_SYSTEM_PROPERTIES: [&str; 1] = ["$id"];
 
@@ -175,9 +177,22 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            5 => DocumentType::try_from_schema_v5(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                schema,
+                schema_defs,
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "try_from_schema".to_string(),
-                known_versions: vec![0, 1, 2, 3, 4],
+                known_versions: vec![0, 1, 2, 3, 4, 5],
                 received: version,
             }),
         }

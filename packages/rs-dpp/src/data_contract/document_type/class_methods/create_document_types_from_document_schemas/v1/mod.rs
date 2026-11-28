@@ -5,9 +5,9 @@ use crate::data_contract::document_type::accessors::{
 };
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::{
-    resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
-    validate_property_constraint_aggregates, validate_property_constraint_referenced_reads,
-    validate_summable_off_count_indexes_lossless,
+    resolve_derived_index_properties, validate_contract_permissions,
+    validate_preallocated_indexes_kept_on_removal, validate_property_constraint_aggregates,
+    validate_property_constraint_referenced_reads, validate_summable_off_count_indexes_lossless,
 };
 use crate::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
@@ -367,6 +367,17 @@ impl DocumentType {
             schema_defs,
             platform_version,
         )?;
+
+        // What a document type's permission rules and the contract's shared roles say about
+        // the contract's other document types. In place in this generation, which earlier
+        // protocol versions select too: the method's own gate, `validate_permissions`, is
+        // `None` wherever no parser reads permissions, so it refuses nothing there.
+        validate_contract_permissions(
+            &contract_document_types,
+            data_contact_config,
+            platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
 
         Ok(contract_document_types)
     }
