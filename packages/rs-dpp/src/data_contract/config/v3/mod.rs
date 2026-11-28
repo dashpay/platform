@@ -4,7 +4,7 @@ use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContract
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
-use crate::serialization::json_safe_fields;
+use crate::serialization::{json_safe_fields, JsonSafeFields};
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::Value;
@@ -19,13 +19,14 @@ use std::collections::BTreeMap;
 #[serde(transparent)]
 pub struct ContractRoleDeclaration(pub Value);
 
-// A declaration is read from a contract's JSON or Value form, whose numbers are never NaN, so
-// the equality of its values is an equivalence.
+// The config derives `Eq`. A value decoded from bytes may hold a NaN, for which this equality is
+// not reflexive. Nothing decides by it: an update compares the roles as the role grammar reads
+// them (`validate_update` 3), and registration refuses a role the grammar does not read.
 impl Eq for ContractRoleDeclaration {}
 
 // Its JSON is the declaration's own, as the contract writes it.
 #[cfg(feature = "json-conversion")]
-impl crate::serialization::JsonSafeFields for ContractRoleDeclaration {}
+impl JsonSafeFields for ContractRoleDeclaration {}
 
 /// Config V3: V2 plus the contract's shared roles.
 ///

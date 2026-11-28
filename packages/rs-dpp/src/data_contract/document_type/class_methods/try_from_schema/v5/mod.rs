@@ -15,6 +15,8 @@
 pub(in crate::data_contract) mod contract;
 mod roles;
 
+pub(in crate::data_contract) use roles::parsed_role_declaration;
+
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;

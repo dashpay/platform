@@ -95,6 +95,16 @@ pub(super) fn parse_role_target(
     Ok(target)
 }
 
+/// The role `declaration` as the role grammar reads it, what a contract update compares the
+/// roles it keeps by, so that the order of a declaration's keys or the integer type of a value
+/// makes no difference; `None` for a declaration the grammar refuses.
+pub(in crate::data_contract) fn parsed_role_declaration(
+    declaration: &Value,
+    platform_version: &PlatformVersion,
+) -> Option<DocumentPropertyReferenceTarget> {
+    parse_role_target(declaration, platform_version).ok()
+}
+
 /// Why the leaf `leaf` of a role is not one a role takes, `None` when it is.
 fn leaf_refusal(leaf: &DocumentPropertyReferenceTarget) -> Option<String> {
     let declaration: DocumentReferenceDeclaration = match leaf {
