@@ -1168,3 +1168,38 @@ fn should_refuse_a_consume_naming_the_contracts_own_id_without_an_unconditional_
     contract["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
     accepted(&contract);
 }
+
+/// A total a permission condition reads is judged against the type it counts, as a total of a
+/// `propertyConstraints` rule is: the type exists, and an index answers the read.
+#[test]
+fn should_hold_the_totals_of_a_condition_to_the_types_they_count() {
+    let with_total = |total: Value| {
+        let mut contract = grants();
+        contract["documentSchemas"]["award"]["permissions"]["boardPublishes"]["when"] = json!({
+            "allOf": [
+                { "equal": ["decision", { "const": "awarded" }] },
+                { "lessThan": [total, 100] }
+            ]
+        });
+        contract
+    };
+    refused(
+        &with_total(json!({ "countOf": ["noSuchType", { "decision": { "const": "awarded" } }] })),
+        "counts \"noSuchType\", which is no document type of this contract",
+    );
+    let unindexed =
+        with_total(json!({ "countOf": ["award", { "decision": { "const": "awarded" } }] }));
+    let refusal = register(&unindexed)
+        .expect_err("no index of the award answers the count")
+        .to_string();
+    assert!(
+        refusal.contains("permissions rule \"boardPublishes\""),
+        "{refusal}"
+    );
+    let mut indexed = unindexed.clone();
+    indexed["documentSchemas"]["award"]["properties"]["decision"]["maxLength"] = json!(9);
+    indexed["documentSchemas"]["award"]["indices"] = json!([
+        { "name": "byDecision", "properties": [{ "decision": "asc" }], "countable": "countable" }
+    ]);
+    accepted(&indexed);
+}

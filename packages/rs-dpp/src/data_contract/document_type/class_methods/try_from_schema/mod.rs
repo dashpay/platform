@@ -6,6 +6,9 @@ use crate::data_contract::document_type::class_methods::apply_required_since::ap
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::permissions::{
+    DocumentAction, DocumentTypePermissionsGetters, PERMISSIONS,
+};
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
 };
@@ -5373,6 +5376,21 @@ fn validate_property_constraint_aggregates_with(
         // A delete rule judges a total as it stands at the delete, which a document
         // a contest awarded is in like any other, so it may total a contested type's
         // own documents
+        // The `when` of a permission rule reads its totals as a rule of the type does, a rule
+        // granting a create judging that write. Only parser generation 5 sets permissions, so
+        // on every type an earlier generation parsed this adds nothing to the walk
+        let permission_rules = declaring
+            .permissions()
+            .into_iter()
+            .flat_map(|permissions| permissions.rules.iter())
+            .filter_map(|(name, rule)| {
+                let when = rule.when.as_ref()?;
+                Some((
+                    PERMISSIONS,
+                    rule.grants(DocumentAction::Create),
+                    (name, when),
+                ))
+            });
         let rules = declaring
             .property_constraints()
             .iter()
@@ -5382,7 +5400,8 @@ fn validate_property_constraint_aggregates_with(
                     .delete_constraints()
                     .iter()
                     .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
-            );
+            )
+            .chain(permission_rules);
         for (keyword, judges_writes, (rule, constraint)) in rules {
             let error = |message: String| {
                 DataContractError::InvalidContractStructure(format!(
