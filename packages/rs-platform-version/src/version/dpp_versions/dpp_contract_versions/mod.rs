@@ -278,6 +278,8 @@ pub struct DocumentTypeSchemaVersions {
     /// (`create_document_types_from_document_schemas`). `None` on versions that parse no
     /// permissions: the contract-wide check refuses nothing there, so the shipped
     /// generation of `create_document_types_from_document_schemas` that calls it is inert.
+    /// The per-type check refuses a `None` instead: only parser generation 5 reaches it, and a
+    /// table selecting that parser selects this slot too.
     pub validate_permissions: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,

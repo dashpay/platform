@@ -35,9 +35,11 @@ use crate::data_contract::document_type::permissions::{
 use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, DocumentReferenceKind,
 };
-use crate::data_contract::document_type::property_constraints::STORED_OWNER_ID;
+use crate::data_contract::document_type::property_constraints::{
+    PropertyConstraint, STORED_OWNER_ID,
+};
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
+use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::OWNER_ID;
 use crate::version::PlatformVersion;
@@ -320,7 +322,7 @@ fn leaf_reads(leaf: &DocumentPropertyReferenceTarget) -> Vec<&str> {
 /// 1 for a role closed by the contract owner alone, one more than the longest role it needs
 /// otherwise, at most `max_depth`. A role is closed when every leaf is ([`leaf_is_closed`]);
 /// one needing a cycle, or a longer chain, is open.
-pub(super) fn closed_roles(
+fn closed_roles(
     roles: &BTreeMap<String, DocumentPropertyReferenceTarget>,
     types: &BTreeMap<&str, &DocumentTypeV2>,
     max_depth: u16,
@@ -453,7 +455,7 @@ fn changes_of<'a>(
 /// | purchase | refused: an owner never buys their own document |
 fn owner_check_error(
     actions: &BTreeSet<DocumentAction>,
-    when: Option<&crate::data_contract::document_type::property_constraints::PropertyConstraint>,
+    when: Option<&PropertyConstraint>,
 ) -> Option<String> {
     if actions.len() == 1 && actions.contains(&DocumentAction::Create) {
         return None;
@@ -563,8 +565,14 @@ fn validate_commitment_targets(
             continue;
         }
         for (keyword, reference) in [
-            ("ownerRefersTo", &document_type.owner_reference),
-            ("creatorRefersTo", &document_type.creator_reference),
+            (
+                property_names::OWNER_REFERS_TO,
+                &document_type.owner_reference,
+            ),
+            (
+                property_names::CREATOR_REFERS_TO,
+                &document_type.creator_reference,
+            ),
         ] {
             let Some(target) = reference else {
                 continue;
@@ -584,9 +592,8 @@ fn validate_commitment_targets(
                     };
                     return Err(DataContractError::InvalidContractStructure(format!(
                         "document type \"{name}\" permissions is declared beside \
-                         {keyword}{at} in membership form, which answers who writes: the \
-                         document it finds, of \"{}\", may change hands. Declare who writes as \
-                         a role in the create rules instead",
+                         {keyword}{at}, which finds a commitment of \"{}\", whose documents may \
+                         change hands: a commitment's type never transfers or trades",
                         declaration.document_type_name
                     )));
                 }

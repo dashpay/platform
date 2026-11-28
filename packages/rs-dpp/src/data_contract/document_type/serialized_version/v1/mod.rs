@@ -1,7 +1,8 @@
 //! Generation 1 of a document type's stored form: generation 0 and, after it, the type's
-//! parsed permissions ([`DocumentPermissions`]), in a form of their own, so that a change to
-//! the in-memory types never changes stored bytes. A type without permissions stores `None`
-//! there, one byte more than generation 0.
+//! parsed permissions ([`DocumentPermissions`]). The rules are stored in a form of their own,
+//! so that a change to the in-memory types never changes stored bytes; the roles they name are
+//! stored as generation 0 stores a type's reference targets. A type without permissions stores
+//! `None` there, one byte more than generation 0.
 //!
 //! This module is frozen once released: a change to what is stored, or to how it is read back,
 //! is a new generation.

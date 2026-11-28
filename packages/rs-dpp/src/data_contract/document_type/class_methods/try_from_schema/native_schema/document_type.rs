@@ -79,8 +79,8 @@ pub(in crate::data_contract) const ROOT_KEYS: [&str; 45] = [
 
 /// The keys of a document schema under native check generation 2: generation 1's
 /// ([`ROOT_KEYS`]) and `permissions`, a document type's permission rules.
-pub(in crate::data_contract) const ROOT_KEYS_V2: [&str; 46] = {
-    let mut keys = [""; 46];
+pub(in crate::data_contract) const ROOT_KEYS_V2: [&str; ROOT_KEYS.len() + 1] = {
+    let mut keys = [""; ROOT_KEYS.len() + 1];
     let mut index = 0;
     while index < ROOT_KEYS.len() {
         keys[index] = ROOT_KEYS[index];

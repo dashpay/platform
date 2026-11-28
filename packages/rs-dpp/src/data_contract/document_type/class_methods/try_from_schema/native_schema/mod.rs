@@ -235,12 +235,7 @@ pub(super) fn check_document_type_schema(
     root: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let root = root.try_to_validating_json().map_err(|e| {
-        ProtocolError::ConsensusError(
-            ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
-        )
-    })?;
-    Checker::new(platform_version).root(&root)
+    check_document_type_schema_closed_to(root, &document_type::ROOT_KEYS, platform_version)
 }
 
 /// [`check_document_type_schema`] of generation 2: the same rules, with `permissions` among
@@ -249,12 +244,21 @@ pub(super) fn check_document_type_schema_admitting_permissions(
     root: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
+    check_document_type_schema_closed_to(root, &document_type::ROOT_KEYS_V2, platform_version)
+}
+
+/// The native check of the document schema `root`, which holds only the keys `root_keys` lists.
+fn check_document_type_schema_closed_to(
+    root: &Value,
+    root_keys: &[&str],
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
     let root = root.try_to_validating_json().map_err(|e| {
         ProtocolError::ConsensusError(
             ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
         )
     })?;
-    Checker::new(platform_version).root_closed_to(&root, &document_type::ROOT_KEYS_V2)
+    Checker::new(platform_version).root_closed_to(&root, root_keys)
 }
 
 /// Requires the type whose expanded schema is `schema`, with the contract's expanded

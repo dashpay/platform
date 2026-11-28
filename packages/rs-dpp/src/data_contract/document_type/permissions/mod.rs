@@ -312,15 +312,15 @@ mod tests {
         assert_eq!(DocumentAction::from_wire_name("read"), None);
     }
 
+    /// A create sets properties and a replace changes them; no other action touches one.
     #[test]
     fn should_name_fields_only_for_create_and_replace() {
-        for action in DocumentAction::ALL {
-            assert_eq!(
-                action.takes_fields(),
-                matches!(action, DocumentAction::Create | DocumentAction::Replace),
-                "{action}"
-            );
-        }
+        let taking_fields: Vec<&str> = DocumentAction::ALL
+            .into_iter()
+            .filter(|action| action.takes_fields())
+            .map(DocumentAction::wire_name)
+            .collect();
+        assert_eq!(taking_fields, ["create", "replace"]);
     }
 
     #[test]

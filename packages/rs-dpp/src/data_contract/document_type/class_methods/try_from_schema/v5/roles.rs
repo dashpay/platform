@@ -21,7 +21,7 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
 use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
-    LookupKeySource, WhereBoundRead,
+    LookupKeySource, WhereBoundRead, WhereCondition,
 };
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
@@ -167,10 +167,7 @@ fn leaf_refusal(leaf: &DocumentPropertyReferenceTarget) -> Option<String> {
 /// Why a role's `where` reads the document's owner or creator, `None` when it reads neither.
 fn writer_bound(
     property_agreement: &BTreeMap<String, String>,
-    where_conditions: &BTreeMap<
-        String,
-        crate::data_contract::document_type::property::WhereCondition,
-    >,
+    where_conditions: &BTreeMap<String, WhereCondition>,
 ) -> Option<String> {
     if let Some(referring) = property_agreement
         .keys()

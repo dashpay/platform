@@ -29,14 +29,17 @@ use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, LookupKeySource,
 };
 use crate::data_contract::document_type::property_constraints::{
-    parse_permission_condition, stored_version_path, ConstraintComparison, PropertyConstraint,
+    is_rule_name, parse_permission_condition, stored_version_path, ConstraintComparison,
+    PropertyConstraint,
 };
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
-use crate::document::property_names::{OWNER_ID, REVISION};
+use crate::document::property_names::{
+    CREATED_AT, CREATOR_ID, ID, OWNER_ID, REVISION, TRANSFERRED_AT,
+};
 use crate::document::transfer::Transferable;
 use crate::nft::TradeMode;
 use crate::validation::operations::ProtocolValidationOperation;
@@ -46,10 +49,6 @@ use platform_value::{Identifier, Value, ValueMapHelper};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{aggregate_state_reads, property_equality_kind, validate_property_constraint_reads};
-
-/// The longest rule name: 1 to 64 letters, digits or underscores, as `propertyConstraints`
-/// names its rules.
-const MAX_RULE_NAME_LENGTH: usize = 64;
 
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
@@ -144,14 +143,6 @@ fn permissions_error(type_name: &str, message: impl std::fmt::Display) -> DataCo
     ))
 }
 
-/// Whether `name` can name a permission rule: 1 to 64 letters, digits or underscores.
-fn is_rule_name(name: &str) -> bool {
-    (1..=MAX_RULE_NAME_LENGTH).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
 /// Reads the `permissions` keyword of `document_type`, named `type_name`, whose contract's
 /// config is `config`: `None` when the schema declares none. The rules' shape is checked here,
 /// on every parse: an object of rules by name (an empty one grants nothing), each naming one
@@ -185,7 +176,7 @@ pub(super) fn parse_permissions(
     let declared_roles = config.roles();
 
     let mut parsed_rules = BTreeMap::new();
-    let mut named_roles = BTreeSet::new();
+    let mut named_roles = BTreeMap::new();
     for (name, rule) in rules {
         let Some(name) = name.as_text().filter(|name| is_rule_name(name)) else {
             return Err(error(format!(
@@ -224,14 +215,13 @@ pub(super) fn parse_permissions(
         }
         let subjects = parse_subjects(subjects_value, &rule_error)?;
         for role in subjects.iter().filter_map(PermissionSubject::role) {
-            let declared = declared_roles.is_some_and(|roles| roles.contains_key(role));
-            if !declared {
+            let Some(declaration) = declared_roles.and_then(|roles| roles.get(role)) else {
                 return Err(rule_error(format!(
                     "names the role \"@{role}\", which the contract's config.roles does not \
                      declare"
                 )));
-            }
-            named_roles.insert(role.to_string());
+            };
+            named_roles.insert(role.to_string(), declaration);
         }
         let actions = parse_actions(actions_value, &rule_error)?;
         let fields = parse_fields(fields_value, &actions, &rule_error)?;
@@ -261,11 +251,7 @@ pub(super) fn parse_permissions(
     }
 
     let mut parsed_roles = BTreeMap::new();
-    for role in named_roles {
-        let Some(declaration) = declared_roles.and_then(|roles| roles.get(&role)) else {
-            // Every role a rule names was found among the declared ones above
-            continue;
-        };
+    for (role, declaration) in named_roles {
         let target = roles::parse_role(
             document_type,
             type_name,
@@ -431,10 +417,10 @@ fn parse_fields(
 /// transferred lacks. The owner, the actor, the id and the revision are always there.
 fn may_be_absent(document_type: &DocumentTypeV2, path: &str) -> bool {
     let path = stored_version_path(path).unwrap_or(path);
-    if matches!(path, OWNER_ID | ACTOR_ID | REVISION | "$id") {
+    if matches!(path, OWNER_ID | ACTOR_ID | REVISION | ID) {
         return false;
     }
-    if path.starts_with("$transferredAt") {
+    if path.starts_with(TRANSFERRED_AT) {
         return true;
     }
     if path.starts_with('$') {
@@ -463,7 +449,7 @@ fn is_frozen(document_type: &DocumentTypeV2, path: &str) -> bool {
 /// Whether the system value `name` of a document is fixed once the document is written: its
 /// id, its creator and the times and heights of its creation.
 fn system_value_is_frozen(name: &str) -> bool {
-    matches!(name, "$id" | "$creatorId") || name.starts_with("$createdAt")
+    matches!(name, ID | CREATOR_ID) || name.starts_with(CREATED_AT)
 }
 
 /// Whether the type's documents can change hands: transferred or traded.
@@ -657,7 +643,6 @@ fn validate_document_type_permissions_v0(
         }
         if let Some(when) = &rule.when {
             let subject = format!("rule \"{name}\" {RULE_WHEN}");
-            let when_error = |message: String| permissions_error(type_name, message);
             validate_property_constraint_reads(
                 document_type,
                 schema_defs,
@@ -665,7 +650,7 @@ fn validate_document_type_permissions_v0(
                 &when.with_actor_read_as_owner(),
                 true,
                 false,
-                &when_error,
+                &error,
             )?;
             let nodes = when.node_count();
             if nodes > usize::from(max_nodes) {
