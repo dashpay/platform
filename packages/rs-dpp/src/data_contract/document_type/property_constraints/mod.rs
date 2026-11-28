@@ -108,7 +108,7 @@ mod permission_condition;
 #[cfg(test)]
 mod tests;
 
-pub use permission_condition::parse_permission_condition;
+pub(in crate::data_contract) use permission_condition::parse_permission_condition;
 
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::document::PropertyConstraintViolation;
@@ -3065,7 +3065,9 @@ struct ParseContext<'a> {
     document_type_name: &'a str,
     property_kind: &'a dyn Fn(&str) -> Option<EqualityKind>,
     /// Whether `$actorId` is an identifier operand: in the `when` of a permission rule
-    /// ([`parse_permission_condition`]) alone. Elsewhere it is read as any other path.
+    /// ([`parse_permission_condition`]) alone. Elsewhere it is read as any other path. Only
+    /// generation 0 of that slot's parse sets it, so whether a condition may read the actor is
+    /// decided by the slot's version, never by a caller.
     admits_actor: bool,
     platform_version: &'a PlatformVersion,
 }
@@ -3350,7 +3352,7 @@ fn side_kinds(
 
 /// Whether `name` can name a rule: 1 to 64 letters, digits or underscores, as
 /// a property name.
-fn is_rule_name(name: &str) -> bool {
+pub(in crate::data_contract) fn is_rule_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()

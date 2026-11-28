@@ -19,11 +19,11 @@
 //!   condition reads a document a reference points at.
 
 use super::{
-    parse_condition, single_entry, ContainsNeedle, EqualityKind, ParseContext, PropertyConstraint,
-    PropertyRead, ABS, ABSENT, ADD, ALL_OF, ANY_OF, BYTE_AT, BYTE_LENGTH, CONST, CONTAINS, COUNT,
-    COUNT_OF, COUNT_PRESENT, DIVIDE, IF_ABSENT, IF_THEN, IF_THEN_ELSE, IN, LENGTH, MAX, MIN,
-    MODULO, MULTIPLY, NOT, NOT_IN, POWER, PRESENT, REFERENCED, STORED_DOCUMENT_PREFIX, SUBTRACT,
-    SUM_OF,
+    parse_condition, single_entry, ConstraintComparison, ContainsNeedle, EqualityKind,
+    ParseContext, PropertyConstraint, PropertyRead, ABS, ABSENT, ADD, ALL_OF, ANY_OF, BYTE_AT,
+    BYTE_LENGTH, CONST, CONTAINS, COUNT, COUNT_OF, COUNT_PRESENT, DIVIDE, ENDS_WITH, IF_ABSENT,
+    IF_THEN, IF_THEN_ELSE, IN, LENGTH, MAX, MIN, MODULO, MULTIPLY, NOT, NOT_IN, POWER, PRESENT,
+    REFERENCED, STARTS_WITH, STORED_DOCUMENT_PREFIX, SUBTRACT, SUM_OF,
 };
 use crate::data_contract::document_type::permissions::{DocumentAction, ACTOR_ID};
 use crate::document::property_names::OWNER_ID;
@@ -43,7 +43,7 @@ use std::fmt::Write;
 ///
 /// Versioned on `parse_permission_condition`: `None` reads no permission condition.
 #[allow(clippy::too_many_arguments)]
-pub fn parse_permission_condition(
+pub(in crate::data_contract) fn parse_permission_condition(
     condition: &Value,
     actions: &BTreeSet<DocumentAction>,
     contested: bool,
@@ -108,7 +108,8 @@ fn parse_permission_condition_v0(
             "reads \"{path}\"{at}, which the document may leave out, without a guard: a value \
              left out reads as a default, which must never decide a permission. Wrap the read \
              in ifAbsent with a default, or guard it before the read with a present in an \
-             allOf, an absent in an anyOf, or the present condition of an ifThen"
+             allOf, an absent in an anyOf, the present condition of an ifThen or ifThenElse for \
+             its then branch, or the absent condition of an ifThenElse for its else branch"
         ));
     }
     Ok(parsed)
@@ -201,7 +202,7 @@ fn action_read_error(
 /// module documentation), with where it sits; `None` when every such read is covered. A
 /// `present`, an `absent` and a `countPresent` test whether a value is there, and read none.
 /// The condition has been parsed, so its shape is the grammar's.
-pub(super) fn unguarded_read(
+fn unguarded_read(
     condition: &Value,
     absent_able: &dyn Fn(&str) -> bool,
 ) -> Option<(String, String)> {
@@ -214,6 +215,15 @@ pub(super) fn unguarded_read(
     }
     .condition(condition)
     .err()
+}
+
+/// Whether `key` is a condition of two operands: a comparison, `startsWith`, `endsWith` or
+/// `contains`.
+fn is_two_operand_condition(key: &str) -> bool {
+    matches!(key, STARTS_WITH | ENDS_WITH | CONTAINS)
+        || ConstraintComparison::ALL
+            .into_iter()
+            .any(|comparison| comparison.wire_name() == key)
 }
 
 /// The walk of [`unguarded_read`]: the paths guarded where it stands, and where that is.
@@ -259,21 +269,17 @@ impl GuardWalk<'_, '_> {
             PRESENT | ABSENT => Ok(()),
             IN | NOT_IN => match body.as_array().map(Vec::as_slice) {
                 Some([operand, _values]) => self.indexed(0, |walk| walk.operand(operand)),
-                _ => Ok(()),
+                _ => self.unread(key),
             },
-            CONTAINS => match body.as_array().map(Vec::as_slice) {
-                Some([array, needle]) => self
-                    .indexed(0, |walk| walk.operand(array))
-                    .and_then(|()| self.indexed(1, |walk| walk.operand(needle))),
-                _ => Ok(()),
-            },
-            // The comparisons, `startsWith` and `endsWith`: two operands
-            _ => match body.as_array().map(Vec::as_slice) {
+            // The comparisons, `startsWith`, `endsWith` and `contains`: two operands
+            key if is_two_operand_condition(key) => match body.as_array().map(Vec::as_slice) {
                 Some([left, right]) => self
                     .indexed(0, |walk| walk.operand(left))
                     .and_then(|()| self.indexed(1, |walk| walk.operand(right))),
-                _ => Ok(()),
+                _ => self.unread(key),
             },
+            // A condition the walk does not know is refused, never taken as reading nothing
+            key => self.unread(key),
         };
         self.at.truncate(parent);
         walked
@@ -310,8 +316,11 @@ impl GuardWalk<'_, '_> {
         if let Some(path) = value.as_text() {
             return self.read(path);
         }
-        let Some((key, body)) = single_entry(value) else {
+        if value.is_integer() || value.is_float() {
             return Ok(());
+        }
+        let Some((key, body)) = single_entry(value) else {
+            return self.unread("an operand of no known form");
         };
         let parent = self.at.len();
         if !self.at.is_empty() {
@@ -334,11 +343,11 @@ impl GuardWalk<'_, '_> {
             }
             LENGTH | BYTE_LENGTH | COUNT => match body.as_text() {
                 Some(path) => self.read(path),
-                None => Ok(()),
+                None => self.unread(key),
             },
             BYTE_AT => match body.as_array().and_then(|parts| parts.first()) {
                 Some(path) => self.indexed(0, |walk| walk.operand(path)),
-                None => Ok(()),
+                None => self.unread(key),
             },
             // A total matching a key by the elements of an array of the document reads that
             // array, which counts nothing when the document leaves it out; every other value
@@ -360,10 +369,20 @@ impl GuardWalk<'_, '_> {
                 }
                 walked
             }
-            _ => Ok(()),
+            // An operand the walk does not know is refused, never taken as reading nothing
+            key => self.unread(key),
         };
         self.at.truncate(parent);
         walked
+    }
+
+    /// The refusal of `what`, a condition or an operand the walk cannot place, which the parse
+    /// admits only in the forms walked above: refused rather than taken as reading nothing.
+    fn unread(&self, what: &str) -> Walked {
+        Err((
+            format!("{what}, which the guard check does not read"),
+            self.at.clone(),
+        ))
     }
 
     fn read(&mut self, path: &str) -> Walked {
@@ -399,7 +418,7 @@ impl PropertyConstraint {
     /// The condition with every identifier read of `$actorId` read as `$ownerId` instead: what
     /// the reads of a permission condition are checked as against the document type, both
     /// being identifiers the system gives a condition and never properties of the document.
-    pub fn with_actor_read_as_owner(&self) -> PropertyConstraint {
+    pub(in crate::data_contract) fn with_actor_read_as_owner(&self) -> PropertyConstraint {
         let owner = |path: &String| {
             if path == ACTOR_ID {
                 OWNER_ID.to_string()
@@ -466,7 +485,17 @@ impl PropertyConstraint {
                     .as_ref()
                     .map(|otherwise| Box::new(otherwise.with_actor_read_as_owner())),
             },
-            other => other.clone(),
+            // Every other condition compares no identifier path
+            PropertyConstraint::Compare { .. }
+            | PropertyConstraint::In { .. }
+            | PropertyConstraint::TextCompare { .. }
+            | PropertyConstraint::TextCompareProperties { .. }
+            | PropertyConstraint::TextIn { .. }
+            | PropertyConstraint::TextAffix { .. }
+            | PropertyConstraint::BytesAffix { .. }
+            | PropertyConstraint::Contains { .. }
+            | PropertyConstraint::Present(_)
+            | PropertyConstraint::Absent(_) => self.clone(),
         }
     }
 }
