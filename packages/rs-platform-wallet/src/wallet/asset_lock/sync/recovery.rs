@@ -929,6 +929,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let result = self
             .resume_asset_lock_with(out_point, timeout, &transport_missed)
             .await;
+        if matches!(&result, Err(PlatformWalletError::FinalityCancelled(_))) {
+            return result;
+        }
         if transport_missed.load(Ordering::Relaxed) {
             if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
                 self.resume_when_transport_ready(*out_point, deferred_from, timeout);
@@ -1361,6 +1364,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT))
                     };
                     match self.wait_for_resumed_proof(out_point, bounded).await {
+                        Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
+                            if let Some(claim) = dispatch_claim.as_mut() {
+                                claim.preserve_on_drop();
+                            }
+                            return Err(cancelled);
+                        }
                         Ok(proof) => {
                             if undispatched.is_some() {
                                 dispatch_claim
@@ -1989,9 +1998,13 @@ mod tests {
     };
     use crate::error::PlatformWalletError;
     use crate::test_support::{
-        funded_wallet_manager, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster, WalletSigner,
+        funded_wallet_manager, test_platform_wallet_manager, AlwaysMaybeSentBroadcaster,
+        AlwaysRejectedBroadcaster, WalletSigner,
     };
     use crate::wallet::asset_lock::manager::AssetLockManager;
+    use crate::wallet::asset_lock::orchestration::{
+        AssetLockFunding, FundingResolution, ResolvedFunding,
+    };
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::core::WalletGeneration;
     use crate::wallet::identity::IdentityManager;
@@ -2993,6 +3006,179 @@ mod tests {
             Vec::new(),
             0,
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_resume_keep_reservations_and_resume_with_a_fresh_manager() {
+        let persistence = Arc::new(RecordingPersistence::default());
+        let fixture = ConflictFixture::with_broadcaster_and_persistence(
+            RecordingBroadcaster::default(),
+            |_, _| persistence.clone(),
+        )
+        .await;
+        fixture.track(AssetLockStatus::Broadcast, None).await;
+        let cs = fixture
+            .manager
+            .advance_asset_lock_status(&fixture.out_point, AssetLockStatus::Broadcast, None)
+            .await
+            .expect("snapshot broadcast row");
+        fixture.manager.queue_asset_lock_changeset(cs);
+        fixture.manager.persister.flush().expect("persist row");
+        let wait = fixture.manager.resume_asset_lock(&fixture.out_point, None);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        fixture.manager.finality_cancel.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("cancel wakes resume")
+            .expect_err("cancelled");
+        assert!(
+            matches!(error, PlatformWalletError::FinalityCancelled(op) if op == fixture.out_point)
+        );
+        {
+            let wm = fixture.wallet_manager.read().await;
+            let row = wm
+                .get_wallet_info(&fixture.wallet_id)
+                .unwrap()
+                .tracked_asset_locks
+                .get(&fixture.out_point)
+                .expect("still tracked");
+            assert_eq!(row.status, AssetLockStatus::Broadcast);
+            assert!(row.proof.is_none());
+        }
+        assert!(matches!(
+            fixture.rebuild().await,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+        ));
+        fixture
+            .manager
+            .persister
+            .flush()
+            .expect("flush after cancel");
+        let persisted = {
+            let stored = persistence.stored.lock().unwrap();
+            let changes = stored
+                .iter()
+                .filter_map(|cs| cs.asset_locks.as_ref())
+                .collect::<Vec<_>>();
+            assert!(changes
+                .iter()
+                .all(|cs| !cs.removed.contains(&fixture.out_point)));
+            changes
+                .iter()
+                .rev()
+                .find_map(|cs| cs.asset_locks.get(&fixture.out_point))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(persisted.status, AssetLockStatus::Broadcast);
+        assert!(persisted.proof.is_none());
+        fixture
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&fixture.wallet_id)
+            .unwrap()
+            .tracked_asset_locks
+            .insert(
+                fixture.out_point,
+                TrackedAssetLock {
+                    operation_id: persisted.operation_id,
+                    out_point: persisted.out_point,
+                    transaction: persisted.transaction,
+                    account_index: persisted.account_index,
+                    funding_type: persisted.funding_type,
+                    identity_index: persisted.identity_index,
+                    amount: persisted.amount_duffs,
+                    status: persisted.status,
+                    proof: persisted.proof,
+                    shielded_recipient: persisted.shielded_recipient,
+                },
+            );
+        let fresh = AssetLockManager::new(
+            Arc::clone(&fixture.manager.sdk),
+            Arc::clone(&fixture.wallet_manager),
+            fixture.wallet_id,
+            Arc::clone(&fixture.lock_notify),
+            Arc::clone(&fixture.broadcaster),
+            fixture.manager.persister.clone(),
+        )
+        .with_finality_cancel(tokio_util::sync::CancellationToken::new().child_token());
+        let resumed = fresh.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: fixture.out_point,
+                consume_invitation_voucher: false,
+            },
+            AssetLockFundingType::IdentityRegistration,
+            4,
+            None,
+            &fixture.signer,
+            None,
+        );
+        tokio::pin!(resumed);
+        assert!(futures::poll!(&mut resumed).is_pending());
+        fixture
+            .file_record(record_for(
+                fixture.transaction.clone(),
+                chain_locked_at(1_500),
+            ))
+            .await;
+        fixture.lock_notify.notify_waiters();
+        let resolution = tokio::time::timeout(Duration::from_secs(1), resumed)
+            .await
+            .expect("finality wakes new manager")
+            .expect("resume succeeds");
+        assert!(matches!(
+            resolution,
+            FundingResolution::Resolved(ResolvedFunding {
+                proof: dpp::prelude::AssetLockProof::Chain(_),
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_give_a_replacement_wallet_manager_fresh_finality_tokens() {
+        let (old, old_id) = test_platform_wallet_manager().await;
+        let old_wallet = old.get_wallet(&old_id).await.unwrap();
+        old.cancel_pending_asset_lock_waits();
+        assert!(old_wallet.asset_locks().finality_cancel.is_cancelled());
+        let (fresh, fresh_id) = test_platform_wallet_manager().await;
+        let fresh_wallet = fresh.get_wallet(&fresh_id).await.unwrap();
+        assert!(!fresh_wallet.asset_locks().finality_cancel.is_cancelled());
+        assert!(fresh.shutdown().await.all_clean());
+        assert!(fresh_wallet.asset_locks().finality_cancel.is_cancelled());
+        assert!(old.shutdown().await.all_clean());
+    }
+
+    struct MissedReadinessBroadcaster;
+
+    #[async_trait]
+    impl TransactionBroadcaster for MissedReadinessBroadcaster {
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            Ok(transaction.txid())
+        }
+
+        async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_not_defer_another_resume_after_finality_cancellation() {
+        let fixture =
+            tracked_lock_at(Arc::new(MissedReadinessBroadcaster), AssetLockStatus::Built).await;
+        let wait = fixture.manager.resume_asset_lock(&fixture.out_point, None);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        fixture.manager.finality_cancel.cancel();
+        assert!(
+            matches!(wait.await, Err(PlatformWalletError::FinalityCancelled(op)) if op == fixture.out_point)
+        );
+        assert!(
+            !fixture.retry_deferred(),
+            "cancelled requests must not schedule another broadcast"
+        );
     }
 
     /// A distinct transaction that spends `spends`. Its txid falls out of

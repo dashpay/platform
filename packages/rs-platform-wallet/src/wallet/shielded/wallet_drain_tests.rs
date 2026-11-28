@@ -282,6 +282,7 @@ async fn signed_wallet_fixture(
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        tokio_util::sync::CancellationToken::new(),
     );
     manager
         .write()
@@ -336,6 +337,7 @@ async fn restart_wallet(
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        tokio_util::sync::CancellationToken::new(),
     );
     *wallet.shielded_keys.write().await = old.shielded_keys.read().await.clone();
     wallet

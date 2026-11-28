@@ -442,6 +442,7 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
         Arc<arc_swap::ArcSwap<std::collections::BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     /// Notified on InstantLock / ChainLock events for `AssetLockManager` waiters.
     pub(super) lock_notify: Arc<Notify>,
+    pub(super) asset_lock_wait_cancel: CancellationToken,
     pub(super) spv_manager: Arc<SpvRuntime>,
     /// Periodic platform-address (BLAST) balance sync coordinator.
     /// Not auto-started — call `start` after wallets are registered.
@@ -614,6 +615,17 @@ pub(crate) fn retain_coverage_for_held_accounts(
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
+    /// Cancel pending asset-lock finality waits before joining host requests.
+    ///
+    /// This is irreversible for this manager's lifetime, including wallets loaded
+    /// later. Build, broadcast, submission and settlement continue normally;
+    /// waits return `PlatformWalletError::FinalityCancelled` and locks remain
+    /// tracked and reserved for resume with a new manager. Ready proofs can still
+    /// complete without waiting. Call this before joining host requests, then call `shutdown`.
+    pub fn cancel_pending_asset_lock_waits(&self) {
+        self.asset_lock_wait_cancel.cancel();
+    }
+
     /// Create a new PlatformWalletManager.
     ///
     /// `app_handler` receives all SPV and platform events by reference.
@@ -751,6 +763,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             wallet_manager,
             wallets,
             lock_notify,
+            asset_lock_wait_cancel: CancellationToken::new(),
             spv_manager: spv,
             platform_address_sync_manager: platform_address_sync,
             identity_sync_manager: identity_sync,
@@ -1436,6 +1449,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// [`WorkerStatus`]: dash_async::WorkerStatus
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
+        self.cancel_pending_asset_lock_waits();
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.
         #[cfg(feature = "spv-context")]
@@ -1950,6 +1964,7 @@ mod tests {
             Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
+            tokio_util::sync::CancellationToken::new(),
         ));
         mgr.wallets.rcu(|wallets| {
             let mut next = std::collections::BTreeMap::clone(wallets);

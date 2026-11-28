@@ -3115,6 +3115,72 @@ mod tests {
         (manager, signer)
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_wallet_balance_finality_without_releasing_inputs() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, _) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let wait = manager.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 1_000_000,
+                account_index: 0,
+            },
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            None,
+            &signer,
+            None,
+        );
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(broadcaster.calls(), 1);
+        let (out_point, transaction) = {
+            let wm = manager.wallet_manager.read().await;
+            let row = wm
+                .get_wallet_info(&manager.wallet_id)
+                .unwrap()
+                .tracked_asset_locks
+                .values()
+                .next()
+                .unwrap();
+            (row.out_point, row.transaction.clone())
+        };
+        manager.finality_cancel.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("cancel wakes funding")
+            .err()
+            .expect("no fallback after cancel");
+        assert!(matches!(error, PlatformWalletError::FinalityCancelled(op) if op == out_point));
+        {
+            let wm = manager.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&manager.wallet_id).unwrap();
+            let row = info
+                .tracked_asset_locks
+                .get(&out_point)
+                .expect("still tracked");
+            assert_eq!(row.status, AssetLockStatus::Broadcast);
+            assert!(row.proof.is_none());
+            assert!(info
+                .generation
+                .in_broadcast_conflict(&transaction)
+                .is_some());
+        }
+        assert!(matches!(
+            manager
+                .build_asset_lock_transaction(
+                    1_000_000,
+                    0,
+                    AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                    0,
+                    &signer
+                )
+                .await,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+                | Err(PlatformWalletError::InputMidBroadcast { .. })
+        ));
+        assert_eq!(broadcaster.calls(), 1);
+    }
+
     /// Regression: a build must persist the funding account's address-pool
     /// snapshot with the newly-used index. The asset-lock funding accounts fund
     /// OP_RETURN-payload credit outputs that never appear as on-chain UTXOs, so

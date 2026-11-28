@@ -783,9 +783,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 Some(dl) => {
                     let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
                     if remaining.is_zero() {
+                        // A zero-duration probe keeps its timeout answer even after
+                        // cancellation; an expired wait reports cancellation first.
+                        if timeout != Some(Duration::ZERO) && self.finality_cancel.is_cancelled() {
+                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                        }
                         return Err(PlatformWalletError::FinalityTimeout(*out_point));
                     }
                     tokio::select! {
+                        biased;
+                        _ = self.finality_cancel.cancelled() => {
+                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                        }
                         _ = &mut notified => continue,
                         _ = retry_tick => continue,
                         _ = tokio::time::sleep(remaining) => {
@@ -796,6 +805,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // No deadline: wait indefinitely, re-checking on each wake.
                 None => {
                     tokio::select! {
+                        biased;
+                        _ = self.finality_cancel.cancelled() => {
+                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                        }
                         _ = &mut notified => {}
                         _ = retry_tick => {}
                     }
@@ -1326,9 +1339,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 Some(dl) => {
                     let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
                     if remaining.is_zero() {
+                        // A zero-duration probe keeps its timeout answer even after
+                        // cancellation; an expired wait reports cancellation first.
+                        if timeout != Some(Duration::ZERO) && self.finality_cancel.is_cancelled() {
+                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                        }
                         return Err(PlatformWalletError::FinalityTimeout(*out_point));
                     }
                     tokio::select! {
+                        biased;
+                        _ = self.finality_cancel.cancelled() => {
+                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                        }
                         _ = &mut notified => continue,
                         _ = retry_tick, if look_up => continue,
                         _ = tokio::time::sleep(remaining) => {
@@ -1339,6 +1361,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // No deadline: wait indefinitely for the next lock event.
                 None => {
                     tokio::select! {
+                        biased;
+                        _ = self.finality_cancel.cancelled() => {
+                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                        }
                         _ = &mut notified => {}
                         _ = retry_tick, if look_up => {}
                     }
@@ -2606,6 +2632,75 @@ mod chain_lock_wait_tests {
             let row = tracked_row(&ctx).await;
             assert_eq!(row.status, AssetLockStatus::ChainLocked);
             assert_eq!(row.proof, Some(effective));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_pending_instant_send_wait_without_removing_the_row() {
+        assert_cancelled_wait(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_pending_chain_lock_wait_without_removing_the_row() {
+        assert_cancelled_wait(true).await;
+    }
+
+    async fn assert_cancelled_wait(chain: bool) {
+        for timeout in [None, Some(Duration::from_secs(300))] {
+            let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+            {
+                let mut wm = ctx.manager.wallet_manager.write().await;
+                let row = wm
+                    .get_wallet_info_mut(&ctx.manager.wallet_id)
+                    .unwrap()
+                    .tracked_asset_locks
+                    .get_mut(&ctx.out_point)
+                    .unwrap();
+                row.status = AssetLockStatus::Broadcast;
+                row.proof = None;
+            }
+            if chain {
+                let error = ctx
+                    .manager
+                    .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(1)))
+                    .await
+                    .expect_err("IS preference window expires");
+                assert!(
+                    matches!(error, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point)
+                );
+            }
+            let wait = async {
+                if chain {
+                    ctx.manager
+                        .resolve_chain_proof_after_is_timeout(&ctx.out_point, timeout)
+                        .await
+                        .map(|(proof, _)| proof)
+                } else {
+                    ctx.manager.wait_for_proof(&ctx.out_point, timeout).await
+                }
+            };
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            if let Some(duration) = timeout {
+                tokio::time::advance(duration).await;
+            }
+            ctx.manager.finality_cancel.cancel();
+            let error = tokio::time::timeout(Duration::from_secs(1), wait)
+                .await
+                .expect("cancel must wake the wait")
+                .expect_err("cancelled");
+            assert!(
+                matches!(error, PlatformWalletError::FinalityCancelled(op) if op == ctx.out_point)
+            );
+            let wm = ctx.manager.wallet_manager.read().await;
+            let row = wm
+                .get_wallet_info(&ctx.manager.wallet_id)
+                .unwrap()
+                .tracked_asset_locks
+                .get(&ctx.out_point)
+                .expect("still tracked");
+            assert_eq!(row.status, AssetLockStatus::Broadcast);
+            assert!(row.proof.is_none());
         }
     }
 

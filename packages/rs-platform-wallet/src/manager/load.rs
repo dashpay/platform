@@ -598,6 +598,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 broadcaster,
                 Arc::clone(&self.sync_fault),
                 Arc::clone(&self.durable_cursors),
+                self.asset_lock_wait_cancel.child_token(),
             );
 
             // Initialize the platform-address provider. If the snapshot

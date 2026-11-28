@@ -226,6 +226,7 @@ where
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        tokio_util::sync::CancellationToken::new(),
     )
 }
 
@@ -1828,6 +1829,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        tokio_util::sync::CancellationToken::new(),
     );
     // Restored at the host's placeholder 0, but its keys are identity 5's.
     let id = Identifier::from([0x55; 32]);
@@ -1942,6 +1944,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
+            tokio_util::sync::CancellationToken::new(),
         );
         {
             let mut wm = wallet.wallet_manager.write().await;
@@ -2221,6 +2224,7 @@ pub(super) async fn tip_race_fixture(
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        tokio_util::sync::CancellationToken::new(),
     );
     let id = Identifier::from([0x66; 32]);
     {

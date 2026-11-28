@@ -1247,6 +1247,10 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
         // assigned a dedicated code yet — those still carry the
         // typed Display rendering as the message.
         let code = match &error {
+            // Cancellation retains the funding row; no new ABI code is needed.
+            PlatformWalletError::FinalityCancelled(_) => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
             PlatformWalletError::DocumentEraseBusy => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
@@ -3665,6 +3669,20 @@ mod private_contact_request_error_tests {
             PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
         );
         assert_eq!(result.code as u32, 86);
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    #[test]
+    fn should_map_finality_cancellation_without_losing_the_outpoint() {
+        let out_point = dashcore::OutPoint::null();
+        let mut result =
+            PlatformWalletFFIResult::from(PlatformWalletError::FinalityCancelled(out_point));
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
+        assert!(message.contains(&out_point.to_string()));
         unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 

@@ -352,7 +352,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // no ChainLock yet). Record nothing, keep the code-24
                     // signal, let the caller retry.
                     //
-                    // Deliberately a catch-all, not `FinalityTimeout`-only.
+                    // Lookup failures are best-effort; cancellation propagates.
                     // The code-24 classification above came from Platform's
                     // outpoint-matched consensus error, not from this local
                     // lookup, so a `WalletNotFound` / `AssetLockProofWait`
@@ -367,6 +367,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // evidence. Failures on the RECORDING path below do
                     // propagate (`mark_asset_lock_consumption_unknown` keeps
                     // its `?`).
+                    Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
+                        return Err(cancelled)
+                    }
                     Err(e) => {
                         tracing::warn!(
                             outpoint = %out_point,
