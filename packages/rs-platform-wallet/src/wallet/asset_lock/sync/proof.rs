@@ -1,6 +1,7 @@
 //! Proof lifecycle: waiting for proofs, validation, and IS-lock to ChainLock upgrade.
 
 use crate::broadcaster::TransactionBroadcaster;
+use std::future::Future;
 use std::time::Duration;
 
 use dashcore::{BlockHash, OutPoint, Txid};
@@ -657,6 +658,26 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }))
     }
 
+    /// Cancel a finality read, including any nested header, locator or wallet waits.
+    async fn unless_cancelled<T>(
+        &self,
+        out_point: OutPoint,
+        timeout: Option<Duration>,
+        fut: impl Future<Output = T>,
+    ) -> Result<T, PlatformWalletError> {
+        // A zero-duration call probes local state even after cancellation.
+        if timeout == Some(Duration::ZERO) {
+            return Ok(fut.await);
+        }
+        tokio::select! {
+            biased;
+            _ = self.finality_cancel.cancelled() => {
+                Err(PlatformWalletError::FinalityCancelled(Some(out_point)))
+            }
+            result = fut => Ok(result),
+        }
+    }
+
     /// Wait for a ChainLock that covers the given transaction.
     ///
     /// Resolves with the height to build the proof at, from whichever of these
@@ -705,7 +726,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             // Reconstruction attaches a chain proof to the tracked lock from a
             // chain-locked record that the funding accounts may no longer hold.
-            if let Some(h) = self.tracked_chain_proof_height(out_point).await {
+            if let Some(h) = self
+                .unless_cancelled(
+                    *out_point,
+                    timeout,
+                    self.tracked_chain_proof_height(out_point),
+                )
+                .await?
+            {
                 tracing::info!(
                     "ChainLock wait for tx {} resolved from the tracked lock's chain proof ({})",
                     out_point.txid,
@@ -719,7 +747,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // polls (and was evicted from the in-memory map) is still
             // observed.
             let in_memory = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self
+                    .unless_cancelled(*out_point, timeout, self.wallet_manager.read())
+                    .await?;
                 wm.get_wallet_info(&self.wallet_id).and_then(|info| {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
@@ -736,8 +766,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let mut record_height_usable = false;
             if let Some(record) = record.as_ref() {
                 match self
-                    .record_chain_proof_height(record, deadline, &mut record_header_log)
-                    .await
+                    .unless_cancelled(
+                        *out_point,
+                        timeout,
+                        self.record_chain_proof_height(record, deadline, &mut record_header_log),
+                    )
+                    .await?
                 {
                     RecordHeight::Usable(h) => {
                         tracing::info!(
@@ -761,8 +795,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             if !record_height_usable {
                 if let Some(h) = self
-                    .located_chain_proof_height(out_point, &mut locate_state, deadline)
-                    .await
+                    .unless_cancelled(
+                        *out_point,
+                        timeout,
+                        self.located_chain_proof_height(out_point, &mut locate_state, deadline),
+                    )
+                    .await?
                 {
                     tracing::info!(
                         "ChainLock proof height {} for tx {} taken from a mined-height lookup \
@@ -1172,7 +1210,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         // Read account_index and transaction from the tracked lock.
         let (account_index, tracked_tx) = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self
+                .unless_cancelled(*out_point, timeout, self.wallet_manager.read())
+                .await?;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
@@ -1203,7 +1243,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             // Snapshot the wallet's global CL state for diagnostics.
             let (wallet_cl_height, in_memory_tx_ctx, in_memory_tx_height) = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self
+                    .unless_cancelled(*out_point, timeout, self.wallet_manager.read())
+                    .await?;
                 let info = wm.get_wallet_info(&self.wallet_id);
                 let cl_h = info
                     .as_ref()
@@ -1228,7 +1270,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // back to the persister so a chainlocked record evicted
             // from the in-memory map is still observed.
             let in_memory = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self
+                    .unless_cancelled(*out_point, timeout, self.wallet_manager.read())
+                    .await?;
                 wm.get_wallet_info(&self.wallet_id).and_then(|info| {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
@@ -1281,8 +1325,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // decides that, so a record the SPV headers contradict
                         // cannot produce a proof here either.
                         match self
-                            .record_chain_proof_height(&record, deadline, &mut record_header_log)
-                            .await
+                            .unless_cancelled(
+                                *out_point,
+                                timeout,
+                                self.record_chain_proof_height(
+                                    &record,
+                                    deadline,
+                                    &mut record_header_log,
+                                ),
+                            )
+                            .await?
                         {
                             RecordHeight::Usable(height) => {
                                 tracing::info!(
@@ -1314,8 +1366,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let look_up = lookup == MinedHeightLookup::WhenRecordCannotProve && record_cannot_prove;
             if look_up {
                 if let Some(height) = self
-                    .located_chain_proof_height(out_point, &mut locate_state, deadline)
-                    .await
+                    .unless_cancelled(
+                        *out_point,
+                        timeout,
+                        self.located_chain_proof_height(out_point, &mut locate_state, deadline),
+                    )
+                    .await?
                 {
                     tracing::info!(
                         "Building ChainLock proof for tx {} at height {} from a mined-height \
@@ -2042,6 +2098,7 @@ mod chain_lock_wait_tests {
         calls: AtomicUsize,
         headers: Mutex<HashMap<u32, HeaderLookup>>,
         stall_headers: AtomicBool,
+        header_reads: AtomicUsize,
     }
 
     impl ScriptedLocator {
@@ -2053,6 +2110,7 @@ mod chain_lock_wait_tests {
                 script: Mutex::new(script),
                 calls: AtomicUsize::new(0),
                 stall_headers: AtomicBool::new(false),
+                header_reads: AtomicUsize::new(0),
             })
         }
 
@@ -2108,6 +2166,7 @@ mod chain_lock_wait_tests {
         }
 
         async fn header_hash_at(&self, height: u32) -> HeaderLookup {
+            self.header_reads.fetch_add(1, Ordering::SeqCst);
             if self.stall_headers.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
@@ -2643,6 +2702,167 @@ mod chain_lock_wait_tests {
     #[tokio::test(start_paused = true)]
     async fn should_cancel_pending_chain_lock_wait_without_removing_the_row() {
         assert_cancelled_wait(true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_stalled_header_reads_without_advancing_time() {
+        for timeout in [None, Some(Duration::from_secs(300))] {
+            for chain in [false, true] {
+                for located in [false, true] {
+                    let locator = ScriptedLocator::new(vec![mined(100)]);
+                    locator.stall_headers(true);
+                    let context = if located {
+                        TransactionContext::Mempool
+                    } else {
+                        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0))
+                    };
+                    let ctx = ctx(
+                        context,
+                        Network::Testnet,
+                        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+                    )
+                    .await;
+                    set_wallet_chain_lock(&ctx, 150).await;
+                    let wait = async {
+                        if chain {
+                            ctx.manager
+                                .wait_for_chain_lock(0, &ctx.out_point, timeout)
+                                .await
+                        } else if located {
+                            ctx.manager
+                                .wait_for_resumed_proof(&ctx.out_point, timeout)
+                                .await
+                                .map(chain_proof_height)
+                        } else {
+                            ctx.manager
+                                .wait_for_proof(&ctx.out_point, timeout)
+                                .await
+                                .map(chain_proof_height)
+                        }
+                    };
+                    tokio::pin!(wait);
+                    let started = tokio::time::Instant::now();
+                    assert!(futures::poll!(&mut wait).is_pending());
+                    assert_eq!(locator.header_reads.load(Ordering::SeqCst), 1);
+                    ctx.manager.finality_cancel.cancel();
+                    assert!(
+                        matches!(futures::poll!(&mut wait),
+                            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op))))
+                            if op == ctx.out_point
+                        ),
+                        "cancel must interrupt the header read immediately"
+                    );
+                    assert_eq!(started.elapsed(), Duration::ZERO);
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_stalled_locator_without_advancing_time() {
+        for timeout in [None, Some(Duration::from_secs(300))] {
+            for chain in [false, true] {
+                let locator = HangThenScript::new(mined(100));
+                let ctx = ctx(
+                    TransactionContext::Mempool,
+                    Network::Testnet,
+                    Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+                )
+                .await;
+                let wait = async {
+                    if chain {
+                        ctx.manager
+                            .wait_for_chain_lock(0, &ctx.out_point, timeout)
+                            .await
+                    } else {
+                        ctx.manager
+                            .wait_for_resumed_proof(&ctx.out_point, timeout)
+                            .await
+                            .map(chain_proof_height)
+                    }
+                };
+                tokio::pin!(wait);
+                let started = tokio::time::Instant::now();
+                assert!(futures::poll!(&mut wait).is_pending());
+                assert_eq!(locator.call_times().len(), 1);
+                ctx.manager.finality_cancel.cancel();
+                assert!(
+                    matches!(futures::poll!(&mut wait),
+                        std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op))))
+                        if op == ctx.out_point
+                    ),
+                    "cancel must interrupt the locator immediately"
+                );
+                assert_eq!(started.elapsed(), Duration::ZERO);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_stalled_wallet_read_without_releasing_the_write_lock() {
+        for timeout in [None, Some(Duration::from_secs(300))] {
+            for chain in [false, true] {
+                let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+                let _guard = ctx.wallet_manager.write().await;
+                let wait = async {
+                    if chain {
+                        ctx.manager
+                            .wait_for_chain_lock(0, &ctx.out_point, timeout)
+                            .await
+                    } else {
+                        ctx.manager
+                            .wait_for_proof(&ctx.out_point, timeout)
+                            .await
+                            .map(chain_proof_height)
+                    }
+                };
+                tokio::pin!(wait);
+                let started = tokio::time::Instant::now();
+                assert!(futures::poll!(&mut wait).is_pending());
+                ctx.manager.finality_cancel.cancel();
+                assert!(
+                    matches!(futures::poll!(&mut wait),
+                        std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op))))
+                        if op == ctx.out_point
+                    ),
+                    "cancel must interrupt the wallet read while the write lock is held"
+                );
+                assert_eq!(started.elapsed(), Duration::ZERO);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_preserve_zero_duration_probe_answers_after_cancellation() {
+        for chain in [false, true] {
+            for ready in [false, true] {
+                let context = if ready {
+                    TransactionContext::InChainLockedBlock(BlockInfo::new(100, hash(1), 0))
+                } else {
+                    TransactionContext::Mempool
+                };
+                let ctx = ctx(context, Network::Testnet, None).await;
+                ctx.manager.finality_cancel.cancel();
+                let result = if chain {
+                    ctx.manager
+                        .wait_for_chain_lock(0, &ctx.out_point, Some(Duration::ZERO))
+                        .await
+                } else {
+                    ctx.manager
+                        .wait_for_proof(&ctx.out_point, Some(Duration::ZERO))
+                        .await
+                        .map(chain_proof_height)
+                };
+                if ready {
+                    assert_eq!(result.expect("ready probe"), 100);
+                } else {
+                    assert!(
+                        matches!(result, Err(PlatformWalletError::FinalityTimeout(op))
+                        if op == ctx.out_point)
+                    );
+                }
+            }
+        }
     }
 
     async fn assert_cancelled_wait(chain: bool) {
