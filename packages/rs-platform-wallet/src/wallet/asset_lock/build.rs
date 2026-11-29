@@ -3150,7 +3150,9 @@ mod tests {
             .expect("cancel wakes funding")
             .err()
             .expect("no fallback after cancel");
-        assert!(matches!(error, PlatformWalletError::FinalityCancelled(op) if op == out_point));
+        assert!(
+            matches!(error, PlatformWalletError::FinalityCancelled(Some(op)) if op == out_point)
+        );
         {
             let wm = manager.wallet_manager.read().await;
             let info = wm.get_wallet_info(&manager.wallet_id).unwrap();

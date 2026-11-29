@@ -534,7 +534,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let ready = tokio::select! {
             biased;
             _ = self.finality_cancel.cancelled() => {
-                return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
             }
             ready = self.broadcaster.wait_until_ready(budget) => ready,
         };
@@ -3052,7 +3052,7 @@ mod tests {
             .expect("cancel wakes resume")
             .expect_err("cancelled");
         assert!(
-            matches!(error, PlatformWalletError::FinalityCancelled(op) if op == fixture.out_point)
+            matches!(error, PlatformWalletError::FinalityCancelled(Some(op)) if op == fixture.out_point)
         );
         {
             let wm = fixture.wallet_manager.read().await;
@@ -3192,7 +3192,7 @@ mod tests {
         assert!(futures::poll!(&mut wait).is_pending());
         fixture.manager.finality_cancel.cancel();
         assert!(matches!(futures::poll!(&mut wait),
-            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(op)))
+            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op))))
                 if op == fixture.out_point));
         assert!(broadcaster.attempts().is_empty());
         assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
@@ -3226,7 +3226,7 @@ mod tests {
         assert!(futures::poll!(&mut wait).is_pending());
         fixture.manager.finality_cancel.cancel();
         assert!(
-            matches!(wait.await, Err(PlatformWalletError::FinalityCancelled(op)) if op == fixture.out_point)
+            matches!(wait.await, Err(PlatformWalletError::FinalityCancelled(Some(op))) if op == fixture.out_point)
         );
         assert!(
             !fixture.retry_deferred(),

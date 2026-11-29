@@ -786,14 +786,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // A zero-duration probe keeps its timeout answer even after
                         // cancellation; an expired wait reports cancellation first.
                         if timeout != Some(Duration::ZERO) && self.finality_cancel.is_cancelled() {
-                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
                         }
                         return Err(PlatformWalletError::FinalityTimeout(*out_point));
                     }
                     tokio::select! {
                         biased;
                         _ = self.finality_cancel.cancelled() => {
-                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
                         }
                         _ = &mut notified => continue,
                         _ = retry_tick => continue,
@@ -807,7 +807,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     tokio::select! {
                         biased;
                         _ = self.finality_cancel.cancelled() => {
-                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
                         }
                         _ = &mut notified => {}
                         _ = retry_tick => {}
@@ -1342,14 +1342,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // A zero-duration probe keeps its timeout answer even after
                         // cancellation; an expired wait reports cancellation first.
                         if timeout != Some(Duration::ZERO) && self.finality_cancel.is_cancelled() {
-                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
                         }
                         return Err(PlatformWalletError::FinalityTimeout(*out_point));
                     }
                     tokio::select! {
                         biased;
                         _ = self.finality_cancel.cancelled() => {
-                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
                         }
                         _ = &mut notified => continue,
                         _ = retry_tick, if look_up => continue,
@@ -1363,7 +1363,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     tokio::select! {
                         biased;
                         _ = self.finality_cancel.cancelled() => {
-                            return Err(PlatformWalletError::FinalityCancelled(*out_point));
+                            return Err(PlatformWalletError::FinalityCancelled(Some(*out_point)));
                         }
                         _ = &mut notified => {}
                         _ = retry_tick, if look_up => {}
@@ -2690,7 +2690,7 @@ mod chain_lock_wait_tests {
                 .expect("cancel must wake the wait")
                 .expect_err("cancelled");
             assert!(
-                matches!(error, PlatformWalletError::FinalityCancelled(op) if op == ctx.out_point)
+                matches!(error, PlatformWalletError::FinalityCancelled(Some(op)) if op == ctx.out_point)
             );
             let wm = ctx.manager.wallet_manager.read().await;
             let row = wm

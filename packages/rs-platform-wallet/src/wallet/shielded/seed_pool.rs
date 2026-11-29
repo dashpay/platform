@@ -26,6 +26,9 @@
 //! via `DRIVE_SHIELDED_SNAPSHOT`. [`shielded_seed_pool_notes`] therefore
 //! hard-errors on `Network::Mainnet`.
 
+use dashcore::OutPoint;
+use tokio_util::sync::CancellationToken;
+
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::types::shielded::fetch_shielded_notes_count;
 use dpp::address_funds::OrchardAddress;
@@ -212,6 +215,7 @@ impl PlatformWallet {
         let mut batches_submitted = 0u64;
 
         while pool_notes_now < target_total_notes {
+            seed_batch_checkpoint(&self.asset_locks.finality_cancel, None).await?;
             let remaining = target_total_notes - pool_notes_now;
 
             // Notes this batch adds: 1 real + `dummy_outputs` fillers,
@@ -301,7 +305,8 @@ impl PlatformWallet {
                             out_point,
                             consume_invitation_voucher: false,
                         };
-                        tokio::time::sleep(SEED_BATCH_RETRY_PAUSE).await;
+                        seed_batch_checkpoint(&self.asset_locks.finality_cancel, Some(out_point))
+                            .await?;
                     }
                     Err(e) => return Err(e),
                 }
@@ -367,6 +372,21 @@ impl PlatformWallet {
     }
 }
 
+async fn seed_batch_checkpoint(
+    token: &CancellationToken,
+    out_point: Option<OutPoint>,
+) -> Result<(), PlatformWalletError> {
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(PlatformWalletError::FinalityCancelled(out_point)),
+        _ = async {
+            if out_point.is_some() {
+                tokio::time::sleep(SEED_BATCH_RETRY_PAUSE).await;
+            }
+        } => Ok(()),
+    }
+}
+
 /// Estimate the number of [`max_actions_per_batch`]-note batches needed to
 /// move the pool count from `current` to `target`, given `per_batch` notes
 /// per batch. Returns `0` when already at/above target. Pure arithmetic so
@@ -379,6 +399,31 @@ fn estimate_batches(current: u64, target: u64, per_batch: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_before_first_batch() {
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        assert!(matches!(
+            seed_batch_checkpoint(&token, None).await,
+            Err(PlatformWalletError::FinalityCancelled(None))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_retry_pause_immediately() {
+        let token = tokio_util::sync::CancellationToken::new();
+        let op = dashcore::OutPoint::null();
+        let start = tokio::time::Instant::now();
+        let pause = seed_batch_checkpoint(&token, Some(op));
+        tokio::pin!(pause);
+        assert!(futures::poll!(&mut pause).is_pending());
+        token.cancel();
+        assert!(matches!(futures::poll!(&mut pause),
+            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(actual))))
+                if actual == op));
+        assert_eq!(tokio::time::Instant::now(), start);
+    }
 
     #[test]
     fn estimate_batches_rounds_up_and_floors_at_zero() {

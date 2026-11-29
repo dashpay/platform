@@ -40,7 +40,7 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     /// Notified on InstantLock / ChainLock events by `LockNotifyHandler`.
     /// Used by `wait_for_proof()` and `wait_for_chain_lock()`.
     pub(super) lock_notify: Arc<Notify>,
-    pub(super) finality_cancel: CancellationToken,
+    pub(in crate::wallet) finality_cancel: CancellationToken,
     /// Transaction broadcaster — pluggable so the same `AssetLockManager`
     /// works with different broadcast backends:
     ///

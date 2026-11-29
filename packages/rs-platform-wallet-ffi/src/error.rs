@@ -3674,16 +3674,22 @@ mod private_contact_request_error_tests {
 
     #[test]
     fn should_map_finality_cancellation_without_losing_the_outpoint() {
-        let out_point = dashcore::OutPoint::null();
-        let mut result =
-            PlatformWalletFFIResult::from(PlatformWalletError::FinalityCancelled(out_point));
-        assert_eq!(
-            result.code,
-            PlatformWalletFFIResultCode::ErrorWalletOperation
-        );
-        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
-        assert!(message.contains(&out_point.to_string()));
-        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        for op in [None, Some(dashcore::OutPoint::null())] {
+            let error = PlatformWalletError::FinalityCancelled(op);
+            let expected = match op {
+                Some(op) => format!("asset-lock finality wait cancelled for {op}"),
+                None => "asset-lock finality wait cancelled before an asset lock was built".into(),
+            };
+            assert_eq!(error.to_string(), expected);
+            let mut result = PlatformWalletFFIResult::from(error);
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
+            assert_eq!(message, expected);
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
     }
 
     /// The busy code of a local shielded balance read keeps its raw value:
