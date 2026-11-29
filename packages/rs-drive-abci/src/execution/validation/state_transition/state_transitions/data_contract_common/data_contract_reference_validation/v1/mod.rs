@@ -604,21 +604,21 @@ pub(super) fn validate_data_contract_references_v1(
         }
     }
 
-    // The leaves of the shared roles naming another contract, on contract create only: a
-    // create carries the initial version, an update a later one
-    if contract.version() == INITIAL_DATA_CONTRACT_VERSION {
-        let result = validate_foreign_role_leaves_v1(
-            contract,
-            &mut fetched_contracts,
-            drive,
-            block_info,
-            execution_context,
-            transaction,
-            platform_version,
-        )?;
-        if !result.is_valid() {
-            return Ok(result);
-        }
+    // The leaves of the shared roles: those in this contract on every create and update,
+    // those naming another contract on a create only, which carries the initial version where
+    // an update carries a later one
+    let result = validate_role_leaves_v1(
+        contract,
+        contract.version() == INITIAL_DATA_CONTRACT_VERSION,
+        &mut fetched_contracts,
+        drive,
+        block_info,
+        execution_context,
+        transaction,
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(result);
     }
 
     Ok(SimpleConsensusValidationResult::new())
@@ -682,24 +682,29 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
     }
 }
 
-/// Checks each leaf of the shared roles of `contract`, a contract being created, that names
-/// another contract against that contract's stored state:
+/// Checks each leaf of the shared roles of `contract`: on every create and update a leaf in the
+/// contract itself, against its own types; on a create (`is_create`) only, a leaf naming another
+/// contract, against that contract's stored state:
 ///
 /// * as a `refersTo` leaf naming that contract is ([`validate_reference_target_declaration_v1`]),
 ///   once with each document type naming the role as the referring one, whose values fill the
-///   leaf's keys and `where` entries; a by-id leaf as a `refersTo` by id;
+///   leaf's keys and `where` entries; a by-id leaf as a `refersTo` by id. For a leaf in the
+///   contract this is what the contract parse does not judge: that each `where` entry can hold,
+///   so that, across kinds, a `notEqual` does not always hold;
 /// * a role no type names yet without a referring type: the found type exists, a `findBy`
 ///   names a unique index of it, an `inList` list qualifies;
 /// * then by the rules of a role ([`role_source_error`]): the found type of the kind the leaf
 ///   declares and neither indexOnly nor private, its `findBy` keys frozen once written, nothing
 ///   read under a field its moderators change, the actor equal only to an identifier.
 ///
-/// A leaf naming no contract, or the contract's own id, was judged by the contract parse against
-/// the contract's own types and is not fetched. Roles are frozen on update, so no update
-/// re-checks them: a later change of the other contract cannot make this one un-updatable.
+/// The rest of a leaf in the contract was judged by the contract parse, and it is never fetched.
+/// It is checked again on an update, which may add a type naming the role and cannot change
+/// what its source type holds. A leaf naming another contract is not: roles are frozen on
+/// update, and a later change of the other contract must not make this one un-updatable.
 #[allow(clippy::too_many_arguments)]
-fn validate_foreign_role_leaves_v1(
+fn validate_role_leaves_v1(
     contract: &DataContract,
+    is_create: bool,
     fetched_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
     drive: &Drive,
     block_info: &BlockInfo,
@@ -728,11 +733,10 @@ fn validate_foreign_role_leaves_v1(
             })
             .collect();
         for (leaf_path, leaf) in target.leaves_with_paths() {
-            let Some(foreign_contract_id) =
-                leaf.contract_id().filter(|named| *named != contract.id())
-            else {
+            let foreign_contract_id = leaf.contract_id().filter(|named| *named != contract.id());
+            if foreign_contract_id.is_some() && !is_create {
                 continue;
-            };
+            }
             let declaration_path = if leaf_path.is_empty() {
                 format!("config.roles.{role}")
             } else {
@@ -760,6 +764,9 @@ fn validate_foreign_role_leaves_v1(
                     return Ok(result);
                 }
             }
+            let Some(foreign_contract_id) = foreign_contract_id else {
+                continue;
+            };
 
             let not_found = |declaration_path: String| {
                 SimpleConsensusValidationResult::new_with_error(

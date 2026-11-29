@@ -678,3 +678,142 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
         "a role no type names, found by its owner's profile",
     );
 }
+
+// ---- the where entries of shared roles in the contract itself ---------------------------------
+
+/// The club with a role `senior`, a member found by the actor whose `where` is
+/// `where_entries`, and `rule` on events naming it when given; each event holds a frozen
+/// integer `minLevel` and a frozen string `alias` the role may read.
+fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
+    let mut contract = club();
+    contract["config"]["roles"]["senior"] = json!({
+        "type": "deletableDocument",
+        "documentType": "member",
+        "findBy": { "identityId": "." },
+        "where": where_entries
+    });
+    let event = &mut contract["documentSchemas"]["event"];
+    event["properties"]["minLevel"] = json!({ "type": "integer", "minimum": 0, "position": 2 });
+    event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 3 });
+    event["required"] = json!(["title", "startsAt", "minLevel", "alias"]);
+    event["immutable"] = json!(["minLevel", "alias"]);
+    if let Some(rule) = rule {
+        event["permissions"]["seniorsPost"] = rule;
+    }
+    contract
+}
+
+fn seniors_post() -> Option<Value> {
+    Some(json!({ "roles": "@senior", "actions": ["create"], "fields": ["*"] }))
+}
+
+/// A role's `where` reads the member it finds as a `refersTo`'s does, and is held to what the
+/// member type can hold: across kinds a `notEqual` would always hold and the narrowing would
+/// mean nothing.
+#[tokio::test]
+async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let (state_transition, _) = create_transition_with_nonce(
+        &owner,
+        parsed(&club_with_senior(
+            json!({ "nickname": { "notEqual": "alias" } }),
+            seniors_post(),
+        )),
+        1,
+    )
+    .await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "a nickname compared with the event's alias",
+    );
+
+    for (nonce, (what, where_entries)) in (2u64..).zip([
+        (
+            "a string compared with an integer",
+            json!({ "nickname": { "notEqual": "minLevel" } }),
+        ),
+        (
+            "a property the member type does not define",
+            json!({ "rank": { "const": "senior" } }),
+        ),
+        (
+            "a literal of another kind",
+            json!({ "nickname": { "const": 7 } }),
+        ),
+    ]) {
+        let (state_transition, _) = create_transition_with_nonce(
+            &owner,
+            parsed(&club_with_senior(where_entries, seniors_post())),
+            nonce,
+        )
+        .await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+                assert_eq!(error.code(), 40126, "{what}: {error:?}")
+            }
+            result => panic!("{what}: expected a paid refusal, got {result:?}"),
+        }
+    }
+}
+
+/// A role no type names at the create is judged with the type an update adds to name it.
+#[tokio::test]
+async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_adds() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let unnamed = club_with_senior(json!({ "nickname": { "notEqual": "alias" } }), None);
+    let (state_transition, club_id) =
+        create_transition_with_nonce(&owner, parsed(&unnamed), 1).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "the club with a role no type names",
+    );
+
+    let with_notice = |alias: Value| {
+        let mut contract = unnamed.clone();
+        contract["version"] = json!(2);
+        contract["documentSchemas"]["notice"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "alias": alias,
+                "text": { "type": "string", "maxLength": 63, "position": 1 }
+            },
+            "required": ["alias", "text"],
+            "additionalProperties": false,
+            "permissions": {
+                "seniorsPost": { "roles": "@senior", "actions": ["create"], "fields": ["*"] },
+                "authorRemoves": { "roles": "$owner", "actions": ["delete"] }
+            }
+        });
+        let mut contract = parsed(&contract);
+        contract.set_id(club_id);
+        contract.set_owner_id(owner.identity.id());
+        contract
+    };
+    // The notice's alias is an integer: the member's nickname, a string, never differs from it
+    // in kind alone
+    let outcome = process_update(
+        &owner,
+        with_notice(json!({ "type": "integer", "minimum": 0, "position": 0 })),
+        2,
+    )
+    .await;
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+            assert_eq!(error.code(), 40126, "{error:?}")
+        }
+        result => panic!("expected a paid refusal of the update, got {result:?}"),
+    }
+    // The refused update spent contract nonce 2
+    assert_executed(
+        &process_update(
+            &owner,
+            with_notice(json!({ "type": "string", "maxLength": 32, "position": 0 })),
+            3,
+        )
+        .await,
+        "the update adding a type whose alias is a string",
+    );
+}
