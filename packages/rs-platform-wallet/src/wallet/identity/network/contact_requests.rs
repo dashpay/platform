@@ -1155,6 +1155,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await?;
 
+        // Preparation refreshes the sender again. Cover that snapshot before
+        // signing: newly added scan keys may reveal a private relationship.
+        let store_read =
+            Box::pin(self.read_private_store_before_deciding(sender_identity_id, crypto)).await?;
+        {
+            let wm = self.wallet_manager.read().await;
+            let managed = self
+                .current_wallet_info(&wm)?
+                .identity_manager
+                .managed_identity(sender_identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
+            private_pair_refusal(
+                managed,
+                &self.persister,
+                sender_identity_id,
+                recipient_identity_id,
+            )?;
+            if (store_read && !managed.dashpay().private_contact_requests_read())
+                || managed.identity.public_keys() != sender_identity.public_keys()
+            {
+                return Err(PlatformWalletError::PrivateContactStoreNotRead(
+                    *sender_identity_id,
+                ));
+            }
+        }
+
         // 4d. A request this one repeats may be on Platform already: DashPay's
         //    unique index keys a request by its sender, recipient and account
         //    reference, which a request built from the same tracked requests

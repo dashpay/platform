@@ -638,11 +638,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_identity_id.to_buffer(),
         };
+        let rebuild_broken = info
+            .identity_manager
+            .managed_identity(our_identity_id)
+            .and_then(|managed| managed.established_contact(&contact_identity_id))
+            .is_some_and(|contact| contact.payment_channel_broken)
+            && wallet
+                .accounts
+                .dashpay_external_accounts
+                .get(&key)
+                .is_none_or(|account| account.account_xpub != contact_xpub);
         if info
             .core_wallet
             .accounts
             .dashpay_external_accounts
             .contains_key(&key)
+            && !rebuild_broken
         {
             // A channel marked broken beside its account: a host whose rounds
             // are not atomic stored the account and lost the contact row that
@@ -763,6 +774,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )))
         })?;
 
+        // Replace a restored stale account only after the live request's
+        // account, pool and repaired contact were stored together.
+        if rebuild_broken {
+            wallet.accounts.dashpay_external_accounts.remove(&key);
+        }
         // (a) Insert Account into the immutable wallet account collection so the
         //     xpub is accessible by `send_payment`.
         wallet
