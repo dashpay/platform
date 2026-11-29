@@ -24,7 +24,9 @@ use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
 use serde_json::{json, Value};
 
+mod classifier_tests;
 mod freeze_tests;
+mod role_grammar_tests;
 
 /// A distinct identifier for each `seed`, in base58.
 fn base58_of(seed: u16) -> String {
@@ -600,30 +602,25 @@ fn club_with_member_role(role: Value) -> Value {
 
 #[test]
 fn should_refuse_a_role_outside_the_role_grammar() {
-    // Another contract's documents
+    // An identity target holds of everyone
     refused(
-        &club_with_member_role(json!({
-            "type": "deletableDocument",
-            "contractId": base58(3),
-            "documentType": "member",
-            "findBy": { "identityId": "." }
-        })),
-        "another contract",
+        &club_with_member_role(json!({ "type": "identity" })),
+        "is not one a role takes",
     );
-    // The owner as the source of the key
+    // A document found by id with no actor, outside the by-id form
+    refused(
+        &club_with_member_role(json!({ "type": "deletableDocument", "documentType": "member" })),
+        "is not one a role takes",
+    );
+    // A role consumes nothing it finds
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["constraints"] = json!({ "minimumAgeBlocks": 5 });
+    refused(&contract, "a role only looks up what it finds");
+    // The document's owner as the source of the key
     let mut contract = tasks();
     contract["config"]["roles"]["teamMember"]["findBy"] =
         json!({ "teamId": "$ownerId", "memberId": "." });
     refused(&contract, "takes findBy \"teamId\" from \"$ownerId\"");
-    // An identity target holds of everyone
-    refused(
-        &club_with_member_role(json!({ "type": "identity" })),
-        "role takes",
-    );
-    // The owner as a `where` bound
-    let mut contract = forum();
-    contract["config"]["roles"]["tagEditor"]["where"] = json!({ "identityId": "$ownerId" });
-    refused(&contract, "binds a where entry to \"$ownerId\"");
 }
 
 #[test]

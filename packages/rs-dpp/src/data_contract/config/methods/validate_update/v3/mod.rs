@@ -2,7 +2,7 @@ use crate::consensus::state::data_contract::data_contract_config_update_error::D
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::parsed_role_declaration;
-use crate::data_contract::document_type::DocumentPropertyReferenceTarget;
+use crate::data_contract::document_type::permissions::RoleTarget;
 use crate::validation::SimpleConsensusValidationResult;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
@@ -63,7 +63,7 @@ impl DataContractConfig {
 fn parsed_roles<'a>(
     config: &'a DataContractConfig,
     platform_version: &PlatformVersion,
-) -> BTreeMap<&'a String, Result<DocumentPropertyReferenceTarget, &'a Value>> {
+) -> BTreeMap<&'a String, Result<RoleTarget, &'a Value>> {
     config
         .roles()
         .into_iter()

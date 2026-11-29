@@ -77,7 +77,7 @@ pub(in crate::data_contract) use v3::{
     validate_summable_off_count_indexes_lossless,
 };
 pub(in crate::data_contract) use v5::contract::validate_contract_permissions;
-pub(in crate::data_contract) use v5::parsed_role_declaration;
+pub use v5::{parsed_role_declaration, role_source_error};
 
 const NOT_ALLOWED_SYSTEM_PROPERTIES: [&str; 1] = ["$id"];
 

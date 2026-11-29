@@ -2,15 +2,17 @@
 //! the contract, run once every type is parsed, under full validation only.
 //!
 //! * **The roles.** At most `max_contract_roles`, each named by a letter and up to 63 letters,
-//!   digits, underscores or hyphens, and declared in the role grammar. Each leaf of a role a
-//!   type names finds a document type of the contract of the kind it declares, through a unique
-//!   index whose properties are frozen once written, and reads no field the source type's
-//!   moderators change: otherwise moderators could grant or revoke the role on documents they
-//!   do not own.
-//! * **Open and closed roles.** A role is closed when nobody but the contract owner, or a
-//!   closed role, can put a member into it or change what it reads ([`closed_roles`]). A rule
-//!   naming an open role grants a create, or acts on the actor's own documents only: its `when`
-//!   carries the owner check its actions need ([`owner_check_error`]).
+//!   digits, underscores or hyphens, declared in the role grammar and held to the limits of a
+//!   reference expression. Each leaf of a role in this contract finds a document type of the
+//!   contract of the kind it declares, through a unique index whose properties are frozen once
+//!   written, and reads nothing under a field the source type's moderators change: otherwise
+//!   moderators could grant or revoke the role on documents they do not own. A leaf naming
+//!   another contract is checked against that contract's stored state at registration, which
+//!   this module cannot read.
+//! * **Open and closed roles** ([`Classifier`]). A role is closed when nobody but the contract
+//!   owner, or a closed role, can put a member into it or change what it reads. A rule naming an
+//!   open role grants a create, or acts on the actor's own documents only: its `when` carries the
+//!   owner check its actions need ([`owner_check_error`]).
 //! * **Consume.** A reference consuming a document of a type with permissions deletes it as
 //!   its owner would, without a delete transition, so that type must grant `$owner` an
 //!   unconditional delete: the decision a delete by the owner would get is then always
@@ -19,8 +21,6 @@
 //!   commitment of the contract whose documents never change hands, so that only the type of
 //!   the commitment answers who may commit.
 
-#[cfg(feature = "validation")]
-use super::super::v3::reference_expression_error;
 use super::roles::{is_role_name, parse_role_target};
 use super::{
     carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
@@ -28,20 +28,21 @@ use super::{
 };
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::accessors::{
+    DocumentTypeV0Getters, DocumentTypeV2Getters,
+};
 use crate::data_contract::document_type::permissions::{
-    DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionSubject,
+    DocumentAction, DocumentPermissions, PermissionSubject, RoleDocumentKind, RoleLeaf, RoleTarget,
+    ACTOR_ID,
 };
-use crate::data_contract::document_type::property::{
-    DocumentPropertyReferenceTarget, DocumentReferenceKind,
-};
+use crate::data_contract::document_type::property::DocumentReferenceKind;
 use crate::data_contract::document_type::property_constraints::{
     PropertyConstraint, STORED_OWNER_ID,
 };
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
-use crate::document::property_names::OWNER_ID;
+use crate::document::property_names::{CREATOR_ID, OWNER_ID};
 use crate::version::PlatformVersion;
 use platform_value::Identifier;
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,7 +114,7 @@ fn validate_contract_permissions_v0(
             // contract keeps, held to the limits of any, as the references are where the
             // build validates
             #[cfg(feature = "validation")]
-            if let Some(reason) = reference_expression_error(
+            if let Some(reason) = role_expression_error(
                 &target,
                 data_contract_id,
                 limits.max_reference_expression_depth,
@@ -136,7 +137,7 @@ fn validate_contract_permissions_v0(
         .collect();
 
     for (role, target) in &roles {
-        validate_role_sources(role, target, &types)?;
+        validate_role_sources(role, target, &types, data_contract_id)?;
     }
     // The index a role's lookup finds its members through, judged with each type naming the
     // role, whose values fill the key beside the acting identity, as an ownerRefersTo's is
@@ -146,7 +147,13 @@ fn validate_contract_permissions_v0(
         };
         for (role, target) in &permissions.roles {
             for (leaf_path, leaf) in target.leaves_with_paths() {
-                let Some(declaration) = leaf.as_any_document_reference() else {
+                let RoleLeaf::Lookup(lookup_target) = leaf else {
+                    continue;
+                };
+                if !leaf.is_in_contract(data_contract_id) {
+                    continue;
+                }
+                let Some(declaration) = lookup_target.as_any_document_reference() else {
                     continue;
                 };
                 let (Some(lookup), Some(source)) = (
@@ -177,14 +184,24 @@ fn validate_contract_permissions_v0(
     let max_depth = limits
         .max_role_delegation_depth
         .ok_or_else(|| unsupported("max_role_delegation_depth"))?;
-    let closed = closed_roles(&roles, &types, max_depth);
+    let max_steps = limits
+        .max_role_classification_steps
+        .ok_or_else(|| unsupported("max_role_classification_steps"))?;
+    let mut classifier = Classifier::new(&roles, &types, data_contract_id, max_depth, max_steps);
 
     for (type_name, document_type) in &types {
         let Some(permissions) = &document_type.permissions else {
             continue;
         };
         for (rule_name, rule) in &permissions.rules {
-            let Some(open_role) = rule.roles().find(|role| !closed.contains_key(*role)) else {
+            let mut open_role = None;
+            for role in rule.roles() {
+                if !classifier.is_closed(role)? {
+                    open_role = Some(role);
+                    break;
+                }
+            }
+            let Some(open_role) = open_role else {
                 continue;
             };
             if let Some(reason) = owner_check_error(&rule.actions, rule.when.as_ref()) {
@@ -201,13 +218,57 @@ fn validate_contract_permissions_v0(
     Ok(())
 }
 
-/// Each leaf of the role `role`, `target`, against the type it finds: a document type of the
-/// contract of the kind the leaf declares, found through a unique index whose properties are
-/// frozen on it, its found properties none its moderators change.
+/// Why the role `target`, declared in the contract `contract_id`, breaks the limits on
+/// reference expressions, `None` when it keeps them: at most `max_depth` combinators on any path
+/// to a leaf, at most `max_operands` operands in a list, and no operand repeating an earlier one
+/// of its list, a leaf naming `contract_id` taken as the same as one that omits it. The rules and
+/// messages of the shipped references' check, on a role's own expressions, which may hold the
+/// by-id leaves the shipped grammar has no place for.
+#[cfg(feature = "validation")]
+fn role_expression_error(
+    target: &RoleTarget,
+    contract_id: Identifier,
+    max_depth: u16,
+    max_operands: u16,
+) -> Option<String> {
+    let depth = target.expression_depth();
+    if depth > usize::from(max_depth) {
+        return Some(format!(
+            "expression nested {depth} deep, above the maximum of {max_depth}"
+        ));
+    }
+    for (list_path, operands) in target.operand_lists() {
+        let count = operands.len();
+        if count > usize::from(max_operands) {
+            return Some(format!(
+                "{list_path} of {count} operands, above the maximum of {max_operands}"
+            ));
+        }
+        let normalized: Vec<RoleTarget> = operands
+            .iter()
+            .map(|operand| operand.with_own_contract_id_omitted(contract_id))
+            .collect();
+        for (index, operand) in normalized.iter().enumerate() {
+            if normalized[..index].contains(operand) {
+                return Some(format!(
+                    "{list_path} whose operand {index} repeats an earlier one"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Each leaf of the role `role`, `target`, that finds its document in the contract
+/// `data_contract_id`, against the type it finds: a document type of the contract of the kind
+/// the leaf declares, found through a unique index whose properties are frozen on it, reading
+/// nothing under a field its moderators change. A leaf naming another contract is judged
+/// against that contract's stored state at registration.
 fn validate_role_sources(
     role: &str,
-    target: &DocumentPropertyReferenceTarget,
+    target: &RoleTarget,
     types: &BTreeMap<&str, &DocumentTypeV2>,
+    data_contract_id: Identifier,
 ) -> Result<(), DataContractError> {
     let error = |at: &str, message: String| {
         let at = if at.is_empty() {
@@ -220,211 +281,349 @@ fn validate_role_sources(
         ))
     };
     for (leaf_path, leaf) in target.leaves_with_paths() {
-        let source_name = leaf_source_name(leaf);
+        if !leaf.is_in_contract(data_contract_id) {
+            continue;
+        }
+        let source_name = leaf.document_type_name();
         let Some(source) = types.get(source_name) else {
             return Err(error(
                 &leaf_path,
                 format!("finds \"{source_name}\", which is no document type of the contract"),
             ));
         };
-        let source_ref = DocumentTypeRef::V2(source);
-        for read in leaf_reads(leaf) {
-            let top_level = read.split('.').next().unwrap_or(read);
-            if source.moderator_changeable_fields.contains(top_level) {
-                return Err(error(
-                    &leaf_path,
-                    format!(
-                        "reads \"{read}\" of \"{source_name}\", which its moderators change: \
-                         moderators would grant or revoke the role on documents they do not own"
-                    ),
-                ));
-            }
-        }
-        if let Some(list) = leaf.as_list_element_reference() {
-            if let Some(reason) = list.referenced_side_error(source_ref) {
-                return Err(error(&leaf_path, format!("inList: {reason}")));
-            }
-            continue;
-        }
-        let Some(declaration) = leaf.as_any_document_reference() else {
-            continue;
-        };
-        if declaration.kind != source_ref.document_reference_kind() {
-            let declared = match declaration.kind {
-                DocumentReferenceKind::Permanent => "permanentDocument",
-                DocumentReferenceKind::Moderated => "moderatedDocument",
-                DocumentReferenceKind::Deletable => "deletableDocument",
-            };
-            return Err(error(
-                &leaf_path,
-                format!(
-                    "is a {declared}, but \"{source_name}\" is not a type whose documents leave \
-                     state as such a reference's do"
-                ),
-            ));
-        }
-        let Some(lookup) = declaration.lookup else {
-            continue;
-        };
-        for key in lookup.keys.keys() {
-            let frozen = if key == OWNER_ID {
-                !changes_hands(source_ref)
-            } else if key.starts_with('$') {
-                system_value_is_frozen(key)
-            } else {
-                is_frozen(source, key)
-            };
-            if !frozen {
-                return Err(error(
-                    &leaf_path,
-                    format!(
-                        "finds by \"{key}\", which \"{source_name}\"'s documents may change: \
-                         the key a role finds its members by must be frozen once written"
-                    ),
-                ));
-            }
+        if let Some(reason) = role_source_error(leaf, DocumentTypeRef::V2(source)) {
+            return Err(error(&leaf_path, reason));
         }
     }
     Ok(())
 }
 
-/// The document type the leaf `leaf` of a role finds its members in.
-fn leaf_source_name(leaf: &DocumentPropertyReferenceTarget) -> &str {
-    if let Some(list) = leaf.as_list_element_reference() {
-        return &list.document_type_name;
-    }
-    leaf.as_any_document_reference()
-        .map(|declaration| declaration.document_type_name)
-        .unwrap_or_default()
-}
-
-/// The properties the leaf `leaf` of a role reads of the document it finds: its `findBy` keys,
-/// its `where` entries and, for an `inList`, the list.
-fn leaf_reads(leaf: &DocumentPropertyReferenceTarget) -> Vec<&str> {
-    let mut reads = Vec::new();
-    if let Some(list) = leaf.as_list_element_reference() {
-        reads.push(list.in_list.as_str());
-        reads.extend(list.property_agreement.values().map(String::as_str));
-        reads.extend(list.where_conditions.keys().map(String::as_str));
-        return reads;
-    }
-    if let Some(declaration) = leaf.as_any_document_reference() {
-        if let Some(lookup) = declaration.lookup {
-            reads.extend(lookup.keys.keys().map(String::as_str));
+/// Why the leaf `leaf` of a role cannot find its members in `source`, the document type it
+/// names, `None` when it can: it reads nothing under a field the source's moderators change;
+/// the source is of the kind the leaf declares, and neither indexOnly nor private; an `inList`
+/// list qualifies; and the key a `findBy` finds members by is frozen once written. Shared by the
+/// leaves of this contract, judged here, and those of another, judged against that contract's
+/// stored state at registration.
+pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<String> {
+    let source_name = source.name();
+    for read in leaf.source_reads() {
+        let top_level = read.split('.').next().unwrap_or(read);
+        if source.moderator_changeable_fields().contains(top_level) {
+            return Some(format!(
+                "reads \"{read}\" of \"{source_name}\", which sits under \"{top_level}\", a field \
+                 its moderators change: moderators would grant or revoke the role on documents \
+                 they do not own"
+            ));
         }
-        reads.extend(declaration.property_agreement.values().map(String::as_str));
-        reads.extend(declaration.where_conditions.keys().map(String::as_str));
     }
-    reads
+    if source.index_only() || source.is_private() {
+        return Some(format!(
+            "finds \"{source_name}\", an indexOnly or private type, whose documents a role \
+             cannot read"
+        ));
+    }
+    let declared_kind = match leaf {
+        RoleLeaf::Lookup(target) => {
+            if let Some(list) = target.as_list_element_reference() {
+                return list
+                    .referenced_side_error(source)
+                    .map(|reason| format!("inList: {reason}"));
+            }
+            target
+                .as_any_document_reference()
+                .map(|declaration| declaration.kind)
+        }
+        RoleLeaf::ById(by_id) => Some(match by_id.kind {
+            RoleDocumentKind::Permanent => DocumentReferenceKind::Permanent,
+            RoleDocumentKind::Deletable => DocumentReferenceKind::Deletable,
+        }),
+    };
+    if let Some(declared_kind) = declared_kind {
+        if declared_kind != source.document_reference_kind() {
+            let declared = match declared_kind {
+                DocumentReferenceKind::Permanent => "permanentDocument",
+                DocumentReferenceKind::Moderated => "moderatedDocument",
+                DocumentReferenceKind::Deletable => "deletableDocument",
+            };
+            return Some(format!(
+                "is a {declared}, but \"{source_name}\" is not a type whose documents leave \
+                 state as such a reference's do"
+            ));
+        }
+    }
+    // The acting identity is an identifier: only one can equal it
+    if let Some(referenced) = leaf
+        .property_agreement()
+        .and_then(|pairs| pairs.get(OWNER_ID))
+    {
+        let identifier = referenced == OWNER_ID
+            || referenced == CREATOR_ID
+            || source
+                .flattened_properties()
+                .get(referenced)
+                .is_some_and(|property| property.property_type.is_identifier());
+        if !identifier {
+            return Some(format!(
+                "compares where \"{referenced}\" with \"{ACTOR_ID}\", but \"{referenced}\" is no \
+                 identifier property of \"{source_name}\": only $ownerId, $creatorId or an \
+                 identifier property can be the acting identity"
+            ));
+        }
+    }
+    let RoleLeaf::Lookup(target) = leaf else {
+        return None;
+    };
+    let lookup = target
+        .as_any_document_reference()
+        .and_then(|declaration| declaration.lookup)?;
+    for key in lookup.keys.keys() {
+        let frozen = if key == OWNER_ID {
+            !changes_hands(source)
+        } else if key.starts_with('$') {
+            system_value_is_frozen(key)
+        } else {
+            source_is_frozen(source, key)
+        };
+        if !frozen {
+            return Some(format!(
+                "finds by \"{key}\", which \"{source_name}\"'s documents may change: the key a \
+                 role finds its members by must be frozen once written"
+            ));
+        }
+    }
+    None
 }
 
-/// The closed roles of the contract, each with the length of the chain it is closed through:
-/// 1 for a role closed by the contract owner alone, one more than the longest role it needs
-/// otherwise, at most `max_depth`. A role is closed when every leaf is ([`leaf_is_closed`]);
-/// one needing a cycle, or a longer chain, is open.
-fn closed_roles(
-    roles: &BTreeMap<String, DocumentPropertyReferenceTarget>,
-    types: &BTreeMap<&str, &DocumentTypeV2>,
+/// [`is_frozen`] of a type of any structure: its documents are never replaced, or `immutable`
+/// lists the top-level property of `path` without a condition.
+fn source_is_frozen(source: DocumentTypeRef, path: &str) -> bool {
+    let top_level = path.split('.').next().unwrap_or(path);
+    !source.documents_mutable() || source.immutable_fields().contains(top_level)
+}
+
+/// Where a role's classification stands.
+#[derive(Clone, Copy)]
+enum Classification {
+    /// Being classified: met again, it is a cycle, which leaves the role open.
+    InProgress,
+    /// Classified: closed through a chain of this many roles, or open.
+    Done(Option<u16>),
+}
+
+/// The classifier of a contract's roles, in one depth-first pass over the role graph: each role
+/// classified once and remembered, and a cycle found when a role is met again while it is being
+/// classified. Every role, leaf and subject it judges is a step; past `max_steps` the contract is
+/// refused.
+///
+/// A role is closed when every leaf is: it finds its members in this contract, in a type neither
+/// transferable nor tradeable, reading nothing a moderator changes, whose creators, and whoever
+/// may change what the leaf reads, are the contract owner or closed roles; `$owner` and
+/// `$creator` too where every create rule names only the contract owner. A shortcut source is
+/// closed when only its contract owner creates. A by-id leaf is never closed. A chain counts the
+/// role closed directly by the contract owner as 1, each further link one more, and a role closed
+/// through more than `max_depth`, or through a cycle, is open.
+struct Classifier<'a> {
+    roles: &'a BTreeMap<String, RoleTarget>,
+    types: &'a BTreeMap<&'a str, &'a DocumentTypeV2>,
+    data_contract_id: Identifier,
     max_depth: u16,
-) -> BTreeMap<String, u16> {
-    let mut closed: BTreeMap<String, u16> = BTreeMap::new();
-    for depth in 1..=max_depth {
-        let mut found = Vec::new();
-        for (role, target) in roles {
-            if closed.contains_key(role) {
+    max_steps: u32,
+    steps: u32,
+    memo: BTreeMap<String, Classification>,
+}
+
+impl<'a> Classifier<'a> {
+    fn new(
+        roles: &'a BTreeMap<String, RoleTarget>,
+        types: &'a BTreeMap<&'a str, &'a DocumentTypeV2>,
+        data_contract_id: Identifier,
+        max_depth: u16,
+        max_steps: u32,
+    ) -> Self {
+        Self {
+            roles,
+            types,
+            data_contract_id,
+            max_depth,
+            max_steps,
+            steps: 0,
+            memo: BTreeMap::new(),
+        }
+    }
+
+    /// Counts one step, refusing the contract past the bound.
+    fn step(&mut self) -> Result<(), DataContractError> {
+        self.steps = self.steps.saturating_add(1);
+        if self.steps > self.max_steps {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "classifying the contract's roles takes more than {} steps, the maximum",
+                self.max_steps
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether the role `role` is closed.
+    fn is_closed(&mut self, role: &str) -> Result<bool, DataContractError> {
+        Ok(self.height(role)?.is_some())
+    }
+
+    /// The chain the role `role` is closed through, `None` when it is open.
+    fn height(&mut self, role: &str) -> Result<Option<u16>, DataContractError> {
+        self.step()?;
+        match self.memo.get(role) {
+            Some(Classification::Done(height)) => return Ok(*height),
+            Some(Classification::InProgress) => return Ok(None),
+            None => {}
+        }
+        self.memo
+            .insert(role.to_string(), Classification::InProgress);
+        let roles = self.roles;
+        let height = match roles.get(role) {
+            None => None,
+            Some(target) => {
+                let mut highest = Some(0u16);
+                for (_, leaf) in target.leaves_with_paths() {
+                    let leaf_height = self.leaf_height(leaf)?;
+                    highest = match (highest, leaf_height) {
+                        (Some(highest), Some(leaf_height)) => Some(highest.max(leaf_height)),
+                        _ => None,
+                    };
+                    if highest.is_none() {
+                        break;
+                    }
+                }
+                highest.filter(|height| *height <= self.max_depth)
+            }
+        };
+        self.memo
+            .insert(role.to_string(), Classification::Done(height));
+        Ok(height)
+    }
+
+    /// The source type of `leaf` when it is a type of this contract that never changes hands.
+    fn local_source(&self, leaf: RoleLeaf) -> Option<&'a DocumentTypeV2> {
+        if !leaf.is_in_contract(self.data_contract_id) {
+            return None;
+        }
+        let source = self.types.get(leaf.document_type_name()).copied()?;
+        if changes_hands(DocumentTypeRef::V2(source)) {
+            return None;
+        }
+        Some(source)
+    }
+
+    /// The chain the subject `subject` of a source's rules stands for, `None` when it is not
+    /// trusted: the contract owner (0); a closed role; `$owner` and `$creator` when
+    /// `owner_height` says the source's owner is trusted.
+    fn subject_height(
+        &mut self,
+        subject: &PermissionSubject,
+        owner_height: Option<u16>,
+    ) -> Result<Option<u16>, DataContractError> {
+        self.step()?;
+        Ok(match subject {
+            PermissionSubject::ContractOwner => Some(0),
+            PermissionSubject::Owner | PermissionSubject::Creator => owner_height,
+            PermissionSubject::Authenticated => None,
+            PermissionSubject::Role(role) => self.height(role)?,
+        })
+    }
+
+    /// The highest chain of the subjects of every rule `rules` lists, `None` when one is not
+    /// trusted ([`Self::subject_height`]).
+    fn rules_height(
+        &mut self,
+        rules: Vec<&'a Vec<PermissionSubject>>,
+        owner_height: Option<u16>,
+    ) -> Result<Option<u16>, DataContractError> {
+        let mut highest = 0;
+        for subjects in rules {
+            for subject in subjects {
+                match self.subject_height(subject, owner_height)? {
+                    Some(height) => highest = highest.max(height),
+                    None => return Ok(None),
+                }
+            }
+        }
+        Ok(Some(highest))
+    }
+
+    /// The chain the leaf `leaf` of a role is closed through, `None` when it is open.
+    fn leaf_height(&mut self, leaf: RoleLeaf<'a>) -> Result<Option<u16>, DataContractError> {
+        self.step()?;
+        if matches!(leaf, RoleLeaf::ById(_)) {
+            return Ok(None);
+        }
+        let Some(source) = self.local_source(leaf) else {
+            return Ok(None);
+        };
+        let source_ref = DocumentTypeRef::V2(source);
+        let Some(permissions) = source.permissions.as_ref() else {
+            // A shortcut source: its documents' owner is their creator, who is the contract
+            // owner when only the contract owner creates, and the owner alone replaces them
+            return Ok(shortcut_creation_is_contract_owners(source_ref).then_some(1));
+        };
+        let creates_only_contract_owner =
+            permissions
+                .rules_granting(DocumentAction::Create)
+                .all(|(_, rule)| {
+                    rule.subjects
+                        .iter()
+                        .all(|subject| *subject == PermissionSubject::ContractOwner)
+                });
+        let owner_height = creates_only_contract_owner.then_some(0);
+        self.source_height(leaf, source, permissions, owner_height)
+    }
+
+    /// The chain `leaf` is closed through given its source `source` with `permissions`: one more
+    /// than the highest chain of the subjects that create source documents and that may change
+    /// what the leaf reads, with `$owner` and `$creator` standing for `owner_height`. Nothing it
+    /// reads may sit under a moderator's field.
+    fn source_height(
+        &mut self,
+        leaf: RoleLeaf<'a>,
+        source: &'a DocumentTypeV2,
+        permissions: &'a DocumentPermissions,
+        owner_height: Option<u16>,
+    ) -> Result<Option<u16>, DataContractError> {
+        let reads = leaf.source_reads();
+        let moderated = reads.iter().any(|read| {
+            let top_level = read.split('.').next().unwrap_or(read);
+            source.moderator_changeable_fields.contains(top_level)
+        });
+        if moderated {
+            return Ok(None);
+        }
+        let creators: Vec<&'a Vec<PermissionSubject>> = permissions
+            .rules_granting(DocumentAction::Create)
+            .map(|(_, rule)| &rule.subjects)
+            .collect();
+        let Some(mut highest) = self.rules_height(creators, owner_height)? else {
+            return Ok(None);
+        };
+        for read in reads {
+            // The owner of a source that never changes hands is fixed, and so are its creation
+            // times; its update times, heights and revision move with every replace
+            if read == OWNER_ID || system_value_is_frozen(read) || is_frozen(source, read) {
                 continue;
             }
-            let all_closed = target
-                .leaves_with_paths()
-                .into_iter()
-                .all(|(_, leaf)| leaf_is_closed(leaf, types, &closed));
-            if all_closed {
-                found.push(role.clone());
+            let changers: Vec<&'a Vec<PermissionSubject>> = if read.starts_with('$') {
+                permissions
+                    .rules_granting(DocumentAction::Replace)
+                    .map(|(_, rule)| &rule.subjects)
+                    .collect()
+            } else {
+                let top_level = read.split('.').next().unwrap_or(read);
+                changes_of(permissions, top_level, &source.moderator_changeable_fields).collect()
+            };
+            match self.rules_height(changers, owner_height)? {
+                Some(height) => highest = highest.max(height),
+                None => return Ok(None),
             }
         }
-        if found.is_empty() {
-            break;
-        }
-        for role in found {
-            closed.insert(role, depth);
-        }
+        Ok(Some(highest.saturating_add(1)))
     }
-    closed
-}
-
-/// Whether the leaf `leaf` of a role is closed, `closed` being the roles known closed: its
-/// source type never changes hands, every subject that may create a document of it is trusted,
-/// and so is every subject that may change a property it reads, none of them a field its
-/// moderators change. Trusted is the contract owner or a closed role; `$owner` and `$creator`
-/// too where every create rule names the contract owner alone, who is then every document's
-/// owner. A shortcut source is closed when only its contract owner creates.
-fn leaf_is_closed(
-    leaf: &DocumentPropertyReferenceTarget,
-    types: &BTreeMap<&str, &DocumentTypeV2>,
-    closed: &BTreeMap<String, u16>,
-) -> bool {
-    let Some(source) = types.get(leaf_source_name(leaf)) else {
-        return false;
-    };
-    let source_ref = DocumentTypeRef::V2(source);
-    if changes_hands(source_ref) {
-        return false;
-    }
-    let reads = leaf_reads(leaf);
-    if reads.iter().any(|read| {
-        let top_level = read.split('.').next().unwrap_or(read);
-        source.moderator_changeable_fields.contains(top_level)
-    }) {
-        return false;
-    }
-    let Some(permissions) = source_ref.permissions() else {
-        // A shortcut source: its documents' owner is their creator, who is the contract owner
-        // when only the contract owner creates, and the owner alone replaces them
-        return shortcut_creation_is_contract_owners(source_ref);
-    };
-    let trusted_role =
-        |subject: &PermissionSubject| subject.role().is_some_and(|role| closed.contains_key(role));
-    let creates_only_contract_owner =
-        permissions
-            .rules_granting(DocumentAction::Create)
-            .all(|(_, rule)| {
-                rule.subjects
-                    .iter()
-                    .all(|subject| *subject == PermissionSubject::ContractOwner)
-            });
-    let trusted = |subject: &PermissionSubject| match subject {
-        PermissionSubject::ContractOwner => true,
-        PermissionSubject::Owner | PermissionSubject::Creator => creates_only_contract_owner,
-        PermissionSubject::Authenticated => false,
-        PermissionSubject::Role(_) => trusted_role(subject),
-    };
-    let creates_trusted = permissions
-        .rules_granting(DocumentAction::Create)
-        .all(|(_, rule)| rule.subjects.iter().all(trusted));
-    if !creates_trusted {
-        return false;
-    }
-    let replaces_trusted = || {
-        permissions
-            .rules_granting(DocumentAction::Replace)
-            .all(|(_, rule)| rule.subjects.iter().all(trusted))
-    };
-    reads.iter().all(|read| {
-        // The owner of a source that never changes hands is fixed; its update times, heights
-        // and revision move with every replace
-        if *read == OWNER_ID || system_value_is_frozen(read) {
-            return true;
-        }
-        if read.starts_with('$') {
-            return replaces_trusted();
-        }
-        if is_frozen(source, read) {
-            return true;
-        }
-        let top_level = read.split('.').next().unwrap_or(read);
-        changes_of(permissions, top_level, &source.moderator_changeable_fields)
-            .all(|subjects| subjects.iter().all(trusted))
-    })
 }
 
 /// The subjects of each replace rule of `permissions` covering the top-level property `field`.

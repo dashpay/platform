@@ -22,19 +22,26 @@
 //!
 //! A subject is `$contractOwner`, `$owner`, `$creator`, `$authenticated` or `@<role>`, a
 //! shared role the contract declares in `config.roles` and the type's rules name. A role is
-//! the grammar `ownerRefersTo` takes, in the same contract: whoever a lookup into a membership
-//! document type finds for the acting identity (`"."`). Each role a type names is parsed with
-//! that type as the declaring one and kept beside its rules ([`DocumentPermissions::roles`]).
+//! the grammar `ownerRefersTo` takes, plus a by-id form, in this contract or another: whoever a
+//! lookup into a membership document type finds for the acting identity ([`RoleTarget`]). Each
+//! role a type names is parsed with that type as the declaring one and kept beside its rules
+//! ([`DocumentPermissions::roles`]).
 //!
 //! The `when` of a rule is one `propertyConstraints` condition that may also compare
 //! `$actorId` ([`ACTOR_ID`]), the identity that signs the transition.
 
-use crate::data_contract::document_type::property::DocumentPropertyReferenceTarget;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeMutRef, DocumentTypeRef};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+mod role;
+
+pub use role::{
+    RoleDocumentById, RoleDocumentKind, RoleLeaf, RoleOperands, RoleTarget,
+    MAX_ROLE_EXPRESSION_DECODE_DEPTH,
+};
 
 /// The doctype-level keyword declaring a document type's permission rules.
 pub const PERMISSIONS: &str = "permissions";
@@ -239,7 +246,7 @@ pub struct DocumentPermissions {
     pub rules: BTreeMap<String, PermissionRule>,
     /// The roles the rules name, by name, each the target a lookup for the acting identity
     /// resolves against.
-    pub roles: BTreeMap<String, DocumentPropertyReferenceTarget>,
+    pub roles: BTreeMap<String, RoleTarget>,
 }
 
 impl DocumentPermissions {

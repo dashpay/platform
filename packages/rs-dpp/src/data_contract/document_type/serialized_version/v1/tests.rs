@@ -1,4 +1,8 @@
 use super::*;
+use crate::data_contract::document_type::permissions::{
+    RoleDocumentById, RoleDocumentKind, RoleOperands, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
+};
+use crate::data_contract::document_type::property::DocumentPropertyReferenceTarget;
 use crate::data_contract::document_type::property_constraints::{
     ConstraintComparison, PropertyConstraint,
 };
@@ -37,9 +41,58 @@ fn sample_permissions() -> DocumentPermissions {
         ]),
         roles: BTreeMap::from([(
             "editors".to_string(),
-            DocumentPropertyReferenceTarget::Identity,
+            RoleTarget::AnyOf(RoleOperands::new(vec![
+                RoleTarget::Lookup(DocumentPropertyReferenceTarget::Identity),
+                RoleTarget::ById(RoleDocumentById {
+                    kind: RoleDocumentKind::Permanent,
+                    contract_id: None,
+                    document_type_name: "project".to_string(),
+                    id_property: "projectId".to_string(),
+                    property_agreement: BTreeMap::from([(
+                        "$ownerId".to_string(),
+                        "$ownerId".to_string(),
+                    )]),
+                    where_conditions: BTreeMap::new(),
+                }),
+            ])),
         )]),
     }
+}
+
+/// A role nested `depth` lists deep, around one by-id leaf.
+fn role_nested(depth: usize) -> RoleTarget {
+    let mut role = sample_permissions()
+        .roles
+        .remove("editors")
+        .expect("the sample has the role");
+    for _ in 1..depth {
+        role = RoleTarget::AllOf(RoleOperands::new(vec![role]));
+    }
+    role
+}
+
+/// Bytes read back from state are untrusted: a role nested past the decoder's bound is refused
+/// before the decoder's stack can run out, and one at the bound reads back.
+#[test]
+fn should_refuse_to_decode_a_role_nested_past_the_decode_bound() {
+    let at_bound = role_nested(MAX_ROLE_EXPRESSION_DECODE_DEPTH);
+    let bytes = bincode::encode_to_vec(&at_bound, config::standard()).expect("encodes");
+    let (decoded, _): (RoleTarget, usize) =
+        bincode::decode_from_slice(&bytes, config::standard()).expect("decodes at the bound");
+    assert_eq!(decoded, at_bound);
+
+    let past_bound = role_nested(MAX_ROLE_EXPRESSION_DECODE_DEPTH + 1);
+    let bytes = bincode::encode_to_vec(&past_bound, config::standard()).expect("encodes");
+    let refused: Result<(RoleTarget, usize), _> =
+        bincode::decode_from_slice(&bytes, config::standard());
+    assert!(refused.is_err());
+    // The depth a refused decode reached is released: the next decode starts from the top
+    let (decoded, _): (RoleTarget, usize) = bincode::decode_from_slice(
+        &bincode::encode_to_vec(&at_bound, config::standard()).expect("encodes"),
+        config::standard(),
+    )
+    .expect("decodes after a refusal");
+    assert_eq!(decoded, at_bound);
 }
 
 #[test]
@@ -109,10 +162,10 @@ mod stored_form {
         let form = compiled(event, &TEST_PLATFORM_V5);
         assert!(matches!(form, DocumentTypeInSerializationFormat::V1(_)));
         let bytes = form.serialize_to_bytes().expect("the form serializes");
-        assert_eq!(bytes.len(), 391);
+        assert_eq!(bytes.len(), 393);
         assert_eq!(
             hex::encode(hash_single(&bytes)),
-            "56983b2680c4c33f1cc910f21bb99ce983f7bd806c4768054770ba7fa68c0437"
+            "b71ff49e12a19427071ac4ced6bbeab08401718a543f230f5be7a8fda3525081"
         );
         // Read as state reads it: the untrusted decoder, nothing left over
         let decoded = DocumentTypeInSerializationFormat::deserialize_from_bytes_untrusted(&bytes)

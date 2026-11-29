@@ -9,9 +9,8 @@
 
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionFields,
-    PermissionRule, PermissionSubject,
+    PermissionRule, PermissionSubject, RoleTarget,
 };
-use crate::data_contract::document_type::property::DocumentPropertyReferenceTarget;
 use crate::data_contract::document_type::serialized_version::v0::rules::StoredRule;
 use crate::data_contract::document_type::serialized_version::v0::DocumentTypeInSerializationFormatV0;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
@@ -35,7 +34,7 @@ pub struct DocumentTypeInSerializationFormatV1 {
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted)]
 struct StoredPermissions {
     rules: BTreeMap<String, StoredPermissionRule>,
-    roles: BTreeMap<String, DocumentPropertyReferenceTarget>,
+    roles: BTreeMap<String, RoleTarget>,
 }
 
 /// [`PermissionRule`].

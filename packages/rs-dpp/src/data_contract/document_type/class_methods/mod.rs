@@ -13,7 +13,6 @@ mod should_use_creator_id;
 mod system_properties;
 mod try_from_schema;
 
-pub(in crate::data_contract) use try_from_schema::parsed_role_declaration;
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]
@@ -21,8 +20,8 @@ pub(in crate::data_contract) use try_from_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
 };
 pub use try_from_schema::{
-    referenced_peer_kind_error, referenced_peer_kind_mismatch, referenced_reads_error,
-    where_condition_literal_error,
+    parsed_role_declaration, referenced_peer_kind_error, referenced_peer_kind_mismatch,
+    referenced_reads_error, role_source_error, where_condition_literal_error,
 };
 pub(in crate::data_contract) use try_from_schema::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,

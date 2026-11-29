@@ -1,0 +1,419 @@
+//! The role grammar: leaves naming another contract, the actor in a role's `where` (writer
+//! gates), the document's owner refused as a value in every position, the system times a
+//! `where` may bound by, and the by-id leaf only roles take.
+
+use super::*;
+
+/// The club with its `admin` role declared as `role`.
+fn club_with_admin_role(role: Value) -> Value {
+    let mut contract = club();
+    contract["config"]["roles"]["admin"] = role;
+    contract
+}
+
+/// The tasks contract with a `project` type only the contract owner creates, each task naming
+/// one in a required, frozen `projectId`, and a `projectOwner` role declared as `role`.
+fn tasks_with_project_role(role: Value) -> Value {
+    let mut contract = tasks();
+    contract["config"]["roles"]["projectOwner"] = role;
+    contract["documentSchemas"]["project"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": {
+            "name": { "type": "string", "maxLength": 64, "position": 0 },
+            "leadId": { "type": "identifier", "position": 1 }
+        },
+        "required": ["name", "leadId"],
+        "additionalProperties": false,
+        "permissions": {
+            "ownerCreates": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+            "ownerDeletes": { "roles": "$contractOwner", "actions": ["delete"] }
+        }
+    });
+    let task = &mut contract["documentSchemas"]["task"];
+    task["properties"]["projectId"] = json!({ "type": "identifier", "position": 4 });
+    task["required"] = json!(["teamId", "title", "assignee", "state", "projectId"]);
+    task["immutable"] = json!(["teamId", "projectId"]);
+    contract
+}
+
+fn project_owner() -> Value {
+    json!({
+        "type": "deletableDocument",
+        "documentType": "project",
+        "findBy": { "$id": "projectId" },
+        "where": { "$ownerId": "$actorId" }
+    })
+}
+
+/// `rule` added to the task type as `projectRule`.
+fn with_task_rule(mut contract: Value, rule: Value) -> Value {
+    contract["documentSchemas"]["task"]["permissions"]["projectRule"] = rule;
+    contract
+}
+
+// ---- leaves naming another contract -----------------------------------------------------------
+
+/// Membership may live in another contract: registration reads nothing of it here, and contract
+/// create checks it against that contract's stored state.
+#[test]
+fn should_accept_a_role_leaf_naming_another_contract() {
+    let mut contract = club();
+    contract["config"]["roles"]["hasProfile"] = json!({
+        "type": "deletableDocument",
+        "contractId": base58(3),
+        "documentType": "profile",
+        "findBy": { "$ownerId": "." }
+    });
+    contract["documentSchemas"]["event"]["permissions"]["profilesPost"] =
+        json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] });
+    accepted(&contract);
+    // An inList and a by-id leaf, in a role no type names yet
+    let mut contract = club();
+    contract["config"]["roles"]["listed"] = json!({
+        "type": "permanentDocument",
+        "contractId": base58(3),
+        "documentType": "roster",
+        "findBy": { "$id": "rosterId" },
+        "inList": "members"
+    });
+    contract["config"]["roles"]["rosterOwner"] = json!({
+        "type": "permanentDocument",
+        "contractId": base58(3),
+        "documentType": "roster",
+        "findBy": { "$id": "rosterId" },
+        "where": { "$ownerId": "$actorId" }
+    });
+    accepted(&contract);
+}
+
+/// A leaf naming the contract's own id is one within it: judged against the contract's own
+/// types, and closed as the same leaf without `contractId` is.
+#[test]
+fn should_take_a_leaf_naming_the_contracts_own_id_as_one_within_it() {
+    let own_id = club()["id"].clone();
+    let mut admin = find_by_identity("admin");
+    admin["contractId"] = own_id.clone();
+    // `adminsCancel` acts on others' events, so `@admin` must still be closed
+    accepted(&club_with_admin_role(admin));
+    let mut missing = find_by_identity("officer");
+    missing["contractId"] = own_id;
+    refused(
+        &club_with_admin_role(missing),
+        "finds \"officer\", which is no document type of the contract",
+    );
+}
+
+/// Whoever controls another contract decides who holds a leaf found there, so the leaf is open,
+/// and so is every role holding it.
+#[test]
+fn should_make_a_role_with_a_leaf_in_another_contract_open() {
+    let foreign_admin = json!({
+        "type": "deletableDocument",
+        "contractId": base58(3),
+        "documentType": "admin",
+        "findBy": { "identityId": "." }
+    });
+    // `adminsCancel` deletes others' events
+    refused(
+        &club_with_admin_role(foreign_admin.clone()),
+        "names the open role \"@admin\"",
+    );
+    // One foreign leaf beside a closed one opens the role
+    refused(
+        &club_with_admin_role(json!({ "allOf": [find_by_identity("admin"), foreign_admin] })),
+        "names the open role \"@admin\"",
+    );
+}
+
+/// An open foreign role gates creating, and the actor's own documents through the owner check.
+#[test]
+fn should_admit_a_foreign_role_in_create_and_owner_checked_rules_only() {
+    let with_profile_rule = |rule: Value| {
+        let mut contract = club();
+        contract["config"]["roles"]["hasProfile"] = json!({
+            "type": "deletableDocument",
+            "contractId": base58(3),
+            "documentType": "profile",
+            "findBy": { "$ownerId": "." }
+        });
+        contract["documentSchemas"]["event"]["permissions"]["profiles"] = rule;
+        contract
+    };
+    accepted(&with_profile_rule(
+        json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] }),
+    ));
+    accepted(&with_profile_rule(json!({
+        "roles": "@hasProfile",
+        "actions": ["delete"],
+        "when": { "equal": ["$actorId", "$ownerId"] }
+    })));
+    refused(
+        &with_profile_rule(json!({ "roles": "@hasProfile", "actions": ["delete"] })),
+        "names the open role \"@hasProfile\"",
+    );
+}
+
+// ---- the actor and the owner -----------------------------------------------------------------
+
+/// A writer gate restricts which found document counts: on a source only the contract owner
+/// creates, the role stays closed.
+#[test]
+fn should_keep_a_writer_gate_on_a_source_only_the_contract_owner_creates_closed() {
+    let mut admin = find_by_identity("admin");
+    admin["where"] = json!({ "$ownerId": "$actorId" });
+    // `adminsCancel` deletes others' events: `@admin` is closed
+    accepted(&club_with_admin_role(admin));
+}
+
+/// `"$actorId"` is a role's `where` value: an equality keyed by the found document's owner,
+/// creator or an identifier property, at most one, and the bound of a `notEqual` or a
+/// `contains`.
+#[test]
+fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
+    let admin_with_where = |where_entries: Value| {
+        let mut contract = club_with_admin_role(json!({
+            "type": "deletableDocument",
+            "documentType": "admin",
+            "findBy": { "identityId": "." },
+            "where": where_entries
+        }));
+        contract["documentSchemas"]["admin"] = membership_type(
+            json!({
+                "sponsorId": { "type": "identifier", "position": 1 },
+                "title": { "type": "string", "maxLength": 32, "position": 2 },
+                "deputies": { "type": "array", "items": { "type": "identifier" }, "maxItems": 4, "position": 3 }
+            }),
+            json!({
+                "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                "ownerRemoves":  { "roles": "$contractOwner", "actions": ["delete"] }
+            }),
+        );
+        contract
+    };
+    for where_entries in [
+        json!({ "$ownerId": "$actorId" }),
+        json!({ "$creatorId": "$actorId" }),
+        json!({ "sponsorId": "$actorId" }),
+        json!({ "sponsorId": { "notEqual": "$actorId" } }),
+        json!({ "deputies": { "contains": "$actorId" } }),
+    ] {
+        if let Err(error) = register(&admin_with_where(where_entries.clone())) {
+            panic!("expected a role with where {where_entries} to register: {error}");
+        }
+    }
+    // At most one equality names the actor
+    refused(
+        &admin_with_where(json!({ "$ownerId": "$actorId", "sponsorId": "$actorId" })),
+        "names the acting identity, \"$actorId\", by 2 equalities: at most one may",
+    );
+    // Only an identifier can be the actor
+    refused(
+        &admin_with_where(json!({ "title": "$actorId" })),
+        "compares where \"title\" with \"$actorId\", but \"title\" is no identifier property of \
+         \"admin\"",
+    );
+    // No ordering compares identities
+    refused(
+        &admin_with_where(json!({ "sponsorId": { "greaterThan": "$actorId" } })),
+        "orders where \"sponsorId\" by \"$actorId\"",
+    );
+}
+
+/// A role keyed on the acted-on document's owner or creator would admit any writer whenever
+/// they are a member, so neither is a value anywhere in a role; as the found document's own
+/// owner or creator they are read only as the acting identity.
+#[test]
+fn should_refuse_the_owner_in_every_role_position() {
+    let team_member_find_by = |find_by: Value| {
+        let mut contract = tasks();
+        contract["config"]["roles"]["teamMember"]["findBy"] = find_by;
+        contract
+    };
+    let admin_where = |where_entries: Value| {
+        let mut admin = find_by_identity("admin");
+        admin["where"] = where_entries;
+        club_with_admin_role(admin)
+    };
+    for (contract, fragment) in [
+        // findBy sources
+        (
+            team_member_find_by(json!({ "teamId": "$ownerId", "memberId": "." })),
+            "takes findBy \"teamId\" from \"$ownerId\"",
+        ),
+        (
+            team_member_find_by(json!({ "teamId": "$creatorId", "memberId": "." })),
+            "takes findBy \"teamId\" from \"$creatorId\"",
+        ),
+        (
+            team_member_find_by(json!({ "teamId": "teamId", "memberId": "$actorId" })),
+            "takes findBy \"memberId\" from \"$actorId\", which is no findBy source",
+        ),
+        // A findBy function param
+        (
+            team_member_find_by(json!({
+                "teamId": { "function": "sys.hash.sha256d", "params": ["$ownerId"] },
+                "memberId": "."
+            })),
+            "computes findBy \"teamId\" from the document's owner or creator",
+        ),
+        // The found document's owner read as anything but the actor
+        (
+            team_member_find_by(json!({ "$ownerId": "teamId", "memberId": "." })),
+            "finds by the found document's \"$ownerId\" from \"teamId\"",
+        ),
+        // where values and bounds
+        (
+            admin_where(json!({ "identityId": "$ownerId" })),
+            "compares where \"identityId\" with \"$ownerId\"",
+        ),
+        (
+            admin_where(json!({ "identityId": "$creatorId" })),
+            "compares where \"identityId\" with \"$creatorId\"",
+        ),
+        (
+            admin_where(json!({ "identityId": { "notEqual": "$ownerId" } })),
+            "bounds where \"identityId\" by \"$ownerId\"",
+        ),
+        (
+            admin_where(json!({ "deputies": { "contains": "$creatorId" } })),
+            "bounds where \"deputies\" by \"$creatorId\"",
+        ),
+        (
+            admin_where(json!({ "$ownerId": "identityId" })),
+            "compares the found document's \"$ownerId\" with \"identityId\"",
+        ),
+        (
+            admin_where(json!({ "$creatorId": { "notEqual": "$actorId" } })),
+            "bounds the found document's \"$creatorId\" by a condition",
+        ),
+    ] {
+        refused(&contract, fragment);
+    }
+}
+
+/// A role bounds a value by a time of the acted-on document only through its creation, which
+/// never changes: any other moves with every write, and a grantee could qualify by writing.
+#[test]
+fn should_refuse_a_role_bound_by_a_changing_system_time() {
+    let with_joined_bound = |bound: &str| {
+        let mut contract = tasks();
+        contract["config"]["roles"]["teamMember"]["where"] =
+            json!({ "joinedAt": { "lessThanOrEqual": bound } });
+        let membership = &mut contract["documentSchemas"]["membership"];
+        membership["properties"]["joinedAt"] =
+            json!({ "type": "integer", "minimum": 0, "position": 2 });
+        membership["required"] = json!(["teamId", "memberId", "joinedAt"]);
+        contract["documentSchemas"]["task"]["required"] = json!([
+            "teamId",
+            "title",
+            "assignee",
+            "state",
+            "$createdAt",
+            "$createdAtBlockHeight",
+            "$createdAtCoreBlockHeight",
+            "$updatedAt",
+            "$updatedAtBlockHeight"
+        ]);
+        contract
+    };
+    for creation in [
+        "$createdAt",
+        "$createdAtBlockHeight",
+        "$createdAtCoreBlockHeight",
+    ] {
+        if let Err(error) = register(&with_joined_bound(creation)) {
+            panic!("expected a role bounded by {creation} to register: {error}");
+        }
+    }
+    for changing in ["$updatedAt", "$updatedAtBlockHeight"] {
+        refused(
+            &with_joined_bound(changing),
+            &format!("bounds where \"joinedAt\" by {changing}, which changes with every write"),
+        );
+    }
+}
+
+// ---- the by-id leaf --------------------------------------------------------------------------
+
+/// A by-id leaf finds the document the acted-on document names, and names the actor by one
+/// `"$actorId"` equality; it is never closed, so outside create its rules carry the owner check.
+#[test]
+fn should_register_a_by_id_role_leaf_naming_the_actor_by_one_equality() {
+    let create = json!({ "roles": "@projectOwner", "actions": ["create"], "fields": ["*"] });
+    accepted(&with_task_rule(
+        tasks_with_project_role(project_owner()),
+        create.clone(),
+    ));
+    // The gate may read an identifier property of the found document
+    let mut by_lead = project_owner();
+    by_lead["where"] = json!({ "leadId": "$actorId" });
+    accepted(&with_task_rule(tasks_with_project_role(by_lead), create));
+    // Never closed: acting on others' tasks needs the owner check
+    accepted(&with_task_rule(
+        tasks_with_project_role(project_owner()),
+        json!({
+            "roles": "@projectOwner",
+            "actions": ["replace"],
+            "fields": ["state"],
+            "when": { "equal": ["$actorId", "$old.$ownerId"] }
+        }),
+    ));
+    refused(
+        &with_task_rule(
+            tasks_with_project_role(project_owner()),
+            json!({ "roles": "@projectOwner", "actions": ["replace"], "fields": ["state"] }),
+        ),
+        "names the open role \"@projectOwner\"",
+    );
+}
+
+/// With no `"."`, a by-id leaf names no actor unless its `where` does, by an equality.
+#[test]
+fn should_refuse_a_by_id_role_leaf_naming_no_actor() {
+    let with_project_owner = |role: Value| {
+        with_task_rule(
+            tasks_with_project_role(role),
+            json!({ "roles": "@projectOwner", "actions": ["create"], "fields": ["*"] }),
+        )
+    };
+    let mut no_where = project_owner();
+    if let Some(leaf) = no_where.as_object_mut() {
+        leaf.remove("where");
+    }
+    let mut not_equal = project_owner();
+    not_equal["where"] = json!({ "leadId": { "notEqual": "$actorId" } });
+    let mut constant_only = project_owner();
+    constant_only["where"] = json!({ "name": { "const": "core" } });
+    for role in [no_where, not_equal, constant_only] {
+        refused(&with_project_owner(role), "names no actor by itself");
+    }
+    // findBy is exactly { "$id": property }
+    let mut with_actor_key = project_owner();
+    with_actor_key["findBy"] = json!({ "$id": "projectId", "leadId": "." });
+    refused(
+        &with_project_owner(with_actor_key),
+        "its findBy must be exactly { \"$id\": property }",
+    );
+    // The id it finds by is an identifier the acted-on document holds
+    let mut by_title = project_owner();
+    by_title["findBy"] = json!({ "$id": "title" });
+    refused(
+        &with_project_owner(by_title),
+        "finds a document by the id \"title\" holds, which is no identifier property of the type",
+    );
+}
+
+/// The by-id form is the role parser's alone: a property's `refersTo` still refuses
+/// `findBy { "$id" }` outside `inList`.
+#[test]
+fn should_keep_refusing_find_by_id_in_a_property_reference() {
+    let mut contract = tasks_with_project_role(project_owner());
+    contract["documentSchemas"]["task"]["properties"]["projectId"]["refersTo"] = json!({
+        "type": "deletableDocument",
+        "documentType": "project",
+        "findBy": { "$id": "projectId" }
+    });
+    refused(&contract, "\"inList\" is a required property");
+}
