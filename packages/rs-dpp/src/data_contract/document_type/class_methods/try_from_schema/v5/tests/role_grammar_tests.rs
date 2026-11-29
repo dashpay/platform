@@ -472,3 +472,69 @@ fn should_refuse_a_role_reading_a_transient_property_of_the_acted_on_document() 
     }
     refused(&contract, "reads \"projectId\", which is transient");
 }
+
+/// The acting identity is an identifier: compared through any `where` position (an equality,
+/// a `notEqual`, a `contains`) with a value of another kind, the comparison could never hold,
+/// or, for a `notEqual`, would always hold. So each position faces an identifier, or an array
+/// of identifiers for a `contains`, on every kind of leaf.
+#[test]
+fn should_hold_the_actor_to_identifiers_in_every_where_position() {
+    let admin_with_where = |where_entries: Value| {
+        let mut contract = club_with_admin_role(json!({
+            "type": "deletableDocument",
+            "documentType": "admin",
+            "findBy": { "identityId": "." },
+            "where": where_entries
+        }));
+        contract["documentSchemas"]["admin"] = membership_type(
+            json!({
+                "title": { "type": "string", "maxLength": 32, "position": 1 },
+                "tags": { "type": "array", "items": { "type": "string", "maxLength": 16 }, "maxItems": 4, "position": 2 }
+            }),
+            json!({
+                "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                "ownerRemoves":  { "roles": "$contractOwner", "actions": ["delete"] }
+            }),
+        );
+        contract
+    };
+    refused(
+        &admin_with_where(json!({ "title": { "notEqual": "$actorId" } })),
+        "bounds where \"title\" by \"$actorId\", but \"title\" is no identifier property of \
+         \"admin\"",
+    );
+    refused(
+        &admin_with_where(json!({ "tags": { "contains": "$actorId" } })),
+        "bounds where \"tags\" by \"$actorId\", but \"tags\" is no array of identifiers of \
+         \"admin\"",
+    );
+
+    // An inList leaf, which finds the document holding the list
+    let mut contract = club();
+    contract["config"]["roles"]["listed"] = json!({
+        "type": "permanentDocument",
+        "documentType": "roster",
+        "findBy": { "$id": "rosterId" },
+        "inList": "members",
+        "where": { "label": "$actorId" }
+    });
+    contract["documentSchemas"]["roster"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "members": { "type": "array", "items": { "type": "identifier" }, "maxItems": 16, "position": 0 },
+            "label": { "type": "string", "maxLength": 32, "position": 1 }
+        },
+        "required": ["members", "label"],
+        "additionalProperties": false,
+        "permissions": {
+            "ownerLists": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+        }
+    });
+    refused(
+        &contract,
+        "compares where \"label\" with \"$actorId\", but \"label\" is no identifier property of \
+         \"roster\"",
+    );
+}

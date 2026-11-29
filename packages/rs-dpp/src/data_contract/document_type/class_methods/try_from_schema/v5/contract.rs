@@ -38,7 +38,10 @@ use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, PermissionSubject, RoleDocumentKind, RoleLeaf, RoleTarget,
     ACTOR_ID,
 };
-use crate::data_contract::document_type::property::{DocumentReferenceKind, LookupKeySource};
+use crate::data_contract::document_type::property::{
+    typed_array_property, DocumentReferenceKind, LookupKeySource, WhereCondition,
+    WhereContainsBound, WhereLiteralKind, WhereNotEqualBound,
+};
 use crate::data_contract::document_type::property_constraints::{
     PropertyConstraint, STORED_OWNER_ID,
 };
@@ -329,6 +332,9 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
              cannot read"
         ));
     }
+    if let Some(reason) = actor_comparison_error(leaf, source) {
+        return Some(reason);
+    }
     let declared_kind = match leaf {
         RoleLeaf::Lookup(target) => {
             if let Some(list) = target.as_list_element_reference() {
@@ -358,25 +364,6 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
             ));
         }
     }
-    // The acting identity is an identifier: only one can equal it
-    if let Some(referenced) = leaf
-        .property_agreement()
-        .and_then(|pairs| pairs.get(OWNER_ID))
-    {
-        let identifier = referenced == OWNER_ID
-            || referenced == CREATOR_ID
-            || source
-                .flattened_properties()
-                .get(referenced)
-                .is_some_and(|property| property.property_type.is_identifier());
-        if !identifier {
-            return Some(format!(
-                "compares where \"{referenced}\" with \"{ACTOR_ID}\", but \"{referenced}\" is no \
-                 identifier property of \"{source_name}\": only $ownerId, $creatorId or an \
-                 identifier property can be the acting identity"
-            ));
-        }
-    }
     let RoleLeaf::Lookup(target) = leaf else {
         return None;
     };
@@ -396,6 +383,63 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
                 "finds by \"{key}\", which \"{source_name}\"'s documents may change: the key a \
                  role finds its members by must be frozen once written"
             ));
+        }
+    }
+    None
+}
+
+/// Why the `where` of `leaf` compares the acting identity, an identifier, with a value of
+/// `source` that is none, `None` when it does not: an equality with `"$actorId"` faces
+/// `$ownerId`, `$creatorId` or an identifier property, a `notEqual` bounded by it an identifier
+/// property, a `contains` bounded by it an array of identifiers. Across kinds an equality or a
+/// `contains` never holds and a `notEqual` always does, so the gate would close the role or
+/// mean nothing.
+fn actor_comparison_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<String> {
+    let source_name = source.name();
+    let identifier = |property: &str| {
+        source
+            .flattened_properties()
+            .get(property)
+            .is_some_and(|property| property.property_type.is_identifier())
+    };
+    if let Some(referenced) = leaf
+        .property_agreement()
+        .and_then(|pairs| pairs.get(OWNER_ID))
+    {
+        if referenced != OWNER_ID && referenced != CREATOR_ID && !identifier(referenced) {
+            return Some(format!(
+                "compares where \"{referenced}\" with \"{ACTOR_ID}\", but \"{referenced}\" is no \
+                 identifier property of \"{source_name}\": only $ownerId, $creatorId or an \
+                 identifier property can be the acting identity"
+            ));
+        }
+    }
+    for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
+        match condition {
+            WhereCondition::NotEqual(WhereNotEqualBound::Writer) if !identifier(referenced) => {
+                return Some(format!(
+                    "bounds where \"{referenced}\" by \"{ACTOR_ID}\", but \"{referenced}\" is no \
+                     identifier property of \"{source_name}\": a notEqual across kinds always \
+                     holds"
+                ));
+            }
+            WhereCondition::Contains(WhereContainsBound::Writer) => {
+                let holds_identifiers = typed_array_property(
+                    source.flattened_properties(),
+                    referenced,
+                )
+                .is_some_and(|list| {
+                    WhereLiteralKind::of(&list.item_type) == Some(WhereLiteralKind::Identifier)
+                });
+                if !holds_identifiers {
+                    return Some(format!(
+                        "bounds where \"{referenced}\" by \"{ACTOR_ID}\", but \"{referenced}\" is no \
+                         array of identifiers of \"{source_name}\": a contains across kinds \
+                         never holds"
+                    ));
+                }
+            }
+            _ => {}
         }
     }
     None
