@@ -417,3 +417,58 @@ fn should_keep_refusing_find_by_id_in_a_property_reference() {
     });
     refused(&contract, "\"inList\" is a required property");
 }
+
+/// A stored document never holds a transient property, so a role reading one of the acted-on
+/// document would read it absent on every action but the create, and a `notEqual` bound by it
+/// would always hold: such a role is refused.
+#[test]
+fn should_refuse_a_role_reading_a_transient_property_of_the_acted_on_document() {
+    let with_note = |transient: bool| {
+        let mut admin = find_by_identity("admin");
+        admin["where"] = json!({ "identityId": { "notEqual": "excludedId" } });
+        let mut contract = club();
+        contract["config"]["roles"]["reviewer"] = admin;
+        contract["documentSchemas"]["note"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "excludedId": { "type": "identifier", "position": 0 },
+                "text": { "type": "string", "maxLength": 63, "position": 1 }
+            },
+            "required": ["excludedId", "text"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "reviewersRemove": { "roles": "@reviewer", "actions": ["delete"] }
+            }
+        });
+        if transient {
+            contract["documentSchemas"]["note"]["transient"] = json!(["excludedId"]);
+        }
+        contract
+    };
+    accepted(&with_note(false));
+    refused(
+        &with_note(true),
+        "names the role \"@reviewer\", which reads \"excludedId\", which is transient",
+    );
+
+    // The id a by-id leaf finds by, likewise
+    let mut contract = tasks_with_project_role(project_owner());
+    contract = with_task_rule(
+        contract,
+        json!({ "roles": "@projectOwner", "actions": ["create"], "fields": ["*"] }),
+    );
+    contract["documentSchemas"]["task"]["transient"] = json!(["projectId"]);
+    if let Some(task) = contract["documentSchemas"]["task"].as_object_mut() {
+        task.remove("immutable");
+    }
+    contract["documentSchemas"]["task"]["documentsMutable"] = json!(false);
+    if let Some(permissions) = contract["documentSchemas"]["task"]["permissions"].as_object_mut() {
+        for rule in ["ownerEdits", "teamReassigns", "assigneeCloses"] {
+            permissions.remove(rule);
+        }
+    }
+    refused(&contract, "reads \"projectId\", which is transient");
+}

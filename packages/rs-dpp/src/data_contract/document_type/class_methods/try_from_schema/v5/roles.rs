@@ -35,8 +35,8 @@ use crate::data_contract::document_type::permissions::{
     RoleDocumentById, RoleDocumentKind, RoleLeaf, RoleOperands, RoleTarget, ACTOR_ID,
 };
 use crate::data_contract::document_type::property::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, LookupKeySource, ReferenceCombinator,
-    WhereBoundRead,
+    is_transient, DocumentPropertyReferenceTarget, DocumentPropertyType, LookupKeySource,
+    ReferenceCombinator, WhereBoundRead,
 };
 use crate::data_contract::document_type::property_constraints::SystemProperty;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -561,8 +561,8 @@ fn document_reads<'a>(leaf: RoleLeaf<'a>) -> Vec<&'a str> {
 
 /// The role `role`, declared as `declaration`, as the document type `declaring`, named
 /// `type_name`, reads it: its target ([`parse_role_target`]); every value it reads of the
-/// acted-on document a stored, required single value of the type, frozen once written and not
-/// under a field the type's moderators change; the id property of a by-id leaf an identifier;
+/// acted-on document a stored (not transient), required single value of the type, frozen once
+/// written and not under a field the type's moderators change; the id property of a by-id leaf an identifier;
 /// a creation time a `where` bounds by one the type records.
 pub(super) fn parse_role(
     declaring: &DocumentTypeV2,
@@ -625,6 +625,13 @@ pub(super) fn parse_role(
             if !declaring.flattened_properties.contains_key(path) {
                 return Err(refuse(format!(
                     "reads \"{path}\", which is no property of the type"
+                )));
+            }
+            if is_transient(declaring_ref, path) {
+                return Err(refuse(format!(
+                    "reads \"{path}\", which is transient, or inside a transient object: a \
+                     stored document never holds it, so the role would read it absent on every \
+                     action but the create"
                 )));
             }
             if may_be_absent(declaring, path) {
