@@ -1435,24 +1435,22 @@ fn should_refuse_referenced_reads_and_contested_create_totals_in_a_condition() {
     refused(&contract, "a create of a type with a contested index");
 }
 
-/// A transfer time is absent from a document never transferred, whatever `required` says, and
-/// the grammar takes no presence test or default of a system value: a permission condition
-/// cannot read one.
+/// A system time or height the type requires is set on create and kept by every later write,
+/// so a condition reads it with no guard; one the type does not require it cannot read at all.
 #[test]
-fn should_refuse_an_unguarded_read_of_a_transfer_time() {
+fn should_read_a_required_transfer_time_without_a_guard() {
     let mut contract = dpns_like();
     contract["documentSchemas"]["domain"]["permissions"]["ownerTransfers"]["when"] =
         json!({ "greaterThan": ["$old.$transferredAt", 0] });
+    accepted(&contract);
+    // A task records no transfer time
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["ownerEdits"]["when"] =
+        json!({ "greaterThan": ["$old.$transferredAt", 0] });
     refused(
         &contract,
-        "reads \"$old.$transferredAt\" at greaterThan[0], which the document may leave out",
-    );
-    contract["documentSchemas"]["domain"]["permissions"]["ownerTransfers"]["when"] =
-        json!({ "greaterThan": [{ "ifAbsent": ["$old.$transferredAt", 0] }, 0] });
-    // Nor can a default cover one: the grammar gives a stored system value none
-    refused(
-        &contract,
-        "gives $old.$transferredAt a default, but a system value",
+        "permissions rule \"ownerEdits\" when reads $old.$transferredAt, which the document type \
+         does not record: list $transferredAt in required",
     );
 }
 

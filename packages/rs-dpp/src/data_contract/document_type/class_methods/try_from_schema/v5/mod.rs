@@ -37,9 +37,7 @@ use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{property_names, DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
-use crate::document::property_names::{
-    CREATED_AT, CREATOR_ID, ID, OWNER_ID, REVISION, TRANSFERRED_AT,
-};
+use crate::document::property_names::{CREATED_AT, CREATOR_ID, ID, OWNER_ID};
 use crate::document::transfer::Transferable;
 use crate::nft::TradeMode;
 use crate::validation::operations::ProtocolValidationOperation;
@@ -412,19 +410,15 @@ fn parse_fields(
 }
 
 /// Whether `document_type` may hold a document without the value at `path`, read through
-/// `$old.` or not: a property one of whose enclosing names is not required; a time or height
-/// the type does not require, and the times and heights of a transfer, which a document never
-/// transferred lacks. The owner, the actor, the id and the revision are always there.
+/// `$old.` or not: a property one of whose enclosing names is not required. A system value is
+/// never left out: the owner, the actor, the id and the revision are always there, and a time
+/// or height a condition may read at all is one the type requires
+/// ([`validate_property_constraint_reads`] refuses any other), which every write sets on
+/// create and keeps.
 fn may_be_absent(document_type: &DocumentTypeV2, path: &str) -> bool {
     let path = stored_version_path(path).unwrap_or(path);
-    if matches!(path, OWNER_ID | ACTOR_ID | REVISION | ID) {
-        return false;
-    }
-    if path.starts_with(TRANSFERRED_AT) {
-        return true;
-    }
     if path.starts_with('$') {
-        return !document_type.required_fields.contains(path);
+        return false;
     }
     let mut prefix = String::new();
     for segment in path.split('.') {
