@@ -461,3 +461,32 @@ fn should_refuse_a_role_find_by_reading_one_property_for_two_keys() {
         "findBy reads \"repositoryId\" for both \"repositoryId\" and \"upstreamId\"",
     );
 }
+
+/// The scope-owner leaf roots a scope only as the whole role, on a type of this contract, with
+/// the actor as the scope's owner; and a staff seat that can be traded moves its role with it.
+#[test]
+fn should_open_a_scope_root_inside_an_expression_elsewhere_or_by_its_creator() {
+    let repo_owner = forge()["config"]["roles"]["repoOwner"].clone();
+
+    // Inside an expression, beside another leaf
+    let mut in_expression = forge();
+    let mut named = repo_owner.clone();
+    named["where"] = json!({ "$ownerId": "$actorId", "name": { "const": "core" } });
+    in_expression["config"]["roles"]["repoOwner"] = json!({ "anyOf": [repo_owner.clone(), named] });
+    refused_in_staff_triage(&in_expression, "repoOwner");
+
+    // In another contract
+    let mut foreign = forge();
+    foreign["config"]["roles"]["repoOwner"]["contractId"] = json!(base58(3));
+    refused_in_staff_triage(&foreign, "repoOwner");
+
+    // Gated on the scope's creator rather than its owner
+    let mut by_creator = forge();
+    by_creator["config"]["roles"]["repoOwner"]["where"] = json!({ "$creatorId": "$actorId" });
+    refused_in_staff_triage(&by_creator, "repoOwner");
+
+    // A staff seat that can be traded
+    let mut tradeable = forge();
+    tradeable["documentSchemas"]["maintainer"]["tradeMode"] = json!(1);
+    refused_in_staff_triage(&tradeable, "maintainer");
+}
