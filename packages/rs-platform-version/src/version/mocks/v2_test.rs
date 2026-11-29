@@ -727,6 +727,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_permission_rules_per_document_type: None, // read only by validate_permissions 0
         max_contract_roles: None, // read only by validate_permissions 0
         max_role_delegation_depth: None, // read only by validate_permissions 0
+        max_role_classification_steps: None, // read only by validate_permissions 0
     },
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 0,
