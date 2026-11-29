@@ -12,8 +12,9 @@ mod private_contact_request;
 mod profile;
 
 pub use contact_request::{
-    recipient_key_purpose_is_valid, ContactRequestInput, ContactRequestResult, EcdhProvider,
-    RecipientIdentity, SendContactRequestInput, SendContactRequestResult, SignedContactRequest,
+    dashpay_contact_requests_carry_shielded_address, recipient_key_purpose_is_valid,
+    ContactRequestInput, ContactRequestResult, EcdhProvider, RecipientIdentity,
+    SendContactRequestInput, SendContactRequestResult, SignedContactRequest,
 };
 pub use contact_request_queries::{ContactRequestDocuments, ResumableContactRequests};
 pub use invitation::{
@@ -33,7 +34,7 @@ pub use private_contact_request::{
     PRIVATE_CONTACT_REQUEST_AUTO_ACCEPT_PROOF_MIN_LEN, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
     PRIVATE_CONTACT_REQUEST_SHIELDED_ADDRESS_LEN, PRIVATE_CONTACT_REQUEST_SIGNING_KEY_TYPES,
 };
-pub use profile::ProfileFields;
+pub use profile::{PaymentAddressUpdate, ProfileFields};
 
 use crate::{Error, Sdk};
 use dpp::prelude::Identifier;
