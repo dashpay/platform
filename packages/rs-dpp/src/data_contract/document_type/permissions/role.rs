@@ -30,6 +30,8 @@ use std::collections::BTreeMap;
 pub const MAX_ROLE_EXPRESSION_DECODE_DEPTH: usize = 16;
 
 /// A shared role, or one operand of a role's `anyOf` or `allOf`.
+// Consensus-encoded in the compiled document type form 1: variants are appended, never inserted.
+// @append_only
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
 pub enum RoleTarget {
     /// A leaf in the grammar `ownerRefersTo` takes: a `permanentDocument` or
@@ -45,6 +47,8 @@ pub enum RoleTarget {
 }
 
 /// The kind of document a by-id role leaf finds.
+// Consensus-encoded in the compiled document type form 1: variants are appended, never inserted.
+// @append_only
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
 pub enum RoleDocumentKind {
     /// `permanentDocument`: its documents never leave state.
@@ -56,6 +60,8 @@ pub enum RoleDocumentKind {
 /// A by-id role leaf: `findBy` exactly `{ "$id": "<id_property>" }`, with no `"."` and no
 /// `inList`. Its `where` names the actor by exactly one equality valued `"$actorId"`, kept in
 /// `property_agreement` under `"$ownerId"` (see the module documentation).
+// Consensus-encoded in the compiled document type form 1: fields are appended, never inserted.
+// @append_only
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
 pub struct RoleDocumentById {
     /// What the found type must promise about its documents leaving state.
