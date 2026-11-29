@@ -526,12 +526,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         missed: &AtomicBool,
-    ) -> Option<Duration> {
+    ) -> Result<Option<Duration>, PlatformWalletError> {
         let budget = timeout.map_or(BROADCAST_TRANSPORT_READY_WAIT, |t| {
             t.min(BROADCAST_TRANSPORT_READY_WAIT)
         });
         let started = tokio::time::Instant::now();
-        if !self.broadcaster.wait_until_ready(budget).await {
+        let ready = tokio::select! {
+            biased;
+            _ = self.finality_cancel.cancelled() => {
+                return Err(PlatformWalletError::FinalityCancelled(*out_point));
+            }
+            ready = self.broadcaster.wait_until_ready(budget) => ready,
+        };
+        if !ready {
             missed.store(true, Ordering::Relaxed);
             tracing::warn!(
                 outpoint = %out_point,
@@ -546,7 +553,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ?waited,
             "resume_asset_lock: broadcast transport wait finished"
         );
-        timeout.map(|t| t.saturating_sub(waited))
+        Ok(timeout.map(|t| t.saturating_sub(waited)))
     }
 
     /// The status `out_point` would be deferred from: its current status
@@ -634,11 +641,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 deferred: Arc::clone(&manager.deferred_resumes),
                 out_point,
             };
-            if !manager
-                .broadcaster
-                .wait_until_ready(DEFERRED_RESUME_TRANSPORT_WAIT)
-                .await
-            {
+            let ready = tokio::select! {
+                biased;
+                _ = manager.finality_cancel.cancelled() => return,
+                ready = manager.broadcaster.wait_until_ready(DEFERRED_RESUME_TRANSPORT_WAIT) => ready,
+            };
+            if !ready {
                 tracing::warn!(
                     outpoint = %out_point,
                     ceiling = ?DEFERRED_RESUME_TRANSPORT_WAIT,
@@ -1171,7 +1179,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // that cannot carry the send. See `await_broadcast_ready`.
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
-                    .await;
+                    .await?;
 
                 // No verdict this broadcaster can return ends the resume by
                 // itself. `MaybeSent` means the outcome is unknown — and for
@@ -1468,7 +1476,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // the send. See `await_broadcast_ready`.
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
-                    .await;
+                    .await?;
 
                 // A lock can sit at `Broadcast` across app restarts long
                 // enough for its funding tx to be evicted from every mempool
@@ -3176,6 +3184,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn should_cancel_transport_readiness_immediately() {
+        let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
+        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+        let wait = fixture.manager.resume_asset_lock(&fixture.out_point, None);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        fixture.manager.finality_cancel.cancel();
+        assert!(matches!(futures::poll!(&mut wait),
+            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(op)))
+                if op == fixture.out_point));
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
+        assert!(!fixture.retry_deferred());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_release_deferred_membership_immediately_on_cancel() {
+        let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
+        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+        fixture.manager.resume_when_transport_ready(
+            fixture.out_point,
+            AssetLockStatus::Built,
+            None,
+        );
+        tokio::task::yield_now().await;
+        assert!(fixture.retry_deferred());
+        fixture.manager.finality_cancel.cancel();
+        tokio::task::yield_now().await;
+        assert!(!fixture.retry_deferred());
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn should_not_defer_another_resume_after_finality_cancellation() {
         let fixture =
             tracked_lock_at(Arc::new(MissedReadinessBroadcaster), AssetLockStatus::Built).await;
@@ -3224,7 +3266,6 @@ mod tests {
         fixture.manager.finality_cancel.cancel();
         tokio::time::advance(Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
-        assert!(broadcaster.ready.load(Ordering::SeqCst));
         assert!(
             broadcaster.attempts().is_empty(),
             "cancelled deferral must not broadcast"
