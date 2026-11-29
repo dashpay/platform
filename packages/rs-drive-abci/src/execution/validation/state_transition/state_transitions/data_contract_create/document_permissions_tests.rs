@@ -610,3 +610,71 @@ async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() 
         "the club's update adding a type naming the role",
     );
 }
+
+/// A role no type names yet has no referring type to fill its keys, and a later update adding
+/// one checks only that type: at the create it is checked by its type, its `findBy` index, its
+/// `inList` list and the rules of a role.
+#[tokio::test]
+async fn should_check_a_role_no_type_names_against_the_other_contract() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let unnamed = |leaf: Value| {
+        let mut contract = club_naming(registry, leaf);
+        if let Some(permissions) =
+            contract["documentSchemas"]["event"]["permissions"].as_object_mut()
+        {
+            permissions.remove("registeredPost");
+        }
+        contract
+    };
+    // Each refusal is paid, so each spends the next identity nonce, from 2
+    for (nonce, (what, contract, code)) in (2u64..).zip([
+        (
+            "a type the registry does not define",
+            unnamed(
+                json!({ "type": "deletableDocument", "documentType": "ghost", "findBy": { "$ownerId": "." } }),
+            ),
+            40121,
+        ),
+        (
+            "a findBy no unique index answers",
+            unnamed(
+                json!({ "type": "deletableDocument", "documentType": "profile", "findBy": { "name": "." } }),
+            ),
+            40137,
+        ),
+        (
+            "a findBy key the found documents may change",
+            unnamed(
+                json!({ "type": "deletableDocument", "documentType": "badge", "findBy": { "holderId": "." } }),
+            ),
+            40137,
+        ),
+        (
+            "an inList of no list",
+            unnamed(json!({
+                "type": "permanentDocument",
+                "documentType": "roster",
+                "findBy": { "$id": "rosterId" },
+                "inList": "title"
+            })),
+            40138,
+        ),
+    ]) {
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+                assert_eq!(error.code(), code, "{what}: {error:?}")
+            }
+            result => panic!("{what}: expected a paid refusal, got {result:?}"),
+        }
+    }
+    let (state_transition, _) =
+        create_transition_with_nonce(&owner, parsed(&unnamed(profile_by_owner())), 6).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "a role no type names, found by its owner's profile",
+    );
+}
