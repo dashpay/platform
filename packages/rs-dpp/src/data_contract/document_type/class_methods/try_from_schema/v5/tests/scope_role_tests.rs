@@ -426,3 +426,38 @@ fn should_refuse_a_role_reading_under_a_field_moderators_change() {
          moderators change",
     );
 }
+
+/// A role's `findBy` reads each acted-on property for one key at most: two keys bound to one
+/// scope property are two ways for the classifier to close one leaf, and which of them it
+/// tries first could then decide whether the contract registers. Such a binding finds nothing
+/// one key would not, so it is refused.
+#[test]
+fn should_refuse_a_role_find_by_reading_one_property_for_two_keys() {
+    let with_find_by = |find_by: Value| {
+        let mut contract = forge();
+        contract["config"]["roles"]["maintainer"]["findBy"] = find_by;
+        let maintainer = &mut contract["documentSchemas"]["maintainer"];
+        maintainer["properties"]["upstreamId"] = json!({ "type": "identifier", "position": 2 });
+        maintainer["required"] = json!(["repositoryId", "identityId", "upstreamId"]);
+        maintainer["indices"] = json!([{
+            "name": "byRepoUpstreamAndIdentity",
+            "properties": [{ "repositoryId": "asc" }, { "upstreamId": "asc" }, { "identityId": "asc" }],
+            "unique": true
+        }]);
+        contract
+    };
+    let mut forge_with_upstream = with_find_by(
+        json!({ "repositoryId": "repositoryId", "upstreamId": "upstreamId", "identityId": "." }),
+    );
+    let issue = &mut forge_with_upstream["documentSchemas"]["issue"];
+    issue["properties"]["upstreamId"] = json!({ "type": "identifier", "position": 5 });
+    issue["required"] = json!(["repositoryId", "title", "state", "upstreamId"]);
+    issue["immutable"] = json!(["repositoryId", "upstreamId"]);
+    accepted(&forge_with_upstream);
+    refused(
+        &with_find_by(
+            json!({ "repositoryId": "repositoryId", "upstreamId": "repositoryId", "identityId": "." }),
+        ),
+        "findBy reads \"repositoryId\" for both \"repositoryId\" and \"upstreamId\"",
+    );
+}

@@ -427,6 +427,20 @@ fn lookup_leaf_refusal(target: &DocumentPropertyReferenceTarget) -> Option<Strin
                     .to_string(),
             );
         }
+        // One acted-on property bound to two keys finds nothing one key would not, and would
+        // give the classifier two ways to close one leaf relative to that property, the answer
+        // then depending on which it tries first
+        let mut readers: BTreeMap<&str, &str> = BTreeMap::new();
+        for (key, source) in &lookup.keys {
+            if let LookupKeySource::Property(path) = source {
+                if let Some(first) = readers.insert(path.as_str(), key.as_str()) {
+                    return Some(format!(
+                        "findBy reads \"{path}\" for both \"{first}\" and \"{key}\": a role \
+                         reads each property of the acted-on document for one key at most"
+                    ));
+                }
+            }
+        }
         if lookup.consume || lookup.minimum_age_blocks.is_some() || lookup.choose_first.is_some() {
             return Some(
                 "declares consume or constraints: a role only looks up what it finds".to_string(),
