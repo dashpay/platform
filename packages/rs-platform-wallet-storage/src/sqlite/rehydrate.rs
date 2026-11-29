@@ -389,19 +389,32 @@ pub fn apply_persisted_core_state(
         if account_keys.contains(&owner) {
             continue;
         }
-        let has_reciprocal_receiver = match kind {
-            AccountType::DashpayExternalAccount {
-                user_identity_id,
-                friend_identity_id,
-                ..
-            } => wallet_info
-                .accounts
-                .dashpay_receival_accounts
-                .keys()
-                .any(|key| {
-                    key.user_identity_id == friend_identity_id
-                        && key.friend_identity_id == user_identity_id
-                }),
+        // Contact labels do not identify keys: supplied xpubs can overlap.
+        let has_shared_receiver = match kind {
+            AccountType::DashpayExternalAccount { .. } => {
+                let source = manifest.iter().find(|entry| entry.account_type == kind);
+                wallet_info
+                    .accounts
+                    .dashpay_receival_accounts
+                    .keys()
+                    .any(|key| {
+                        let receiver = AccountType::DashpayReceivingFunds {
+                            index: key.index,
+                            user_identity_id: key.user_identity_id,
+                            friend_identity_id: key.friend_identity_id,
+                        };
+                        let target = manifest.iter().find(|entry| entry.account_type == receiver);
+                        match (source, target) {
+                            (Some(source), Some(target)) => {
+                                source.account_xpub.public_key == target.account_xpub.public_key
+                                    && source.account_xpub.chain_code
+                                        == target.account_xpub.chain_code
+                            }
+                            // Missing key material cannot prove disjoint derivations.
+                            _ => true,
+                        }
+                    })
+            }
             _ => false,
         };
         for pool in account_type.address_pools() {
@@ -410,7 +423,7 @@ pub fn apply_persisted_core_state(
                     .entry(info.address.clone())
                     .or_default()
                     .push(owner.clone());
-                if !has_reciprocal_receiver {
+                if !has_shared_receiver {
                     non_funding_only_used.insert(info.address.clone());
                 }
             }
@@ -4693,6 +4706,65 @@ mod tests {
             assert_eq!(info.balance.total(), VALUE);
             assert_eq!(every_holder(&info, &coin.outpoint), vec![receiving]);
             assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+        }
+
+        #[test]
+        fn should_restore_a_deeper_coin_with_shared_keys_and_unrelated_contact_ids() {
+            let (mut wallet, manifest, receiving, _, shared) = befriended_both_ways(58);
+            let reverse = AccountType::DashpayExternalAccount {
+                index: 0,
+                user_identity_id: [0xcc; 32],
+                friend_identity_id: [0xdd; 32],
+            };
+            let xpub = manifest
+                .iter()
+                .find(|e| e.account_type == receiving)
+                .unwrap()
+                .account_xpub;
+            wallet.accounts.dashpay_external_accounts.clear();
+            wallet
+                .accounts
+                .insert(
+                    Account::from_xpub(Some(wallet.wallet_id), reverse, xpub, Network::Testnet)
+                        .unwrap(),
+                )
+                .unwrap();
+            let manifest = manifest_for(&wallet);
+            for ctx in [LoadCtx::strict(), LoadCtx::recovery()] {
+                let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
+                let coin = utxo(1, &first_pool_address(&wallet, &receiving, 2 * past));
+                let mut info = with_deeper_contact_pool(&wallet, &receiving, &reverse);
+                let contact = info
+                    .accounts
+                    .dashpay_external_accounts
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                let mut pools = contact.managed_account_type_mut().address_pools_mut();
+                assert!(pools[0].mark_used(&shared));
+                ensure_derived(pools[0], &wallet.key_source_for_account(reverse), 2 * past)
+                    .unwrap();
+
+                load_into(
+                    &mut info,
+                    &manifest,
+                    vec![coin.clone()],
+                    &HashMap::new(),
+                    &HashMap::from([(shared.clone(), Some(owning_account_for(&reverse)))]),
+                    &ctx,
+                )
+                .unwrap();
+                assert_eq!(info.balance.total(), VALUE);
+                assert_eq!(every_holder(&info, &coin.outpoint), vec![receiving]);
+                assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+                let funds = info.accounts.funds_account(&receiving).unwrap();
+                assert!(funds.managed_account_type().address_pools()[0]
+                    .addresses()
+                    .values()
+                    .find(|a| a.address == shared)
+                    .unwrap()
+                    .is_used());
+            }
         }
 
         /// `wallet`'s managed state with the reverse contact pool derived one
