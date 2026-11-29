@@ -91,6 +91,10 @@ fn validate_contract_permissions_v0(
         ))
     };
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
+    let max_steps = limits
+        .max_role_classification_steps
+        .ok_or_else(|| unsupported("max_role_classification_steps"))?;
+    let mut budget = StepBudget::new(max_steps);
 
     // The roles as the config declares them, each read in the role grammar
     let mut roles = BTreeMap::new();
@@ -113,6 +117,7 @@ fn validate_contract_permissions_v0(
             }
             let target = parse_role_target(&declaration.0, platform_version)
                 .map_err(|message| structure(format!("config.roles role \"{name}\" {message}")))?;
+            budget.charge(target.leaf_count())?;
             // Every declared role, named by a rule or not, is a reference expression the
             // contract keeps, held to the limits of any, as the references are where the
             // build validates
@@ -140,6 +145,7 @@ fn validate_contract_permissions_v0(
         .collect();
 
     for (role, target) in &roles {
+        budget.charge(target.leaf_count())?;
         validate_role_sources(role, target, &types, data_contract_id)?;
     }
     // The index a role's lookup finds its members through, judged with each type naming the
@@ -149,6 +155,7 @@ fn validate_contract_permissions_v0(
             continue;
         };
         for (role, target) in &permissions.roles {
+            budget.charge(target.leaf_count())?;
             for (leaf_path, leaf) in target.leaves_with_paths() {
                 let RoleLeaf::Lookup(lookup_target) = leaf else {
                     continue;
@@ -187,10 +194,7 @@ fn validate_contract_permissions_v0(
     let max_depth = limits
         .max_role_delegation_depth
         .ok_or_else(|| unsupported("max_role_delegation_depth"))?;
-    let max_steps = limits
-        .max_role_classification_steps
-        .ok_or_else(|| unsupported("max_role_classification_steps"))?;
-    let mut classifier = Classifier::new(&roles, &types, data_contract_id, max_depth, max_steps);
+    let mut classifier = Classifier::new(&roles, &types, data_contract_id, max_depth, budget);
 
     for (type_name, document_type) in &types {
         let Some(permissions) = &document_type.permissions else {
@@ -404,6 +408,39 @@ fn source_is_frozen(source: DocumentTypeRef, path: &str) -> bool {
     !source.documents_mutable() || source.immutable_fields().contains(top_level)
 }
 
+/// The steps the contract-wide checks of roles may take, `max_role_classification_steps`,
+/// counted in the order the checks run: one per leaf of a role on each pass over it (reading
+/// it, checking it against its source, judging it with each type naming it, collecting its
+/// scope keys, reading its scope-owner form), and one per role, leaf and subject the
+/// [`Classifier`] judges, an answer it remembers included. Past the bound the contract is
+/// refused.
+struct StepBudget {
+    steps: u32,
+    max_steps: u32,
+}
+
+impl StepBudget {
+    fn new(max_steps: u32) -> Self {
+        Self {
+            steps: 0,
+            max_steps,
+        }
+    }
+
+    /// Counts `steps` steps, refusing the contract past the bound.
+    fn charge(&mut self, steps: usize) -> Result<(), DataContractError> {
+        let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+        self.steps = self.steps.saturating_add(steps);
+        if self.steps > self.max_steps {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "classifying the contract's roles takes more than {} steps, the maximum",
+                self.max_steps
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Where a role's classification stands, for one role and scope key.
 #[derive(Clone, Copy)]
 enum Classification {
@@ -416,7 +453,8 @@ enum Classification {
 /// The classifier of a contract's roles: global closedness, and closedness relative to a scope
 /// key, in one depth-first pass over the role graph, each (role, scope key) classified once and
 /// remembered, and a cycle found when a pair is met again while it is being classified. Every
-/// role, leaf and subject it judges is a step; past `max_steps` the contract is refused.
+/// role, leaf and subject it judges, and every leaf it reads to find a role's scope keys or
+/// scope-owner form, each read once and remembered, is a step of the contract's [`StepBudget`].
 ///
 /// * **Closed** (no scope key). Every leaf is closed: it finds its members in this contract, in a
 ///   type neither transferable nor tradeable, reading nothing a moderator changes, whose
@@ -440,9 +478,13 @@ struct Classifier<'a> {
     types: &'a BTreeMap<&'a str, &'a DocumentTypeV2>,
     data_contract_id: Identifier,
     max_depth: u16,
-    max_steps: u32,
-    steps: u32,
+    budget: StepBudget,
     memo: BTreeMap<(String, Option<String>), Classification>,
+    /// The scope keys of each role, once read.
+    scope_keys_memo: BTreeMap<String, BTreeSet<String>>,
+    /// The scope key of each role that is a scope-owner leaf alone, `None` for any other role,
+    /// once read.
+    scope_owner_memo: BTreeMap<String, Option<String>>,
 }
 
 impl<'a> Classifier<'a> {
@@ -451,29 +493,23 @@ impl<'a> Classifier<'a> {
         types: &'a BTreeMap<&'a str, &'a DocumentTypeV2>,
         data_contract_id: Identifier,
         max_depth: u16,
-        max_steps: u32,
+        budget: StepBudget,
     ) -> Self {
         Self {
             roles,
             types,
             data_contract_id,
             max_depth,
-            max_steps,
-            steps: 0,
+            budget,
             memo: BTreeMap::new(),
+            scope_keys_memo: BTreeMap::new(),
+            scope_owner_memo: BTreeMap::new(),
         }
     }
 
     /// Counts one step, refusing the contract past the bound.
     fn step(&mut self) -> Result<(), DataContractError> {
-        self.steps = self.steps.saturating_add(1);
-        if self.steps > self.max_steps {
-            return Err(DataContractError::InvalidContractStructure(format!(
-                "classifying the contract's roles takes more than {} steps, the maximum",
-                self.max_steps
-            )));
-        }
-        Ok(())
+        self.budget.charge(1)
     }
 
     /// Whether the role `role` is closed, or closed relative to one of the scope keys its leaves
@@ -484,7 +520,7 @@ impl<'a> Classifier<'a> {
         if self.height(role, None)?.is_some() {
             return Ok(true);
         }
-        for key in self.scope_keys(role) {
+        for key in self.scope_keys(role)? {
             if self.height(role, Some(&key))?.is_some() {
                 return Ok(true);
             }
@@ -492,13 +528,22 @@ impl<'a> Classifier<'a> {
         Ok(false)
     }
 
-    /// The scope keys the leaves of `role` read: the id property of a scope-owner leaf, and the
-    /// acted-on property a staff leaf binds a key to.
-    fn scope_keys(&self, role: &str) -> BTreeSet<String> {
+    /// The scope keys the leaves of `role` read: the id property of a by-id leaf, and the
+    /// acted-on property a lookup binds a key to. Read once, a step per leaf, then a step per
+    /// answer remembered.
+    fn scope_keys(&mut self, role: &str) -> Result<BTreeSet<String>, DataContractError> {
+        if let Some(keys) = self.scope_keys_memo.get(role) {
+            let keys = keys.clone();
+            self.step()?;
+            return Ok(keys);
+        }
         let mut keys = BTreeSet::new();
-        let Some(target) = self.roles.get(role) else {
-            return keys;
+        let roles = self.roles;
+        let Some(target) = roles.get(role) else {
+            self.step()?;
+            return Ok(keys);
         };
+        self.budget.charge(target.leaf_count())?;
         for (_, leaf) in target.leaves_with_paths() {
             match leaf {
                 RoleLeaf::ById(by_id) => {
@@ -516,7 +561,36 @@ impl<'a> Classifier<'a> {
                 }
             }
         }
-        keys
+        self.scope_keys_memo.insert(role.to_string(), keys.clone());
+        Ok(keys)
+    }
+
+    /// The scope key of `role` when the role is a scope-owner leaf alone, `None` for any other.
+    /// Read once, a step per leaf, then a step per answer remembered.
+    fn scope_owner_role_key(&mut self, role: &str) -> Result<Option<String>, DataContractError> {
+        if let Some(key) = self.scope_owner_memo.get(role) {
+            let key = key.clone();
+            self.step()?;
+            return Ok(key);
+        }
+        let roles = self.roles;
+        let key = match roles.get(role) {
+            None => {
+                self.step()?;
+                None
+            }
+            Some(target) => {
+                self.budget.charge(target.leaf_count())?;
+                match target {
+                    RoleTarget::ById(by_id) => self
+                        .scope_owner_key(RoleLeaf::ById(by_id), true)
+                        .map(str::to_string),
+                    RoleTarget::Lookup(_) | RoleTarget::AnyOf(_) | RoleTarget::AllOf(_) => None,
+                }
+            }
+        };
+        self.scope_owner_memo.insert(role.to_string(), key.clone());
+        Ok(key)
     }
 
     /// The chain the role `role` is closed through, globally (`key` `None`) or relative to the
@@ -726,7 +800,7 @@ impl<'a> Classifier<'a> {
             if !key_holds {
                 continue;
             }
-            let owner_height = self.scope_owner_creates_only(permissions, source_key);
+            let owner_height = self.scope_owner_creates_only(permissions, source_key)?;
             if let Some(height) =
                 self.source_height(leaf, source, permissions, Some(source_key), owner_height)?
             {
@@ -743,27 +817,19 @@ impl<'a> Classifier<'a> {
         &mut self,
         permissions: &'a DocumentPermissions,
         scope_key: &str,
-    ) -> Option<u16> {
-        let roles = self.roles;
-        let only_scope_owners =
-            permissions
-                .rules_granting(DocumentAction::Create)
-                .all(|(_, rule)| {
-                    rule.subjects.iter().all(|subject| {
-                        subject
-                            .role()
-                            .and_then(|role| roles.get(role))
-                            .is_some_and(|target| {
-                                let leaves = target.leaves_with_paths();
-                                !leaves.is_empty()
-                                    && leaves.iter().all(|(path, leaf)| {
-                                        self.scope_owner_key(*leaf, path.is_empty())
-                                            == Some(scope_key)
-                                    })
-                            })
-                    })
-                });
-        only_scope_owners.then_some(1)
+    ) -> Result<Option<u16>, DataContractError> {
+        for (_, rule) in permissions.rules_granting(DocumentAction::Create) {
+            for subject in &rule.subjects {
+                self.step()?;
+                let Some(role) = subject.role() else {
+                    return Ok(None);
+                };
+                if self.scope_owner_role_key(role)?.as_deref() != Some(scope_key) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(1))
     }
 
     /// The chain `leaf` is closed through given its source `source` with `permissions`, judged

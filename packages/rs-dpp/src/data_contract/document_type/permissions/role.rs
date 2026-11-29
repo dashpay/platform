@@ -351,6 +351,16 @@ impl RoleTarget {
         }
     }
 
+    /// How many leaves the role holds.
+    pub fn leaf_count(&self) -> usize {
+        match self {
+            RoleTarget::Lookup(_) | RoleTarget::ById(_) => 1,
+            RoleTarget::AnyOf(operands) | RoleTarget::AllOf(operands) => {
+                operands.operands().iter().map(RoleTarget::leaf_count).sum()
+            }
+        }
+    }
+
     /// How many `anyOf` and `allOf` sit on the longest path from the role to a leaf.
     pub fn expression_depth(&self) -> usize {
         match self.combinator() {

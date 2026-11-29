@@ -215,12 +215,15 @@ pub struct SystemLimits {
     /// cycle, is open. Read by `validate_permissions` 0; `None` in the tables of versions
     /// that parse no permissions.
     pub max_role_delegation_depth: Option<u16>,
-    /// The most steps the classifier of a contract's roles (open, closed, or closed relative
-    /// to a scope) may take: each role and scope key classified, each leaf and each subject
-    /// judged. A contract over it is refused. The classifier memoises every answer, so no
-    /// contract the other limits admit comes near it; it bounds the work of every validator
-    /// against a classifier that would not. Read by `validate_permissions` 0; `None` in the
-    /// tables of versions that parse no permissions.
+    /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
+    /// a role on every pass over it (reading it, checking it against its source, judging it
+    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
+    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
+    /// per leaf and subject judged, a remembered answer included. A contract over it is
+    /// refused. The classifier memoises every answer, so no contract the other limits admit
+    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// Read by `validate_permissions` 0; `None` in the tables of versions that parse no
+    /// permissions.
     pub max_role_classification_steps: Option<u32>,
     /// Max size of a state transition in bytes.
     ///
