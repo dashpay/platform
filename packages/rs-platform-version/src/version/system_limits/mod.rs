@@ -974,4 +974,85 @@ mod tests {
             Some(6_765)
         );
     }
+
+    /// The names of the permission limits `platform_version` leaves unset although its tables
+    /// select `validate_permissions`, which refuses every contract with permissions as
+    /// unsupported, a protocol error rather than a consensus refusal, when one is missing.
+    fn unset_permission_limits(platform_version: &PlatformVersion) -> Vec<&'static str> {
+        let limits = &platform_version.system_limits;
+        [
+            (
+                "max_permission_rules_per_document_type",
+                limits.max_permission_rules_per_document_type.is_none(),
+            ),
+            ("max_contract_roles", limits.max_contract_roles.is_none()),
+            (
+                "max_role_delegation_depth",
+                limits.max_role_delegation_depth.is_none(),
+            ),
+            (
+                "max_role_classification_steps",
+                limits.max_role_classification_steps.is_none(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, unset)| *unset)
+        .map(|(name, _)| name)
+        .collect()
+    }
+
+    fn selects_the_permission_checks(platform_version: &PlatformVersion) -> bool {
+        platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .validate_permissions
+            .is_some()
+    }
+
+    #[test]
+    fn should_set_every_permission_limit_where_a_protocol_version_checks_permissions() {
+        for platform_version in PLATFORM_VERSIONS {
+            if selects_the_permission_checks(platform_version) {
+                assert_eq!(
+                    unset_permission_limits(platform_version),
+                    Vec::<&str>::new(),
+                    "protocol version {} checks permissions without these limits",
+                    platform_version.protocol_version
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "mock-versions")]
+    #[test]
+    fn should_set_every_permission_limit_where_a_mock_version_checks_permissions() {
+        use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
+        use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
+        use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
+        use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+        let mocks = [
+            TEST_PLATFORM_V2,
+            TEST_PLATFORM_V3,
+            TEST_PLATFORM_V4,
+            TEST_PLATFORM_V5,
+        ];
+        assert!(
+            selects_the_permission_checks(&TEST_PLATFORM_V5),
+            "the permission mock selects no permission checks; this test would assert nothing \
+             there"
+        );
+        for platform_version in &mocks {
+            if selects_the_permission_checks(platform_version) {
+                assert_eq!(
+                    unset_permission_limits(platform_version),
+                    Vec::<&str>::new(),
+                    "mock protocol version {} checks permissions without these limits",
+                    platform_version.protocol_version
+                );
+            }
+        }
+    }
 }
