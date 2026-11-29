@@ -586,6 +586,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// never defers again: readiness was just observed, so a second miss is
     /// a transport that went away, which is the next catch-up's problem.
     ///
+    /// Cancellation after readiness suppresses the deferred attempt.
+    ///
     /// One retry per outpoint at a time: `deferred_resumes` membership makes
     /// a second deferral while the first is waiting a no-op, so a host that
     /// re-runs its catch-up on foreground and reconnect cannot stack retries.
@@ -653,6 +655,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ?current,
                     "deferred resume: the row moved on since the deferral; \
                      standing down"
+                );
+                return;
+            }
+            if manager.finality_cancel.is_cancelled() {
+                tracing::debug!(
+                    outpoint = %out_point,
+                    "deferred resume: finality cancelled; standing down"
                 );
                 return;
             }
@@ -918,7 +927,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// A `Built` / `Broadcast` resume whose bounded transport wait expires
     /// still makes its one attempt and reports what it drew — but if the
     /// row still needs a send afterwards, a retry is deferred until the
-    /// transport comes up, off this thread. See
+    /// transport comes up, off this thread, unless finality was cancelled. See
     /// [`resume_when_transport_ready`](Self::resume_when_transport_ready).
     pub async fn resume_asset_lock(
         &self,
@@ -934,7 +943,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
         if transport_missed.load(Ordering::Relaxed) {
             if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
-                self.resume_when_transport_ready(*out_point, deferred_from, timeout);
+                if !self.finality_cancel.is_cancelled() {
+                    self.resume_when_transport_ready(*out_point, deferred_from, timeout);
+                }
             }
         }
         result
@@ -3179,6 +3190,46 @@ mod tests {
             !fixture.retry_deferred(),
             "cancelled requests must not schedule another broadcast"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_not_defer_after_cancellation_during_short_readiness_wait() {
+        let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
+        let fixture = tracked_lock_at(broadcaster, AssetLockStatus::Broadcast).await;
+        let wait = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(5)));
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        fixture.manager.finality_cancel.cancel();
+        assert!(wait.await.is_err());
+        assert!(
+            !fixture.retry_deferred(),
+            "cancelled requests must not defer"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_not_run_deferred_attempt_after_cancellation() {
+        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(2));
+        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+        fixture.manager.resume_when_transport_ready(
+            fixture.out_point,
+            AssetLockStatus::Built,
+            Some(Duration::from_secs(5)),
+        );
+        tokio::task::yield_now().await;
+        assert!(fixture.retry_deferred());
+        assert_eq!(broadcaster.readiness_budgets().len(), 1);
+        fixture.manager.finality_cancel.cancel();
+        tokio::time::advance(Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
+        assert!(broadcaster.ready.load(Ordering::SeqCst));
+        assert!(
+            broadcaster.attempts().is_empty(),
+            "cancelled deferral must not broadcast"
+        );
+        assert!(!fixture.retry_deferred());
     }
 
     /// A distinct transaction that spends `spends`. Its txid falls out of
