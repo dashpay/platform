@@ -576,7 +576,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let txid = out_point.txid;
 
         let account_index = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self
+                .unless_cancelled(*out_point, timeout, self.wallet_manager.read())
+                .await?;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
@@ -594,7 +596,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // Check if already chain-locked. Falls back to the persister if
         // the in-memory map already evicted the record (default config).
         let in_memory = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self
+                .unless_cancelled(*out_point, timeout, self.wallet_manager.read())
+                .await?;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
@@ -2828,6 +2832,50 @@ mod chain_lock_wait_tests {
                     "cancel must interrupt the wallet read while the write lock is held"
                 );
                 assert_eq!(started.elapsed(), Duration::ZERO);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_chain_fallback_with_wallet_write_lock_held() {
+        for timeout in [None, Some(Duration::from_secs(300))] {
+            let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+            let _guard = ctx.wallet_manager.write().await;
+            let wait = ctx
+                .manager
+                .resolve_chain_proof_after_is_timeout(&ctx.out_point, timeout);
+            tokio::pin!(wait);
+            let started = tokio::time::Instant::now();
+            assert!(futures::poll!(&mut wait).is_pending());
+            ctx.manager.finality_cancel.cancel();
+            assert!(matches!(futures::poll!(&mut wait),
+                std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op))))
+                if op == ctx.out_point));
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_preserve_zero_duration_upgrade_answers_after_cancellation() {
+        for ready in [false, true] {
+            let context = if ready {
+                TransactionContext::InChainLockedBlock(BlockInfo::new(100, hash(1), 0))
+            } else {
+                TransactionContext::Mempool
+            };
+            let ctx = ctx(context, Network::Testnet, None).await;
+            ctx.manager.finality_cancel.cancel();
+            let result = ctx
+                .manager
+                .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::ZERO))
+                .await;
+            if ready {
+                assert_eq!(chain_proof_height(result.expect("ready probe")), 100);
+            } else {
+                assert!(
+                    matches!(result, Err(PlatformWalletError::FinalityTimeout(op))
+                    if op == ctx.out_point)
+                );
             }
         }
     }
