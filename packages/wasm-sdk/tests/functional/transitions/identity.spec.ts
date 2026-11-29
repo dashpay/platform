@@ -76,7 +76,7 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
   });
 
   describe('identityUpdate()', () => {
-    it('should add a new public key to identity', async () => {
+    it('should add public keys to identity', async () => {
       // Wait for previous operations to be fully processed
       await new Promise((resolve) => { setTimeout(resolve, 2000); });
 
@@ -102,19 +102,26 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       const newPrivateKey = sdk.PrivateKey.fromHex(newKeyPair.privateKeyHex, 'testnet');
       signer.addKey(newPrivateKey);
 
-      // Create a new public key to add
-      const newPublicKeyInCreation = new sdk.IdentityPublicKeyInCreation({
-        keyId: 0, // will be overwritten by SDK to next available
-        purpose: 'AUTHENTICATION',
-        securityLevel: 'MEDIUM', // MEDIUM so it can be disabled later if needed
-        keyType: 'ECDSA_SECP256K1',
-        isReadOnly: false,
-        data: newPublicKeyData,
-      });
+      // Keep another MEDIUM authentication key eligible when one is disabled.
+      const replacementKeyPair = sdk.WasmSdk.generateKeyPair('testnet');
+      signer.addKey(sdk.PrivateKey.fromHex(replacementKeyPair.privateKeyHex, 'testnet'));
+      const replacementPublicKeyData = Uint8Array.from(
+        replacementKeyPair.publicKey.match(/.{2}/g).map((byte: string) => parseInt(byte, 16)),
+      );
+      const publicKeysToAdd = [newPublicKeyData, replacementPublicKeyData].map((data) => (
+        new sdk.IdentityPublicKeyInCreation({
+          keyId: 0, // will be overwritten by SDK to next available
+          purpose: 'AUTHENTICATION',
+          securityLevel: 'MEDIUM',
+          keyType: 'ECDSA_SECP256K1',
+          isReadOnly: false,
+          data,
+        })
+      ));
 
       await client.identityUpdate({
         identity,
-        addPublicKeys: [newPublicKeyInCreation],
+        addPublicKeys: publicKeysToAdd,
         signer,
       });
 
@@ -124,7 +131,7 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       // Verify the update by fetching the identity again
       const updatedIdentity = await client.getIdentity(testData.identityId);
       const publicKeysAfter = updatedIdentity.publicKeys;
-      expect(publicKeysAfter.length).to.equal(keyCountBefore + 1);
+      expect(publicKeysAfter.length).to.equal(keyCountBefore + 2);
     });
 
     it('should disable a public key on identity', async () => {
@@ -141,7 +148,7 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
         (key) => key.securityLevel === 'MEDIUM' && key.purpose === 'AUTHENTICATION',
       );
 
-      // Requires a MEDIUM key from previous test
+      // The previous test added two eligible MEDIUM keys
       expect(keyToDisable).to.exist();
 
       const keyIdToDisable = keyToDisable.keyId;
