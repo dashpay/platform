@@ -1,5 +1,5 @@
 //! The worked examples of document permissions, as contracts in their JSON form: a forum, public
-//! grants, team tasks, a club and a DPNS-like registry. Each declares its shared roles in a config
+//! grants, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
 //! V3, so it registers only where the document permission tables are selected. The contract's id
 //! and owner are placeholders a transition constructor replaces.
 
@@ -277,6 +277,86 @@ pub fn club() -> Value {
                     "organiserEdits":   { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
                     "organiserCancels": { "roles": "$owner", "actions": ["delete"] },
                     "adminsCancel":     { "roles": "@admin", "actions": ["delete"] }
+                }
+            }
+        }),
+    )
+}
+
+/// The forge: anyone creates a repository, its owner appoints maintainers, and the owner and
+/// the maintainers of a repository triage every issue naming it, never another's. Both roles
+/// are closed relative to the issue's `repositoryId`: `repoOwner` finds the repository by id
+/// and names the actor as its owner, and `maintainer` binds the repository a maintainer document
+/// names, whose owner alone creates it.
+pub fn forge() -> Value {
+    contract_json(
+        json!({
+            "repoOwner": {
+                "type": "permanentDocument",
+                "documentType": "repository",
+                "findBy": { "$id": "repositoryId" },
+                "where": { "$ownerId": "$actorId" }
+            },
+            "maintainer": {
+                "type": "deletableDocument",
+                "documentType": "maintainer",
+                "findBy": { "repositoryId": "repositoryId", "identityId": "." }
+            }
+        }),
+        Value::Null,
+        json!({
+            "repository": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": false,
+                "properties": {
+                    "name": { "type": "string", "maxLength": 100, "position": 0 },
+                    "description": { "type": "string", "maxLength": 500, "position": 1 }
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyoneCreates": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                    "ownerEdits":    { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+                }
+            },
+            "maintainer": {
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": true,
+                "indices": [{ "name": "byRepoAndIdentity", "properties": [{ "repositoryId": "asc" }, { "identityId": "asc" }], "unique": true }],
+                "properties": {
+                    "repositoryId": { "type": "identifier", "position": 0 },
+                    "identityId":   { "type": "identifier", "position": 1 }
+                },
+                "required": ["repositoryId", "identityId"],
+                "additionalProperties": false,
+                "permissions": {
+                    "repoOwnerAppoints": { "roles": "@repoOwner", "actions": ["create"], "fields": ["*"] },
+                    "repoOwnerRemoves":  { "roles": "@repoOwner", "actions": ["delete"] }
+                }
+            },
+            "issue": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "immutable": ["repositoryId"],
+                "properties": {
+                    "repositoryId": { "type": "identifier", "position": 0 },
+                    "title": { "type": "string", "maxLength": 200, "position": 1 },
+                    "body":  { "type": "string", "maxLength": 20000, "position": 2 },
+                    "labels": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 10, "position": 3 },
+                    "state": { "type": "string", "enum": ["open", "closed"], "position": 4 }
+                },
+                "required": ["repositoryId", "title", "state"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyoneOpens":   { "roles": "$authenticated", "actions": ["create"], "fields": ["*"],
+                                       "when": { "equal": ["state", { "const": "open" }] } },
+                    "authorEdits":   { "roles": "$owner", "actions": ["replace"], "fields": ["title", "body"] },
+                    "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+                    "staffTriage":   { "roles": ["@repoOwner", "@maintainer"], "actions": ["replace"], "fields": ["labels", "state"] },
+                    "staffRemoves":  { "roles": ["@repoOwner", "@maintainer"], "actions": ["delete"] }
                 }
             }
         }),

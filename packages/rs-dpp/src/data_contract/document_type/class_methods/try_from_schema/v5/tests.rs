@@ -13,7 +13,8 @@ use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use crate::tests::fixtures::document_permissions::{
-    base58, club, contract_json, dpns_like, find_by_identity, forum, grants, membership_type, tasks,
+    base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
+    membership_type, tasks,
 };
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::util::hash::hash_single;
@@ -27,6 +28,7 @@ use serde_json::{json, Value};
 mod classifier_tests;
 mod freeze_tests;
 mod role_grammar_tests;
+mod scope_role_tests;
 
 /// A distinct identifier for each `seed`, in base58.
 fn base58_of(seed: u16) -> String {
