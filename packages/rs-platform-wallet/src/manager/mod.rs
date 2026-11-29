@@ -805,6 +805,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         entry.in_flight = entry.in_flight.saturating_add(retiring.in_flight);
         entry.epoch = entry.epoch.max(retiring.epoch);
         entry.account_generation = entry.account_generation.max(retiring.account_generation);
+        entry.highest_projected_advance = entry
+            .highest_projected_advance
+            .max(retiring.highest_projected_advance);
         Ok(())
     }
 

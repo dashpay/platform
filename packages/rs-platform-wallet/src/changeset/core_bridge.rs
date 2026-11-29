@@ -353,6 +353,10 @@ pub struct RetiredBarrier {
     /// against the predecessor's account set never matches the successor's
     /// generation and is not certified for it.
     pub account_generation: u64,
+    /// The highest advance the adapter projected for the removed wallet, or
+    /// while no wallet held the id: the successor leaves out a re-scan coin
+    /// at or below it (see `RewindBarrier::highest_projected_advance`).
+    pub highest_projected_advance: Option<u32>,
 }
 
 /// What one wallet's host holds, as [`DurableCursors`] records it.
@@ -427,6 +431,12 @@ pub struct RewindBarrier {
     /// so the filter pipeline refuses to certify a batch scanned before the
     /// account's scripts were watched.
     account_registrations: u64,
+    /// The highest `SyncHeightAdvanced` the adapter has projected for this
+    /// wallet, whether or not it was stored. key-wallet prunes an observed
+    /// spend only at or below an advance it has emitted, so a re-scan coin
+    /// projected after it, at or below it, may have a spend the wallet no
+    /// longer knows (dashpay/rust-dashcore#1361).
+    highest_projected_advance: Option<u32>,
 }
 
 impl RewindBarrier {
@@ -454,19 +464,31 @@ impl RewindBarrier {
         }
     }
 
+    /// The adapter projected an advance to `height`.
+    pub(crate) fn note_projected_advance(&mut self, height: u32) {
+        self.highest_projected_advance = self.highest_projected_advance.max(Some(height));
+    }
+
+    /// See [`note_projected_advance`](Self::note_projected_advance).
+    pub(crate) fn highest_projected_advance(&self) -> Option<u32> {
+        self.highest_projected_advance
+    }
+
     /// The current rewind epoch.
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
     }
 
     /// What a removed wallet leaves for a successor registered under the same
-    /// id: its advances still in flight, its epoch, and its final account
-    /// generation (`account_generation`, the wallet's full value).
+    /// id: its advances still in flight, its epoch, its final account
+    /// generation (`account_generation`, the wallet's full value) and its
+    /// highest projected advance.
     pub(crate) fn retire(&self, account_generation: u64) -> RetiredBarrier {
         RetiredBarrier {
             in_flight: self.in_flight,
             epoch: self.epoch,
             account_generation,
+            highest_projected_advance: self.highest_projected_advance,
         }
     }
 
@@ -484,6 +506,9 @@ impl RewindBarrier {
         self.generation_base = self
             .generation_base
             .max(retired.account_generation.saturating_add(1));
+        self.highest_projected_advance = self
+            .highest_projected_advance
+            .max(retired.highest_projected_advance);
     }
 
     /// See [`inherit`](Self::inherit): added to this wallet's account
@@ -550,13 +575,18 @@ async fn project_event_into_batch(
 ) {
     let wallet_id = event.wallet_id();
     let advance_epoch = match event {
-        WalletEvent::SyncHeightAdvanced { .. } => Some({
+        WalletEvent::SyncHeightAdvanced { height, .. } => Some({
             let mut wm = wallet_manager.write().await;
             match wm.get_wallet_info_mut(&wallet_id) {
-                Some(info) => info.rewind_barrier.take_next(),
+                Some(info) => {
+                    info.rewind_barrier.note_projected_advance(*height);
+                    info.rewind_barrier.take_next()
+                }
                 None => {
                     if let Some(retired) = durable_cursors.retired().get_mut(&wallet_id) {
                         retired.in_flight = retired.in_flight.saturating_sub(1);
+                        retired.highest_projected_advance =
+                            retired.highest_projected_advance.max(Some(*height));
                     }
                     None
                 }
@@ -565,6 +595,10 @@ async fn project_event_into_batch(
         _ => None,
     };
     let mut core = build_core_changeset(wallet_manager, event).await;
+    if !core.rescan_utxos.is_empty() {
+        let wm = wallet_manager.read().await;
+        retain_rescan_coins_above_floor(&wm, &wallet_id, &mut core);
+    }
     let asset_locks = reconstruct_asset_locks_for_event(wallet_manager, event).await;
     let payments = sent_payment_verdicts(wallet_manager, event).await;
     let entry = batch.entry(wallet_id).or_default();
@@ -593,6 +627,31 @@ async fn project_event_into_batch(
     // reinstated inside one drain reaches the store as the verdict the drain
     // ended on, never as two rows.
     merge_payment_overlays(&mut entry.payments, payments);
+}
+
+/// Keep only the re-scan coins the wallet still holds, above the highest
+/// advance projected so far for `wallet_id`, in channel order (see
+/// [`RewindBarrier::highest_projected_advance`]). Decided under one manager
+/// guard: a truncation or a removal since the coins were read takes the
+/// write lock, so a coin it dropped is not held here, and a wallet removed
+/// since sends none.
+fn retain_rescan_coins_above_floor(
+    wm: &WalletManager<PlatformWalletInfo>,
+    wallet_id: &WalletId,
+    core: &mut CoreChangeSet,
+) {
+    let Some(info) = wm.get_wallet_info(wallet_id) else {
+        core.rescan_utxos.clear();
+        return;
+    };
+    let floor = info.rewind_barrier.highest_projected_advance();
+    let accounts = info.core_wallet.accounts.all_funding_accounts();
+    core.rescan_utxos.retain(|utxo| {
+        floor.is_none_or(|floor| utxo.height > floor)
+            && accounts
+                .iter()
+                .any(|account| account.utxos.contains_key(&utxo.outpoint))
+    });
 }
 
 /// Strip, from each wallet's batch, a sync-height advance a rewind has
@@ -6727,6 +6786,12 @@ mod tests {
             funding_issuance_floors: Default::default(),
         };
         successor.rewind_barrier.inherit(retired);
+        assert_eq!(
+            successor.rewind_barrier.highest_projected_advance(),
+            Some(1_000),
+            "the successor keeps the highest advance projected for the id, \
+             stored or not, as its re-scan floor"
+        );
         assert!(
             WalletInfoInterface::account_generation(&successor) > predecessor_generation,
             "a batch reconciled against the predecessor's accounts cannot match the successor"
@@ -10422,6 +10487,96 @@ mod block_rescan_credit_tests {
             "a re-scan pass sends its coins fill-only"
         );
         assert!(rescanned.spent_utxos.is_empty(), "nothing is sent as spent");
+    }
+
+    /// The adapter projects an advance to `advance` that a rewind made
+    /// stale, so it is not stored, then a re-scan of block 100 that credits
+    /// the far coin. Returns whether the batch sends the far coin.
+    async fn far_coin_sent_after_a_stale_advance_to(advance: u32) -> bool {
+        let account = coinjoin_account_0();
+        let wallet = new_wallet();
+        let (funding, extending, paying_far) = far_output_blocks(&wallet, account, 100);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_persistence(wallet);
+        let far = OutPoint {
+            txid: paying_far.txid(),
+            vout: 1,
+        };
+        one_pass(&manager, wallet_id, &funding, 100).await;
+        process_block_with_rescans(&manager, wallet_id, &extending, 101).await;
+        drain(&manager, &mut receiver).await;
+        {
+            let mut wm = manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet");
+            info.rewind_barrier.note_emitted();
+            info.rewind_barrier.arm();
+        }
+        one_pass(&manager, wallet_id, &funding, 100).await;
+        assert!(holds(&manager, wallet_id, account, far).await);
+
+        let durable = DurableCursors::default();
+        let mut batch = BTreeMap::new();
+        let stale = WalletEvent::SyncHeightAdvanced {
+            wallet_id,
+            height: advance,
+        };
+        project_event_into_batch(&manager, &durable, &stale, &mut batch).await;
+        while let Ok(event) = receiver.try_recv() {
+            project_event_into_batch(&manager, &durable, &event, &mut batch).await;
+        }
+        let core = batch.remove(&wallet_id).expect("the wallet's batch").core;
+        assert_eq!(core.synced_height, None, "the stale advance is not stored");
+        let far_sent = sent(&core).any(|u| u.outpoint == far);
+        far_sent
+    }
+
+    /// key-wallet prunes an observed spend only at or below an advance it
+    /// emitted, so a re-scan coin at or below one the adapter projected
+    /// earlier, stored or not, is left out; one above it is sent.
+    #[tokio::test]
+    async fn a_rescan_coin_at_or_below_an_earlier_projected_advance_is_left_out() {
+        assert!(!far_coin_sent_after_a_stale_advance_to(105).await);
+        assert!(!far_coin_sent_after_a_stale_advance_to(100).await);
+        assert!(far_coin_sent_after_a_stale_advance_to(99).await);
+    }
+
+    /// A truncation drops the far coin after the projection read it: the
+    /// floor decision, taken under its own manager guard, no longer sends
+    /// it. A wallet removed since sends no re-scan coin at all.
+    #[tokio::test]
+    async fn a_rescan_coin_the_wallet_dropped_since_it_was_read_is_left_out() {
+        let account = coinjoin_account_0();
+        let wallet = new_wallet();
+        let (funding, extending, paying_far) = far_output_blocks(&wallet, account, 100);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_persistence(wallet);
+        let far = OutPoint {
+            txid: paying_far.txid(),
+            vout: 1,
+        };
+        one_pass(&manager, wallet_id, &funding, 100).await;
+        process_block_with_rescans(&manager, wallet_id, &extending, 101).await;
+        drain(&manager, &mut receiver).await;
+        one_pass(&manager, wallet_id, &funding, 100).await;
+        let mut core = drain(&manager, &mut receiver).await;
+        assert!(core.rescan_utxos.iter().any(|u| u.outpoint == far));
+        let mut removed = core.clone();
+
+        manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .expect("wallet")
+            .core_wallet
+            .accounts
+            .funds_account_mut(&account)
+            .expect("account")
+            .utxos
+            .remove(&far);
+        let wm = manager.read().await;
+        retain_rescan_coins_above_floor(&wm, &wallet_id, &mut core);
+        retain_rescan_coins_above_floor(&wm, &[0xEE; 32], &mut removed);
+
+        assert!(core.rescan_utxos.iter().all(|u| u.outpoint != far));
+        assert!(removed.rescan_utxos.is_empty());
     }
 }
 

@@ -434,6 +434,12 @@ a later block-context sweep re-stamping it, or a release). The funding
 upsert clears the stamp, because a materialised row is the wallet's own coin
 held spent and is permanently outside the collector's reach.
 
+A coin a re-scan credits (`rescan_utxos`) is written fill-only: a new row
+only where the outpoint has none, and only when the coin's height is above
+the `synced_height` stored before the changeset. A restart replays every
+block above that checkpoint; a spend at or below it may be one the wallet no
+longer knows, so such a coin is not stored.
+
 - PK: `(wallet_id, outpoint)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_utxos_spent(wallet_id, spent)`.

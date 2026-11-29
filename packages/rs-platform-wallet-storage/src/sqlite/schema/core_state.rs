@@ -140,15 +140,26 @@ pub fn apply(
     }
     if !cs.rescan_utxos.is_empty() {
         // Fill-only: a re-scan's coin is written only where the store has no
-        // row for it, and never changes an existing row's spent flag. A sweep
-        // placeholder is materialised with its spent flag kept, as every
-        // delivery must (see `spent_utxos` below). The height is raised
-        // either way, so a spent row a sweep later releases loads confirmed.
-        // A spend in the same fold lands whichever is written first: the
-        // spend marks the row, and the fill never clears the mark.
+        // row for it, and never changes an existing row's spent flag. Only a
+        // coin above the sync checkpoint stored before this changeset is
+        // written: a restart replays every block above it, but a spend at or
+        // below it may be one the wallet no longer knows
+        // (dashpay/rust-dashcore#1361). This changeset's own advance does not
+        // count: the event adapter already left out every coin at or below
+        // an advance projected before it. A sweep placeholder is materialised with its
+        // spent flag kept, as every delivery must (see `spent_utxos` below).
+        // The height is raised either way, so a spent row a sweep later
+        // releases loads confirmed. A spend in the same fold lands whichever
+        // is written first: the spend marks the row, and the fill never
+        // clears the mark.
+        let checkpoint = read_sync_heights(tx, wallet_id)?.1;
         let mut height_only_stmt = tx.prepare_cached(HEIGHT_ONLY_TRANSACTION_SQL)?;
         let mut fill_stmt = tx.prepare_cached(INSERT_ABSENT_UTXO_SQL)?;
-        for utxo in &cs.rescan_utxos {
+        for utxo in cs
+            .rescan_utxos
+            .iter()
+            .filter(|utxo| checkpoint.is_none_or(|synced| utxo.height > synced))
+        {
             height_only_stmt.execute(params![
                 wallet_id.as_slice(),
                 AsRef::<[u8]>::as_ref(&utxo.outpoint.txid),
@@ -828,7 +839,7 @@ const UPSERT_UTXO_SQL: &str = "INSERT INTO core_utxos \
             WHEN excluded.spent THEN core_utxos.spent_in_txid \
             ELSE NULL END";
 
-/// Write one `core_utxos` row through `stmt` (an upsert, or the fill-only
+/// Write one `core_utxos` row with `stmt` (the upsert, or the fill-only
 /// insert); `spent` marks spent-only synthetic rows.
 ///
 /// # Errors
@@ -2309,6 +2320,94 @@ mod tests {
             )
             .unwrap();
         assert_eq!(spent, 1);
+    }
+
+    fn stored_spent(conn: &Connection, wallet_id: &[u8; 32], coin: &OutPoint) -> i64 {
+        conn.query_row(
+            "SELECT spent FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2",
+            params![&wallet_id[..], blob::encode_outpoint(coin).unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn loaded_coins(conn: &Connection, wallet_id: &[u8; 32]) -> Vec<OutPoint> {
+        let (state, _) = load_state(
+            conn,
+            wallet_id,
+            dashcore::Network::Testnet,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        state.new_utxos.iter().map(|u| u.outpoint).collect()
+    }
+
+    fn synced(height: u32) -> CoreChangeSet {
+        CoreChangeSet {
+            synced_height: Some(height),
+            ..Default::default()
+        }
+    }
+
+    /// The store keeps a mempool transaction spending a re-scan's coin that
+    /// never confirmed, and no row for the coin. The re-scan fills the coin
+    /// unspent: a stored spender is not evidence of a live spend.
+    #[test]
+    fn rescan_coin_fills_unspent_beside_a_stale_spender() {
+        let wallet_id = [0x4C; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let coin = sample_utxo(Txid::from_byte_array([0x88; 32]), 500, true);
+        let tx = conn.transaction().unwrap();
+        apply(
+            &tx,
+            &wallet_id,
+            &round(
+                vec![spend(&[coin.outpoint], TransactionContext::Mempool)],
+                vec![],
+            ),
+        )
+        .unwrap();
+        let cs = CoreChangeSet {
+            rescan_utxos: vec![coin.clone()],
+            ..Default::default()
+        };
+        apply(&tx, &wallet_id, &cs).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(stored_spent(&conn, &wallet_id, &coin.outpoint), 0);
+        assert_eq!(loaded_coins(&conn, &wallet_id), vec![coin.outpoint]);
+    }
+
+    /// With 500 stored as the checkpoint, one changeset carries re-scan
+    /// coins at 500 and 501, then an advance to 501. Only the coin above
+    /// the stored checkpoint is written: the changeset's own advance came
+    /// after its credits, since the event adapter leaves out a credit at or
+    /// below an advance projected before it.
+    #[test]
+    fn rescan_coin_is_stored_only_above_the_checkpoint_stored_before_it() {
+        let wallet_id = [0x4D; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let at = sample_utxo(Txid::from_byte_array([0x89; 32]), 500, true);
+        let above = sample_utxo(Txid::from_byte_array([0x8A; 32]), 501, true);
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &synced(500)).unwrap();
+        let cs = CoreChangeSet {
+            rescan_utxos: vec![at, above.clone()],
+            synced_height: Some(501),
+            ..Default::default()
+        };
+        apply(&tx, &wallet_id, &cs).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(loaded_coins(&conn, &wallet_id), vec![above.outpoint]);
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM core_utxos WHERE wallet_id = ?1",
+                params![&wallet_id[..]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "no row for the coin at the checkpoint");
     }
 
     #[test]

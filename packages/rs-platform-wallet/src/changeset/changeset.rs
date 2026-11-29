@@ -145,24 +145,33 @@ pub struct CoreChangeSet {
     /// `OutputRole::Change` per the upstream `TransactionRecord`).
     pub new_utxos: Vec<Utxo>,
 
-    /// Coins the wallet holds that a block credited to a transaction it
-    /// already knew: a filter rescan re-delivered the block for addresses a
-    /// later block derived, or a mempool transaction confirmed after its
-    /// pools grew. The `BlockProcessed` projection reads them from the
-    /// wallet's UTXO set, because it derives no coins from `updated` records.
+    /// Coins the wallet holds that a block credited without an inserted
+    /// record: a filter rescan re-delivered the block for addresses a later
+    /// block derived, or a mempool transaction confirmed after its pools
+    /// grew. The `BlockProcessed` projection reads them from the wallet's
+    /// UTXO set. Usually the event carries the updated record that owns
+    /// each one, but not always (a legacy snapshot's finalized transaction
+    /// can be credited with no record), so a persister that projects coins
+    /// from `account_records` alone can miss them; this list is the fallback.
     ///
     /// A persister writes each one only when it holds no row for the
-    /// outpoint, and never changes an existing row's spent flag. A sweep
+    /// outpoint, and never changes an existing row's spent flag: a re-scan
+    /// can re-deliver a coin the store already holds spent. A sweep
     /// placeholder is not a delivered row: it is materialised with its spent
-    /// flag kept. A persister that projects coins from `account_records`
-    /// already sees these outputs on the updated record. A re-scan
-    /// can re-deliver a coin the store has already recorded as spent while
-    /// the wallet still holds it, and re-sending must not offer that coin
-    /// again. The price is that a row left spent by a change the store did
-    /// not mirror stays spent: a coin can be missing, never offered twice.
+    /// flag kept. A coin at or below the persisted sync checkpoint is not
+    /// written: a spend below the checkpoint may be one the wallet no longer
+    /// knows (dashpay/rust-dashcore#1361), and a restart does not replay it.
+    /// A coin above it is, since a restart replays every block above it.
+    ///
+    /// The event adapter leaves out a coin at or below a sync advance it
+    /// projected earlier, stored or not: key-wallet may have pruned its
+    /// spend. So a coin in this list is above every advance before it, and
+    /// a persister compares it against the checkpoint stored before the
+    /// changeset, not one counting the changeset's own advance.
     ///
     /// Merge: appended, like `new_utxos`. `serde(default)` for the same
-    /// backward-compatible reading as [`Self::sweeps`].
+    /// backward-compatible reading as [`Self::sweeps`]; Rust code building a
+    /// `CoreChangeSet` without `..Default::default()` has to set it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub rescan_utxos: Vec<Utxo>,
 
@@ -4184,19 +4193,7 @@ mod utxo_credit_verdict_merge_tests {
             .utxo_credit_verdicts
             .insert(outpoint(2), UtxoCreditVerdict::Uncredited);
         let mut newer = CoreChangeSet::default();
-        let script =
-            dashcore::ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array([7u8; 20]));
-        let address = dashcore::Address::from_script(&script, dashcore::Network::Testnet).unwrap();
-        newer.rescan_utxos.push(key_wallet::Utxo::new(
-            outpoint(1),
-            dashcore::TxOut {
-                value: 1,
-                script_pubkey: script,
-            },
-            address,
-            100,
-            false,
-        ));
+        newer.rescan_utxos.push(rescan_coin(1, 100));
         older.merge(newer);
         assert_eq!(
             older.utxo_credit_verdicts.keys().collect::<Vec<_>>(),
@@ -4204,6 +4201,22 @@ mod utxo_credit_verdict_merge_tests {
             "only the re-scanned outpoint's verdict is dropped"
         );
         assert_eq!(older.rescan_utxos.len(), 1);
+    }
+
+    fn rescan_coin(byte: u8, height: u32) -> key_wallet::Utxo {
+        let script =
+            dashcore::ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array([7u8; 20]));
+        let address = dashcore::Address::from_script(&script, dashcore::Network::Testnet).unwrap();
+        key_wallet::Utxo::new(
+            outpoint(byte),
+            dashcore::TxOut {
+                value: 1,
+                script_pubkey: script,
+            },
+            address,
+            height,
+            true,
+        )
     }
 }
 
