@@ -6,6 +6,11 @@
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_refused_unpaid_as_not_active, check_and_process, resign_with_contract, Outcome,
 };
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::data_contract_common::data_contract_reference_validation::validate_data_contract_references;
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -13,6 +18,7 @@ use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
+use dpp::block::block_info::BlockInfo;
 use dpp::dash_to_credits;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
@@ -32,6 +38,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{club, dpns_like, forum, grants};
 use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
 use platform_version::version::PlatformVersion;
+use platform_version::DefaultForPlatformVersion;
 use serde_json::{json, Value};
 use simple_signer::signer::SimpleSigner;
 
@@ -816,4 +823,118 @@ async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_
         .await,
         "the update adding a type whose alias is a string",
     );
+}
+
+/// The contract fetches the reference checks of `contract`, created at the permission tables,
+/// bill against `owner`'s platform, and whether they admit it.
+fn billed_fetches(owner: &Owner, contract: &DataContract) -> (usize, bool) {
+    let mut execution_context =
+        StateTransitionExecutionContext::default_for_platform_version(&TEST_PLATFORM_V5)
+            .expect("an execution context");
+    let result = validate_data_contract_references(
+        contract,
+        &owner.platform.drive,
+        &BlockInfo::default(),
+        &mut execution_context,
+        None,
+        &TEST_PLATFORM_V5,
+    )
+    .expect("the reference checks run");
+    let fetches = execution_context
+        .operations_slice()
+        .iter()
+        .filter(|operation| matches!(operation, ValidationOperation::PrecalculatedOperation(_)))
+        .count();
+    (fetches, result.is_valid())
+}
+
+/// A role leaf naming another contract fetches it once per contract create, billed like a
+/// `refersTo`'s fetch, a miss included: two leaves naming one contract, and a `refersTo` naming
+/// it too, share the one fetch.
+#[tokio::test]
+async fn should_bill_one_fetch_of_another_contract_role_leaves_name() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let registry_text = registry.to_string(dpp::platform_value::string_encoding::Encoding::Base58);
+
+    assert_eq!(
+        billed_fetches(&owner, &parsed(&club())),
+        (0, true),
+        "no leaf names one"
+    );
+    assert_eq!(
+        billed_fetches(&owner, &parsed(&club_naming(registry, profile_by_owner()))),
+        (1, true),
+        "one leaf"
+    );
+
+    let mut card_by_owner = json!({ "type": "deletableDocument", "documentType": "card", "findBy": { "$ownerId": "." } });
+    card_by_owner["contractId"] = json!(registry_text);
+    let mut two_leaves = club_naming(registry, profile_by_owner());
+    let profile = two_leaves["config"]["roles"]["registered"].clone();
+    two_leaves["config"]["roles"]["registered"] = json!({ "anyOf": [profile, card_by_owner] });
+    two_leaves["documentSchemas"]["event"]["properties"]["sponsorProfile"] = json!({
+        "type": "identifier",
+        "position": 2,
+        "refersTo": { "type": "deletableDocument", "contractId": registry_text, "documentType": "profile" }
+    });
+    assert_eq!(
+        billed_fetches(&owner, &parsed(&two_leaves)),
+        (1, true),
+        "two leaves and a refersTo naming one contract"
+    );
+
+    let mut missing = club_naming(registry, profile_by_owner());
+    missing["config"]["roles"]["registered"]["contractId"] =
+        json!(dpp::tests::fixtures::document_permissions::base58(99));
+    assert_eq!(
+        billed_fetches(&owner, &parsed(&missing)),
+        (1, false),
+        "a contract that does not exist"
+    );
+}
+
+/// A by-id leaf naming another contract is checked as a `refersTo` by id there.
+#[tokio::test]
+async fn should_check_a_by_id_role_leaf_naming_another_contract() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let with_where = |where_entries: Value| {
+        let mut contract = club_naming(
+            registry,
+            json!({
+                "type": "deletableDocument",
+                "documentType": "profile",
+                "findBy": { "$id": "profileId" },
+                "where": where_entries
+            }),
+        );
+        let event = &mut contract["documentSchemas"]["event"];
+        event["properties"]["profileId"] = json!({ "type": "identifier", "position": 2 });
+        event["required"] = json!(["title", "startsAt", "profileId"]);
+        event["immutable"] = json!(["profileId"]);
+        parsed(&contract)
+    };
+    let (state_transition, _) =
+        create_transition_with_nonce(&owner, with_where(json!({ "$ownerId": "$actorId" })), 2)
+            .await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "the profile the event names, owned by the actor",
+    );
+    let (state_transition, _) = create_transition_with_nonce(
+        &owner,
+        with_where(json!({ "$ownerId": "$actorId", "rank": { "const": "gold" } })),
+        3,
+    )
+    .await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+            assert_eq!(error.code(), 40126, "{error:?}")
+        }
+        result => {
+            panic!("expected a paid refusal of a where the profile cannot hold, got {result:?}")
+        }
+    }
 }
