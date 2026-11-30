@@ -15,6 +15,7 @@ describe('PlatformPromiseClient', () => {
       getIdentity: this.sinon.stub().resolves(response),
       getIdentitiesContractKeys: this.sinon.stub().resolves(response),
       getDataContract: this.sinon.stub().resolves(response),
+      getAssetLockOutpointInfo: this.sinon.stub().resolves(response),
       getDocuments: this.sinon.stub().resolves(response),
       getEpochsInfo: this.sinon.stub().resolves(response),
       getProtocolVersionUpgradeVoteStatus: this.sinon.stub().resolves(response),
@@ -110,6 +111,39 @@ describe('PlatformPromiseClient', () => {
       } catch (e) {
         expect(e.message).to.equal('metadata must be an object');
       }
+    });
+  });
+
+  describe('#getAssetLockOutpointInfo', () => {
+    it('should get asset lock outpoint info', async () => {
+      const result = await platformPromiseClient.getAssetLockOutpointInfo(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getAssetLockOutpointInfo)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should keep the message conversion when the caller passes interceptors', async () => {
+      const passThrough = (options, nextCall) => nextCall(options);
+
+      await platformPromiseClient.getAssetLockOutpointInfo(
+        request,
+        {},
+        { interceptors: [passThrough], deadline: 5 },
+      );
+
+      const [, , callOptions] = platformPromiseClient.client.getAssetLockOutpointInfo
+        .firstCall.args;
+      expect(callOptions.deadline).to.equal(5);
+      expect(callOptions.interceptors).to.have.lengthOf(2);
+      expect(callOptions.interceptors[0]).to.equal(passThrough);
+      expect(callOptions.interceptors[1]).to.be.a('function');
+      expect(callOptions.interceptors[1]).to.not.equal(passThrough);
+    });
+
+    it('should throw an error when metadata is not an object', () => {
+      expect(() => platformPromiseClient.getAssetLockOutpointInfo({}, 'metadata'))
+        .to.throw('metadata must be an object');
     });
   });
 
