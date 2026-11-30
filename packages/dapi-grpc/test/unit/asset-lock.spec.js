@@ -1,10 +1,27 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
 const nodeMessages = require('../../clients/platform/v0/nodejs/platform_protoc');
 const webMessages = require('../../clients/platform/v0/web/platform_pb');
 const platformMessages = require('../../clients/platform/v0/nodejs/platform_pbjs')
   .org.dash.platform.dapi.v0;
 const driveMessages = require('../../clients/drive/v0/nodejs/drive_pbjs')
   .org.dash.platform.dapi.v0;
+const getPlatformDefinition = require('../../lib/getPlatformDefinition');
+
+it('should decode each PBJS copy in an isolated module context', () => {
+  [
+    path.resolve(__dirname, '../../clients/platform/v0/nodejs/platform_pbjs.js'),
+    path.resolve(__dirname, '../../clients/drive/v0/nodejs/drive_pbjs.js'),
+  ].forEach((modulePath) => {
+    execFileSync(process.execPath, ['-e', `
+      const messages = require(${JSON.stringify(modulePath)}).org.dash.platform.dapi.v0;
+      const wire = Buffer.from([0x0a, 0x02, 0x0a, 0x00, 0x0a, 0x02, 0x10, 0x01]);
+      const decoded = messages.GetAssetLockOutpointInfoRequest.decode(wire);
+      if (!decoded.v0.prove) process.exit(1);
+    `]);
+  });
+});
 
 // Exercise each published copy, including the Platform messages embedded in Drive.
 [['platform', platformMessages], ['drive', driveMessages]].forEach(([name, messages]) => {
@@ -33,6 +50,17 @@ const driveMessages = require('../../clients/drive/v0/nodejs/drive_pbjs')
       assert.equal(Info.toObject(info).remainingCredits, 25);
       info.remainingCredits = 'not an integer';
       assert.equal(Info.verify(info), 'remainingCredits: integer|Long expected');
+
+      const proof = Object.assign(Object.create(null), { grovedbProof: Buffer.from([1, 2]) });
+      const metadata = Object.assign(Object.create(null), { height: 11 });
+      const response = Object.assign(Object.create(null), {
+        v0: Object.assign(Object.create(null), {
+          proof,
+          metadata,
+        }),
+      });
+      assert.equal(Response.verify(response), null);
+      assert.equal(Response.toObject(response).v0.metadata.height.toString(), '11');
     });
 
     it('should retain known labels and unknown numeric status values during conversion', () => {
@@ -153,6 +181,34 @@ proof,
   const V0 = Response.GetAssetLockOutpointInfoResponseV0;
 
   describe(`asset-lock JSPB (${name})`, () => {
+    it('should merge repeated v0 messages at the JSPB wire boundary', () => {
+      const requestWire = Buffer.from([
+        0x0a, 0x26, 0x0a, 0x24, ...Buffer.alloc(36, 7),
+        0x0a, 0x02, 0x10, 0x01,
+      ]);
+      const request = messages.GetAssetLockOutpointInfoRequest.deserializeBinary(requestWire);
+      assert.equal(request.getV0().getProve(), true);
+      assert.equal(request.getV0().getOutpoint_asU8().length, 36);
+
+      const responseWire = Buffer.from([
+        0x0a, 0x06, 0x0a, 0x04, 0x08, 0x02, 0x10, 0x19,
+        0x0a, 0x04, 0x1a, 0x02, 0x08, 0x01,
+      ]);
+      const response = messages.GetAssetLockOutpointInfoResponse.deserializeBinary(responseWire);
+      assert.equal(response.getV0().getAssetLockOutpointInfo().getStatus(), 2);
+      assert.equal(response.getV0().getAssetLockOutpointInfo().getRemainingCredits(), '25');
+      assert.equal(response.getV0().getMetadata().getHeight(), '1');
+
+      const rpc = getPlatformDefinition(0).service.getAssetLockOutpointInfo;
+      const rpcRequest = rpc.requestDeserialize(requestWire);
+      assert.equal(rpcRequest.v0.prove, true);
+      assert.equal(rpcRequest.v0.outpoint.length, 36);
+      const rpcResponse = rpc.responseDeserialize(responseWire);
+      assert.equal(rpcResponse.v0.assetLockOutpointInfo.status, 'PARTIALLY_CONSUMED');
+      assert.equal(rpcResponse.v0.assetLockOutpointInfo.remainingCredits, '25');
+      assert.equal(rpcResponse.v0.metadata.height, '1');
+    });
+
     it('should distinguish absent optional credits from explicit zero in object projections', () => {
       const info = new Info();
       info.setStatus(Response.Status.NOT_PRESENT);

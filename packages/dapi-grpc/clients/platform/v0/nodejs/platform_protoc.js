@@ -27538,7 +27538,7 @@ proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.deserializeBinar
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0;
+      var value = msg.getV0() || new proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.deserializeBinaryFromReader);
       msg.setV0(value);
       break;
@@ -27898,7 +27898,7 @@ proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.deserializeBina
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0;
+      var value = msg.getV0() || new proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.deserializeBinaryFromReader);
       msg.setV0(value);
       break;
@@ -28228,17 +28228,17 @@ proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOut
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo;
+      var value = msg.getAssetLockOutpointInfo() || new proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.deserializeBinaryFromReader);
       msg.setAssetLockOutpointInfo(value);
       break;
     case 2:
-      var value = new proto.org.dash.platform.dapi.v0.Proof;
+      var value = msg.getProof() || new proto.org.dash.platform.dapi.v0.Proof;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.Proof.deserializeBinaryFromReader);
       msg.setProof(value);
       break;
     case 3:
-      var value = new proto.org.dash.platform.dapi.v0.ResponseMetadata;
+      var value = msg.getMetadata() || new proto.org.dash.platform.dapi.v0.ResponseMetadata;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.ResponseMetadata.deserializeBinaryFromReader);
       msg.setMetadata(value);
       break;

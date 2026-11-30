@@ -5048,22 +5048,22 @@ $root.org = (function() {
                         Proof.verify = function verify(message) {
                             if (typeof message !== "object" || message === null)
                                 return "object expected";
-                            if (message.grovedbProof != null && message.hasOwnProperty("grovedbProof"))
+                            if (message.grovedbProof != null && Object.prototype.hasOwnProperty.call(message, "grovedbProof"))
                                 if (!(message.grovedbProof && typeof message.grovedbProof.length === "number" || $util.isString(message.grovedbProof)))
                                     return "grovedbProof: buffer expected";
-                            if (message.quorumHash != null && message.hasOwnProperty("quorumHash"))
+                            if (message.quorumHash != null && Object.prototype.hasOwnProperty.call(message, "quorumHash"))
                                 if (!(message.quorumHash && typeof message.quorumHash.length === "number" || $util.isString(message.quorumHash)))
                                     return "quorumHash: buffer expected";
-                            if (message.signature != null && message.hasOwnProperty("signature"))
+                            if (message.signature != null && Object.prototype.hasOwnProperty.call(message, "signature"))
                                 if (!(message.signature && typeof message.signature.length === "number" || $util.isString(message.signature)))
                                     return "signature: buffer expected";
-                            if (message.round != null && message.hasOwnProperty("round"))
+                            if (message.round != null && Object.prototype.hasOwnProperty.call(message, "round"))
                                 if (!$util.isInteger(message.round))
                                     return "round: integer expected";
-                            if (message.blockIdHash != null && message.hasOwnProperty("blockIdHash"))
+                            if (message.blockIdHash != null && Object.prototype.hasOwnProperty.call(message, "blockIdHash"))
                                 if (!(message.blockIdHash && typeof message.blockIdHash.length === "number" || $util.isString(message.blockIdHash)))
                                     return "blockIdHash: buffer expected";
-                            if (message.quorumType != null && message.hasOwnProperty("quorumType"))
+                            if (message.quorumType != null && Object.prototype.hasOwnProperty.call(message, "quorumType"))
                                 if (!$util.isInteger(message.quorumType))
                                     return "quorumType: integer expected";
                             return null;
@@ -5153,17 +5153,17 @@ $root.org = (function() {
                                 }
                                 object.quorumType = 0;
                             }
-                            if (message.grovedbProof != null && message.hasOwnProperty("grovedbProof"))
+                            if (message.grovedbProof != null && Object.prototype.hasOwnProperty.call(message, "grovedbProof"))
                                 object.grovedbProof = options.bytes === String ? $util.base64.encode(message.grovedbProof, 0, message.grovedbProof.length) : options.bytes === Array ? Array.prototype.slice.call(message.grovedbProof) : message.grovedbProof;
-                            if (message.quorumHash != null && message.hasOwnProperty("quorumHash"))
+                            if (message.quorumHash != null && Object.prototype.hasOwnProperty.call(message, "quorumHash"))
                                 object.quorumHash = options.bytes === String ? $util.base64.encode(message.quorumHash, 0, message.quorumHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.quorumHash) : message.quorumHash;
-                            if (message.signature != null && message.hasOwnProperty("signature"))
+                            if (message.signature != null && Object.prototype.hasOwnProperty.call(message, "signature"))
                                 object.signature = options.bytes === String ? $util.base64.encode(message.signature, 0, message.signature.length) : options.bytes === Array ? Array.prototype.slice.call(message.signature) : message.signature;
-                            if (message.round != null && message.hasOwnProperty("round"))
+                            if (message.round != null && Object.prototype.hasOwnProperty.call(message, "round"))
                                 object.round = message.round;
-                            if (message.blockIdHash != null && message.hasOwnProperty("blockIdHash"))
+                            if (message.blockIdHash != null && Object.prototype.hasOwnProperty.call(message, "blockIdHash"))
                                 object.blockIdHash = options.bytes === String ? $util.base64.encode(message.blockIdHash, 0, message.blockIdHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.blockIdHash) : message.blockIdHash;
-                            if (message.quorumType != null && message.hasOwnProperty("quorumType"))
+                            if (message.quorumType != null && Object.prototype.hasOwnProperty.call(message, "quorumType"))
                                 object.quorumType = message.quorumType;
                             return object;
                         };
@@ -5383,22 +5383,22 @@ $root.org = (function() {
                         ResponseMetadata.verify = function verify(message) {
                             if (typeof message !== "object" || message === null)
                                 return "object expected";
-                            if (message.height != null && message.hasOwnProperty("height"))
+                            if (message.height != null && Object.prototype.hasOwnProperty.call(message, "height"))
                                 if (!$util.isInteger(message.height) && !(message.height && $util.isInteger(message.height.low) && $util.isInteger(message.height.high)))
                                     return "height: integer|Long expected";
-                            if (message.coreChainLockedHeight != null && message.hasOwnProperty("coreChainLockedHeight"))
+                            if (message.coreChainLockedHeight != null && Object.prototype.hasOwnProperty.call(message, "coreChainLockedHeight"))
                                 if (!$util.isInteger(message.coreChainLockedHeight))
                                     return "coreChainLockedHeight: integer expected";
-                            if (message.epoch != null && message.hasOwnProperty("epoch"))
+                            if (message.epoch != null && Object.prototype.hasOwnProperty.call(message, "epoch"))
                                 if (!$util.isInteger(message.epoch))
                                     return "epoch: integer expected";
-                            if (message.timeMs != null && message.hasOwnProperty("timeMs"))
+                            if (message.timeMs != null && Object.prototype.hasOwnProperty.call(message, "timeMs"))
                                 if (!$util.isInteger(message.timeMs) && !(message.timeMs && $util.isInteger(message.timeMs.low) && $util.isInteger(message.timeMs.high)))
                                     return "timeMs: integer|Long expected";
-                            if (message.protocolVersion != null && message.hasOwnProperty("protocolVersion"))
+                            if (message.protocolVersion != null && Object.prototype.hasOwnProperty.call(message, "protocolVersion"))
                                 if (!$util.isInteger(message.protocolVersion))
                                     return "protocolVersion: integer expected";
-                            if (message.chainId != null && message.hasOwnProperty("chainId"))
+                            if (message.chainId != null && Object.prototype.hasOwnProperty.call(message, "chainId"))
                                 if (!$util.isString(message.chainId))
                                     return "chainId: string expected";
                             return null;
@@ -5474,23 +5474,23 @@ $root.org = (function() {
                                 object.protocolVersion = 0;
                                 object.chainId = "";
                             }
-                            if (message.height != null && message.hasOwnProperty("height"))
+                            if (message.height != null && Object.prototype.hasOwnProperty.call(message, "height"))
                                 if (typeof message.height === "number")
                                     object.height = options.longs === String ? String(message.height) : message.height;
                                 else
                                     object.height = options.longs === String ? $util.Long.prototype.toString.call(message.height) : options.longs === Number ? new $util.LongBits(message.height.low >>> 0, message.height.high >>> 0).toNumber(true) : message.height;
-                            if (message.coreChainLockedHeight != null && message.hasOwnProperty("coreChainLockedHeight"))
+                            if (message.coreChainLockedHeight != null && Object.prototype.hasOwnProperty.call(message, "coreChainLockedHeight"))
                                 object.coreChainLockedHeight = message.coreChainLockedHeight;
-                            if (message.epoch != null && message.hasOwnProperty("epoch"))
+                            if (message.epoch != null && Object.prototype.hasOwnProperty.call(message, "epoch"))
                                 object.epoch = message.epoch;
-                            if (message.timeMs != null && message.hasOwnProperty("timeMs"))
+                            if (message.timeMs != null && Object.prototype.hasOwnProperty.call(message, "timeMs"))
                                 if (typeof message.timeMs === "number")
                                     object.timeMs = options.longs === String ? String(message.timeMs) : message.timeMs;
                                 else
                                     object.timeMs = options.longs === String ? $util.Long.prototype.toString.call(message.timeMs) : options.longs === Number ? new $util.LongBits(message.timeMs.low >>> 0, message.timeMs.high >>> 0).toNumber(true) : message.timeMs;
-                            if (message.protocolVersion != null && message.hasOwnProperty("protocolVersion"))
+                            if (message.protocolVersion != null && Object.prototype.hasOwnProperty.call(message, "protocolVersion"))
                                 object.protocolVersion = message.protocolVersion;
-                            if (message.chainId != null && message.hasOwnProperty("chainId"))
+                            if (message.chainId != null && Object.prototype.hasOwnProperty.call(message, "chainId"))
                                 object.chainId = message.chainId;
                             return object;
                         };
