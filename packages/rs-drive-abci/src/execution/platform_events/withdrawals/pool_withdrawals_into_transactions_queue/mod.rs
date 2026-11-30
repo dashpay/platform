@@ -11,6 +11,7 @@ use drive::grovedb::TransactionArg;
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 impl<C> Platform<C>
 where
@@ -33,6 +34,7 @@ where
         &self,
         block_info: &BlockInfo,
         last_committed_platform_state: &PlatformState,
+        block_platform_state: &PlatformState,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
@@ -58,9 +60,15 @@ where
                 transaction,
                 platform_version,
             ),
+            3 => self.pool_withdrawals_into_transactions_queue_v3(
+                block_info,
+                block_platform_state,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "pool_withdrawals_into_transactions_queue".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

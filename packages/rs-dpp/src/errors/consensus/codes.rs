@@ -546,6 +546,15 @@ impl ErrorWithCode for StateError {
 
             // Decision Proposal Errors: 41300-41349
             Self::DecisionProposalEndDateOutOfRangeError(_) => 41300,
+
+            // Emergency Switch Errors: 41400-41449
+            Self::StateTransitionRefusedByEmergencySwitchError(_) => 41400,
+            Self::EmergencySwitchDoesNotExistError(_) => 41401,
+            Self::EmergencySwitchVoterNotEvonodeError(_) => 41402,
+            Self::EmergencySwitchFlipUnchangedError(_) => 41403,
+            Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
+            Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
+            Self::EmergencySwitchAlreadyOffError(_) => 41406,
         }
     }
 }
