@@ -126,6 +126,21 @@ type QueryMethod<RQ, RS> = fn(
     &PlatformVersion,
 ) -> Result<QueryValidationResult<RS>, Error>;
 
+// A stale Platform snapshot cannot catch up with Drive's committed height. Bound
+// each wait so the caller reloads the snapshot instead of retaining a worker forever.
+fn wait_for_matching_committed_height(
+    mut heights_match: impl FnMut() -> bool,
+    mut wait: impl FnMut(),
+) -> bool {
+    for _ in 0..100 {
+        if heights_match() {
+            return true;
+        }
+        wait();
+    }
+    false
+}
+
 impl QueryService {
     /// Creates new QueryService
     pub fn new(platform: Arc<Platform<DefaultCoreRPC>>) -> Self {
@@ -166,27 +181,18 @@ impl QueryService {
                 // them could lead to data races. `committed_block_height_guard` counter that represents
                 // the latest the height of latest committed Drive state and logic bellow ensures
                 // that query is executed only after/before both states are updated.
-                let mut needs_restart = false;
-
-                loop {
-                    let committed_block_height_guard = platform
-                        .committed_block_height_guard
-                        .load(Ordering::Relaxed);
-                    let mut counter = 0;
-                    if platform_state.last_committed_block_height() == committed_block_height_guard
-                    {
-                        break;
-                    } else {
-                        counter += 1;
-                        sleep(Duration::from_millis(10))
-                    }
-
-                    // We try for up to 1 second
-                    if counter >= 100 {
-                        query_counter += 1;
-                        needs_restart = true;
-                        break;
-                    }
+                // Try for up to 1 second before reloading the state snapshot.
+                let needs_restart = !wait_for_matching_committed_height(
+                    || {
+                        platform_state.last_committed_block_height()
+                            == platform
+                                .committed_block_height_guard
+                                .load(Ordering::Relaxed)
+                    },
+                    || sleep(Duration::from_millis(10)),
+                );
+                if needs_restart {
+                    query_counter += 1;
                 }
 
                 if query_counter > 3 {
@@ -1507,6 +1513,44 @@ fn validate_path_elements_request(request: &GetPathElementsRequest) -> Result<()
 mod tests {
     use super::*;
     use dapi_grpc::platform::v0::get_path_elements_request::GetPathElementsRequestV0;
+
+    #[test]
+    fn should_continue_immediately_when_committed_heights_match() {
+        assert!(wait_for_matching_committed_height(
+            || true,
+            || panic!("matching heights must not wait"),
+        ));
+    }
+
+    #[test]
+    fn should_stop_waiting_when_committed_heights_catch_up() {
+        let mut polls = 0;
+        let mut waits = 0;
+        assert!(wait_for_matching_committed_height(
+            || {
+                polls += 1;
+                polls == 4
+            },
+            || waits += 1,
+        ));
+        assert_eq!(polls, 4);
+        assert_eq!(waits, 3);
+    }
+
+    #[test]
+    fn should_request_a_new_snapshot_after_100_committed_height_mismatches() {
+        let mut polls = 0;
+        let mut waits = 0;
+        assert!(!wait_for_matching_committed_height(
+            || {
+                polls += 1;
+                false
+            },
+            || waits += 1,
+        ));
+        assert_eq!(polls, 100);
+        assert_eq!(waits, 100);
+    }
 
     mod state_transition_execution_proofs {
         use super::*;
