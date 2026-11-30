@@ -1006,3 +1006,80 @@ async fn should_check_the_referenced_side_of_a_role_no_type_names() {
         "a role no type names whose where the profile can hold",
     );
 }
+
+/// A role in another contract, named again by a type an update adds, is judged with that type
+/// as with the ones the create judged: here the profile's `name`, a string, compared with the
+/// new type's integer `alias`, which across kinds a `notEqual` would always differ from. The
+/// other contract's property kinds and indexes are frozen, so an update that adds no such use
+/// is never blocked by it.
+#[tokio::test]
+async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let mut leaf = profile_by_owner();
+    leaf["where"] = json!({ "name": { "notEqual": "alias" } });
+    let mut club_with_alias = club_naming(registry, leaf);
+    let event = &mut club_with_alias["documentSchemas"]["event"];
+    event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 2 });
+    event["required"] = json!(["title", "startsAt", "alias"]);
+    event["immutable"] = json!(["alias"]);
+    let (state_transition, club_id) =
+        create_transition_with_nonce(&owner, parsed(&club_with_alias), 2).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "the club comparing a profile's name with an event's alias",
+    );
+
+    let notice = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
+        "required": ["text"],
+        "additionalProperties": false
+    });
+    let updated = |version: u32, added: Vec<(&str, Value)>| {
+        let mut contract = club_with_alias.clone();
+        contract["version"] = json!(version);
+        for (name, schema) in added {
+            contract["documentSchemas"][name] = schema;
+        }
+        let mut contract = parsed(&contract);
+        contract.set_id(club_id);
+        contract.set_owner_id(owner.identity.id());
+        contract
+    };
+    // An unrelated type: the role in the registry is judged again with the event only
+    assert_executed(
+        &process_update(&owner, updated(2, vec![("notice", notice.clone())]), 2).await,
+        "an update adding a type that names no role",
+    );
+    // A new use whose alias is an integer, in the contract's next version
+    let bulletin = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": {
+            "alias": { "type": "integer", "minimum": 0, "position": 0 },
+            "text": { "type": "string", "maxLength": 63, "position": 1 }
+        },
+        "required": ["alias", "text"],
+        "additionalProperties": false,
+        "permissions": {
+            "registeredPost": { "roles": "@registered", "actions": ["create"], "fields": ["*"] },
+            "authorRemoves": { "roles": "$owner", "actions": ["delete"] }
+        }
+    });
+    let outcome = process_update(
+        &owner,
+        updated(3, vec![("notice", notice), ("bulletin", bulletin)]),
+        3,
+    )
+    .await;
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+            assert_eq!(error.code(), 40126, "{error:?}")
+        }
+        result => panic!("expected a paid refusal of the new use, got {result:?}"),
+    }
+}

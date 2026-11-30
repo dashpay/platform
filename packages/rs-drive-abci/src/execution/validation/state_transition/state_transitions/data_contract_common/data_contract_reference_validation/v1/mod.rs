@@ -544,6 +544,7 @@ pub(super) fn validate_data_contract_references_v1(
                     document_type.as_ref(),
                     reference_property,
                     target,
+                    true,
                     target_path,
                     &mut fetched_contracts,
                     drive,
@@ -604,9 +605,8 @@ pub(super) fn validate_data_contract_references_v1(
         }
     }
 
-    // The leaves of the shared roles: those in this contract on every create and update,
-    // those naming another contract on a create only, which carries the initial version where
-    // an update carries a later one
+    // The leaves of the shared roles, on every create and update: a create carries the initial
+    // version, an update a later one
     let result = validate_role_leaves_v1(
         contract,
         contract.version() == INITIAL_DATA_CONTRACT_VERSION,
@@ -682,9 +682,8 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
     }
 }
 
-/// Checks each leaf of the shared roles of `contract`: on every create and update a leaf in the
-/// contract itself, against its own types; on a create (`is_create`) only, a leaf naming another
-/// contract, against that contract's stored state:
+/// Checks each leaf of the shared roles of `contract`, a leaf in the contract itself against its
+/// own types and one naming another contract against that contract's stored state:
 ///
 /// * as a `refersTo` leaf naming that contract is ([`validate_reference_target_declaration_v1`]),
 ///   once with each document type naming the role as the referring one, whose values fill the
@@ -692,15 +691,19 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
 ///   contract this is what the contract parse does not judge: that each `where` entry can hold,
 ///   so that, across kinds, a `notEqual` does not always hold;
 /// * a role no type names yet without a referring type: the found type exists, a `findBy`
-///   names a unique index of it, an `inList` list qualifies;
+///   names a unique index of it, an `inList` list qualifies, its `where` entries can hold on
+///   that side;
 /// * then by the rules of a role ([`role_source_error`]): the found type of the kind the leaf
 ///   declares and neither indexOnly nor private, its `findBy` keys frozen once written, nothing
 ///   read under a field its moderators change, the actor equal only to an identifier.
 ///
 /// The rest of a leaf in the contract was judged by the contract parse, and it is never fetched.
-/// It is checked again on an update, which may add a type naming the role and cannot change
-/// what its source type holds. A leaf naming another contract is not: roles are frozen on
-/// update, and a later change of the other contract must not make this one un-updatable.
+/// Every check runs on a create (`is_create`). An update, which may add a type naming a role,
+/// runs the first again, with every type naming the role, a new one included, and for a leaf
+/// in another contract without its kind check: that type's properties, their kinds and its
+/// indexes are frozen and none can be removed, so these answers cannot change, but it may since
+/// have withdrawn deletion, which a role's lookup still answers. The rest is create-only, so a
+/// later change of the other contract never makes this one un-updatable.
 #[allow(clippy::too_many_arguments)]
 fn validate_role_leaves_v1(
     contract: &DataContract,
@@ -734,9 +737,6 @@ fn validate_role_leaves_v1(
             .collect();
         for (leaf_path, leaf) in target.leaves_with_paths() {
             let foreign_contract_id = leaf.contract_id().filter(|named| *named != contract.id());
-            if foreign_contract_id.is_some() && !is_create {
-                continue;
-            }
             let declaration_path = if leaf_path.is_empty() {
                 format!("config.roles.{role}")
             } else {
@@ -746,12 +746,14 @@ fn validate_role_leaves_v1(
                 RoleLeaf::Lookup(target) => target.clone(),
                 RoleLeaf::ById(by_id) => by_id_as_reference(by_id),
             };
+            let check_kind = is_create || foreign_contract_id.is_none();
             for naming_type in &naming_types {
                 let result = validate_reference_target_declaration_v1(
                     contract,
                     *naming_type,
                     None,
                     &as_reference,
+                    check_kind,
                     declaration_path.clone(),
                     fetched_contracts,
                     drive,
@@ -785,6 +787,9 @@ fn validate_role_leaves_v1(
                 }
                 continue;
             };
+            if !is_create {
+                continue;
+            }
 
             let not_found = |declaration_path: String| {
                 SimpleConsensusValidationResult::new_with_error(
@@ -980,13 +985,17 @@ fn referenced_where_error_v1(
 /// expression, against the contract and state: see
 /// [`validate_data_contract_references_v1`].
 /// `declaration_path` is how the errors name it; foreign contract resolutions
-/// are shared through `fetched_contracts`.
+/// are shared through `fetched_contracts`. Without `check_kind` the kind the
+/// declaration states is not compared with the referenced type's: for a role
+/// leaf in another contract judged again on an update, whose type may since
+/// have withdrawn deletion.
 #[allow(clippy::too_many_arguments)]
 fn validate_reference_target_declaration_v1(
     contract: &DataContract,
     document_type: DocumentTypeRef<'_>,
     reference_property: Option<&str>,
     reference_target: &DocumentPropertyReferenceTarget,
+    check_kind: bool,
     declaration_path: String,
     fetched_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
     drive: &Drive,
@@ -1157,14 +1166,16 @@ fn validate_reference_target_declaration_v1(
     // `canBeDeleted` says about a document's own owner, since a reference to it could dangle,
     // and neither is one whose documents the platform deletes when their `ttl` passes. Nothing
     // the kind reads can change on an update, so the answer holds for good.
-    if let Some(error) = document_reference_kind_mismatch(
-        kind,
-        referenced_document_type.document_reference_kind(),
-        effective_contract_id,
-        document_type_name,
-        &declaration_path,
-    ) {
-        return Ok(SimpleConsensusValidationResult::new_with_error(error));
+    if check_kind {
+        if let Some(error) = document_reference_kind_mismatch(
+            kind,
+            referenced_document_type.document_reference_kind(),
+            effective_contract_id,
+            document_type_name,
+            &declaration_path,
+        ) {
+            return Ok(SimpleConsensusValidationResult::new_with_error(error));
+        }
     }
 
     // A `findBy`, on a document reference of either kind, must resolve
