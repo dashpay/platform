@@ -413,6 +413,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
     // FFI-safe sentinel before any fallible work, matching the sibling
     // `platform_wallet_topup_identity_with_existing_asset_lock_signer`.
     *out_new_balance = 0;
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime("identity top-up") {
+        return result;
+    }
 
     let identity_id_bytes: [u8; 32] = *identity_id;
     let identity_id = Identifier::from_bytes(&identity_id_bytes).unwrap_or_default();
@@ -525,7 +530,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     out_new_balance: *mut u64,
     out_asset_lock_outpoint: *mut OutPointFFI,
 ) -> PlatformWalletFFIResult {
+    check_ptr!(identity_id);
     check_ptr!(out_asset_lock_outpoint);
+    // Copied before the outpoint output is cleared: a caller may stage the
+    // identity id in that output's buffer.
+    let identity_id: [u8; 32] = *identity_id;
     // The whole body runs under `catch_unwind`: a panic (most concretely
     // `block_on_worker`'s `.expect` on a panicking top-up task) must not reach
     // this `extern "C"` frame. It can strike after the lock was broadcast, so
@@ -534,7 +543,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
         catch_top_up_panic("external identity top-up", || {
             top_up_external_identity_with_funding_signer_inner(
                 wallet_handle,
-                identity_id,
+                &identity_id,
                 amount_duffs,
                 account_index,
                 core_signer_handle,
@@ -638,9 +647,24 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
             )
             .await
     });
-    // A lock built and then removed with its inputs released was never sent
-    // and cannot be: the outpoint is withdrawn, so the host reads all zero,
-    // "nothing was built, a new call is safe", not "reconcile this outpoint".
+    finish_external_top_up(result, &built, out_new_balance)
+}
+
+/// Turn an external top-up's wallet result into the export's result and new
+/// balance, withdrawing the reported outpoint where nothing was sent.
+///
+/// A lock built and then removed with its inputs released was never sent
+/// and cannot be: the outpoint is withdrawn, so the host reads all zero,
+/// "nothing was built, a new call is safe", not "reconcile this outpoint".
+/// Every other failure keeps the outpoint the build reported.
+///
+/// # Safety
+/// `out_new_balance` must be writable.
+unsafe fn finish_external_top_up(
+    result: Result<u64, PlatformWalletError>,
+    built: &BuiltOutPoint,
+    out_new_balance: *mut u64,
+) -> PlatformWalletFFIResult {
     if let Err(PlatformWalletError::AssetLockAbandonedBeforeSend { .. }) = &result {
         *built.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -653,8 +677,9 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
 /// [`catch_top_up_panic`].
 const TOP_UP_PANIC_GUIDANCE: &str = "The asset lock may or may not have been broadcast and \
      the top-up may or may not have been submitted — do NOT build a new lock to retry; resume \
-     the tracked lock with platform_wallet_resume_identity_top_up_to_recorded_recipient_signer, \
-     or the identity may be paid twice.";
+     the tracked lock with platform_wallet_resume_identity_top_up_to_recorded_recipient_signer \
+     (the outpoint this call reported or resumed; if it reported none, check the wallet's \
+     tracked asset locks for one before funding another), or the identity may be paid twice.";
 
 /// [`catch_panic_to_code`] for the exports that fund or resume an identity
 /// top-up from a Core asset lock.
@@ -837,6 +862,57 @@ mod top_up_with_funding_guard_tests {
     /// The built lock's outpoint reaches the host whatever the call returns:
     /// on a failure after the build, and after a panic the body caught. It
     /// stays all zero when nothing was built.
+    /// The export's outpoint after a lock was built and reported, for typed
+    /// wallet results through the production conversion: all zero only for
+    /// a lock abandoned before it was sent; kept for a failed submit (99) and
+    /// for an unknown outcome such as a wallet turned over meanwhile (20).
+    #[test]
+    fn should_withdraw_the_built_outpoint_only_for_a_lock_abandoned_before_send() {
+        let built_at = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([0x24; 32]), 1);
+        let cases = [
+            (
+                PlatformWalletError::AssetLockAbandonedBeforeSend {
+                    out_point: built_at,
+                    reason: "recipient row not durable".into(),
+                },
+                PlatformWalletFFIResultCode::ErrorUnknown,
+                None,
+            ),
+            (
+                PlatformWalletError::Persistence("the Platform submit failed".into()),
+                PlatformWalletFFIResultCode::ErrorUnknown,
+                Some(built_at),
+            ),
+            (
+                PlatformWalletError::TransactionBroadcastUnconfirmed(
+                    "wallet removed meanwhile".into(),
+                ),
+                PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+                Some(built_at),
+            ),
+        ];
+        for (error, code, reported) in cases {
+            let mut out = OutPointFFI {
+                txid: [0xab; 32],
+                vout: 9,
+            };
+            let mut balance = 7u64;
+            let label = format!("{error:?}");
+            let result = unsafe {
+                report_built_outpoint(&mut out, |built| {
+                    *built.lock().unwrap() = Some(built_at);
+                    finish_external_top_up(Err(error), &built, &mut balance)
+                })
+            };
+            assert_eq!(result.code, code, "{label}");
+            assert_eq!(
+                (out.txid, out.vout),
+                reported.map_or(([0; 32], 0), |o| (o.txid.to_byte_array(), o.vout)),
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn should_write_the_built_outpoint_on_failure_and_panic_and_zero_otherwise() {
         let built_at = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([0x42; 32]), 3);

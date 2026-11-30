@@ -241,11 +241,25 @@ pub(crate) fn restore_asset_lock_funding_pools(
         };
         let mut addresses = Vec::with_capacity(rows.len());
         for (index, script, public_key, mut used) in rows {
-            let child = ChildNumber::from_normal_idx(index).map_err(|_| {
-                WalletStorageError::blob_decode(
-                    "core_address_pool.address_index is not a normal child index",
-                )
-            })?;
+            // An index past the normal range is no key the account can derive
+            // or hand out, so it cannot stand for one already used: the row
+            // is skipped (no floor, which would close the whole pool), and
+            // only under Strict does it fail the load.
+            let Ok(child) = ChildNumber::from_normal_idx(index) else {
+                ctx.tolerate_at(
+                    LoadSite::UnresolvedUtxoAddress,
+                    SiteCoords {
+                        wallet_id: Some(*wallet_id),
+                        account_type: &account_type,
+                        affected: 1,
+                        detail: Some(&pool_type),
+                    },
+                    WalletStorageError::blob_decode(
+                        "core_address_pool.address_index is not a normal child index",
+                    ),
+                )?;
+                continue;
+            };
             let script_pubkey = dashcore::ScriptBuf::from_bytes(script);
             // A lock is paid to the pool's address and signed with the key at
             // the index's path, so a row is restored as the account derives
