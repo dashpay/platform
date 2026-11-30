@@ -1,26 +1,37 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
 const path = require('node:path');
+const { Script } = require('node:vm');
+const grpc = require('@grpc/grpc-js');
+const protobuf = require('@dashevo/protobufjs/minimal');
 const nodeMessages = require('../../clients/platform/v0/nodejs/platform_protoc');
 const webMessages = require('../../clients/platform/v0/web/platform_pb');
-const platformMessages = require('../../clients/platform/v0/nodejs/platform_pbjs')
-  .org.dash.platform.dapi.v0;
-const driveMessages = require('../../clients/drive/v0/nodejs/drive_pbjs')
-  .org.dash.platform.dapi.v0;
 const getPlatformDefinition = require('../../lib/getPlatformDefinition');
 
-it('should decode each PBJS copy in an isolated module context', () => {
-  [
-    path.resolve(__dirname, '../../clients/platform/v0/nodejs/platform_pbjs.js'),
-    path.resolve(__dirname, '../../clients/drive/v0/nodejs/drive_pbjs.js'),
-  ].forEach((modulePath) => {
-    execFileSync(process.execPath, ['-e', `
-      const messages = require(${JSON.stringify(modulePath)}).org.dash.platform.dapi.v0;
-      const wire = Buffer.from([0x0a, 0x02, 0x0a, 0x00, 0x0a, 0x02, 0x10, 0x01]);
-      const decoded = messages.GetAssetLockOutpointInfoRequest.decode(wire);
-      if (!decoded.v0.prove) process.exit(1);
-    `]);
-  });
+function loadIsolatedMessages(relativePath) {
+  const filename = path.resolve(__dirname, relativePath);
+  const isolatedProtobuf = { ...protobuf, roots: {} };
+  const isolatedModule = { exports: {} };
+  const load = new Script(
+    `(function(require, module) { ${readFileSync(filename, 'utf8')}\n})`,
+    { filename },
+  ).runInThisContext();
+  load((name) => {
+    assert.equal(name, '@dashevo/protobufjs/minimal');
+    return isolatedProtobuf;
+  }, isolatedModule);
+  return isolatedModule.exports.org.dash.platform.dapi.v0;
+}
+
+// Each module closes over its own root throughout ALL vectors, not just a smoke test.
+const platformMessages = loadIsolatedMessages('../../clients/platform/v0/nodejs/platform_pbjs.js');
+const driveMessages = loadIsolatedMessages('../../clients/drive/v0/nodejs/drive_pbjs.js');
+
+it('should keep the generated PBJS nested types isolated', () => {
+  assert.notEqual(
+    platformMessages.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0,
+    driveMessages.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0,
+  );
 });
 
 // Exercise each published copy, including the Platform messages embedded in Drive.
@@ -236,5 +247,56 @@ proof,
       v0.setProof(null);
       assert.equal(v0.getResultCase(), V0.ResultCase.RESULT_NOT_SET);
     });
+  });
+});
+
+describe('asset-lock Node RPC construction', () => {
+  it('should capture the merge-aware response decoder in the constructed unary method', () => {
+    const Platform = getPlatformDefinition(0);
+    let deserializeResponse;
+    const stopBeforeTransport = new Error('stop before transport');
+    const client = new Platform('unused', grpc.credentials.createInsecure(), {
+      // grpc-js captures the base request function too; use its pre-transport hook.
+      channelOverride: { close() {} },
+      callInvocationTransformer({ methodDefinition }) {
+        assert.equal(methodDefinition.path, '/org.dash.platform.dapi.v0.Platform/getAssetLockOutpointInfo');
+        deserializeResponse = methodDefinition.responseDeserialize;
+        throw stopBeforeTransport;
+      },
+    });
+    try {
+      assert.throws(() => client.getAssetLockOutpointInfo({}, () => {}), stopBeforeTransport);
+      const Response = platformMessages.GetAssetLockOutpointInfoResponse;
+      const wire = Buffer.concat([
+        Buffer.from(Response.encode({
+          v0: { assetLockOutpointInfo: { status: 2, remainingCredits: 25 } },
+        }).finish()),
+        Buffer.from(Response.encode({ v0: { metadata: { height: 11 } } }).finish()),
+      ]);
+      const response = deserializeResponse(wire);
+      assert.equal(response.v0.assetLockOutpointInfo.status, 'PARTIALLY_CONSUMED');
+      assert.equal(response.v0.assetLockOutpointInfo.remainingCredits, '25');
+      assert.equal(response.v0.metadata.height, '11');
+    } finally {
+      client.close();
+    }
+  });
+
+  it('should validate truncated messages before calling either static decoder', function it() {
+    const messages = require('../../clients/platform/v0/nodejs/platform_pbjs')
+      .org.dash.platform.dapi.v0;
+    const requestDecode = this.sinon.spy(messages.GetAssetLockOutpointInfoRequest, 'decode');
+    const responseDecode = this.sinon.spy(messages.GetAssetLockOutpointInfoResponse, 'decode');
+    const rpc = getPlatformDefinition(0).service.getAssetLockOutpointInfo;
+    const request = platformMessages.GetAssetLockOutpointInfoRequest.encode({
+      v0: { outpoint: Buffer.alloc(36), prove: true },
+    }).finish();
+    const response = platformMessages.GetAssetLockOutpointInfoResponse.encode({
+      v0: { proof: { grovedbProof: Buffer.from([1, 2]) }, metadata: { height: 11 } },
+    }).finish();
+    assert.throws(() => rpc.requestDeserialize(request.subarray(0, -1)), RangeError);
+    assert.throws(() => rpc.responseDeserialize(response.subarray(0, -1)), RangeError);
+    assert.equal(requestDecode.callCount, 0);
+    assert.equal(responseDecode.callCount, 0);
   });
 });
