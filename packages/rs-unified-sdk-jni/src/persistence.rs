@@ -4492,9 +4492,10 @@ fn build_identity_key_restore(
 /// Read an optional Java `String?` field into an owned `CString` (null →
 /// `None`; a malformed string or an interior NUL fails the load, as it does
 /// in [`read_req_cstring_field`], rather than dropping the value). Used for
-/// the identity-key contract-bounds doc-type; the `CString` is later handed
-/// to the FFI struct via `into_raw` and reclaimed with `CString::from_raw` in
-/// the free path.
+/// the optional text of restored rows: payment txid and memo, contact-profile
+/// and contact-request text, and the identity-key contract-bounds doc type.
+/// The `CString` is later handed to the FFI struct via `into_raw` and
+/// reclaimed with `CString::from_raw` in the free path.
 fn read_opt_cstring_field(
     env: &mut JNIEnv,
     holder: &JObject,

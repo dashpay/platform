@@ -288,6 +288,86 @@ class WalletManagerRoundTripTest {
     }
 
     /**
+     * A persisted payment without a memo restores with the memo absent: the
+     * optional-field reader keeps a Java null as "no value".
+     */
+    @Test
+    fun aPaymentWithoutAMemoRestoresWithTheMemoAbsent() = runBlocking {
+        val identityId = ByteArray(32) { 42 }
+        val walletId = createWalletWithPersistedPayment(identityId, memo = null)
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val managed = reloaded.wallet(forWalletId = walletId)
+            assertNotNull("wallet restored", managed)
+            val payments = org.json.JSONArray(managed!!.dashpay.payments(identityId)!!)
+            assertEquals(1, payments.length())
+            assertTrue("memo stays absent", !payments.getJSONObject(0).has("memo"))
+        }
+    }
+
+    /**
+     * A persisted memo containing U+0000 cannot cross as a C string. The load
+     * must fail rather than restore the payment with its memo dropped, and no
+     * wallet may be published from the failed load.
+     */
+    @Test
+    fun aPaymentMemoWithANulFailsTheLoadInsteadOfDroppingTheMemo() = runBlocking {
+        val identityId = ByteArray(32) { 42 }
+        val walletId = createWalletWithPersistedPayment(identityId, memo = "pay\u0000rent")
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            val failure = runCatching { reloaded.loadPersistedWallets() }.exceptionOrNull()
+            assertTrue(
+                "load must fail with a DashSdkError, got $failure",
+                failure is org.dashfoundation.dashsdk.errors.DashSdkError,
+            )
+            assertTrue("no wallet published", reloaded.wallets.value.isEmpty())
+            assertNull(reloaded.wallet(forWalletId = walletId))
+        }
+    }
+
+    /**
+     * Create a wallet that owns one identity and persist one Sent payment
+     * row for it with [memo], shaped as the persist path lands it.
+     */
+    private suspend fun createWalletWithPersistedPayment(
+        identityId: ByteArray,
+        memo: String?,
+    ): ByteArray = PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+        val walletId = manager.createWallet(
+            mnemonic = testMnemonic,
+            name = "memo-restore",
+            createDefaultAccounts = true,
+        ).walletId
+        db.identityDao().upsert(
+            org.dashfoundation.dashsdk.persistence.entities.IdentityEntity(
+                identityId = identityId,
+                balance = 1_000,
+                revision = 1,
+                networkRaw = Network.TESTNET.ffiValue,
+                walletId = walletId,
+                identityIndex = 0,
+            ),
+        )
+        db.dashpayDao().upsertPayments(
+            listOf(
+                org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity(
+                    networkRaw = Network.TESTNET.ffiValue,
+                    ownerIdentityId = identityId,
+                    counterpartyIdentityId = ByteArray(32) { 43 },
+                    amountDuffs = 1_000,
+                    directionRaw = 0, // Sent
+                    statusRaw = 1, // Confirmed
+                    txid = "cd".repeat(32),
+                    memo = memo,
+                ),
+            ),
+        )
+        walletId
+    }
+
+    /**
      * Create, bind, reload and bind again with a shielded store configured,
      * through JNI and the Room persistence callbacks. With a store
      * configured, each of these calls restores the wallet's private
