@@ -49,6 +49,19 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(snapshot(clients), first)
         self.assertEqual(manual.read_text(), 'preserve me')
 
+    def test_should_preserve_clients_when_a_patch_no_longer_matches_the_schema(self):
+        schema = self.package / 'protos/platform/v0/platform.proto'
+        source = schema.read_text()
+        old = 'optional uint64 remaining_credits = 2'
+        self.assertEqual(source.count(old), 1)
+        schema.write_text(source.replace(old, 'optional uint64 renamed_credits = 2'))
+        before = snapshot(self.package / 'clients')
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('expected one generated occurrence', result.stderr)
+        self.assertEqual(snapshot(self.package / 'clients'), before)
+        self.assertEqual(list(self.package.glob('.clients-build.*')), [])
+
     def test_should_preserve_clients_when_a_late_generator_fails(self):
         broken = Path(self.tmp.name) / 'broken-toolchain'
         (broken / 'bin').mkdir(parents=True)

@@ -5020,10 +5020,11 @@ $root.org = (function() {
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        Proof.decode = function decode(reader, length) {
+                        Proof.decode = function decode(reader, length, message) {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
-                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.Proof();
+                            var end = length === undefined ? reader.len : reader.pos + length;
+                            message = message || new $root.org.dash.platform.dapi.v0.Proof();
                             while (reader.pos < end) {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
@@ -5354,10 +5355,11 @@ $root.org = (function() {
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        ResponseMetadata.decode = function decode(reader, length) {
+                        ResponseMetadata.decode = function decode(reader, length, message) {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
-                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.ResponseMetadata();
+                            var end = length === undefined ? reader.len : reader.pos + length;
+                            message = message || new $root.org.dash.platform.dapi.v0.ResponseMetadata();
                             while (reader.pos < end) {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
@@ -24301,7 +24303,7 @@ $root.org = (function() {
                         GetAssetLockOutpointInfoRequest.encode = function encode(message, writer) {
                             if (!writer)
                                 writer = $Writer.create();
-                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                            if (message.v0 != null && Object.prototype.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                             return writer;
                         };
@@ -24338,7 +24340,7 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.decode(reader, reader.uint32());
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.decode(reader, reader.uint32(), message.v0);
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -24376,7 +24378,7 @@ $root.org = (function() {
                             if (typeof message !== "object" || message === null)
                                 return "object expected";
                             var properties = {};
-                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                            if (message.v0 != null && Object.prototype.hasOwnProperty.call(message, "v0")) {
                                 properties.version = 1;
                                 {
                                     var error = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.verify(message.v0);
@@ -24420,7 +24422,7 @@ $root.org = (function() {
                             if (!options)
                                 options = {};
                             var object = {};
-                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                            if (message.v0 != null && Object.prototype.hasOwnProperty.call(message, "v0")) {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
@@ -24504,9 +24506,9 @@ $root.org = (function() {
                             GetAssetLockOutpointInfoRequestV0.encode = function encode(message, writer) {
                                 if (!writer)
                                     writer = $Writer.create();
-                                if (message.outpoint != null && Object.hasOwnProperty.call(message, "outpoint"))
+                                if (message.outpoint != null && Object.prototype.hasOwnProperty.call(message, "outpoint"))
                                     writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.outpoint);
-                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                if (message.prove != null && Object.prototype.hasOwnProperty.call(message, "prove"))
                                     writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
                                 return writer;
                             };
@@ -24535,10 +24537,11 @@ $root.org = (function() {
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            GetAssetLockOutpointInfoRequestV0.decode = function decode(reader, length) {
+                            GetAssetLockOutpointInfoRequestV0.decode = function decode(reader, length, message) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0();
+                                var end = length === undefined ? reader.len : reader.pos + length;
+                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
@@ -24583,10 +24586,10 @@ $root.org = (function() {
                             GetAssetLockOutpointInfoRequestV0.verify = function verify(message) {
                                 if (typeof message !== "object" || message === null)
                                     return "object expected";
-                                if (message.outpoint != null && message.hasOwnProperty("outpoint"))
+                                if (message.outpoint != null && Object.prototype.hasOwnProperty.call(message, "outpoint"))
                                     if (!(message.outpoint && typeof message.outpoint.length === "number" || $util.isString(message.outpoint)))
                                         return "outpoint: buffer expected";
-                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                if (message.prove != null && Object.prototype.hasOwnProperty.call(message, "prove"))
                                     if (typeof message.prove !== "boolean")
                                         return "prove: boolean expected";
                                 return null;
@@ -24637,9 +24640,9 @@ $root.org = (function() {
                                     }
                                     object.prove = false;
                                 }
-                                if (message.outpoint != null && message.hasOwnProperty("outpoint"))
+                                if (message.outpoint != null && Object.prototype.hasOwnProperty.call(message, "outpoint"))
                                     object.outpoint = options.bytes === String ? $util.base64.encode(message.outpoint, 0, message.outpoint.length) : options.bytes === Array ? Array.prototype.slice.call(message.outpoint) : message.outpoint;
-                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                if (message.prove != null && Object.prototype.hasOwnProperty.call(message, "prove"))
                                     object.prove = message.prove;
                                 return object;
                             };
@@ -24731,7 +24734,7 @@ $root.org = (function() {
                         GetAssetLockOutpointInfoResponse.encode = function encode(message, writer) {
                             if (!writer)
                                 writer = $Writer.create();
-                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                            if (message.v0 != null && Object.prototype.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                             return writer;
                         };
@@ -24768,7 +24771,7 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.decode(reader, reader.uint32());
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.decode(reader, reader.uint32(), message.v0);
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -24806,7 +24809,7 @@ $root.org = (function() {
                             if (typeof message !== "object" || message === null)
                                 return "object expected";
                             var properties = {};
-                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                            if (message.v0 != null && Object.prototype.hasOwnProperty.call(message, "v0")) {
                                 properties.version = 1;
                                 {
                                     var error = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.verify(message.v0);
@@ -24850,7 +24853,7 @@ $root.org = (function() {
                             if (!options)
                                 options = {};
                             var object = {};
-                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                            if (message.v0 != null && Object.prototype.hasOwnProperty.call(message, "v0")) {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
@@ -24952,9 +24955,9 @@ $root.org = (function() {
                             AssetLockOutpointInfo.encode = function encode(message, writer) {
                                 if (!writer)
                                     writer = $Writer.create();
-                                if (message.status != null && Object.hasOwnProperty.call(message, "status"))
+                                if (message.status != null && Object.prototype.hasOwnProperty.call(message, "status"))
                                     writer.uint32(/* id 1, wireType 0 =*/8).int32(message.status);
-                                if (message.remainingCredits != null && Object.hasOwnProperty.call(message, "remainingCredits"))
+                                if (message.remainingCredits != null && Object.prototype.hasOwnProperty.call(message, "remainingCredits"))
                                     writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.remainingCredits);
                                 return writer;
                             };
@@ -24983,10 +24986,11 @@ $root.org = (function() {
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            AssetLockOutpointInfo.decode = function decode(reader, length) {
+                            AssetLockOutpointInfo.decode = function decode(reader, length, message) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo();
+                                var end = length === undefined ? reader.len : reader.pos + length;
+                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
@@ -25031,7 +25035,7 @@ $root.org = (function() {
                             AssetLockOutpointInfo.verify = function verify(message) {
                                 if (typeof message !== "object" || message === null)
                                     return "object expected";
-                                if (message.status != null && message.hasOwnProperty("status"))
+                                if (message.status != null && Object.prototype.hasOwnProperty.call(message, "status"))
                                     switch (message.status) {
                                     default:
                                         return "status: enum value expected";
@@ -25041,7 +25045,7 @@ $root.org = (function() {
                                     case 3:
                                         break;
                                     }
-                                if (message.remainingCredits != null && message.hasOwnProperty("remainingCredits"))
+                                if (message.remainingCredits != null && Object.prototype.hasOwnProperty.call(message, "remainingCredits"))
                                     if (!$util.isInteger(message.remainingCredits) && !(message.remainingCredits && $util.isInteger(message.remainingCredits.low) && $util.isInteger(message.remainingCredits.high)))
                                         return "remainingCredits: integer|Long expected";
                                 return null;
@@ -25060,6 +25064,10 @@ $root.org = (function() {
                                     return object;
                                 var message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo();
                                 switch (object.status) {
+                                default:
+                                    if (typeof object.status === "number")
+                                        message.status = object.status;
+                                    break;
                                 case "STATUS_UNSPECIFIED":
                                 case 0:
                                     message.status = 0;
@@ -25079,7 +25087,7 @@ $root.org = (function() {
                                 }
                                 if (object.remainingCredits != null)
                                     if ($util.Long)
-                                        (message.remainingCredits = $util.Long.fromValue(object.remainingCredits)).unsigned = true;
+                                        message.remainingCredits = $util.Long.fromValue(object.remainingCredits, true);
                                     else if (typeof object.remainingCredits === "string")
                                         message.remainingCredits = parseInt(object.remainingCredits, 10);
                                     else if (typeof object.remainingCredits === "number")
@@ -25104,15 +25112,10 @@ $root.org = (function() {
                                 var object = {};
                                 if (options.defaults) {
                                     object.status = options.enums === String ? "STATUS_UNSPECIFIED" : 0;
-                                    if ($util.Long) {
-                                        var long = new $util.Long(0, 0, true);
-                                        object.remainingCredits = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
-                                    } else
-                                        object.remainingCredits = options.longs === String ? "0" : 0;
                                 }
-                                if (message.status != null && message.hasOwnProperty("status"))
-                                    object.status = options.enums === String ? $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.Status[message.status] : message.status;
-                                if (message.remainingCredits != null && message.hasOwnProperty("remainingCredits"))
+                                if (message.status != null && Object.prototype.hasOwnProperty.call(message, "status"))
+                                    object.status = options.enums === String && $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.Status[message.status] !== undefined ? $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.Status[message.status] : message.status;
+                                if (message.remainingCredits != null && Object.prototype.hasOwnProperty.call(message, "remainingCredits"))
                                     if (typeof message.remainingCredits === "number")
                                         object.remainingCredits = options.longs === String ? String(message.remainingCredits) : message.remainingCredits;
                                     else
@@ -25222,11 +25225,11 @@ $root.org = (function() {
                             GetAssetLockOutpointInfoResponseV0.encode = function encode(message, writer) {
                                 if (!writer)
                                     writer = $Writer.create();
-                                if (message.assetLockOutpointInfo != null && Object.hasOwnProperty.call(message, "assetLockOutpointInfo"))
+                                if (message.assetLockOutpointInfo != null && Object.prototype.hasOwnProperty.call(message, "assetLockOutpointInfo"))
                                     $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.encode(message.assetLockOutpointInfo, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
-                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                if (message.proof != null && Object.prototype.hasOwnProperty.call(message, "proof"))
                                     $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
-                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata"))
                                     $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
                                 return writer;
                             };
@@ -25255,21 +25258,24 @@ $root.org = (function() {
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            GetAssetLockOutpointInfoResponseV0.decode = function decode(reader, length) {
+                            GetAssetLockOutpointInfoResponseV0.decode = function decode(reader, length, message) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0();
+                                var end = length === undefined ? reader.len : reader.pos + length;
+                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.decode(reader, reader.uint32());
+                                        delete message.proof;
+                                        message.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.decode(reader, reader.uint32(), message.assetLockOutpointInfo);
                                         break;
                                     case 2:
-                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        delete message.assetLockOutpointInfo;
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32(), message.proof);
                                         break;
                                     case 3:
-                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32(), message.metadata);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -25307,7 +25313,7 @@ $root.org = (function() {
                                 if (typeof message !== "object" || message === null)
                                     return "object expected";
                                 var properties = {};
-                                if (message.assetLockOutpointInfo != null && message.hasOwnProperty("assetLockOutpointInfo")) {
+                                if (message.assetLockOutpointInfo != null && Object.prototype.hasOwnProperty.call(message, "assetLockOutpointInfo")) {
                                     properties.result = 1;
                                     {
                                         var error = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.verify(message.assetLockOutpointInfo);
@@ -25315,7 +25321,7 @@ $root.org = (function() {
                                             return "assetLockOutpointInfo." + error;
                                     }
                                 }
-                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                if (message.proof != null && Object.prototype.hasOwnProperty.call(message, "proof")) {
                                     if (properties.result === 1)
                                         return "result: multiple values";
                                     properties.result = 1;
@@ -25325,7 +25331,7 @@ $root.org = (function() {
                                             return "proof." + error;
                                     }
                                 }
-                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata")) {
                                     var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
                                     if (error)
                                         return "metadata." + error;
@@ -25378,17 +25384,17 @@ $root.org = (function() {
                                 var object = {};
                                 if (options.defaults)
                                     object.metadata = null;
-                                if (message.assetLockOutpointInfo != null && message.hasOwnProperty("assetLockOutpointInfo")) {
+                                if (message.assetLockOutpointInfo != null && Object.prototype.hasOwnProperty.call(message, "assetLockOutpointInfo")) {
                                     object.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.toObject(message.assetLockOutpointInfo, options);
                                     if (options.oneofs)
                                         object.result = "assetLockOutpointInfo";
                                 }
-                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                if (message.proof != null && Object.prototype.hasOwnProperty.call(message, "proof")) {
                                     object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
                                     if (options.oneofs)
                                         object.result = "proof";
                                 }
-                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata"))
                                     object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
                                 return object;
                             };
