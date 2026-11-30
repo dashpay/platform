@@ -300,6 +300,34 @@ class PlatformPromiseClient {
   }
 
   /**
+   * @param {!GetEmergencySwitchesRequest} getEmergencySwitchesRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetEmergencySwitchesResponse>}
+   */
+  getEmergencySwitches(getEmergencySwitchesRequest, metadata = {}) {
+    return promisify(
+      this.client.getEmergencySwitches.bind(this.client),
+    )(
+      getEmergencySwitchesRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetEmergencySwitchFlipsResponse>}
+   */
+  getEmergencySwitchFlips(getEmergencySwitchFlipsRequest, metadata = {}) {
+    return promisify(
+      this.client.getEmergencySwitchFlips.bind(this.client),
+    )(
+      getEmergencySwitchFlipsRequest,
+      metadata,
+    );
+  }
+
+  /**
    * @param {!GetPrivateDocumentEntriesRequest} getPrivateDocumentEntriesRequest
    * @param {?Object<string, string>} metadata
    * @return {Promise<!GetPrivateDocumentEntriesResponse>}

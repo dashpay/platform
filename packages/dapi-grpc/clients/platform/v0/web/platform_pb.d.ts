@@ -9776,6 +9776,380 @@ export namespace GetMasternodeYesNoVoteResponse {
   }
 }
 
+export class GetEmergencySwitchesRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0 | undefined;
+  setV0(value?: GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0): void;
+
+  getVersionCase(): GetEmergencySwitchesRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchesRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchesRequest): GetEmergencySwitchesRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchesRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesRequest;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchesRequest, reader: jspb.BinaryReader): GetEmergencySwitchesRequest;
+}
+
+export namespace GetEmergencySwitchesRequest {
+  export type AsObject = {
+    v0?: GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.AsObject,
+  }
+
+  export class GetEmergencySwitchesRequestV0 extends jspb.Message {
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchesRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchesRequestV0): GetEmergencySwitchesRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchesRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesRequestV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchesRequestV0, reader: jspb.BinaryReader): GetEmergencySwitchesRequestV0;
+  }
+
+  export namespace GetEmergencySwitchesRequestV0 {
+    export type AsObject = {
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchesResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0 | undefined;
+  setV0(value?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0): void;
+
+  getVersionCase(): GetEmergencySwitchesResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchesResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchesResponse): GetEmergencySwitchesResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchesResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesResponse;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchesResponse, reader: jspb.BinaryReader): GetEmergencySwitchesResponse;
+}
+
+export namespace GetEmergencySwitchesResponse {
+  export type AsObject = {
+    v0?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.AsObject,
+  }
+
+  export class GetEmergencySwitchesResponseV0 extends jspb.Message {
+    hasStatuses(): boolean;
+    clearStatuses(): void;
+    getStatuses(): GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses | undefined;
+    setStatuses(value?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetEmergencySwitchesResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchesResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchesResponseV0): GetEmergencySwitchesResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchesResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesResponseV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchesResponseV0, reader: jspb.BinaryReader): GetEmergencySwitchesResponseV0;
+  }
+
+  export namespace GetEmergencySwitchesResponseV0 {
+    export type AsObject = {
+      statuses?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class EmergencySwitchStatus extends jspb.Message {
+      getSwitchId(): number;
+      setSwitchId(value: number): void;
+
+      getFlippedEvonodes(): number;
+      setFlippedEvonodes(value: number): void;
+
+      getTotalEvonodes(): number;
+      setTotalEvonodes(value: number): void;
+
+      getPauseTiersFired(): number;
+      setPauseTiersFired(value: number): void;
+
+      hasPausedUntilMs(): boolean;
+      clearPausedUntilMs(): void;
+      getPausedUntilMs(): string;
+      setPausedUntilMs(value: string): void;
+
+      hasOffSinceMs(): boolean;
+      clearOffSinceMs(): void;
+      getOffSinceMs(): string;
+      setOffSinceMs(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchStatus.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchStatus): EmergencySwitchStatus.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchStatus, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchStatus;
+      static deserializeBinaryFromReader(message: EmergencySwitchStatus, reader: jspb.BinaryReader): EmergencySwitchStatus;
+    }
+
+    export namespace EmergencySwitchStatus {
+      export type AsObject = {
+        switchId: number,
+        flippedEvonodes: number,
+        totalEvonodes: number,
+        pauseTiersFired: number,
+        pausedUntilMs: string,
+        offSinceMs: string,
+      }
+    }
+
+    export class EmergencySwitchStatuses extends jspb.Message {
+      clearStatusesList(): void;
+      getStatusesList(): Array<GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus>;
+      setStatusesList(value: Array<GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus>): void;
+      addStatuses(value?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus, index?: number): GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchStatuses.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchStatuses): EmergencySwitchStatuses.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchStatuses, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchStatuses;
+      static deserializeBinaryFromReader(message: EmergencySwitchStatuses, reader: jspb.BinaryReader): EmergencySwitchStatuses;
+    }
+
+    export namespace EmergencySwitchStatuses {
+      export type AsObject = {
+        statusesList: Array<GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      STATUSES = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchFlipsRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0 | undefined;
+  setV0(value?: GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0): void;
+
+  getVersionCase(): GetEmergencySwitchFlipsRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchFlipsRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsRequest): GetEmergencySwitchFlipsRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchFlipsRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsRequest;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsRequest, reader: jspb.BinaryReader): GetEmergencySwitchFlipsRequest;
+}
+
+export namespace GetEmergencySwitchFlipsRequest {
+  export type AsObject = {
+    v0?: GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.AsObject,
+  }
+
+  export class GetEmergencySwitchFlipsRequestV0 extends jspb.Message {
+    getSwitchId(): number;
+    setSwitchId(value: number): void;
+
+    hasStartAtProTxHash(): boolean;
+    clearStartAtProTxHash(): void;
+    getStartAtProTxHash(): Uint8Array | string;
+    getStartAtProTxHash_asU8(): Uint8Array;
+    getStartAtProTxHash_asB64(): string;
+    setStartAtProTxHash(value: Uint8Array | string): void;
+
+    getStartAtIncluded(): boolean;
+    setStartAtIncluded(value: boolean): void;
+
+    hasLimit(): boolean;
+    clearLimit(): void;
+    getLimit(): number;
+    setLimit(value: number): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchFlipsRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsRequestV0): GetEmergencySwitchFlipsRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchFlipsRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsRequestV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsRequestV0, reader: jspb.BinaryReader): GetEmergencySwitchFlipsRequestV0;
+  }
+
+  export namespace GetEmergencySwitchFlipsRequestV0 {
+    export type AsObject = {
+      switchId: number,
+      startAtProTxHash: Uint8Array | string,
+      startAtIncluded: boolean,
+      limit: number,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchFlipsResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0 | undefined;
+  setV0(value?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0): void;
+
+  getVersionCase(): GetEmergencySwitchFlipsResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchFlipsResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsResponse): GetEmergencySwitchFlipsResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchFlipsResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsResponse;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsResponse, reader: jspb.BinaryReader): GetEmergencySwitchFlipsResponse;
+}
+
+export namespace GetEmergencySwitchFlipsResponse {
+  export type AsObject = {
+    v0?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.AsObject,
+  }
+
+  export class GetEmergencySwitchFlipsResponseV0 extends jspb.Message {
+    hasFlips(): boolean;
+    clearFlips(): void;
+    getFlips(): GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips | undefined;
+    setFlips(value?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetEmergencySwitchFlipsResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchFlipsResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsResponseV0): GetEmergencySwitchFlipsResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchFlipsResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsResponseV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsResponseV0, reader: jspb.BinaryReader): GetEmergencySwitchFlipsResponseV0;
+  }
+
+  export namespace GetEmergencySwitchFlipsResponseV0 {
+    export type AsObject = {
+      flips?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class EmergencySwitchFlip extends jspb.Message {
+      getProTxHash(): Uint8Array | string;
+      getProTxHash_asU8(): Uint8Array;
+      getProTxHash_asB64(): string;
+      setProTxHash(value: Uint8Array | string): void;
+
+      getFlipped(): boolean;
+      setFlipped(value: boolean): void;
+
+      getChanges(): number;
+      setChanges(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchFlip.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchFlip): EmergencySwitchFlip.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchFlip, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchFlip;
+      static deserializeBinaryFromReader(message: EmergencySwitchFlip, reader: jspb.BinaryReader): EmergencySwitchFlip;
+    }
+
+    export namespace EmergencySwitchFlip {
+      export type AsObject = {
+        proTxHash: Uint8Array | string,
+        flipped: boolean,
+        changes: number,
+      }
+    }
+
+    export class EmergencySwitchFlips extends jspb.Message {
+      clearFlipsList(): void;
+      getFlipsList(): Array<GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip>;
+      setFlipsList(value: Array<GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip>): void;
+      addFlips(value?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip, index?: number): GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchFlips.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchFlips): EmergencySwitchFlips.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchFlips, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchFlips;
+      static deserializeBinaryFromReader(message: EmergencySwitchFlips, reader: jspb.BinaryReader): EmergencySwitchFlips;
+    }
+
+    export namespace EmergencySwitchFlips {
+      export type AsObject = {
+        flipsList: Array<GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      FLIPS = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetContestedResourceVoteStateRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;

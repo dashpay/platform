@@ -24,6 +24,7 @@ mod dashpay_payment_address;
 mod decision_proposals;
 mod dpns_give_up;
 mod dpns_marketplace;
+mod emergency_switches;
 mod events;
 mod funding;
 mod identity;
@@ -49,6 +50,8 @@ mod support;
 mod tokens;
 mod transactions;
 mod tx_decode;
+#[cfg(feature = "test-hooks")]
+mod verdict_round_test_hook;
 mod wallet_drain;
 mod wallet_manager;
 

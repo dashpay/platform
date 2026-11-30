@@ -52,6 +52,9 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     // Added in 5.1: a 5.0 node does not know the methods.
     ("rpc getYesNoVotePollState GetYesNoVotePollStateRequest", Verdict::Gate(15)),
     ("rpc getMasternodeYesNoVote GetMasternodeYesNoVoteRequest", Verdict::Gate(15)),
+    // Added in 5.2: a 5.1 node does not know the methods.
+    ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
+    ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
     (
         "rpc getRecentStateTransitionStatus GetRecentStateTransitionStatusRequest",
@@ -191,6 +194,8 @@ requests!(
     GetVotePollsByEndDateRequest,
     GetYesNoVotePollStateRequest,
     GetMasternodeYesNoVoteRequest,
+    GetEmergencySwitchesRequest,
+    GetEmergencySwitchFlipsRequest,
     GetPrivateDocumentEntriesRequest,
     GetOwnerTransactionsInBlockRequest,
     GetBlocksRequest,

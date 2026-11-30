@@ -19,6 +19,7 @@ mod delegate;
 pub mod document_history;
 pub mod documents;
 pub mod dpns_usernames;
+pub mod emergency_switches;
 pub mod encrypted_for;
 mod fetch;
 pub mod fetch_current_no_parameters;

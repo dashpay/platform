@@ -113,6 +113,15 @@ service Platform {
   // later)
   rpc getMasternodeYesNoVote(GetMasternodeYesNoVoteRequest)
       returns (GetMasternodeYesNoVoteResponse);
+  // Where does each emergency switch stand: how many evonodes have it flipped,
+  // until when the feature it gates is paused, and whether the feature is off
+  // (protocol version 16 and later)
+  rpc getEmergencySwitches(GetEmergencySwitchesRequest)
+      returns (GetEmergencySwitchesResponse);
+  // Which evonodes voted on an emergency switch, and how? (protocol version 16
+  // and later)
+  rpc getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest)
+      returns (GetEmergencySwitchFlipsResponse);
   rpc getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest)
       returns (GetPrefundedSpecializedBalanceResponse);
   rpc getTotalCreditsInPlatform(GetTotalCreditsInPlatformRequest)
@@ -3237,6 +3246,92 @@ message GetMasternodeYesNoVoteResponse {
   }
 
   oneof version { GetMasternodeYesNoVoteResponseV0 v0 = 1; }
+}
+
+message GetEmergencySwitchesRequest {
+  message GetEmergencySwitchesRequestV0 { bool prove = 1; }
+
+  oneof version { GetEmergencySwitchesRequestV0 v0 = 1; }
+}
+
+message GetEmergencySwitchesResponse {
+  message GetEmergencySwitchesResponseV0 {
+    message EmergencySwitchStatus {
+      // The switch's id: its position in the EmergencySwitch enum
+      uint32 switch_id = 1;
+      // The evonodes that were not banned and had the switch flipped when a
+      // block last advanced it
+      uint32 flipped_evonodes = 2;
+      // The evonodes that were not banned at that block
+      uint32 total_evonodes = 3;
+      // How many of the pause tiers have fired; a fired tier never fires again
+      uint32 pause_tiers_fired = 4;
+      // The block time the current or last pause ends at, in milliseconds. Not
+      // set when no pause ever fired
+      optional uint64 paused_until_ms = 5 [ jstype = JS_STRING ];
+      // The time of the block that turned the feature off, in milliseconds.
+      // Not set while the feature is not off
+      optional uint64 off_since_ms = 6 [ jstype = JS_STRING ];
+    }
+
+    message EmergencySwitchStatuses {
+      // The switches that have a stored status. A switch nobody has voted on
+      // has none and is not listed: nobody has it flipped and nothing fired
+      repeated EmergencySwitchStatus statuses = 1;
+    }
+
+    oneof result {
+      EmergencySwitchStatuses statuses = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetEmergencySwitchesResponseV0 v0 = 1; }
+}
+
+message GetEmergencySwitchFlipsRequest {
+  message GetEmergencySwitchFlipsRequestV0 {
+    // The switch's id: its position in the EmergencySwitch enum
+    uint32 switch_id = 1;
+    // The pro tx hash (32 bytes) to start at. Not set starts at the first
+    optional bytes start_at_pro_tx_hash = 2;
+    // Whether the flip of start_at_pro_tx_hash itself is returned
+    bool start_at_included = 3;
+    // The most flips to return. Not set returns the node's default query
+    // limit; 0, or more than that limit, is refused
+    optional uint32 limit = 4;
+    bool prove = 5;
+  }
+
+  oneof version { GetEmergencySwitchFlipsRequestV0 v0 = 1; }
+}
+
+message GetEmergencySwitchFlipsResponse {
+  message GetEmergencySwitchFlipsResponseV0 {
+    message EmergencySwitchFlip {
+      // The evonode's pro tx hash (32 bytes)
+      bytes pro_tx_hash = 1;
+      // Whether the evonode has the switch flipped. An evonode that withdrew
+      // its flip is still listed, with false
+      bool flipped = 2;
+      // How many times the evonode changed its flip, its first flip included
+      uint32 changes = 3;
+    }
+
+    message EmergencySwitchFlips {
+      // In pro tx hash order
+      repeated EmergencySwitchFlip flips = 1;
+    }
+
+    oneof result {
+      EmergencySwitchFlips flips = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetEmergencySwitchFlipsResponseV0 v0 = 1; }
 }
 
 // What's the state of a contested resource vote? (ie who is winning?)

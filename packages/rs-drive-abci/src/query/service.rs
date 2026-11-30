@@ -46,13 +46,14 @@ use dapi_grpc::platform::v0::{
     GetDataContractResponse, GetDataContractsByRangeRequest, GetDataContractsLatestVersionsRequest,
     GetDataContractsLatestVersionsResponse, GetDataContractsRequest, GetDataContractsResponse,
     GetDocumentHistoryRequest, GetDocumentHistoryResponse, GetDocumentsRequest,
-    GetDocumentsResponse, GetEpochsInfoRequest, GetEpochsInfoResponse,
-    GetEvonodesProposedEpochBlocksByIdsRequest, GetEvonodesProposedEpochBlocksByRangeRequest,
-    GetEvonodesProposedEpochBlocksResponse, GetFinalizedEpochInfosRequest,
-    GetFinalizedEpochInfosResponse, GetGroupActionSignersRequest, GetGroupActionSignersResponse,
-    GetGroupActionsRequest, GetGroupActionsResponse, GetGroupInfoRequest, GetGroupInfoResponse,
-    GetGroupInfosRequest, GetGroupInfosResponse, GetIdentitiesBalancesRequest,
-    GetIdentitiesBalancesResponse, GetIdentitiesContractKeysRequest,
+    GetDocumentsResponse, GetEmergencySwitchFlipsRequest, GetEmergencySwitchFlipsResponse,
+    GetEmergencySwitchesRequest, GetEmergencySwitchesResponse, GetEpochsInfoRequest,
+    GetEpochsInfoResponse, GetEvonodesProposedEpochBlocksByIdsRequest,
+    GetEvonodesProposedEpochBlocksByRangeRequest, GetEvonodesProposedEpochBlocksResponse,
+    GetFinalizedEpochInfosRequest, GetFinalizedEpochInfosResponse, GetGroupActionSignersRequest,
+    GetGroupActionSignersResponse, GetGroupActionsRequest, GetGroupActionsResponse,
+    GetGroupInfoRequest, GetGroupInfoResponse, GetGroupInfosRequest, GetGroupInfosResponse,
+    GetIdentitiesBalancesRequest, GetIdentitiesBalancesResponse, GetIdentitiesContractKeysRequest,
     GetIdentitiesContractKeysResponse, GetIdentitiesTokenBalancesRequest,
     GetIdentitiesTokenBalancesResponse, GetIdentitiesTokenInfosRequest,
     GetIdentitiesTokenInfosResponse, GetIdentityBalanceAndRevisionRequest,
@@ -796,6 +797,30 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_masternode_yes_no_vote,
             "get_masternode_yes_no_vote",
+        )
+        .await
+    }
+
+    async fn get_emergency_switches(
+        &self,
+        request: Request<GetEmergencySwitchesRequest>,
+    ) -> Result<Response<GetEmergencySwitchesResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_emergency_switches,
+            "get_emergency_switches",
+        )
+        .await
+    }
+
+    async fn get_emergency_switch_flips(
+        &self,
+        request: Request<GetEmergencySwitchFlipsRequest>,
+    ) -> Result<Response<GetEmergencySwitchFlipsResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_emergency_switch_flips,
+            "get_emergency_switch_flips",
         )
         .await
     }
