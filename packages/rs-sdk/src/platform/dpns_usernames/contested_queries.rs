@@ -208,8 +208,12 @@ impl Sdk {
             .document_type_for_name(DPNS_DOMAIN_DOCUMENT_TYPE)
             .map_err(|_| Error::Generic("DPNS domain document type not found".to_string()))?;
 
-        // The properties the contested index of a domain reads; the contest is resolved on
-        // them alone, whoever would own the document
+        // The contest is resolved on the normalized pair alone, whoever would own the
+        // document. A DPNS contract that generates that pair (`generatedFrom`) rebuilds it
+        // from `label` and `parentDomainName`, and an older one reads it as given, so all
+        // four are set. `label` carries the normalized label, which normalizes to itself:
+        // the pair comes out the same under either contract, and the display case of a
+        // name does not change its contest
         let domain: Document = DocumentV0 {
             properties: BTreeMap::from([
                 (
