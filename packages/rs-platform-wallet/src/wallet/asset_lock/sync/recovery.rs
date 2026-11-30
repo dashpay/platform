@@ -551,15 +551,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout.map(|t| t.saturating_sub(waited))
     }
 
-    /// The status `out_point` would be deferred from: its current status
-    /// when that is one of the two that still need a send, `None` for a
-    /// row that is settled, consumed or gone.
-    async fn status_needing_a_send(&self, out_point: &OutPoint) -> Option<AssetLockStatus> {
+    /// The row `out_point` would be deferred from: its current metadata
+    /// when its status is one of the two that still need a send, `None` for
+    /// a row that is settled, consumed or gone.
+    async fn row_needing_a_send(&self, out_point: &OutPoint) -> Option<TrackedResumeMetadata> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .map(|lock| lock.status.clone())
-            .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast))
+            .map(TrackedResumeMetadata::of)
+            .filter(|row| {
+                matches!(
+                    row.status,
+                    AssetLockStatus::Built | AssetLockStatus::Broadcast
+                )
+            })
     }
 
     /// Retry a resume whose bounded transport wait expired, once the
@@ -597,7 +602,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn resume_when_transport_ready(
         &self,
         out_point: OutPoint,
-        deferred_from: AssetLockStatus,
+        deferred_from: TrackedResumeMetadata,
         timeout: Option<Duration>,
     ) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -647,8 +652,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 return;
             }
-            let current = manager.status_needing_a_send(&out_point).await;
-            if current.as_ref() != Some(&deferred_from) {
+            let current = manager.row_needing_a_send(&out_point).await;
+            let unchanged = current.as_ref().is_some_and(|row| {
+                row.status == deferred_from.status && row.same_lock_as(&deferred_from)
+            });
+            if !unchanged {
                 tracing::info!(
                     outpoint = %out_point,
                     ?deferred_from,
@@ -658,7 +666,21 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 return;
             }
-            match manager.resume_asset_lock_attempt(&out_point, timeout).await {
+            // Re-checked under the retry's own claim: the row can still be
+            // replaced between the read above and the resume.
+            let same_lock = |row: &TrackedResumeMetadata| {
+                if row.same_lock_as(&deferred_from) {
+                    Ok(())
+                } else {
+                    Err(PlatformWalletError::AssetLockProofWait(format!(
+                        "asset lock {out_point} was replaced since its resume was deferred"
+                    )))
+                }
+            };
+            match manager
+                .resume_asset_lock_attempt(&out_point, timeout, &same_lock)
+                .await
+            {
                 Ok(_) => tracing::info!(
                     outpoint = %out_point,
                     "deferred resume: completed once the transport came up"
@@ -947,12 +969,26 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         let transport_missed = AtomicBool::new(false);
+        // The row `authorize` approved, so a deferred retry resumes that lock
+        // and no other: cleanup may remove it meanwhile and a build for
+        // another recipient recreate the same outpoint.
+        let approved: Mutex<Option<TrackedResumeMetadata>> = Mutex::new(None);
+        let recording = |row: &TrackedResumeMetadata| {
+            authorize(row)?;
+            *approved.lock().unwrap_or_else(|e| e.into_inner()) = Some(row.clone());
+            Ok(())
+        };
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed, authorize)
+            .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
             .await;
         if transport_missed.load(Ordering::Relaxed) {
-            if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
-                self.resume_when_transport_ready(*out_point, deferred_from, timeout);
+            let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let (Some(approved), Some(current)) =
+                (approved, self.row_needing_a_send(out_point).await)
+            {
+                if approved.same_lock_as(&current) {
+                    self.resume_when_transport_ready(*out_point, current, timeout);
+                }
             }
         }
         result
@@ -964,8 +1000,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
+        authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), &|_| Ok(()))
+        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), authorize)
             .await
     }
 
@@ -4688,6 +4725,46 @@ mod tests {
             "the deferred retry saw a row that had moved on and sent nothing"
         );
         assert!(!fixture.retry_deferred());
+    }
+
+    /// The deferred retry resumes only the lock its first resume authorized.
+    /// If that row is replaced meanwhile by one for another recipient at the
+    /// same outpoint, still `Built` (cleanup removed it, and a build for
+    /// another identity recreated it), the retry sends nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_retry_stands_down_when_the_row_was_replaced_meanwhile() {
+        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
+            TRANSPORT_COMES_UP_AFTER_THE_CEILING,
+        ));
+        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+
+        let _ = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
+            .await;
+        assert!(fixture.retry_deferred());
+        assert_eq!(broadcaster.attempts().len(), 1);
+
+        {
+            let mut wm = fixture.wallet_manager.write().await;
+            let lock = wm
+                .get_wallet_info_mut(&fixture.wallet_id)
+                .expect("wallet must remain registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("tracked");
+            lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+            assert_eq!(lock.status, AssetLockStatus::Built);
+        }
+
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert_eq!(
+            broadcaster.attempts().len(),
+            1,
+            "the retry saw another lock at the outpoint and sent nothing"
+        );
+        assert!(!fixture.retry_deferred());
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
     }
 
     /// A lock consumed while its resume is suspended stays consumed.

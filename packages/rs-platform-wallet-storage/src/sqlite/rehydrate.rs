@@ -240,12 +240,16 @@ pub(crate) fn restore_asset_lock_funding_pools(
             Some((dashcore::Address::p2pkh(&key, network), key.to_bytes()))
         };
         let mut addresses = Vec::with_capacity(rows.len());
-        for (index, script, public_key, mut used) in rows {
-            // An index past the normal range is no key the account can derive
-            // or hand out, so it cannot stand for one already used: the row
-            // is skipped (no floor, which would close the whole pool), and
-            // only under Strict does it fail the load.
-            let Ok(child) = ChildNumber::from_normal_idx(index) else {
+        for (stored_index, script, public_key, mut used) in rows {
+            // An index outside the normal child range (negative, past `u32`,
+            // or hardened) is no key the account can derive or hand out, so it
+            // cannot stand for one already used: the row is skipped (no floor,
+            // which would close the whole pool), and only under Strict does it
+            // fail the load.
+            let normal = u32::try_from(stored_index)
+                .ok()
+                .and_then(|index| Some((index, ChildNumber::from_normal_idx(index).ok()?)));
+            let Some((index, child)) = normal else {
                 ctx.tolerate_at(
                     LoadSite::UnresolvedUtxoAddress,
                     SiteCoords {
