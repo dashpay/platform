@@ -1,3 +1,7 @@
+use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
+use crate::version::dpp_versions::DPPVersion;
+use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
+use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
@@ -34,9 +38,20 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The token market contract v1 (`token_market: 1`, `SYSTEM_DATA_CONTRACT_VERSIONS_V5`) is
 ///      registered at genesis and stored without storage flags by the upgrade. Its `ask` and
 ///      `bid` types hold the open orders.
+/// 2. **Shared identity key bounds validation**: DPP owns the state-independent verdict
+///    used by wallet preflight before funding. Node bounds validation v3 applies it at the
+///    same positions as v2, preserving errors, their order, operations and fees.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1)
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    dpp: DPPVersion {
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: shared static identity key bounds validation (note 2)
+        ..PLATFORM_V15.dpp
+    },
+    drive_abci: DriveAbciVersion {
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: key bounds v3 uses the DPP verdict (note 2)
+        ..PLATFORM_V15.drive_abci
+    },
     ..PLATFORM_V15
 };

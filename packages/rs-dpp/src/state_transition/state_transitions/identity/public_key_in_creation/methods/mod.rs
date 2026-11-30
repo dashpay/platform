@@ -6,6 +6,7 @@ pub mod from_public_key_signed_external;
 pub mod from_public_key_signed_with_private_key;
 pub mod hash;
 mod v0;
+mod validate_contract_bounds;
 pub mod validate_identity_public_keys_structure;
 
 use crate::identity::IdentityPublicKey;

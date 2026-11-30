@@ -1,8 +1,9 @@
-use versioned_feature_core::FeatureVersion;
+use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPStateTransitionMethodVersions {
@@ -21,6 +22,8 @@ pub struct DPPStateTransitionMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct PublicKeyInCreationMethodVersions {
+    /// Static contract-bound key rules, active from protocol version 16.
+    pub validate_contract_bounds: OptionalFeatureVersion,
     pub from_public_key_signed_with_private_key: FeatureVersion,
     pub from_public_key_signed_external: FeatureVersion,
     pub hash: FeatureVersion,
