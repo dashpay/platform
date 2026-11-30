@@ -11164,6 +11164,150 @@ mod tests {
         );
     }
 
+    /// A wallet with an established contact whose incoming request carries a
+    /// real encrypted xpub and the given `encryptedShieldedAddress`, and no
+    /// outbound account yet.
+    async fn wallet_with_contact_awaiting_its_account(
+        shared_key: &[u8; 32],
+        shielded_address_field: Vec<u8>,
+    ) -> (
+        Arc<PlatformWalletManager<RecordingPersister>>,
+        Arc<RecordingPersister>,
+        WalletId,
+        Identifier,
+        Identifier,
+        Vec<u8>,
+    ) {
+        use crate::wallet::identity::{ContactRequest, EstablishedContact};
+
+        let (manager, persister, wallet_id) = make_wallet().await;
+        let owner = Identifier::from([0xAA; 32]);
+        let contact = Identifier::from([0x01; 32]);
+        let payload = encrypted_contact_xpub(&owner, &contact, shared_key);
+        {
+            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+            let mut wm = manager.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            info.identity_manager
+                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+                .expect("add owner");
+            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
+            let mut incoming =
+                ContactRequest::new(contact, owner, 0, 0, 8, payload.clone(), 100, 0);
+            incoming.encrypted_shielded_address = Some(shielded_address_field);
+            info.identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
+        }
+        (manager, persister, wallet_id, owner, contact, payload)
+    }
+
+    /// The account and the address its request carries are one store round:
+    /// there is no later write that could fail and leave the account built
+    /// without the address.
+    #[tokio::test]
+    async fn should_store_the_shielded_address_in_the_round_that_stores_the_account() {
+        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+        let (manager, persister, wallet_id, owner, contact, payload) =
+            wallet_with_contact_awaiting_its_account(&shared, field.to_vec()).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+
+        persister.stores.lock().unwrap().clear();
+        let registration = wallet
+            .identity()
+            .dashpay()
+            .register_external_contact_account(
+                &owner,
+                &bare_identity(contact.to_buffer()),
+                &payload,
+                zeroize::Zeroizing::new(shared),
+            )
+            .await
+            .expect("register");
+        assert_eq!(registration, ExternalAccountRegistration::Built);
+
+        {
+            let stores = persister.stores.lock().unwrap();
+            let round = stores
+                .iter()
+                .map(|(_, cs)| cs)
+                .find(|cs| !cs.account_registrations.is_empty())
+                .expect("the account was stored");
+            let stored = round
+                .contacts
+                .as_ref()
+                .and_then(|contacts| contacts.established.values().next())
+                .expect("the contact rides the account's round");
+            assert_eq!(stored.contact_shielded_address, Some(address));
+        }
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+    }
+
+    /// A round the store refuses builds neither the account nor the address,
+    /// so the retry that builds the account reads the address again.
+    #[tokio::test]
+    async fn should_read_the_shielded_address_again_when_the_account_round_is_retried() {
+        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+        use key_wallet::account::account_collection::DashpayAccountKey;
+
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+        let (manager, persister, wallet_id, owner, contact, payload) =
+            wallet_with_contact_awaiting_its_account(&shared, field.to_vec()).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let register = || async {
+            wallet
+                .identity()
+                .dashpay()
+                .register_external_contact_account(
+                    &owner,
+                    &bare_identity(contact.to_buffer()),
+                    &payload,
+                    zeroize::Zeroizing::new(shared),
+                )
+                .await
+        };
+
+        *persister.fail_stores.lock().unwrap() = true;
+        assert!(register().await.is_err());
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            None
+        );
+        {
+            let wm = manager.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&wallet_id).expect("info");
+            assert!(!info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&DashpayAccountKey {
+                    index: 0,
+                    user_identity_id: owner.to_buffer(),
+                    friend_identity_id: contact.to_buffer(),
+                }));
+        }
+
+        *persister.fail_stores.lock().unwrap() = false;
+        assert_eq!(
+            register().await.expect("register"),
+            ExternalAccountRegistration::Built
+        );
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+    }
+
     /// The seedless drain's RegisterReceiving path: `register_contact_account`
     /// with a **precomputed** receiving xpub (the Keychain signer derived our
     /// friendship key) builds the `DashpayReceivingFunds` account without

@@ -4908,58 +4908,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         built_from_ciphertext: &[u8],
         shared_key: &[u8; 32],
     ) {
-        // The request's ciphertext and the profile address this wallet knows
-        // the contact by, copied out so nothing below waits under the lock.
-        let (ciphertext, profile_address) = {
-            let wm = self.wallet_manager.read().await;
-            let Ok(info) = self.current_wallet_info(&wm) else {
-                return;
-            };
-            let Some(managed) = info.identity_manager.managed_identity(identity_id) else {
-                return;
-            };
-            let Some(contact) = managed.dashpay().established_contacts().get(contact_id) else {
-                return;
-            };
-            if contact.incoming_request.encrypted_public_key != built_from_ciphertext {
-                return;
-            }
-            // A sender this wallet tracks as an identity keeps its profile on
-            // its own record; any other sender's is in the contact cache. A
-            // tracked record not yet synced holds no profile, and the cache
-            // may still hold the one read before the sender was tracked. The
-            // profile is chosen first: a synced one without an address is the
-            // newer word, and the cache is not asked.
-            let profile_address = info
-                .identity_manager
-                .managed_identity(contact_id)
-                .and_then(|sender| sender.dashpay().profile.as_ref())
-                .or_else(|| {
-                    managed
-                        .dashpay()
-                        .contact_profiles
-                        .get(contact_id)
-                        .and_then(|entry| entry.profile.as_ref())
-                })
-                .and_then(|profile| profile.shielded_address.clone());
-            (
-                contact.incoming_request.encrypted_shielded_address.clone(),
-                profile_address,
+        let Some(ContactShieldedAddressRead {
+            field: ciphertext,
+            address,
+        }) = self
+            .read_contact_shielded_address(
+                identity_id,
+                contact_id,
+                built_from_ciphertext,
+                shared_key,
             )
+            .await
+        else {
+            return;
         };
-
-        let mut address = ciphertext.as_deref().and_then(|field| {
-            contact_request_shielded_address(shared_key, field, profile_address.as_deref())
-        });
-        if let Some(candidate) = address {
-            if self.is_own_shielded_address(&candidate).await {
-                tracing::debug!(
-                    owner = %identity_id, contact = %contact_id,
-                    "The contact request's shielded address is this wallet's own; leaving it unset"
-                );
-                address = None;
-            }
-        }
 
         let mut wm = self.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
@@ -5003,6 +4965,77 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         *contact = updated;
     }
 
+    /// Read what the contact's live incoming request gives as its shielded
+    /// address: the `encryptedShieldedAddress` field as it stands and the
+    /// address this wallet takes from it, if any. `None` when there is no
+    /// such contact on this wallet generation, or its live request no longer
+    /// carries `built_from_ciphertext`.
+    ///
+    /// Takes and releases its own guards, so the caller compares the field
+    /// returned with the live one again under the guard it writes with. The
+    /// caller must hold no wallet-manager guard.
+    pub(crate) async fn read_contact_shielded_address(
+        &self,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+        built_from_ciphertext: &[u8],
+        shared_key: &[u8; 32],
+    ) -> Option<ContactShieldedAddressRead> {
+        // The request's ciphertext and the profile address this wallet knows
+        // the contact by, copied out so nothing below waits under the lock.
+        let (ciphertext, profile_address) = {
+            let wm = self.wallet_manager.read().await;
+            let Ok(info) = self.current_wallet_info(&wm) else {
+                return None;
+            };
+            let managed = info.identity_manager.managed_identity(identity_id)?;
+            let contact = managed.dashpay().established_contacts().get(contact_id)?;
+            if contact.incoming_request.encrypted_public_key != built_from_ciphertext {
+                return None;
+            }
+            // A sender this wallet tracks as an identity keeps its profile on
+            // its own record; any other sender's is in the contact cache. A
+            // tracked record not yet synced holds no profile, and the cache
+            // may still hold the one read before the sender was tracked. The
+            // profile is chosen first: a synced one without an address is the
+            // newer word, and the cache is not asked.
+            let profile_address = info
+                .identity_manager
+                .managed_identity(contact_id)
+                .and_then(|sender| sender.dashpay().profile.as_ref())
+                .or_else(|| {
+                    managed
+                        .dashpay()
+                        .contact_profiles
+                        .get(contact_id)
+                        .and_then(|entry| entry.profile.as_ref())
+                })
+                .and_then(|profile| profile.shielded_address.clone());
+            (
+                contact.incoming_request.encrypted_shielded_address.clone(),
+                profile_address,
+            )
+        };
+
+        let mut address = ciphertext.as_deref().and_then(|field| {
+            contact_request_shielded_address(shared_key, field, profile_address.as_deref())
+        });
+        if let Some(candidate) = address {
+            if self.is_own_shielded_address(&candidate).await {
+                tracing::debug!(
+                    owner = %identity_id, contact = %contact_id,
+                    "The contact request's shielded address is this wallet's own; leaving it unset"
+                );
+                address = None;
+            }
+        }
+
+        Some(ContactShieldedAddressRead {
+            field: ciphertext,
+            address,
+        })
+    }
+
     /// Whether `address` belongs to one of this wallet's bound shielded
     /// accounts. A build without the `shielded` feature holds no such account.
     async fn is_own_shielded_address(&self, address: &[u8; 43]) -> bool {
@@ -5018,6 +5051,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             false
         }
     }
+}
+
+/// What [`DashPayView::read_contact_shielded_address`] read from a
+/// contact's live incoming request.
+pub(crate) struct ContactShieldedAddressRead {
+    /// The request's `encryptedShieldedAddress` when it was read.
+    pub(crate) field: Option<Vec<u8>>,
+    /// The address the wallet takes from it, `None` when it takes none.
+    pub(crate) address: Option<[u8; 43]>,
 }
 
 /// The shielded payment address a contact request's `encryptedShieldedAddress`
