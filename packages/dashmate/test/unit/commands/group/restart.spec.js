@@ -41,6 +41,7 @@ describe('Group restart command', () => {
       startGroupNodesTask,
       buildServicesTask,
       configGroup,
+      () => {},
     );
   }
 

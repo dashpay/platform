@@ -3,6 +3,7 @@ import { Listr } from 'listr2';
 import GroupBaseCommand from '../../oclif/command/GroupBaseCommand.js';
 import MuteOneLineError from '../../oclif/errors/MuteOneLineError.js';
 import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
+import printUnwrapped from '../../oclif/errors/printUnwrapped.js';
 
 export default class GroupRestartCommand extends GroupBaseCommand {
   static description = 'Restart group nodes';
@@ -24,6 +25,7 @@ export default class GroupRestartCommand extends GroupBaseCommand {
    * @param {startGroupNodesTask} startGroupNodesTask
    * @param {buildServicesTask} buildServicesTask
    * @param {Config[]} configGroup
+   * @param {assertPlatformCanStart} assertPlatformCanStart
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -37,7 +39,19 @@ export default class GroupRestartCommand extends GroupBaseCommand {
     startGroupNodesTask,
     buildServicesTask,
     configGroup,
+    assertPlatformCanStart,
   ) {
+    // Every member before any is stopped: a restart that cannot start again
+    // would leave the group down.
+    try {
+      await configGroup.reduce(
+        (checked, config) => checked.then(() => assertPlatformCanStart(config)),
+        Promise.resolve(),
+      );
+    } catch (e) {
+      throw printUnwrapped(e);
+    }
+
     const groupName = configGroup[0].get('group');
 
     // The whole group shares one set of locally built images, so one config
