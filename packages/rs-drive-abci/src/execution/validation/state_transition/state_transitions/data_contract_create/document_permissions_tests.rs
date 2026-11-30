@@ -16,6 +16,7 @@ use crate::platform_types::state_transitions_processing_result::StateTransitionE
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::consensus::basic::BasicError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::block::block_info::BlockInfo;
@@ -581,18 +582,25 @@ async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() 
         "the registry withdrawing deletion of its cards",
     );
 
-    // A create naming the cards as deletable is now refused
+    // A create naming the cards as deletable is now refused, for exactly that: the registry's
+    // card is no longer deletable, at the role leaf naming it
     let (state_transition, _) =
         create_transition_with_nonce(&owner, parsed(&club_with_card), 3).await;
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
-    assert!(
-        matches!(
-            outcome.block,
-            StateTransitionExecutionResult::PaidConsensusError { .. }
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError {
+            error:
+                ConsensusError::StateError(StateError::ReferencedDocumentTypeNotDeletableError(error)),
+            ..
+        } => {
+            assert_eq!(error.contract_id(), &registry);
+            assert_eq!(error.document_type_name(), "card");
+            assert_eq!(error.path(), "config.roles.registered");
+        }
+        result => panic!(
+            "expected the card refused as no longer deletable at the role leaf, got {result:?}"
         ),
-        "a create naming a permanent type as deletable: {:?}",
-        outcome.block
-    );
+    }
 
     // The club, created before, still updates
     let mut added_type = club_with_card;
