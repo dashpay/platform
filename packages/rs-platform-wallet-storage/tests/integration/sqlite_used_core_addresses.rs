@@ -408,6 +408,17 @@ fn should_clear_the_stored_used_mark_of_a_released_unsent_funding_address() {
         )
         .unwrap();
 
+    // The matching release runs first, while the marks are still buffered:
+    // it must flush them before clearing, or index 0 would come back used.
+    persister
+        .release_unsent_pool_address(
+            w,
+            &AccountType::IdentityTopUpNotBoundToIdentity,
+            pool_type,
+            0,
+            &released,
+        )
+        .expect("release");
     // Another address at index 1: refused by its script, nothing changes.
     persister
         .release_unsent_pool_address(
@@ -418,15 +429,6 @@ fn should_clear_the_stored_used_mark_of_a_released_unsent_funding_address() {
             &released,
         )
         .expect("a release that matches no row");
-    persister
-        .release_unsent_pool_address(
-            w,
-            &AccountType::IdentityTopUpNotBoundToIdentity,
-            pool_type,
-            0,
-            &released,
-        )
-        .expect("release");
     drop(persister);
 
     let state = reopen(&path).load().expect("load");
@@ -852,7 +854,8 @@ fn should_extend_an_upgraded_funding_pool_past_a_lock_stored_on_chain() {
         .expect("unbound top-up account")
         .account_xpub;
     // A mempool-only lock paying an address past the window moves nothing: it
-    // may never have been accepted.
+    // may never have been accepted. It pays the last address the confirmed
+    // lock's move generates, so counting it would move the window again.
     let mut probe = unbound_top_up_pool(&mut info).clone();
     probe
         .generate_addresses(
@@ -860,9 +863,7 @@ fn should_extend_an_upgraded_funding_pool_past_a_lock_stored_on_chain() {
             &key_wallet::managed_account::address_pool::KeySource::Public(xpub),
         )
         .unwrap();
-    let far = probe.addresses()[&(highest + gap_limit * 2)]
-        .address
-        .clone();
+    let far = probe.addresses()[&(highest + gap_limit)].address.clone();
     persister
         .store(
             w,
@@ -1091,5 +1092,46 @@ fn should_keep_an_unreadable_used_funding_row_used_under_recovery() {
     assert!(
         pool.addresses()[&1].is_used(),
         "the unreadable used row's key is not handed out again"
+    );
+}
+
+/// A funding row whose index is past the normal child range names no key the
+/// account can derive or hand out. Under `LoadPolicy::Recovery` it is skipped
+/// and the wallet loads with its other pools; under Strict it fails the load.
+#[test]
+fn should_skip_a_funding_row_past_the_normal_index_range_under_recovery() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xE9);
+    let (_wallet, _info, manifest) = funding_test_wallet(0x4E);
+    register_wallet(&persister, w, manifest, Vec::new());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO core_address_pool \
+            (wallet_id, account_type, account_index, key_class, user_identity_id, \
+             friend_identity_id, pool_type, address_index, script, used) \
+         VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
+                 2, 2147483648, x'6a', 1)",
+        rusqlite::params![w.as_slice()],
+    )
+    .unwrap();
+    drop(conn);
+    drop(persister);
+
+    assert!(
+        reopen(&path).load().is_err(),
+        "Strict refuses the contradictory row"
+    );
+    let recovery = SqlitePersister::open(
+        SqlitePersisterConfig::new(&path)
+            .with_load_policy(platform_wallet_storage::LoadPolicy::Recovery),
+    )
+    .unwrap();
+    let state = recovery.load().expect("tolerated under Recovery");
+    let mut restored = state.wallets[&w].wallet_info.clone();
+    let pool = unbound_top_up_pool(&mut restored);
+    assert!(!pool.addresses().contains_key(&2_147_483_648));
+    assert!(
+        !pool.addresses().values().any(|address| address.is_used()),
+        "the skipped row closes nothing"
     );
 }

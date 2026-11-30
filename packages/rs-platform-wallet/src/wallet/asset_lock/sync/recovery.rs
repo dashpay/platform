@@ -986,6 +986,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            // Only on the generation this manager was created for, as a build
+            // is (`build.rs`). A handle kept across a removal and re-creation
+            // from the same seed would otherwise read the replacement's row,
+            // claim its dispatch window in this manager's map, which the
+            // replacement's rejection cleanup never consults, and send a lock
+            // that cleanup has removed and called safe to rebuild.
+            if !Arc::ptr_eq(&info.generation, &self.generation) {
+                return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                    self.wallet_id,
+                )));
+            }
             let tracked_count = info.tracked_asset_locks.len();
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 tracing::warn!(
@@ -2206,6 +2217,113 @@ mod tests {
             .expect("funded fixture has BIP44 account 0")
             .transactions_mut()
             .insert(record.txid, record);
+    }
+
+    /// A handle from a wallet that was removed and re-created from the same
+    /// seed resumes nothing: the row it would read is the replacement's, and
+    /// its dispatch claim would sit in a map the replacement's rejection
+    /// cleanup never consults. Two managers for one wallet id, each with its
+    /// own generation, not two clones of one manager.
+    #[tokio::test]
+    async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
+        let (wallet_manager, wallet_id, generation, signer) =
+            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .build()
+                .expect("mock sdk"),
+        );
+        let current_broadcaster = Arc::new(RecordingBroadcaster::default());
+        let current = AssetLockManager::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::clone(&current_broadcaster),
+            WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+            Arc::clone(&generation),
+        );
+        let stale_broadcaster = Arc::new(RecordingBroadcaster::default());
+        let stale = AssetLockManager::new(
+            sdk,
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::clone(&stale_broadcaster),
+            WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+            Arc::new(WalletGeneration::new()),
+        );
+        let (transaction, _path) = current
+            .build_asset_lock_transaction(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                4,
+                &signer,
+            )
+            .await
+            .expect("build asset lock");
+        let out_point = OutPoint::new(transaction.txid(), 0);
+        {
+            let mut wm = wallet_manager.write().await;
+            let info = wm
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet must remain registered");
+            info.tracked_asset_locks.insert(
+                out_point,
+                TrackedAssetLock {
+                    operation_id: None,
+                    shielded_recipient: None,
+                    identity_recipient: None,
+                    out_point,
+                    transaction: transaction.clone(),
+                    account_index: 0,
+                    funding_type: AssetLockFundingType::IdentityRegistration,
+                    identity_index: 4,
+                    amount: 1_000_000,
+                    status: AssetLockStatus::Built,
+                    proof: None,
+                },
+            );
+        }
+
+        let refused = stale
+            .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
+            .await
+            .expect_err("a replaced generation must not resume");
+        assert!(
+            matches!(refused, PlatformWalletError::WalletNotFound(_)),
+            "unexpected error: {refused:?}"
+        );
+        assert!(stale_broadcaster
+            .transactions
+            .lock()
+            .expect("recording broadcaster mutex")
+            .is_empty());
+        assert!(
+            stale
+                .resume_dispatch_claims
+                .lock()
+                .expect("claims mutex")
+                .is_empty(),
+            "the stale manager must not claim the replacement's lock"
+        );
+
+        // The manager of the current generation still resumes it.
+        let timed_out = current
+            .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
+            .await
+            .expect_err("no proof event should arrive");
+        assert!(matches!(timed_out, PlatformWalletError::FinalityTimeout(_)));
+        assert_eq!(
+            current_broadcaster
+                .transactions
+                .lock()
+                .expect("recording broadcaster mutex")
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -370,6 +370,26 @@ impl IdentityWallet {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        let (_proved, recorded) = self
+            .top_up_managed_identity_with_funding(identity_id, funding, asset_lock_signer, settings)
+            .await?;
+        Ok(recorded)
+    }
+
+    /// [`Self::top_up_identity_with_funding`], returning both the balance
+    /// Platform proved for this top-up and the one recorded on the identity
+    /// (which keeps a newer balance sync already stored). The managed API
+    /// reports the recorded one; a resume reports the proved one.
+    async fn top_up_managed_identity_with_funding<AS>(
+        &self,
+        identity_id: &Identifier,
+        funding: AssetLockFunding,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<(u64, u64), PlatformWalletError>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
         let funding = apply_top_up_minimum(funding)?;
         // Step 1: retrieve the identity + its HD index.
         let (identity, identity_index) = {
@@ -392,7 +412,7 @@ impl IdentityWallet {
 
         // Steps 2–3. A resumed unbound top-up lock pays this identity only if
         // its row recorded it; a new lock is bound and records nothing.
-        let (mut new_balance, metadata) = self
+        let (proved, metadata) = self
             .submit_top_up_with_funding(
                 &identity,
                 funding,
@@ -406,10 +426,10 @@ impl IdentityWallet {
 
         // Step 4 (best-effort): persist the new balance. The tracked lock was
         // already consumed in step 3.
-        new_balance = self
-            .record_core_top_up_balance(identity_id, new_balance, metadata)
+        let recorded = self
+            .record_core_top_up_balance(identity_id, proved, metadata)
             .await;
-        Ok(new_balance)
+        Ok((proved, recorded))
     }
 
     /// Top up someone else's identity — one this wallet does not manage —
@@ -629,8 +649,16 @@ impl IdentityWallet {
             consume_invitation_voucher: false,
         };
         let new_balance = if managed {
-            self.top_up_identity_with_funding(&identity_id, funding, asset_lock_signer, settings)
-                .await?
+            // The balance proved for this top-up, which this API promises,
+            // not a newer one sync may already have recorded.
+            self.top_up_managed_identity_with_funding(
+                &identity_id,
+                funding,
+                asset_lock_signer,
+                settings,
+            )
+            .await?
+            .0
         } else {
             // An existing lock: nothing is built, so nothing to observe.
             self.top_up_external_identity_with_funding(
@@ -732,7 +760,7 @@ impl IdentityWallet {
                 );
                 let (chain_proof, path) = self
                     .asset_locks
-                    .resolve_chain_proof_after_is_timeout(&out_point, None)
+                    .resolve_top_up_chain_proof_after_is_timeout(&out_point, None, identity.id())
                     .await?;
                 ResolvedFunding {
                     proof: chain_proof,

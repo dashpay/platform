@@ -26,6 +26,8 @@ use key_wallet::wallet::managed_wallet_info::transaction_builder::BuilderError;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet_manager::WalletManager;
+use tokio::sync::RwLock;
 
 use crate::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, PersistenceCapabilities,
@@ -34,7 +36,7 @@ use crate::changeset::{
 use crate::error::PlatformWalletError;
 use crate::wallet::core::InBroadcastPin;
 use crate::wallet::persister::NotDurable;
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
@@ -1775,7 +1777,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     removed: [out_point].into(),
                     ..Default::default()
                 });
-                let mut in_broadcast_pin = in_broadcast_pin;
                 // The row may have been committed by another flush before its
                 // removal, and the wallet removed and loaded again meanwhile:
                 // the replacement may then track the lock and resume it, so
@@ -1786,15 +1787,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // can hold the row. Otherwise the outcome is unknown: the
                 // index, inputs and fence stay, as on the send path's
                 // generation check.
-                let still_current = removal.is_ok()
-                    && self
-                        .wallet_manager
-                        .read()
-                        .await
-                        .get_wallet_info(&self.wallet_id)
-                        .is_some_and(|info| in_broadcast_pin.is_on(&info.generation));
+                //
+                // The check and the fence's verdict run in a task of their
+                // own, which owns the pin: a caller cancelled while the
+                // manager read waits must not drop the pin with its default
+                // pending verdict for a lock that is durably gone from a
+                // wallet still current, which nothing would ever clear.
+                let (in_broadcast_pin, still_current) = settle_abandoned_pin_on_current_generation(
+                    in_broadcast_pin,
+                    removal.is_ok(),
+                    Arc::clone(&self.wallet_manager),
+                    self.wallet_id,
+                )
+                .await;
                 if still_current {
-                    in_broadcast_pin.settle_released_on_drop();
                     self.hand_back_unsent_funding_index(
                         &in_broadcast_pin,
                         funding_type,
@@ -2129,15 +2135,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // 4. Transition to Broadcast only if no concurrent flow advanced the
         //    row while this call awaited the network. Replacing a finalized
         //    status here would retain its proof under the weaker status.
-        if let Some(cs_broadcast) = self
+        //    The gate is no longer held, so the wallet can be removed, or the
+        //    row with it, before this write. The network has the lock by then:
+        //    a "wallet not found" or "not tracked" here must not reach the
+        //    caller as one, since `WalletNotFound` reads as nothing sent and a
+        //    retry would fund a second lock. Such a miss is the unknown
+        //    outcome the removed-generation path reports.
+        let advanced = self
             .advance_asset_lock_status_if(
                 &out_point,
                 |current| *current == AssetLockStatus::Built,
                 AssetLockStatus::Broadcast,
                 None,
             )
-            .await?
-        {
+            .await
+            .map_err(|error| match error {
+                PlatformWalletError::WalletNotFound(_)
+                | PlatformWalletError::AssetLockProofWait(_) => {
+                    tracing::warn!(
+                        %out_point,
+                        %error,
+                        "asset lock accepted by the network, but its wallet or row was \
+                         removed before the status write"
+                    );
+                    PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
+                        "asset lock {out_point} was sent, but wallet {} or its row was removed \
+                         before the send was recorded; resume it instead of funding another: \
+                         {error}",
+                        hex::encode(self.wallet_id)
+                    ))
+                }
+                other => other,
+            })?;
+        if let Some(cs_broadcast) = advanced {
             self.queue_asset_lock_changeset(cs_broadcast);
         }
 
@@ -2283,6 +2313,36 @@ fn map_builder_error(e: AssetLockError, requested: u64) -> PlatformWalletError {
         other => {
             PlatformWalletError::AssetLockTransaction(format!("Asset lock builder failed: {other}"))
         }
+    }
+}
+
+/// Whether an abandoned build's wallet is still on the pin's generation, read
+/// once the row's removal is durable (`removal_durable`), with the pin settled
+/// released when it is. Runs in a task of its own that owns the pin until the
+/// verdict is set, so cancelling the caller cannot leave the fence pending for
+/// a lock no wallet can send: the task finishes, and the pin it then drops (or
+/// hands back) carries the verdict the read decided.
+async fn settle_abandoned_pin_on_current_generation(
+    mut pin: InBroadcastPin,
+    removal_durable: bool,
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+) -> (InBroadcastPin, bool) {
+    let task = tokio::spawn(async move {
+        let still_current = removal_durable
+            && wallet_manager
+                .read()
+                .await
+                .get_wallet_info(&wallet_id)
+                .is_some_and(|info| pin.is_on(&info.generation));
+        if still_current {
+            pin.settle_released_on_drop();
+        }
+        (pin, still_current)
+    });
+    match task.await {
+        Ok(settled) => settled,
+        Err(join_error) => std::panic::resume_unwind(join_error.into_panic()),
     }
 }
 
@@ -4205,6 +4265,144 @@ mod tests {
     /// replacement may track the lock and resume it, so the call reports an
     /// unknown outcome, not a build that is safe to retry, and keeps the
     /// funding index and inputs.
+    /// [`AlwaysRejectedBroadcaster`] that counts its calls, so a test can tell a
+    /// retry refused before the network from one rejected by it.
+    #[derive(Default)]
+    struct CountingRejectedBroadcaster {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingRejectedBroadcaster {
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for CountingRejectedBroadcaster {
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            AlwaysRejectedBroadcaster.broadcast(transaction).await
+        }
+    }
+
+    /// Accepts the broadcast after removing the lock's tracked row, as a
+    /// wallet removal finishing between the send and its status write does.
+    #[derive(Default)]
+    struct RowRemovingOkBroadcaster {
+        wallet: std::sync::OnceLock<(Arc<RwLock<WalletManager<PlatformWalletInfo>>>, WalletId)>,
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for RowRemovingOkBroadcaster {
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            let (wallet_manager, wallet_id) = self.wallet.get().expect("wallet set");
+            let mut wm = wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(wallet_id) {
+                info.tracked_asset_locks
+                    .remove(&OutPoint::new(transaction.txid(), 0));
+            }
+            Ok(transaction.txid())
+        }
+    }
+
+    /// A send the network accepted is never reported as not found, which
+    /// reads as nothing sent: a row removed before the status write is the
+    /// unknown outcome, which says to resume rather than fund another.
+    #[tokio::test]
+    async fn should_not_report_an_accepted_lock_as_not_found() {
+        let broadcaster = Arc::new(RowRemovingOkBroadcaster::default());
+        let (manager, signer, _persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        broadcaster
+            .wallet
+            .set((Arc::clone(&manager.wallet_manager), manager.wallet_id))
+            .unwrap_or_else(|_| panic!("wallet set once"));
+
+        let error = manager
+            .broadcast_funded_asset_lock(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("the status write finds no row");
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::TransactionBroadcastUnconfirmed(message)
+                    if message.contains("was sent")
+            ),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    /// A caller cancelled while an abandon's generation check waits on the
+    /// manager lock, after the row's removal is durable, still has its fence
+    /// released: the check finishes in its own task and settles the pin. With
+    /// the removal not durable, the same cancellation leaves the fence
+    /// pending, as it must.
+    #[tokio::test]
+    async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
+        for removal_durable in [true, false] {
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let (manager, _signer, _persistence) = funded_asset_lock_manager(broadcaster).await;
+            let input = OutPoint::new(Txid::from_byte_array([0x5a; 32]), removal_durable as u32);
+            let tx = Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![dashcore::TxIn {
+                    previous_output: input,
+                    ..Default::default()
+                }],
+                output: vec![],
+                special_transaction_payload: None,
+            };
+            let pin = manager.generation.pin_in_broadcast(&tx);
+
+            let held = manager.wallet_manager.write().await;
+            let check = super::settle_abandoned_pin_on_current_generation(
+                pin,
+                removal_durable,
+                Arc::clone(&manager.wallet_manager),
+                manager.wallet_id,
+            );
+            // Cancelled by the timeout. An uncertain removal reads nothing,
+            // so its check can finish first; a durable one waits on the lock.
+            let finished = tokio::time::timeout(Duration::from_millis(20), check).await;
+            assert_eq!(
+                finished.is_err(),
+                removal_durable,
+                "only a durable removal's check waits on the held manager lock"
+            );
+            drop(finished);
+            drop(held);
+
+            let mut state = manager.generation.in_broadcast_fence_state(&input);
+            for _ in 0..200 {
+                if state.is_none() || state.is_some_and(|(dispatching, _, _)| dispatching == 0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                state = manager.generation.in_broadcast_fence_state(&input);
+            }
+            if removal_durable {
+                assert_eq!(
+                    state, None,
+                    "a durable removal on a current wallet releases the fence"
+                );
+            } else {
+                assert_eq!(
+                    state.map(|(dispatching, pending, _)| (dispatching, pending)),
+                    Some((0, true)),
+                    "an uncertain removal keeps the fence pending"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn should_not_report_a_lock_abandoned_when_the_wallet_turned_over_meanwhile() {
         use crate::changeset::AssetLockRecipient;
@@ -4638,8 +4836,9 @@ mod tests {
                     fail_flush: flush_fails,
                     ..Default::default()
                 });
+                let broadcaster = Arc::new(CountingRejectedBroadcaster::default());
                 let (manager, signer) = funded_asset_lock_manager_with_persistence(
-                    Arc::new(AlwaysRejectedBroadcaster),
+                    Arc::clone(&broadcaster),
                     Arc::clone(&persistence),
                 )
                 .await;
@@ -4685,9 +4884,14 @@ mod tests {
                         )
                         .await;
                     assert!(
-                        !matches!(retry, Err(PlatformWalletError::TransactionBroadcast(_))),
+                        retry.is_err(),
+                        "{funding_type:?}: the inputs stay reserved: {retry:?}"
+                    );
+                    assert_eq!(
+                        broadcaster.calls(),
+                        1,
                         "{funding_type:?}: the inputs stay reserved, so no second lock is \
-                         built from them and rejected: {retry:?}"
+                         built from them and sent: {retry:?}"
                     );
                 } else {
                     assert!(
