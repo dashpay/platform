@@ -1931,13 +1931,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    whatever the wallet (or one re-created under its id) builds from
         //    the same inputs. A removed generation sends nothing. The gate is
         //    taken holding no manager lock, as teardown takes it.
-        let lifecycle = in_broadcast_pin.generation().payment_guard_owned().await;
-        let is_current = self
-            .wallet_manager
-            .read()
-            .await
-            .get_wallet_info(&self.wallet_id)
-            .is_some_and(|info| in_broadcast_pin.is_on(&info.generation));
+        //
+        //    It is taken without waiting. A shielded funding reaches here
+        //    holding `shield_guard`, which ranks after the gate: a bind holds
+        //    the gate and waits for `shield_guard`, so waiting here behind a
+        //    teardown queued behind that bind would deadlock all three. A
+        //    gate held or queued for by a teardown means the generation is
+        //    being removed; waiting would only reach the removed-generation
+        //    outcome below, so it is reported now.
+        let lifecycle = in_broadcast_pin.generation().try_payment_guard_owned();
+        let is_current = lifecycle.is_some()
+            && self
+                .wallet_manager
+                .read()
+                .await
+                .get_wallet_info(&self.wallet_id)
+                .is_some_and(|info| in_broadcast_pin.is_on(&info.generation));
         if !is_current {
             // This generation's teardown has completed; there is nothing left
             // for its gate to exclude.
@@ -1955,7 +1964,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
                 format!(
                     "asset lock {out_point} was not sent by this call: wallet {} was removed \
-                     before the send, and the lock may still be sent by a resume or by the \
+                     (or was being removed) before the send, and the lock may still be sent by \
+                     a resume or by the \
                      wallet now under that id, so its row and inputs stay; resume it instead \
                      of funding another",
                     hex::encode(self.wallet_id)
@@ -4265,6 +4275,52 @@ mod tests {
     /// replacement may track the lock and resume it, so the call reports an
     /// unknown outcome, not a build that is safe to retry, and keeps the
     /// funding index and inputs.
+    /// A send that reaches the lifecycle gate while a teardown is queued for it
+    /// does not wait there: a shielded funding arrives holding `shield_guard`,
+    /// and a bind holding the gate can be waiting on that, so waiting behind
+    /// the teardown would deadlock. The generation is being removed, so the
+    /// send is refused as for a removed one: nothing sent, outcome unknown.
+    #[tokio::test]
+    async fn should_not_wait_on_the_lifecycle_gate_behind_a_queued_teardown() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, _persistence) =
+            funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        // An operation holding the gate keeps the teardown queued.
+        let held = manager.generation.payment_guard_owned().await;
+        let generation = Arc::clone(&manager.generation);
+        let teardown = tokio::spawn(async move {
+            let _guard = generation.teardown_guard().await;
+        });
+        while manager.generation.try_payment_guard_owned().is_some() {
+            tokio::task::yield_now().await;
+        }
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.broadcast_funded_asset_lock(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            ),
+        )
+        .await
+        .expect("the send must not wait behind the queued teardown");
+        assert!(
+            matches!(
+                &result,
+                Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                    if message.contains("being removed")
+            ),
+            "{result:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0, "nothing was sent");
+
+        drop(held);
+        teardown.await.expect("teardown completes");
+    }
+
     /// [`AlwaysRejectedBroadcaster`] that counts its calls, so a test can tell a
     /// retry refused before the network from one rejected by it.
     #[derive(Default)]
