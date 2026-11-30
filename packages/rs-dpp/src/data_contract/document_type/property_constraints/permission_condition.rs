@@ -351,9 +351,11 @@ impl GuardWalk<'_, '_> {
             },
             // A total matching a key by the elements of an array of the document reads that
             // array, which counts nothing when the document leaves it out; every other value
-            // a filter binds is required of the document
+            // a filter binds is required of the document. `countOf` takes its filter second,
+            // `sumOf` third, after the summed property
             COUNT_OF | SUM_OF => {
-                let filter = body.as_array().and_then(|parts| parts.get(1));
+                let filter_index = if key == SUM_OF { 2 } else { 1 };
+                let filter = body.as_array().and_then(|parts| parts.get(filter_index));
                 let mut walked = Ok(());
                 if let Some(Value::Map(entries)) = filter {
                     for (_, binding) in entries {
@@ -579,6 +581,30 @@ mod tests {
                 Some(path.to_string()),
                 "{condition:?}"
             );
+        }
+    }
+
+    /// A total whose filter matches a key by the elements of an array of the document reads
+    /// that array: left out, the total counts nothing, so without a guard a default decides.
+    /// `countOf` takes its filter second, `sumOf` third, after the summed property.
+    #[test]
+    fn should_refuse_an_unguarded_array_a_total_filters_by() {
+        for condition in [
+            platform_value!({ "lessThan": [{ "countOf": ["vote", { "pollId": { "in": "flags" } }] }, 5] }),
+            platform_value!({ "lessThan": [{ "sumOf": ["vote", "weight", { "pollId": { "in": "flags" } }] }, 5] }),
+        ] {
+            assert_eq!(
+                unguarded(condition.clone()).map(|(read, _)| read),
+                Some("flags".to_string()),
+                "{condition:?}"
+            );
+        }
+        // Guarded, both read nothing left out
+        for condition in [
+            platform_value!({ "allOf": [ { "present": "flags" }, { "lessThan": [{ "countOf": ["vote", { "pollId": { "in": "flags" } }] }, 5] } ] }),
+            platform_value!({ "allOf": [ { "present": "flags" }, { "lessThan": [{ "sumOf": ["vote", "weight", { "pollId": { "in": "flags" } }] }, 5] } ] }),
+        ] {
+            assert_eq!(unguarded(condition.clone()), None, "{condition:?}");
         }
     }
 
