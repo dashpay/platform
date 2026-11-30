@@ -2430,6 +2430,68 @@
       ]
     },
     {
+      "id": "tokens.config_update_simple_values",
+      "title": "Change a token's mint destination, mint recipient choice, main control group and minimum pool notes",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_update_config_and_refresh"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "TokenConfigChange.newTokensDestinationIdentity, .mintingAllowChoosingDestination, .mainControlGroup and .minimumPoolNotesForOutgoing render change item tags 2 to 5 and their payloads for ManagedPlatformWallet.tokenUpdateConfig. The Update Mint Destination, Update Mint Recipient Choice and Update Main Control Group forms (built on TokenConfigChangeForm) submit the first three and store the contract the update produced. The minimum pool notes change has no form: PersistentToken does not store the token's shielded pool settings. Platform alone decides whether the signing identity may make a change and whether the identity or group it names exists; its refusal reaches the form as a consensus rejection. The forms' rows are not gated on the stored rules, and the forms are single-signer only: they send no group information, so a change that needs more signatures cannot be made from the app yet. Not yet run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge already passes any change item tag and payload to platform_wallet_token_update_config_and_refresh, but TokenConfigChange has only MaxSupply and KotlinExampleApp has no controls. Port the four TokenConfigChange cases (tags 2 to 5) from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenActions.swift and the SwiftExampleApp forms built on TokenConfigChangeForm, reusing their tokenMintDestination.*, tokenMintRecipientChoice.* and tokenMainControlGroup.* accessibility identifiers as testTags."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
+          "id": "should_decode_a_main_control_group_and_its_removal",
+          "command": "cargo test -p platform-wallet-ffi --lib update_config",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenConfigUpdateDecodingTests.swift",
+          "id": "testShouldRenderTheMainControlGroupPayload",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenConfigUpdateDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-22",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-23",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-24",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "tokens.max_supply_proposal_discovery",
       "title": "Pending max-supply group proposals are discoverable",
       "area": "example_app",
