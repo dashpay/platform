@@ -549,9 +549,9 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
         CheckTxLevel::Recheck => {
             // A transition admitted before an emergency switch was flipped leaves the mempool
             // once the switch gates it. A recheck verifies no signature and loads no signing
-            // key, so while a switch refuses something the signing key is read for it: without
-            // that, a transition signed with a key of a gated type would stay in every mempool
-            // until a proposer tried it.
+            // key, so while the switch of a key type refuses the signing key is read for it:
+            // without that, a transition signed with a key of a gated type would stay in every
+            // mempool until a proposer tried it.
             let last_block_time_ms = platform.state.last_block_info().time_ms;
             let signing_identity = state_transition.emergency_switch_signing_identity_for_recheck(
                 platform.drive,

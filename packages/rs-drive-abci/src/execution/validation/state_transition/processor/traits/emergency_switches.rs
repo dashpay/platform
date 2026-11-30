@@ -4,11 +4,12 @@ use crate::execution::validation::state_transition::processor::identity_based_si
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::PartialIdentity;
+use dpp::identity::{KeyType, PartialIdentity};
 use dpp::prelude::TimestampMillis;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use dpp::voting::emergency_switch::EmergencySwitch;
 use drive::drive::identity::key::fetch::IdentityKeysRequest;
 use drive::drive::Drive;
 
@@ -44,10 +45,11 @@ pub(crate) trait StateTransitionEmergencySwitchValidationV0 {
     /// before the switch was flipped.
     ///
     /// A recheck verifies no signature and loads no signing key, so the key is read here, and
-    /// only while some switch refuses something at `time_ms`: outside an emergency a recheck
-    /// reads nothing more than it did. `None` when nothing is refused, when the transition is
-    /// not signed with an identity key, or when the identity or the key is gone, which the
-    /// block's signature check refuses.
+    /// only while the switch of some key type refuses at `time_ms`: outside that a recheck
+    /// reads nothing more than it did, a pause of withdrawals or of platform address spends
+    /// included. `None` when no key type is refused, when the transition is not signed with
+    /// an identity key, or when the identity or the key is gone, which the block's signature
+    /// check refuses.
     ///
     /// # Parameters
     /// - `drive`: Drive, read at the committed state.
@@ -137,11 +139,16 @@ impl StateTransitionEmergencySwitchValidationV0 for StateTransition {
         {
             return Ok(None);
         }
-        let something_is_refused = platform_state
-            .emergency_switch_statuses()
-            .values()
-            .any(|status| status.blocks_at(time_ms));
-        if !something_is_refused
+        // Only the switch of a key type depends on the signing key. A pause of anything else
+        // (withdrawals, platform address spends) is checked without it.
+        let statuses = platform_state.emergency_switch_statuses();
+        let a_key_type_is_refused = !statuses.is_empty()
+            && KeyType::all_key_types().into_iter().any(|key_type| {
+                statuses
+                    .get(&EmergencySwitch::for_key_type(key_type))
+                    .is_some_and(|status| status.blocks_at(time_ms))
+            });
+        if !a_key_type_is_refused
             || !self.uses_identity_in_state()
             || !self.validates_signature_based_on_identity_info()
         {

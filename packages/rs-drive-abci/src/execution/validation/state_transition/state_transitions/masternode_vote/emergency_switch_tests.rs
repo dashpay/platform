@@ -626,6 +626,21 @@ async fn should_refuse_a_withdrawal_to_core_while_the_switch_is_paused() {
         .1
         .expect("expected check tx to answer");
     assert!(!rechecked.is_valid());
+    // This pause does not depend on the key that signed, so a recheck reads no signing key
+    // for it.
+    let signing_identity = StateTransition::deserialize_from_bytes_untrusted_in_version(
+        &serialized_withdrawal,
+        platform_version,
+    )
+    .expect("expected to deserialize the withdrawal")
+    .emergency_switch_signing_identity_for_recheck(
+        &platform.drive,
+        &platform.state.load(),
+        now(&platform),
+        platform_version,
+    )
+    .expect("expected the recheck lookup to run");
+    assert!(signing_identity.is_none());
 
     // The pause over, the same withdrawal goes through: the refusal used nothing of it.
     start_block(&platform, paused_at + HOUR);
@@ -689,6 +704,22 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
             "check tx {level:?}"
         );
     }
+    let read_for_recheck = StateTransition::from(yes_no_vote.clone())
+        .emergency_switch_signing_identity_for_recheck(
+            &platform.drive,
+            &platform_state,
+            now(&platform),
+            PlatformVersion::latest(),
+        )
+        .expect("expected the recheck lookup to run")
+        .expect("expected the signing key to be read while a key type is refused");
+    assert_eq!(
+        read_for_recheck
+            .loaded_public_keys
+            .get(&evonodes[3].voting_key.id())
+            .map(|key| key.key_type()),
+        Some(KeyType::ECDSA_HASH160)
+    );
 
     let result = StateTransition::from(yes_no_vote)
         .validate_emergency_switches(
