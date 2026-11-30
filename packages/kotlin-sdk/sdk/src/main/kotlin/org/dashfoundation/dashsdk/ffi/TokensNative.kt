@@ -199,7 +199,12 @@ internal object TokensNative {
      * MintingAllowChoosingDestination (`{"allow":true}` or
      * `{"allow":false}`), 4 = MainControlGroup (`{"groupPosition":<u16>}` or
      * `{"groupPosition":null}`), 5 = MinimumPoolNotesForOutgoing
-     * (`{"minimumPoolNotes":"<u64>"}`). The typed `TokenConfigChange` offers
+     * (`{"minimumPoolNotes":"<u64>"}`), 6 to 31 = the 26 items that name
+     * who may do something, in the order of `ACTION_TAKERS_ITEMS` in
+     * `rs-platform-wallet-ffi/src/tokens/update_config.rs`
+     * (`{"actionTakers":{"$type":"noOne"}}`, `{"$type":"contractOwner"}`,
+     * `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
+     * or `{"$type":"group","position":<u16>}`). The typed `TokenConfigChange` offers
      * only MaxSupply so far. Group-gatable.
      * Returns the outcome JSON (see `TokenConfigUpdateOutcome.fromJson`).
      */

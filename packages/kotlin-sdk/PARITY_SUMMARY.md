@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **62**
+Capabilities tracked: **63**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 41 | 19 | 1 | 1 |
-| Swift | Example app | 7 | 40 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 7 | 1 |
-| Kotlin | Example app | 7 | 35 | 9 | 11 |
+| Swift | SDK | 42 | 19 | 1 | 1 |
+| Swift | Example app | 7 | 41 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 8 | 1 |
+| Kotlin | Example app | 7 | 35 | 10 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 40 |
-| Kotlin | 9 | 18 | 35 |
+| Swift | 2 | 20 | 41 |
+| Kotlin | 9 | 18 | 36 |
 
 ## Capability status
 
@@ -56,6 +56,7 @@ Capabilities tracked: **62**
 | `tokens.config_update_refreshed_contract` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `tokens.marketplace_trade_mode_update` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `tokens.config_update_simple_values` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
+| `tokens.config_update_action_takers` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `tokens.max_supply_proposal_discovery` | partial / partial / not_applicable | partial / partial / not_applicable |
 | `core.immature_balance_display` | supported / supported / not_applicable | supported / supported / not_applicable |
 | `security.key_security_policy_alias_split` | not-applicable / not-applicable / not_applicable | supported / supported / tested |
