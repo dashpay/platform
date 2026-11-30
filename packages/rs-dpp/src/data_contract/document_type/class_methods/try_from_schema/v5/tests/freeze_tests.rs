@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::block::block_info::BlockInfo;
+use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
+use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::DataContractV0Setters;
 use crate::data_contract::config::v2::DataContractConfigV2;
 use crate::data_contract::config::DataContractConfig;
@@ -22,6 +24,33 @@ fn update_errors(old: &Value, new: &Value) -> Vec<u32> {
         .iter()
         .map(ErrorWithCode::code)
         .collect()
+}
+
+/// The paths of the incompatible schema changes the update from `old` to `new` reports, sorted,
+/// and the codes of any other errors.
+fn incompatible_paths(old: &Value, new: &Value) -> (Vec<String>, Vec<u32>) {
+    let old = accepted(old);
+    let new = accepted(new);
+    let mut paths = Vec::new();
+    let mut others = Vec::new();
+    for error in old
+        .validate_update(&new, &BlockInfo::default(), &TEST_PLATFORM_V5)
+        .expect("the update is judged")
+        .errors
+    {
+        match &error {
+            ConsensusError::BasicError(BasicError::IncompatibleDocumentTypeSchemaError(
+                incompatible,
+            )) => paths.push(format!(
+                "{} {}",
+                incompatible.document_type_name(),
+                incompatible.property_path()
+            )),
+            _ => others.push(error.code()),
+        }
+    }
+    paths.sort();
+    (paths, others)
 }
 
 #[test]
@@ -44,7 +73,8 @@ fn should_accept_an_update_keeping_the_rules_and_adding_a_type_with_permissions(
     assert_eq!(update_errors(&old, &new), Vec::<u32>::new());
 }
 
-/// Every change to the rules is reported at its own path, as an incompatible schema change.
+/// Every change to the rules is reported once, at its own path, as an incompatible schema
+/// change of the document type.
 #[test]
 fn should_refuse_changing_the_rules_and_report_every_change() {
     let old = club();
@@ -52,15 +82,27 @@ fn should_refuse_changing_the_rules_and_report_every_change() {
     new["documentSchemas"]["event"]["permissions"]["adminsCancel"]["roles"] =
         json!("$contractOwner");
     new["documentSchemas"]["event"]["permissions"]["organiserEdits"]["fields"] = json!(["title"]);
-    let errors = update_errors(&old, &new);
-    assert_eq!(errors, vec![10246, 10246], "{errors:?}");
+    // Each change once, at its own path: two reports of one change would not do
+    assert_eq!(
+        incompatible_paths(&old, &new),
+        (
+            vec![
+                "event /permissions/adminsCancel/roles".to_string(),
+                "event /permissions/organiserEdits/fields/0".to_string()
+            ],
+            vec![]
+        )
+    );
     // Removing a rule, or the keyword, is a change too
     let mut new = updated(old.clone());
     new["documentSchemas"]["event"]["permissions"]
         .as_object_mut()
         .expect("permissions is an object")
         .remove("adminsCancel");
-    assert_eq!(update_errors(&old, &new), vec![10246]);
+    assert_eq!(
+        incompatible_paths(&old, &new),
+        (vec!["event /permissions/adminsCancel".to_string()], vec![])
+    );
 }
 
 /// A type cannot switch from the shortcuts to permissions by an update.
