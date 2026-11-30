@@ -673,6 +673,23 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
     )
     .await
     .expect("expected to make the vote transition");
+    // Check tx refuses it at both levels. A recheck verifies no signature, so it reads the
+    // signing key while a switch refuses something: a transition the mempool admitted before
+    // the switch was flipped leaves it without waiting for a proposer to try it.
+    let serialized_vote = yes_no_vote
+        .serialize_to_bytes()
+        .expect("expected to serialize the vote");
+    for (level, result) in check_tx_at_all_levels(&platform, &serialized_vote) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+
     let result = StateTransition::from(yes_no_vote)
         .validate_emergency_switches(
             Some(&signing_identity),

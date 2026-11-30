@@ -245,6 +245,13 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             // An emergency switch that is paused or off refuses what it gates, as a block
             // does, at the time of the last committed block. Not active before protocol
             // version 16.
+            //
+            // Check tx has no block of its own, so it reads the last committed block's time
+            // and the statuses that block left. It is therefore one block behind in both
+            // directions: a vote that reaches a share is acted on here once the next block has
+            // counted it, and a pause that ended is lifted here once a block at or past its
+            // end is committed. A transition refused in that last stretch is accepted when
+            // sent again; one admitted too early is refused by the block without a fee.
             let result = state_transition.validate_emergency_switches(
                 maybe_identity.as_ref(),
                 platform.state,
@@ -542,12 +549,20 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
         CheckTxLevel::Recheck => {
             // A transition admitted before an emergency switch was flipped leaves the mempool
             // once the switch gates it. A recheck verifies no signature and loads no signing
-            // key, so the switch of the signing key's type is left to the block, which refuses
-            // the transition without a fee.
-            let result = state_transition.validate_emergency_switches(
-                None,
+            // key, so while a switch refuses something the signing key is read for it: without
+            // that, a transition signed with a key of a gated type would stay in every mempool
+            // until a proposer tried it.
+            let last_block_time_ms = platform.state.last_block_info().time_ms;
+            let signing_identity = state_transition.emergency_switch_signing_identity_for_recheck(
+                platform.drive,
                 platform.state,
-                platform.state.last_block_info().time_ms,
+                last_block_time_ms,
+                platform_version,
+            )?;
+            let result = state_transition.validate_emergency_switches(
+                signing_identity.as_ref(),
+                platform.state,
+                last_block_time_ms,
                 platform_version,
             )?;
             if !result.is_valid() {

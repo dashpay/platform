@@ -120,6 +120,13 @@ the list. A shrinking list can reach a share without a new vote.
 Where each switch stands is stored in Drive and kept in the platform state, so
 the check that refuses a gated transition reads no storage.
 
+Check tx has no block of its own: it reads the last committed block's time and
+the statuses that block left, so it is one block behind in both directions. A
+pause that has ended is lifted in check tx once a block at or past its end is
+committed; a transition refused in that last stretch is accepted when sent
+again. A recheck applies the same check, so a transition admitted before a
+switch was flipped leaves the mempool once the switch gates it.
+
 ## What a client sees
 
 A gated state transition is refused with

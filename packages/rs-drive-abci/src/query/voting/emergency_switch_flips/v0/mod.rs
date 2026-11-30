@@ -30,13 +30,17 @@ impl<C> Platform<C> {
         platform_version: &PlatformVersion,
     ) -> Result<QueryValidationResult<GetEmergencySwitchFlipsResponseV0>, Error> {
         let config = &self.config.drive;
-        // A switch this node's protocol version does not have has no flips to list: asking for
-        // it is a mistake in the request, whether or not a later version adds it.
+        // A switch the node's protocol version does not have has no flips to list: asking for
+        // it is a mistake in the request, whether or not this software knows the switch from a
+        // later version.
+        let switches = EmergencySwitch::existing(platform_version)?;
         let switch = check_validation_result_with_data!(u16::try_from(switch_id)
             .ok()
             .and_then(|switch_id| EmergencySwitch::from_storage_key(&switch_id.to_be_bytes()))
+            .filter(|switch| switches.contains(switch))
             .ok_or_else(|| QueryError::InvalidArgument(format!(
-                "switch_id {switch_id} is not an emergency switch"
+                "switch_id {switch_id} is not an emergency switch at protocol version {}",
+                platform_version.protocol_version
             ))));
         let start_at = check_validation_result_with_data!(start_at_pro_tx_hash
             .map(|pro_tx_hash| {
@@ -118,8 +122,6 @@ mod tests {
     use dpp::dashcore::Network;
     use dpp::voting::emergency_switch::EmergencySwitchFlip;
     use drive::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
-    use drive::error::drive::DriveError as DriveInternalError;
-    use drive::error::Error as DriveError;
 
     fn request(switch_id: u32, prove: bool) -> GetEmergencySwitchFlipsRequestV0 {
         GetEmergencySwitchFlipsRequestV0 {
@@ -174,8 +176,10 @@ mod tests {
         }
     }
 
+    /// This software knows the switch, but protocol version 15 has none: a switch is asked
+    /// for by what the node's protocol version has, not by what its software knows.
     #[test]
-    fn should_refuse_the_query_before_protocol_version_16() {
+    fn should_refuse_a_switch_the_protocol_version_does_not_have() {
         let (platform, state, version) = setup_platform(None, Network::Testnet, Some(15));
         for prove in [false, true] {
             let result = platform
@@ -184,9 +188,7 @@ mod tests {
             assert!(
                 matches!(
                     result.errors.as_slice(),
-                    [QueryError::Drive(DriveError::Drive(
-                        DriveInternalError::VersionNotActive { .. }
-                    ))]
+                    [QueryError::InvalidArgument(message)] if message.contains("switch_id")
                 ),
                 "prove={prove}: {:?}",
                 result.errors

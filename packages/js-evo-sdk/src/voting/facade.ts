@@ -115,7 +115,8 @@ export class VotingFacade {
   /**
    * The evonodes' stored flips of one emergency switch (protocol version 16 and later), in
    * pro tx hash order. An evonode that withdrew its flip is still listed, with `flipped`
-   * false. `startAfterProTxHash` is the last pro tx hash of the page before.
+   * false. `startAfterProTxHash` is the `proTxHash` of the last flip of the page before, in
+   * the ProTxHash order it was returned in.
    */
   async emergencySwitchFlips(
     emergencySwitch: wasm.EmergencySwitchName,

@@ -49,6 +49,16 @@ fn share_reached(
     Ok(flipped as u64 * denominator as u64 >= total as u64 * numerator as u64)
 }
 
+/// A number of pause tiers as the status stores it. A table of more tiers than the status can
+/// count is a mistake in the version tables, reported as one and never truncated.
+fn tier_count(count: usize) -> Result<u8, ProtocolError> {
+    u8::try_from(count).map_err(|_| {
+        ProtocolError::CorruptedCodeExecution(
+            "an emergency switch has more pause tiers than its status can count".to_string(),
+        )
+    })
+}
+
 impl EmergencySwitchStatusV0 {
     /// Version 0 of [`EmergencySwitchStatus::advance`](super::EmergencySwitchStatus::advance).
     pub(super) fn advance_v0(
@@ -77,7 +87,7 @@ impl EmergencySwitchStatusV0 {
         )? {
             next.off_since_ms = Some(block_time_ms);
             // Every pause is spent with it: off is past all of them.
-            next.pause_tiers_fired = tiers.len() as u8;
+            next.pause_tiers_fired = tier_count(tiers.len())?;
             return Ok(next);
         }
         for (index, tier) in tiers
@@ -97,7 +107,7 @@ impl EmergencySwitchStatusV0 {
             let pause_end = block_time_ms.checked_add(tier.pause_duration_ms).ok_or(
                 ProtocolError::Overflow("the end of an emergency switch pause overflows"),
             )?;
-            next.pause_tiers_fired = index as u8 + 1;
+            next.pause_tiers_fired = tier_count(index + 1)?;
             // A pause is never shortened: a short tier firing during a long pause leaves it.
             next.paused_until_ms = Some(
                 next.paused_until_ms

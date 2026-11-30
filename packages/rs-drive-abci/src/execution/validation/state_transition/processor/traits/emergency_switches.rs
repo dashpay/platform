@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::processor::identity_based_signature::StateTransitionIdentityBasedSignatureValidationV0;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -8,6 +9,8 @@ use dpp::prelude::TimestampMillis;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::fetch::IdentityKeysRequest;
+use drive::drive::Drive;
 
 /// The check that refuses a state transition an emergency switch gates.
 pub(crate) trait StateTransitionEmergencySwitchValidationV0 {
@@ -35,6 +38,29 @@ pub(crate) trait StateTransitionEmergencySwitchValidationV0 {
         time_ms: TimestampMillis,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
+
+    /// The identity that signed the transition, with only its signing key loaded, read for a
+    /// recheck so the switch of the key's type can evict a transition the mempool admitted
+    /// before the switch was flipped.
+    ///
+    /// A recheck verifies no signature and loads no signing key, so the key is read here, and
+    /// only while some switch refuses something at `time_ms`: outside an emergency a recheck
+    /// reads nothing more than it did. `None` when nothing is refused, when the transition is
+    /// not signed with an identity key, or when the identity or the key is gone, which the
+    /// block's signature check refuses.
+    ///
+    /// # Parameters
+    /// - `drive`: Drive, read at the committed state.
+    /// - `platform_state`: the platform state holding where each switch stands.
+    /// - `time_ms`: the time of the last committed block.
+    /// - `platform_version`: the platform version.
+    fn emergency_switch_signing_identity_for_recheck(
+        &self,
+        drive: &Drive,
+        platform_state: &PlatformState,
+        time_ms: TimestampMillis,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<PartialIdentity>, Error>;
 }
 
 impl StateTransitionEmergencySwitchValidationV0 for StateTransition {
@@ -94,5 +120,41 @@ impl StateTransitionEmergencySwitchValidationV0 for StateTransition {
                 received: version,
             })),
         }
+    }
+
+    fn emergency_switch_signing_identity_for_recheck(
+        &self,
+        drive: &Drive,
+        platform_state: &PlatformState,
+        time_ms: TimestampMillis,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<PartialIdentity>, Error> {
+        if platform_version
+            .drive_abci
+            .validation_and_processing
+            .validate_emergency_switches
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let something_is_refused = platform_state
+            .emergency_switch_statuses()
+            .values()
+            .any(|status| status.blocks_at(time_ms));
+        if !something_is_refused
+            || !self.uses_identity_in_state()
+            || !self.validates_signature_based_on_identity_info()
+        {
+            return Ok(None);
+        }
+        let (Some(owner_id), Some(key_id)) = (self.owner_id(), self.signature_public_key_id())
+        else {
+            return Ok(None);
+        };
+        Ok(drive.fetch_identity_keys_as_partial_identity(
+            IdentityKeysRequest::new_specific_key_query(owner_id.as_bytes(), key_id),
+            None,
+            platform_version,
+        )?)
     }
 }

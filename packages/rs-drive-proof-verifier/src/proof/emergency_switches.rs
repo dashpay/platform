@@ -62,16 +62,28 @@ impl FromProof<GetEmergencySwitchesRequest> for EmergencySwitchStatuses {
 /// The Drive query a flips request asks for. The limit must be stated: a node applies its own
 /// default to a request without one, and a proof can only be verified against the limit it was
 /// made with.
+///
+/// The switch must exist at `platform_version`, the version the proof is verified at: a switch
+/// this software knows from a later version has no flips there.
 fn flips_query(
     request: GetEmergencySwitchFlipsRequest,
+    platform_version: &PlatformVersion,
 ) -> Result<EmergencySwitchFlipsDriveQuery, Error> {
     let get_emergency_switch_flips_request::Version::V0(v0) =
         request.version.ok_or(Error::EmptyVersion)?;
+    let switches =
+        EmergencySwitch::existing(platform_version).map_err(|error| Error::ProtocolError {
+            error: error.to_string(),
+        })?;
     let switch = u16::try_from(v0.switch_id)
         .ok()
         .and_then(|switch_id| EmergencySwitch::from_storage_key(&switch_id.to_be_bytes()))
+        .filter(|switch| switches.contains(switch))
         .ok_or_else(|| Error::RequestError {
-            error: format!("switch_id {} is not an emergency switch", v0.switch_id),
+            error: format!(
+                "switch_id {} is not an emergency switch at protocol version {}",
+                v0.switch_id, platform_version.protocol_version
+            ),
         })?;
     let start_at = v0
         .start_at_pro_tx_hash
@@ -116,7 +128,7 @@ impl FromProof<GetEmergencySwitchFlipsRequest> for EmergencySwitchFlips {
     {
         let request: Self::Request = request.into();
         let response: Self::Response = response.into();
-        let query = flips_query(request)?;
+        let query = flips_query(request, platform_version)?;
 
         let metadata = response
             .metadata()
@@ -162,7 +174,7 @@ mod tests {
     #[test]
     fn should_build_the_drive_query_the_request_asks_for() {
         assert_eq!(
-            flips_query(request(v0())).expect("a valid request"),
+            flips_query(request(v0()), PlatformVersion::latest()).expect("a valid request"),
             EmergencySwitchFlipsDriveQuery {
                 switch: EmergencySwitch::PlatformAddressSpends,
                 start_at: Some(([7; 32], true)),
@@ -192,9 +204,19 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                flips_query(request(bad)),
+                flips_query(request(bad), PlatformVersion::latest()),
                 Err(Error::RequestError { .. })
             ));
         }
+    }
+
+    /// This software knows the switch, but protocol version 15 has none.
+    #[test]
+    fn should_refuse_a_switch_the_protocol_version_does_not_have() {
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15 exists");
+        assert!(matches!(
+            flips_query(request(v0()), version_15),
+            Err(Error::RequestError { .. })
+        ));
     }
 }

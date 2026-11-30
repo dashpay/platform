@@ -47,7 +47,10 @@ export interface EmergencySwitchStatus {
 
 /** An evonode's stored flip of an emergency switch. */
 export interface EmergencySwitchFlip {
-  /** The evonode's pro tx hash. */
+  /**
+   * The evonode's pro tx hash, in ProTxHash order: the order `masternodeProTxHash` of a vote
+   * and `startAfterProTxHash` of the flips read take.
+   */
   proTxHash: Identifier;
   /** Whether the evonode has the switch flipped; false once it withdrew its flip. */
   flipped: boolean;
@@ -230,7 +233,10 @@ impl WasmSdk {
     /// protocol version 16.
     ///
     /// @param emergencySwitch - The switch.
-    /// @param startAfterProTxHash - The last pro tx hash of the page before, for the next page.
+    /// @param startAfterProTxHash - The `proTxHash` of the last flip of the page before, for
+    /// the next page. Like `masternodeProTxHash` of a vote it is in ProTxHash order, the order
+    /// the flips are listed in and `proTxHash` is returned in, so a returned `proTxHash` can be
+    /// passed back as it is.
     /// @param limit - The most flips to return; 100 when not given.
     #[wasm_bindgen(
         js_name = "getEmergencySwitchFlips",

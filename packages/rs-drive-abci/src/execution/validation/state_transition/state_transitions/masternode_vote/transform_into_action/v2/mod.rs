@@ -76,17 +76,18 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV2 for Masternode
 
         let mut previous_changes = 0;
         if validation_mode != ValidationMode::NoValidation {
-            match self.previous_emergency_switch_flip_changes(
+            let result = self.previous_emergency_switch_flip_changes(
                 platform,
                 &masternode.node_type,
                 emergency_switch_vote,
                 block_info,
                 tx,
                 platform_version,
-            )? {
-                Ok(changes) => previous_changes = changes,
-                Err(error) => return Ok(ConsensusValidationResult::new_with_error(error)),
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
+            previous_changes = result.into_data()?;
         }
 
         let action = MasternodeVoteTransitionActionV0 {
@@ -109,9 +110,9 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV2 for Masternode
 }
 
 trait EmergencySwitchVoteValidation {
-    /// Holds a vote on an emergency switch to the rules of a flip, and returns how many times
-    /// the evonode had changed its flip of the switch before, or the consensus error that
-    /// refuses the vote.
+    /// Holds a vote on an emergency switch to the rules of a flip. A valid result carries how
+    /// many times the evonode had changed its flip of the switch before; an invalid one the
+    /// consensus error that refuses the vote.
     fn previous_emergency_switch_flip_changes<C>(
         &self,
         platform: &PlatformRef<C>,
@@ -120,7 +121,7 @@ trait EmergencySwitchVoteValidation {
         block_info: &BlockInfo,
         tx: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Result<u16, ConsensusError>, Error>;
+    ) -> Result<ConsensusValidationResult<u16>, Error>;
 }
 
 impl EmergencySwitchVoteValidation for MasternodeVoteTransition {
@@ -132,21 +133,22 @@ impl EmergencySwitchVoteValidation for MasternodeVoteTransition {
         block_info: &BlockInfo,
         tx: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Result<u16, ConsensusError>, Error> {
+    ) -> Result<ConsensusValidationResult<u16>, Error> {
         let switch = vote.switch();
         let pro_tx_hash = self.pro_tx_hash();
 
+        let refuse =
+            |error: ConsensusError| Ok(ConsensusValidationResult::<u16>::new_with_error(error));
+
         if !switch.exists(platform_version)? {
-            return Ok(Err(EmergencySwitchDoesNotExistError::new(switch).into()));
+            return refuse(EmergencySwitchDoesNotExistError::new(switch).into());
         }
         if !matches!(voter_node_type, MasternodeType::Evo) {
-            return Ok(Err(
-                EmergencySwitchVoterNotEvonodeError::new(pro_tx_hash).into()
-            ));
+            return refuse(EmergencySwitchVoterNotEvonodeError::new(pro_tx_hash).into());
         }
         let status = platform.state.emergency_switch_status(switch);
         if status.is_off() {
-            return Ok(Err(EmergencySwitchAlreadyOffError::new(switch).into()));
+            return refuse(EmergencySwitchAlreadyOffError::new(switch).into());
         }
 
         let existing_flip = platform.drive.fetch_emergency_switch_flip(
@@ -159,36 +161,29 @@ impl EmergencySwitchVoteValidation for MasternodeVoteTransition {
         // An evonode that never voted on the switch does not have it flipped.
         let currently_flipped = existing_flip.is_some_and(|flip| flip.flipped());
         if currently_flipped == vote.flipped() {
-            return Ok(Err(EmergencySwitchFlipUnchangedError::new(
-                pro_tx_hash,
-                switch,
-                vote.flipped(),
-            )
-            .into()));
+            return refuse(
+                EmergencySwitchFlipUnchangedError::new(pro_tx_hash, switch, vote.flipped()).into(),
+            );
         }
         let previous_changes = existing_flip.map_or(0, |flip| flip.changes());
         let limit = platform_version
             .system_limits
             .max_emergency_switch_flip_changes_per_evonode;
         if previous_changes >= limit {
-            return Ok(Err(EmergencySwitchFlipChangeLimitReachedError::new(
-                pro_tx_hash,
-                switch,
-                limit,
-            )
-            .into()));
+            return refuse(
+                EmergencySwitchFlipChangeLimitReachedError::new(pro_tx_hash, switch, limit).into(),
+            );
         }
         if !vote.flipped() {
             if let Some(paused_until_ms) = status.paused_until_ms() {
                 if status.is_paused_at(block_info.time_ms) {
-                    return Ok(Err(EmergencySwitchFlipWithdrawalWhilePausedError::new(
-                        switch,
-                        paused_until_ms,
-                    )
-                    .into()));
+                    return refuse(
+                        EmergencySwitchFlipWithdrawalWhilePausedError::new(switch, paused_until_ms)
+                            .into(),
+                    );
                 }
             }
         }
-        Ok(Ok(previous_changes))
+        Ok(ConsensusValidationResult::new_with_data(previous_changes))
     }
 }

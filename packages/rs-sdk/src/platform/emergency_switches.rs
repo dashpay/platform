@@ -126,7 +126,7 @@ impl Sdk {
     /// that breaks one of these, and the SDK does not repeat the checks.
     ///
     /// Fails on a network that does not run protocol version 16 yet, where the vote does not
-    /// decode.
+    /// decode, and for a switch the network's protocol version does not have.
     pub async fn emergency_switch_vote(
         &self,
         switch: EmergencySwitch,
@@ -137,6 +137,14 @@ impl Sdk {
             "emergency switches",
         )
         .await?;
+        // A switch this SDK knows from a later protocol version cannot be voted on yet: say
+        // so here, where the network would refuse the vote after it was broadcast.
+        if !switch.exists(self.version())? {
+            return Err(Error::Generic(format!(
+                "emergency switch {switch} does not exist at protocol version {}",
+                self.version().protocol_version
+            )));
+        }
         Ok(Vote::EmergencySwitchVote(EmergencySwitchVote::new(
             switch, flipped,
         )))
