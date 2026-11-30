@@ -406,6 +406,7 @@ mod tests {
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::version::PlatformVersion;
+    use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use drive::grovedb::engine::either::lignindb::checkpoint::CREATING_SUFFIX;
     use drive::grovedb::Transaction;
     use drive::grovedb_path::SubtreePath;
@@ -1036,6 +1037,41 @@ mod tests {
         let response =
             finalize_real_block(&platform, &app, 2, first_time + 1_000, Some(first_time))
                 .expect("finalize block");
+        assert!(response.propose_next_block_immediately);
+
+        // The emergency switch that stops transfers to Core is off: the next block signs
+        // nothing, so the transaction that still waits is no reason to hurry.
+        let running = PlatformState::clone(&platform.state.load());
+        let mut stopped = running.clone();
+        stopped.set_emergency_switch_status(
+            EmergencySwitch::StopTransfersToCore,
+            EmergencySwitchStatus::default()
+                .advance(3, 4, first_time + 1_000, platform_version)
+                .expect("advances"),
+        );
+        platform.state.store(Arc::new(stopped));
+        let response = finalize_real_block(
+            &platform,
+            &app,
+            3,
+            first_time + 2_000,
+            Some(first_time + 1_000),
+        )
+        .expect("finalize block");
+        assert!(!response.propose_next_block_immediately);
+
+        // Without the switch the same queue asks for the next block again.
+        let mut resumed = PlatformState::clone(&platform.state.load());
+        resumed.set_emergency_switch_statuses(Default::default());
+        platform.state.store(Arc::new(resumed));
+        let response = finalize_real_block(
+            &platform,
+            &app,
+            4,
+            first_time + 3_000,
+            Some(first_time + 2_000),
+        )
+        .expect("finalize block");
         assert!(response.propose_next_block_immediately);
     }
 

@@ -2,6 +2,7 @@ use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
 };
 use crate::drive::identity::key::fetch::IdentityKeysRequest;
+use crate::drive::votes::emergency_switch::paths::emergency_switch_flip_path_query;
 use crate::drive::{Drive, RootTree};
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
@@ -538,6 +539,14 @@ impl Drive {
                         vote_poll_id: yes_no_vote.vote_poll_id(),
                     }
                     .construct_path_query(),
+                    // A vote on an emergency switch, which decodes only from protocol version
+                    // 16: the evonode's stored flip of the switch.
+                    Vote::EmergencySwitchVote(emergency_switch_vote) => {
+                        emergency_switch_flip_path_query(
+                            emergency_switch_vote.switch(),
+                            &pro_tx_hash.to_buffer(),
+                        )
+                    }
                 };
                 path_query.query.limit = None;
                 path_query

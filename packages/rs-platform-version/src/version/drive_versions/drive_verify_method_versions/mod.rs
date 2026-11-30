@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveVerifyMethodVersions {
@@ -200,6 +201,14 @@ pub struct DriveVerifyVoteMethodVersions {
     /// A masternode's answer on a yes/no poll, read by the poll's id. `None` (not active) before
     /// protocol version 15.
     pub verify_identity_yes_no_vote: OptionalFeatureVersion,
+    /// The status of every emergency switch. `None` (not active) before protocol version 16.
+    pub verify_emergency_switch_statuses_proof: OptionalFeatureVersion,
+    /// The evonodes' flips of one emergency switch. `None` (not active) before protocol
+    /// version 16.
+    pub verify_emergency_switch_flips_proof: OptionalFeatureVersion,
+    /// An evonode's vote on an emergency switch against its stored flip. `None` (not active)
+    /// before protocol version 16.
+    pub verify_masternode_emergency_switch_vote: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
