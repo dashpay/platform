@@ -13,8 +13,10 @@ use dpp::core_types::validator_set::ValidatorSet;
 use dpp::dashcore::{ProTxHash, QuorumHash};
 use dpp::dashcore_rpc::dashcore_rpc_json::{DMNStateDiff, MasternodeListItem, MasternodeType};
 use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
+use dpp::prelude::TimestampMillis;
 use dpp::util::deserializer::ProtocolVersion;
 use dpp::version::PlatformVersion;
+use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
 use indexmap::IndexMap;
 use itertools::Itertools;
 use std::cmp::Ordering;
@@ -238,6 +240,32 @@ pub trait PlatformStateV0Methods {
 
     /// The size of the hpmn list that are currently not banned
     fn hpmn_active_list_len(&self) -> usize;
+
+    /// Where each emergency switch stands, by switch. A switch nobody has voted on is not in
+    /// the map.
+    fn emergency_switch_statuses(&self) -> &BTreeMap<EmergencySwitch, EmergencySwitchStatus>;
+
+    /// Where an emergency switch stands: its stored status, or the default one when nobody
+    /// has voted on it.
+    fn emergency_switch_status(&self, switch: EmergencySwitch) -> EmergencySwitchStatus;
+
+    /// Whether an emergency switch refuses the feature it gates in a block of time `time_ms`:
+    /// the feature is off, or paused at that time.
+    fn emergency_switch_blocks_at(&self, switch: EmergencySwitch, time_ms: TimestampMillis)
+        -> bool;
+
+    /// Sets where an emergency switch stands.
+    fn set_emergency_switch_status(
+        &mut self,
+        switch: EmergencySwitch,
+        status: EmergencySwitchStatus,
+    );
+
+    /// Sets where every emergency switch stands, as read from Drive.
+    fn set_emergency_switch_statuses(
+        &mut self,
+        statuses: BTreeMap<EmergencySwitch, EmergencySwitchStatus>,
+    );
 }
 
 impl PlatformStateV0Methods for PlatformState {
@@ -769,6 +797,43 @@ impl PlatformStateV0Methods for PlatformState {
     fn previous_fee_versions_mut(&mut self) -> &mut CachedEpochIndexFeeVersions {
         self.heavy_fields_dirty = true;
         &mut self.previous_fee_versions
+    }
+
+    fn emergency_switch_statuses(&self) -> &BTreeMap<EmergencySwitch, EmergencySwitchStatus> {
+        &self.emergency_switch_statuses
+    }
+
+    fn emergency_switch_status(&self, switch: EmergencySwitch) -> EmergencySwitchStatus {
+        self.emergency_switch_statuses
+            .get(&switch)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn emergency_switch_blocks_at(
+        &self,
+        switch: EmergencySwitch,
+        time_ms: TimestampMillis,
+    ) -> bool {
+        self.emergency_switch_statuses
+            .get(&switch)
+            .is_some_and(|status| status.blocks_at(time_ms))
+    }
+
+    // The statuses are not part of the saved record, so setting them marks nothing dirty.
+    fn set_emergency_switch_status(
+        &mut self,
+        switch: EmergencySwitch,
+        status: EmergencySwitchStatus,
+    ) {
+        self.emergency_switch_statuses.insert(switch, status);
+    }
+
+    fn set_emergency_switch_statuses(
+        &mut self,
+        statuses: BTreeMap<EmergencySwitch, EmergencySwitchStatus>,
+    ) {
+        self.emergency_switch_statuses = statuses;
     }
 }
 

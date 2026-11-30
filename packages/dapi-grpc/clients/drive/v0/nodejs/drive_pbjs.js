@@ -119,6 +119,105 @@ $root.org = (function() {
                          * @variation 2
                          */
 
+                        /**
+                         * Callback as used by {@link org.dash.platform.drive.v0.DriveInternal#registerStateTransitionExecutionProof}.
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @typedef registerStateTransitionExecutionProofCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse} [response] RegisterStateTransitionExecutionProofResponse
+                         */
+
+                        /**
+                         * Calls registerStateTransitionExecutionProof.
+                         * @function registerStateTransitionExecutionProof
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @instance
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofRequest} request RegisterStateTransitionExecutionProofRequest message or plain object
+                         * @param {org.dash.platform.drive.v0.DriveInternal.registerStateTransitionExecutionProofCallback} callback Node-style callback called with the error, if any, and RegisterStateTransitionExecutionProofResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(DriveInternal.prototype.registerStateTransitionExecutionProof = function registerStateTransitionExecutionProof(request, callback) {
+                            return this.rpcCall(registerStateTransitionExecutionProof, $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest, $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse, request, callback);
+                        }, "name", { value: "registerStateTransitionExecutionProof" });
+
+                        /**
+                         * Calls registerStateTransitionExecutionProof.
+                         * @function registerStateTransitionExecutionProof
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @instance
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofRequest} request RegisterStateTransitionExecutionProofRequest message or plain object
+                         * @returns {Promise<org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
+                         * Callback as used by {@link org.dash.platform.drive.v0.DriveInternal#unregisterStateTransitionExecutionProof}.
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @typedef unregisterStateTransitionExecutionProofCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse} [response] UnregisterStateTransitionExecutionProofResponse
+                         */
+
+                        /**
+                         * Calls unregisterStateTransitionExecutionProof.
+                         * @function unregisterStateTransitionExecutionProof
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @instance
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofRequest} request UnregisterStateTransitionExecutionProofRequest message or plain object
+                         * @param {org.dash.platform.drive.v0.DriveInternal.unregisterStateTransitionExecutionProofCallback} callback Node-style callback called with the error, if any, and UnregisterStateTransitionExecutionProofResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(DriveInternal.prototype.unregisterStateTransitionExecutionProof = function unregisterStateTransitionExecutionProof(request, callback) {
+                            return this.rpcCall(unregisterStateTransitionExecutionProof, $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest, $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse, request, callback);
+                        }, "name", { value: "unregisterStateTransitionExecutionProof" });
+
+                        /**
+                         * Calls unregisterStateTransitionExecutionProof.
+                         * @function unregisterStateTransitionExecutionProof
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @instance
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofRequest} request UnregisterStateTransitionExecutionProofRequest message or plain object
+                         * @returns {Promise<org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
+                         * Callback as used by {@link org.dash.platform.drive.v0.DriveInternal#getStateTransitionExecutionProof}.
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @typedef getStateTransitionExecutionProofCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse} [response] GetStateTransitionExecutionProofResponse
+                         */
+
+                        /**
+                         * Calls getStateTransitionExecutionProof.
+                         * @function getStateTransitionExecutionProof
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @instance
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofRequest} request GetStateTransitionExecutionProofRequest message or plain object
+                         * @param {org.dash.platform.drive.v0.DriveInternal.getStateTransitionExecutionProofCallback} callback Node-style callback called with the error, if any, and GetStateTransitionExecutionProofResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(DriveInternal.prototype.getStateTransitionExecutionProof = function getStateTransitionExecutionProof(request, callback) {
+                            return this.rpcCall(getStateTransitionExecutionProof, $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest, $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse, request, callback);
+                        }, "name", { value: "getStateTransitionExecutionProof" });
+
+                        /**
+                         * Calls getStateTransitionExecutionProof.
+                         * @function getStateTransitionExecutionProof
+                         * @memberof org.dash.platform.drive.v0.DriveInternal
+                         * @instance
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofRequest} request GetStateTransitionExecutionProofRequest message or plain object
+                         * @returns {Promise<org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse>} Promise
+                         * @variation 2
+                         */
+
                         return DriveInternal;
                     })();
 
@@ -536,6 +635,1418 @@ $root.org = (function() {
                         };
 
                         return GetProofsResponse;
+                    })();
+
+                    v0.RegisterStateTransitionExecutionProofRequest = (function() {
+
+                        /**
+                         * Properties of a RegisterStateTransitionExecutionProofRequest.
+                         * @memberof org.dash.platform.drive.v0
+                         * @interface IRegisterStateTransitionExecutionProofRequest
+                         * @property {Uint8Array|null} [stateTransitionHash] RegisterStateTransitionExecutionProofRequest stateTransitionHash
+                         * @property {Uint8Array|null} [lease] RegisterStateTransitionExecutionProofRequest lease
+                         */
+
+                        /**
+                         * Constructs a new RegisterStateTransitionExecutionProofRequest.
+                         * @memberof org.dash.platform.drive.v0
+                         * @classdesc Represents a RegisterStateTransitionExecutionProofRequest.
+                         * @implements IRegisterStateTransitionExecutionProofRequest
+                         * @constructor
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofRequest=} [properties] Properties to set
+                         */
+                        function RegisterStateTransitionExecutionProofRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * RegisterStateTransitionExecutionProofRequest stateTransitionHash.
+                         * @member {Uint8Array} stateTransitionHash
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @instance
+                         */
+                        RegisterStateTransitionExecutionProofRequest.prototype.stateTransitionHash = $util.newBuffer([]);
+
+                        /**
+                         * RegisterStateTransitionExecutionProofRequest lease.
+                         * @member {Uint8Array} lease
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @instance
+                         */
+                        RegisterStateTransitionExecutionProofRequest.prototype.lease = $util.newBuffer([]);
+
+                        /**
+                         * Creates a new RegisterStateTransitionExecutionProofRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest} RegisterStateTransitionExecutionProofRequest instance
+                         */
+                        RegisterStateTransitionExecutionProofRequest.create = function create(properties) {
+                            return new RegisterStateTransitionExecutionProofRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified RegisterStateTransitionExecutionProofRequest message. Does not implicitly {@link org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofRequest} message RegisterStateTransitionExecutionProofRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        RegisterStateTransitionExecutionProofRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.stateTransitionHash != null && Object.hasOwnProperty.call(message, "stateTransitionHash"))
+                                writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.stateTransitionHash);
+                            if (message.lease != null && Object.hasOwnProperty.call(message, "lease"))
+                                writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.lease);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified RegisterStateTransitionExecutionProofRequest message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofRequest} message RegisterStateTransitionExecutionProofRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        RegisterStateTransitionExecutionProofRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a RegisterStateTransitionExecutionProofRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest} RegisterStateTransitionExecutionProofRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        RegisterStateTransitionExecutionProofRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.stateTransitionHash = reader.bytes();
+                                    break;
+                                case 2:
+                                    message.lease = reader.bytes();
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a RegisterStateTransitionExecutionProofRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest} RegisterStateTransitionExecutionProofRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        RegisterStateTransitionExecutionProofRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a RegisterStateTransitionExecutionProofRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        RegisterStateTransitionExecutionProofRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                if (!(message.stateTransitionHash && typeof message.stateTransitionHash.length === "number" || $util.isString(message.stateTransitionHash)))
+                                    return "stateTransitionHash: buffer expected";
+                            if (message.lease != null && message.hasOwnProperty("lease"))
+                                if (!(message.lease && typeof message.lease.length === "number" || $util.isString(message.lease)))
+                                    return "lease: buffer expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a RegisterStateTransitionExecutionProofRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest} RegisterStateTransitionExecutionProofRequest
+                         */
+                        RegisterStateTransitionExecutionProofRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest();
+                            if (object.stateTransitionHash != null)
+                                if (typeof object.stateTransitionHash === "string")
+                                    $util.base64.decode(object.stateTransitionHash, message.stateTransitionHash = $util.newBuffer($util.base64.length(object.stateTransitionHash)), 0);
+                                else if (object.stateTransitionHash.length >= 0)
+                                    message.stateTransitionHash = object.stateTransitionHash;
+                            if (object.lease != null)
+                                if (typeof object.lease === "string")
+                                    $util.base64.decode(object.lease, message.lease = $util.newBuffer($util.base64.length(object.lease)), 0);
+                                else if (object.lease.length >= 0)
+                                    message.lease = object.lease;
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a RegisterStateTransitionExecutionProofRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest} message RegisterStateTransitionExecutionProofRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        RegisterStateTransitionExecutionProofRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (options.defaults) {
+                                if (options.bytes === String)
+                                    object.stateTransitionHash = "";
+                                else {
+                                    object.stateTransitionHash = [];
+                                    if (options.bytes !== Array)
+                                        object.stateTransitionHash = $util.newBuffer(object.stateTransitionHash);
+                                }
+                                if (options.bytes === String)
+                                    object.lease = "";
+                                else {
+                                    object.lease = [];
+                                    if (options.bytes !== Array)
+                                        object.lease = $util.newBuffer(object.lease);
+                                }
+                            }
+                            if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                object.stateTransitionHash = options.bytes === String ? $util.base64.encode(message.stateTransitionHash, 0, message.stateTransitionHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransitionHash) : message.stateTransitionHash;
+                            if (message.lease != null && message.hasOwnProperty("lease"))
+                                object.lease = options.bytes === String ? $util.base64.encode(message.lease, 0, message.lease.length) : options.bytes === Array ? Array.prototype.slice.call(message.lease) : message.lease;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this RegisterStateTransitionExecutionProofRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        RegisterStateTransitionExecutionProofRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return RegisterStateTransitionExecutionProofRequest;
+                    })();
+
+                    v0.RegisterStateTransitionExecutionProofResponse = (function() {
+
+                        /**
+                         * Properties of a RegisterStateTransitionExecutionProofResponse.
+                         * @memberof org.dash.platform.drive.v0
+                         * @interface IRegisterStateTransitionExecutionProofResponse
+                         */
+
+                        /**
+                         * Constructs a new RegisterStateTransitionExecutionProofResponse.
+                         * @memberof org.dash.platform.drive.v0
+                         * @classdesc Represents a RegisterStateTransitionExecutionProofResponse.
+                         * @implements IRegisterStateTransitionExecutionProofResponse
+                         * @constructor
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofResponse=} [properties] Properties to set
+                         */
+                        function RegisterStateTransitionExecutionProofResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * Creates a new RegisterStateTransitionExecutionProofResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse} RegisterStateTransitionExecutionProofResponse instance
+                         */
+                        RegisterStateTransitionExecutionProofResponse.create = function create(properties) {
+                            return new RegisterStateTransitionExecutionProofResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified RegisterStateTransitionExecutionProofResponse message. Does not implicitly {@link org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofResponse} message RegisterStateTransitionExecutionProofResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        RegisterStateTransitionExecutionProofResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified RegisterStateTransitionExecutionProofResponse message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IRegisterStateTransitionExecutionProofResponse} message RegisterStateTransitionExecutionProofResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        RegisterStateTransitionExecutionProofResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a RegisterStateTransitionExecutionProofResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse} RegisterStateTransitionExecutionProofResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        RegisterStateTransitionExecutionProofResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a RegisterStateTransitionExecutionProofResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse} RegisterStateTransitionExecutionProofResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        RegisterStateTransitionExecutionProofResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a RegisterStateTransitionExecutionProofResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        RegisterStateTransitionExecutionProofResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a RegisterStateTransitionExecutionProofResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse} RegisterStateTransitionExecutionProofResponse
+                         */
+                        RegisterStateTransitionExecutionProofResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse)
+                                return object;
+                            return new $root.org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse();
+                        };
+
+                        /**
+                         * Creates a plain object from a RegisterStateTransitionExecutionProofResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse} message RegisterStateTransitionExecutionProofResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        RegisterStateTransitionExecutionProofResponse.toObject = function toObject() {
+                            return {};
+                        };
+
+                        /**
+                         * Converts this RegisterStateTransitionExecutionProofResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.drive.v0.RegisterStateTransitionExecutionProofResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        RegisterStateTransitionExecutionProofResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return RegisterStateTransitionExecutionProofResponse;
+                    })();
+
+                    v0.UnregisterStateTransitionExecutionProofRequest = (function() {
+
+                        /**
+                         * Properties of an UnregisterStateTransitionExecutionProofRequest.
+                         * @memberof org.dash.platform.drive.v0
+                         * @interface IUnregisterStateTransitionExecutionProofRequest
+                         * @property {Uint8Array|null} [stateTransitionHash] UnregisterStateTransitionExecutionProofRequest stateTransitionHash
+                         * @property {Uint8Array|null} [lease] UnregisterStateTransitionExecutionProofRequest lease
+                         */
+
+                        /**
+                         * Constructs a new UnregisterStateTransitionExecutionProofRequest.
+                         * @memberof org.dash.platform.drive.v0
+                         * @classdesc Represents an UnregisterStateTransitionExecutionProofRequest.
+                         * @implements IUnregisterStateTransitionExecutionProofRequest
+                         * @constructor
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofRequest=} [properties] Properties to set
+                         */
+                        function UnregisterStateTransitionExecutionProofRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * UnregisterStateTransitionExecutionProofRequest stateTransitionHash.
+                         * @member {Uint8Array} stateTransitionHash
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @instance
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.prototype.stateTransitionHash = $util.newBuffer([]);
+
+                        /**
+                         * UnregisterStateTransitionExecutionProofRequest lease.
+                         * @member {Uint8Array} lease
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @instance
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.prototype.lease = $util.newBuffer([]);
+
+                        /**
+                         * Creates a new UnregisterStateTransitionExecutionProofRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest} UnregisterStateTransitionExecutionProofRequest instance
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.create = function create(properties) {
+                            return new UnregisterStateTransitionExecutionProofRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified UnregisterStateTransitionExecutionProofRequest message. Does not implicitly {@link org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofRequest} message UnregisterStateTransitionExecutionProofRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.stateTransitionHash != null && Object.hasOwnProperty.call(message, "stateTransitionHash"))
+                                writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.stateTransitionHash);
+                            if (message.lease != null && Object.hasOwnProperty.call(message, "lease"))
+                                writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.lease);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified UnregisterStateTransitionExecutionProofRequest message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofRequest} message UnregisterStateTransitionExecutionProofRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes an UnregisterStateTransitionExecutionProofRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest} UnregisterStateTransitionExecutionProofRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.stateTransitionHash = reader.bytes();
+                                    break;
+                                case 2:
+                                    message.lease = reader.bytes();
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes an UnregisterStateTransitionExecutionProofRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest} UnregisterStateTransitionExecutionProofRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies an UnregisterStateTransitionExecutionProofRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                if (!(message.stateTransitionHash && typeof message.stateTransitionHash.length === "number" || $util.isString(message.stateTransitionHash)))
+                                    return "stateTransitionHash: buffer expected";
+                            if (message.lease != null && message.hasOwnProperty("lease"))
+                                if (!(message.lease && typeof message.lease.length === "number" || $util.isString(message.lease)))
+                                    return "lease: buffer expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates an UnregisterStateTransitionExecutionProofRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest} UnregisterStateTransitionExecutionProofRequest
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest();
+                            if (object.stateTransitionHash != null)
+                                if (typeof object.stateTransitionHash === "string")
+                                    $util.base64.decode(object.stateTransitionHash, message.stateTransitionHash = $util.newBuffer($util.base64.length(object.stateTransitionHash)), 0);
+                                else if (object.stateTransitionHash.length >= 0)
+                                    message.stateTransitionHash = object.stateTransitionHash;
+                            if (object.lease != null)
+                                if (typeof object.lease === "string")
+                                    $util.base64.decode(object.lease, message.lease = $util.newBuffer($util.base64.length(object.lease)), 0);
+                                else if (object.lease.length >= 0)
+                                    message.lease = object.lease;
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from an UnregisterStateTransitionExecutionProofRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest} message UnregisterStateTransitionExecutionProofRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (options.defaults) {
+                                if (options.bytes === String)
+                                    object.stateTransitionHash = "";
+                                else {
+                                    object.stateTransitionHash = [];
+                                    if (options.bytes !== Array)
+                                        object.stateTransitionHash = $util.newBuffer(object.stateTransitionHash);
+                                }
+                                if (options.bytes === String)
+                                    object.lease = "";
+                                else {
+                                    object.lease = [];
+                                    if (options.bytes !== Array)
+                                        object.lease = $util.newBuffer(object.lease);
+                                }
+                            }
+                            if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                object.stateTransitionHash = options.bytes === String ? $util.base64.encode(message.stateTransitionHash, 0, message.stateTransitionHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransitionHash) : message.stateTransitionHash;
+                            if (message.lease != null && message.hasOwnProperty("lease"))
+                                object.lease = options.bytes === String ? $util.base64.encode(message.lease, 0, message.lease.length) : options.bytes === Array ? Array.prototype.slice.call(message.lease) : message.lease;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this UnregisterStateTransitionExecutionProofRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        UnregisterStateTransitionExecutionProofRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return UnregisterStateTransitionExecutionProofRequest;
+                    })();
+
+                    v0.UnregisterStateTransitionExecutionProofResponse = (function() {
+
+                        /**
+                         * Properties of an UnregisterStateTransitionExecutionProofResponse.
+                         * @memberof org.dash.platform.drive.v0
+                         * @interface IUnregisterStateTransitionExecutionProofResponse
+                         */
+
+                        /**
+                         * Constructs a new UnregisterStateTransitionExecutionProofResponse.
+                         * @memberof org.dash.platform.drive.v0
+                         * @classdesc Represents an UnregisterStateTransitionExecutionProofResponse.
+                         * @implements IUnregisterStateTransitionExecutionProofResponse
+                         * @constructor
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofResponse=} [properties] Properties to set
+                         */
+                        function UnregisterStateTransitionExecutionProofResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * Creates a new UnregisterStateTransitionExecutionProofResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse} UnregisterStateTransitionExecutionProofResponse instance
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.create = function create(properties) {
+                            return new UnregisterStateTransitionExecutionProofResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified UnregisterStateTransitionExecutionProofResponse message. Does not implicitly {@link org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofResponse} message UnregisterStateTransitionExecutionProofResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified UnregisterStateTransitionExecutionProofResponse message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IUnregisterStateTransitionExecutionProofResponse} message UnregisterStateTransitionExecutionProofResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes an UnregisterStateTransitionExecutionProofResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse} UnregisterStateTransitionExecutionProofResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes an UnregisterStateTransitionExecutionProofResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse} UnregisterStateTransitionExecutionProofResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies an UnregisterStateTransitionExecutionProofResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates an UnregisterStateTransitionExecutionProofResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse} UnregisterStateTransitionExecutionProofResponse
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse)
+                                return object;
+                            return new $root.org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse();
+                        };
+
+                        /**
+                         * Creates a plain object from an UnregisterStateTransitionExecutionProofResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse} message UnregisterStateTransitionExecutionProofResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.toObject = function toObject() {
+                            return {};
+                        };
+
+                        /**
+                         * Converts this UnregisterStateTransitionExecutionProofResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.drive.v0.UnregisterStateTransitionExecutionProofResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        UnregisterStateTransitionExecutionProofResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return UnregisterStateTransitionExecutionProofResponse;
+                    })();
+
+                    v0.GetStateTransitionExecutionProofRequest = (function() {
+
+                        /**
+                         * Properties of a GetStateTransitionExecutionProofRequest.
+                         * @memberof org.dash.platform.drive.v0
+                         * @interface IGetStateTransitionExecutionProofRequest
+                         * @property {Uint8Array|null} [stateTransitionHash] GetStateTransitionExecutionProofRequest stateTransitionHash
+                         */
+
+                        /**
+                         * Constructs a new GetStateTransitionExecutionProofRequest.
+                         * @memberof org.dash.platform.drive.v0
+                         * @classdesc Represents a GetStateTransitionExecutionProofRequest.
+                         * @implements IGetStateTransitionExecutionProofRequest
+                         * @constructor
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofRequest=} [properties] Properties to set
+                         */
+                        function GetStateTransitionExecutionProofRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetStateTransitionExecutionProofRequest stateTransitionHash.
+                         * @member {Uint8Array} stateTransitionHash
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @instance
+                         */
+                        GetStateTransitionExecutionProofRequest.prototype.stateTransitionHash = $util.newBuffer([]);
+
+                        /**
+                         * Creates a new GetStateTransitionExecutionProofRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest} GetStateTransitionExecutionProofRequest instance
+                         */
+                        GetStateTransitionExecutionProofRequest.create = function create(properties) {
+                            return new GetStateTransitionExecutionProofRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetStateTransitionExecutionProofRequest message. Does not implicitly {@link org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofRequest} message GetStateTransitionExecutionProofRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetStateTransitionExecutionProofRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.stateTransitionHash != null && Object.hasOwnProperty.call(message, "stateTransitionHash"))
+                                writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.stateTransitionHash);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetStateTransitionExecutionProofRequest message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofRequest} message GetStateTransitionExecutionProofRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetStateTransitionExecutionProofRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetStateTransitionExecutionProofRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest} GetStateTransitionExecutionProofRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetStateTransitionExecutionProofRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.stateTransitionHash = reader.bytes();
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetStateTransitionExecutionProofRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest} GetStateTransitionExecutionProofRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetStateTransitionExecutionProofRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetStateTransitionExecutionProofRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetStateTransitionExecutionProofRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                if (!(message.stateTransitionHash && typeof message.stateTransitionHash.length === "number" || $util.isString(message.stateTransitionHash)))
+                                    return "stateTransitionHash: buffer expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetStateTransitionExecutionProofRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest} GetStateTransitionExecutionProofRequest
+                         */
+                        GetStateTransitionExecutionProofRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest();
+                            if (object.stateTransitionHash != null)
+                                if (typeof object.stateTransitionHash === "string")
+                                    $util.base64.decode(object.stateTransitionHash, message.stateTransitionHash = $util.newBuffer($util.base64.length(object.stateTransitionHash)), 0);
+                                else if (object.stateTransitionHash.length >= 0)
+                                    message.stateTransitionHash = object.stateTransitionHash;
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetStateTransitionExecutionProofRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @static
+                         * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest} message GetStateTransitionExecutionProofRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetStateTransitionExecutionProofRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (options.defaults)
+                                if (options.bytes === String)
+                                    object.stateTransitionHash = "";
+                                else {
+                                    object.stateTransitionHash = [];
+                                    if (options.bytes !== Array)
+                                        object.stateTransitionHash = $util.newBuffer(object.stateTransitionHash);
+                                }
+                            if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                object.stateTransitionHash = options.bytes === String ? $util.base64.encode(message.stateTransitionHash, 0, message.stateTransitionHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransitionHash) : message.stateTransitionHash;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetStateTransitionExecutionProofRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetStateTransitionExecutionProofRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        return GetStateTransitionExecutionProofRequest;
+                    })();
+
+                    v0.GetStateTransitionExecutionProofResponse = (function() {
+
+                        /**
+                         * Properties of a GetStateTransitionExecutionProofResponse.
+                         * @memberof org.dash.platform.drive.v0
+                         * @interface IGetStateTransitionExecutionProofResponse
+                         * @property {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock|null} [before] GetStateTransitionExecutionProofResponse before
+                         * @property {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock|null} [after] GetStateTransitionExecutionProofResponse after
+                         */
+
+                        /**
+                         * Constructs a new GetStateTransitionExecutionProofResponse.
+                         * @memberof org.dash.platform.drive.v0
+                         * @classdesc Represents a GetStateTransitionExecutionProofResponse.
+                         * @implements IGetStateTransitionExecutionProofResponse
+                         * @constructor
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofResponse=} [properties] Properties to set
+                         */
+                        function GetStateTransitionExecutionProofResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetStateTransitionExecutionProofResponse before.
+                         * @member {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock|null|undefined} before
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @instance
+                         */
+                        GetStateTransitionExecutionProofResponse.prototype.before = null;
+
+                        /**
+                         * GetStateTransitionExecutionProofResponse after.
+                         * @member {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock|null|undefined} after
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @instance
+                         */
+                        GetStateTransitionExecutionProofResponse.prototype.after = null;
+
+                        /**
+                         * Creates a new GetStateTransitionExecutionProofResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse} GetStateTransitionExecutionProofResponse instance
+                         */
+                        GetStateTransitionExecutionProofResponse.create = function create(properties) {
+                            return new GetStateTransitionExecutionProofResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetStateTransitionExecutionProofResponse message. Does not implicitly {@link org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofResponse} message GetStateTransitionExecutionProofResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetStateTransitionExecutionProofResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.before != null && Object.hasOwnProperty.call(message, "before"))
+                                $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.encode(message.before, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.after != null && Object.hasOwnProperty.call(message, "after"))
+                                $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.encode(message.after, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetStateTransitionExecutionProofResponse message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.IGetStateTransitionExecutionProofResponse} message GetStateTransitionExecutionProofResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetStateTransitionExecutionProofResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetStateTransitionExecutionProofResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse} GetStateTransitionExecutionProofResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetStateTransitionExecutionProofResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.before = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.after = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetStateTransitionExecutionProofResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse} GetStateTransitionExecutionProofResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetStateTransitionExecutionProofResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetStateTransitionExecutionProofResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetStateTransitionExecutionProofResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (message.before != null && message.hasOwnProperty("before")) {
+                                var error = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.verify(message.before);
+                                if (error)
+                                    return "before." + error;
+                            }
+                            if (message.after != null && message.hasOwnProperty("after")) {
+                                var error = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.verify(message.after);
+                                if (error)
+                                    return "after." + error;
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetStateTransitionExecutionProofResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse} GetStateTransitionExecutionProofResponse
+                         */
+                        GetStateTransitionExecutionProofResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse();
+                            if (object.before != null) {
+                                if (typeof object.before !== "object")
+                                    throw TypeError(".org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.before: object expected");
+                                message.before = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.fromObject(object.before);
+                            }
+                            if (object.after != null) {
+                                if (typeof object.after !== "object")
+                                    throw TypeError(".org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.after: object expected");
+                                message.after = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.fromObject(object.after);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetStateTransitionExecutionProofResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @static
+                         * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse} message GetStateTransitionExecutionProofResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetStateTransitionExecutionProofResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (options.defaults) {
+                                object.before = null;
+                                object.after = null;
+                            }
+                            if (message.before != null && message.hasOwnProperty("before"))
+                                object.before = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.toObject(message.before, options);
+                            if (message.after != null && message.hasOwnProperty("after"))
+                                object.after = $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.toObject(message.after, options);
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetStateTransitionExecutionProofResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetStateTransitionExecutionProofResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetStateTransitionExecutionProofResponse.StateAtBlock = (function() {
+
+                            /**
+                             * Properties of a StateAtBlock.
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                             * @interface IStateAtBlock
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] StateAtBlock proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] StateAtBlock metadata
+                             */
+
+                            /**
+                             * Constructs a new StateAtBlock.
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse
+                             * @classdesc Represents a StateAtBlock.
+                             * @implements IStateAtBlock
+                             * @constructor
+                             * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock=} [properties] Properties to set
+                             */
+                            function StateAtBlock(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * StateAtBlock proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @instance
+                             */
+                            StateAtBlock.prototype.proof = null;
+
+                            /**
+                             * StateAtBlock metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @instance
+                             */
+                            StateAtBlock.prototype.metadata = null;
+
+                            /**
+                             * Creates a new StateAtBlock instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock=} [properties] Properties to set
+                             * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock} StateAtBlock instance
+                             */
+                            StateAtBlock.create = function create(properties) {
+                                return new StateAtBlock(properties);
+                            };
+
+                            /**
+                             * Encodes the specified StateAtBlock message. Does not implicitly {@link org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock} message StateAtBlock message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            StateAtBlock.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified StateAtBlock message, length delimited. Does not implicitly {@link org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.IStateAtBlock} message StateAtBlock message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            StateAtBlock.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a StateAtBlock message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock} StateAtBlock
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            StateAtBlock.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a StateAtBlock message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock} StateAtBlock
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            StateAtBlock.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a StateAtBlock message.
+                             * @function verify
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            StateAtBlock.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                    if (error)
+                                        return "proof." + error;
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a StateAtBlock message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock} StateAtBlock
+                             */
+                            StateAtBlock.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock)
+                                    return object;
+                                var message = new $root.org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock();
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a StateAtBlock message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @static
+                             * @param {org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock} message StateAtBlock
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            StateAtBlock.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    object.proof = null;
+                                    object.metadata = null;
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof"))
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this StateAtBlock to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.drive.v0.GetStateTransitionExecutionProofResponse.StateAtBlock
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            StateAtBlock.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return StateAtBlock;
+                        })();
+
+                        return GetStateTransitionExecutionProofResponse;
                     })();
 
                     return v0;
@@ -2076,6 +3587,72 @@ $root.org = (function() {
                          * @instance
                          * @param {org.dash.platform.dapi.v0.IGetMasternodeYesNoVoteRequest} request GetMasternodeYesNoVoteRequest message or plain object
                          * @returns {Promise<org.dash.platform.dapi.v0.GetMasternodeYesNoVoteResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getEmergencySwitches}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getEmergencySwitchesCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse} [response] GetEmergencySwitchesResponse
+                         */
+
+                        /**
+                         * Calls getEmergencySwitches.
+                         * @function getEmergencySwitches
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesRequest} request GetEmergencySwitchesRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getEmergencySwitchesCallback} callback Node-style callback called with the error, if any, and GetEmergencySwitchesResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getEmergencySwitches = function getEmergencySwitches(request, callback) {
+                            return this.rpcCall(getEmergencySwitches, $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest, $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse, request, callback);
+                        }, "name", { value: "getEmergencySwitches" });
+
+                        /**
+                         * Calls getEmergencySwitches.
+                         * @function getEmergencySwitches
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesRequest} request GetEmergencySwitchesRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetEmergencySwitchesResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getEmergencySwitchFlips}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getEmergencySwitchFlipsCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse} [response] GetEmergencySwitchFlipsResponse
+                         */
+
+                        /**
+                         * Calls getEmergencySwitchFlips.
+                         * @function getEmergencySwitchFlips
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsRequest} request GetEmergencySwitchFlipsRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getEmergencySwitchFlipsCallback} callback Node-style callback called with the error, if any, and GetEmergencySwitchFlipsResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getEmergencySwitchFlips = function getEmergencySwitchFlips(request, callback) {
+                            return this.rpcCall(getEmergencySwitchFlips, $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest, $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse, request, callback);
+                        }, "name", { value: "getEmergencySwitchFlips" });
+
+                        /**
+                         * Calls getEmergencySwitchFlips.
+                         * @function getEmergencySwitchFlips
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsRequest} request GetEmergencySwitchFlipsRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse>} Promise
                          * @variation 2
                          */
 
@@ -59217,6 +60794,7 @@ $root.org = (function() {
                              * @property {Uint8Array|null} [stateTransitionHash] WaitForStateTransitionResultRequestV0 stateTransitionHash
                              * @property {boolean|null} [prove] WaitForStateTransitionResultRequestV0 prove
                              * @property {boolean|null} [requestUserBalance] WaitForStateTransitionResultRequestV0 requestUserBalance
+                             * @property {boolean|null} [proveStateBeforeBlock] WaitForStateTransitionResultRequestV0 proveStateBeforeBlock
                              */
 
                             /**
@@ -59259,6 +60837,14 @@ $root.org = (function() {
                             WaitForStateTransitionResultRequestV0.prototype.requestUserBalance = false;
 
                             /**
+                             * WaitForStateTransitionResultRequestV0 proveStateBeforeBlock.
+                             * @member {boolean} proveStateBeforeBlock
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0
+                             * @instance
+                             */
+                            WaitForStateTransitionResultRequestV0.prototype.proveStateBeforeBlock = false;
+
+                            /**
                              * Creates a new WaitForStateTransitionResultRequestV0 instance using the specified properties.
                              * @function create
                              * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0
@@ -59288,6 +60874,8 @@ $root.org = (function() {
                                     writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
                                 if (message.requestUserBalance != null && Object.hasOwnProperty.call(message, "requestUserBalance"))
                                     writer.uint32(/* id 3, wireType 0 =*/24).bool(message.requestUserBalance);
+                                if (message.proveStateBeforeBlock != null && Object.hasOwnProperty.call(message, "proveStateBeforeBlock"))
+                                    writer.uint32(/* id 4, wireType 0 =*/32).bool(message.proveStateBeforeBlock);
                                 return writer;
                             };
 
@@ -59330,6 +60918,9 @@ $root.org = (function() {
                                         break;
                                     case 3:
                                         message.requestUserBalance = reader.bool();
+                                        break;
+                                    case 4:
+                                        message.proveStateBeforeBlock = reader.bool();
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -59375,6 +60966,9 @@ $root.org = (function() {
                                 if (message.requestUserBalance != null && message.hasOwnProperty("requestUserBalance"))
                                     if (typeof message.requestUserBalance !== "boolean")
                                         return "requestUserBalance: boolean expected";
+                                if (message.proveStateBeforeBlock != null && message.hasOwnProperty("proveStateBeforeBlock"))
+                                    if (typeof message.proveStateBeforeBlock !== "boolean")
+                                        return "proveStateBeforeBlock: boolean expected";
                                 return null;
                             };
 
@@ -59399,6 +60993,8 @@ $root.org = (function() {
                                     message.prove = Boolean(object.prove);
                                 if (object.requestUserBalance != null)
                                     message.requestUserBalance = Boolean(object.requestUserBalance);
+                                if (object.proveStateBeforeBlock != null)
+                                    message.proveStateBeforeBlock = Boolean(object.proveStateBeforeBlock);
                                 return message;
                             };
 
@@ -59425,6 +61021,7 @@ $root.org = (function() {
                                     }
                                     object.prove = false;
                                     object.requestUserBalance = false;
+                                    object.proveStateBeforeBlock = false;
                                 }
                                 if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
                                     object.stateTransitionHash = options.bytes === String ? $util.base64.encode(message.stateTransitionHash, 0, message.stateTransitionHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransitionHash) : message.stateTransitionHash;
@@ -59432,6 +61029,8 @@ $root.org = (function() {
                                     object.prove = message.prove;
                                 if (message.requestUserBalance != null && message.hasOwnProperty("requestUserBalance"))
                                     object.requestUserBalance = message.requestUserBalance;
+                                if (message.proveStateBeforeBlock != null && message.hasOwnProperty("proveStateBeforeBlock"))
+                                    object.proveStateBeforeBlock = message.proveStateBeforeBlock;
                                 return object;
                             };
 
@@ -59871,6 +61470,7 @@ $root.org = (function() {
                              * @property {org.dash.platform.dapi.v0.IProof|null} [proof] WaitForStateTransitionResultResponseV0 proof
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.ISuccessWithOwnerBalance|null} [successWithOwnerBalance] WaitForStateTransitionResultResponseV0 successWithOwnerBalance
                              * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] WaitForStateTransitionResultResponseV0 metadata
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null} [stateBeforeBlock] WaitForStateTransitionResultResponseV0 stateBeforeBlock
                              */
 
                             /**
@@ -59920,6 +61520,14 @@ $root.org = (function() {
                              */
                             WaitForStateTransitionResultResponseV0.prototype.metadata = null;
 
+                            /**
+                             * WaitForStateTransitionResultResponseV0 stateBeforeBlock.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null|undefined} stateBeforeBlock
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV0.prototype.stateBeforeBlock = null;
+
                             // OneOf field names bound to virtual getters and setters
                             var $oneOfFields;
 
@@ -59966,6 +61574,8 @@ $root.org = (function() {
                                     $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
                                 if (message.successWithOwnerBalance != null && Object.hasOwnProperty.call(message, "successWithOwnerBalance"))
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.encode(message.successWithOwnerBalance, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                if (message.stateBeforeBlock != null && Object.hasOwnProperty.call(message, "stateBeforeBlock"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.encode(message.stateBeforeBlock, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
                                 return writer;
                             };
 
@@ -60011,6 +61621,9 @@ $root.org = (function() {
                                         break;
                                     case 3:
                                         message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    case 5:
+                                        message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.decode(reader, reader.uint32());
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -60081,6 +61694,11 @@ $root.org = (function() {
                                     if (error)
                                         return "metadata." + error;
                                 }
+                                if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock")) {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.verify(message.stateBeforeBlock);
+                                    if (error)
+                                        return "stateBeforeBlock." + error;
+                                }
                                 return null;
                             };
 
@@ -60116,6 +61734,11 @@ $root.org = (function() {
                                         throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.metadata: object expected");
                                     message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
                                 }
+                                if (object.stateBeforeBlock != null) {
+                                    if (typeof object.stateBeforeBlock !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.stateBeforeBlock: object expected");
+                                    message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.fromObject(object.stateBeforeBlock);
+                                }
                                 return message;
                             };
 
@@ -60132,8 +61755,10 @@ $root.org = (function() {
                                 if (!options)
                                     options = {};
                                 var object = {};
-                                if (options.defaults)
+                                if (options.defaults) {
                                     object.metadata = null;
+                                    object.stateBeforeBlock = null;
+                                }
                                 if (message.error != null && message.hasOwnProperty("error")) {
                                     object.error = $root.org.dash.platform.dapi.v0.StateTransitionBroadcastError.toObject(message.error, options);
                                     if (options.oneofs)
@@ -60151,6 +61776,8 @@ $root.org = (function() {
                                     if (options.oneofs)
                                         object.result = "successWithOwnerBalance";
                                 }
+                                if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock"))
+                                    object.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(message.stateBeforeBlock, options);
                                 return object;
                             };
 
@@ -60166,6 +61793,226 @@ $root.org = (function() {
                             };
 
                             return WaitForStateTransitionResultResponseV0;
+                        })();
+
+                        WaitForStateTransitionResultResponse.StateBeforeBlock = (function() {
+
+                            /**
+                             * Properties of a StateBeforeBlock.
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse
+                             * @interface IStateBeforeBlock
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] StateBeforeBlock proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] StateBeforeBlock metadata
+                             */
+
+                            /**
+                             * Constructs a new StateBeforeBlock.
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse
+                             * @classdesc Represents a StateBeforeBlock.
+                             * @implements IStateBeforeBlock
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock=} [properties] Properties to set
+                             */
+                            function StateBeforeBlock(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * StateBeforeBlock proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @instance
+                             */
+                            StateBeforeBlock.prototype.proof = null;
+
+                            /**
+                             * StateBeforeBlock metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @instance
+                             */
+                            StateBeforeBlock.prototype.metadata = null;
+
+                            /**
+                             * Creates a new StateBeforeBlock instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock} StateBeforeBlock instance
+                             */
+                            StateBeforeBlock.create = function create(properties) {
+                                return new StateBeforeBlock(properties);
+                            };
+
+                            /**
+                             * Encodes the specified StateBeforeBlock message. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock} message StateBeforeBlock message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            StateBeforeBlock.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified StateBeforeBlock message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock} message StateBeforeBlock message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            StateBeforeBlock.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a StateBeforeBlock message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock} StateBeforeBlock
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            StateBeforeBlock.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a StateBeforeBlock message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock} StateBeforeBlock
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            StateBeforeBlock.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a StateBeforeBlock message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            StateBeforeBlock.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                    if (error)
+                                        return "proof." + error;
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a StateBeforeBlock message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock} StateBeforeBlock
+                             */
+                            StateBeforeBlock.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock();
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a StateBeforeBlock message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock} message StateBeforeBlock
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            StateBeforeBlock.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    object.proof = null;
+                                    object.metadata = null;
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof"))
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this StateBeforeBlock to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            StateBeforeBlock.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return StateBeforeBlock;
                         })();
 
                         return WaitForStateTransitionResultResponse;
@@ -76587,6 +78434,2851 @@ $root.org = (function() {
                         })();
 
                         return GetMasternodeYesNoVoteResponse;
+                    })();
+
+                    v0.GetEmergencySwitchesRequest = (function() {
+
+                        /**
+                         * Properties of a GetEmergencySwitchesRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetEmergencySwitchesRequest
+                         * @property {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.IGetEmergencySwitchesRequestV0|null} [v0] GetEmergencySwitchesRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetEmergencySwitchesRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetEmergencySwitchesRequest.
+                         * @implements IGetEmergencySwitchesRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesRequest=} [properties] Properties to set
+                         */
+                        function GetEmergencySwitchesRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetEmergencySwitchesRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.IGetEmergencySwitchesRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @instance
+                         */
+                        GetEmergencySwitchesRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetEmergencySwitchesRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetEmergencySwitchesRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetEmergencySwitchesRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest} GetEmergencySwitchesRequest instance
+                         */
+                        GetEmergencySwitchesRequest.create = function create(properties) {
+                            return new GetEmergencySwitchesRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchesRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesRequest} message GetEmergencySwitchesRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchesRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchesRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesRequest} message GetEmergencySwitchesRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchesRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchesRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest} GetEmergencySwitchesRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchesRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchesRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest} GetEmergencySwitchesRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchesRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetEmergencySwitchesRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetEmergencySwitchesRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetEmergencySwitchesRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest} GetEmergencySwitchesRequest
+                         */
+                        GetEmergencySwitchesRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetEmergencySwitchesRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest} message GetEmergencySwitchesRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetEmergencySwitchesRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetEmergencySwitchesRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetEmergencySwitchesRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetEmergencySwitchesRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                             * @interface IGetEmergencySwitchesRequestV0
+                             * @property {boolean|null} [prove] GetEmergencySwitchesRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetEmergencySwitchesRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest
+                             * @classdesc Represents a GetEmergencySwitchesRequestV0.
+                             * @implements IGetEmergencySwitchesRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.IGetEmergencySwitchesRequestV0=} [properties] Properties to set
+                             */
+                            function GetEmergencySwitchesRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetEmergencySwitchesRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @instance
+                             */
+                            GetEmergencySwitchesRequestV0.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetEmergencySwitchesRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.IGetEmergencySwitchesRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0} GetEmergencySwitchesRequestV0 instance
+                             */
+                            GetEmergencySwitchesRequestV0.create = function create(properties) {
+                                return new GetEmergencySwitchesRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchesRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.IGetEmergencySwitchesRequestV0} message GetEmergencySwitchesRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchesRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 1, wireType 0 =*/8).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchesRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.IGetEmergencySwitchesRequestV0} message GetEmergencySwitchesRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchesRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchesRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0} GetEmergencySwitchesRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchesRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchesRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0} GetEmergencySwitchesRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchesRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetEmergencySwitchesRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetEmergencySwitchesRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetEmergencySwitchesRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0} GetEmergencySwitchesRequestV0
+                             */
+                            GetEmergencySwitchesRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0();
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetEmergencySwitchesRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0} message GetEmergencySwitchesRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetEmergencySwitchesRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.prove = false;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetEmergencySwitchesRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetEmergencySwitchesRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetEmergencySwitchesRequestV0;
+                        })();
+
+                        return GetEmergencySwitchesRequest;
+                    })();
+
+                    v0.GetEmergencySwitchesResponse = (function() {
+
+                        /**
+                         * Properties of a GetEmergencySwitchesResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetEmergencySwitchesResponse
+                         * @property {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.IGetEmergencySwitchesResponseV0|null} [v0] GetEmergencySwitchesResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetEmergencySwitchesResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetEmergencySwitchesResponse.
+                         * @implements IGetEmergencySwitchesResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesResponse=} [properties] Properties to set
+                         */
+                        function GetEmergencySwitchesResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetEmergencySwitchesResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.IGetEmergencySwitchesResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @instance
+                         */
+                        GetEmergencySwitchesResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetEmergencySwitchesResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetEmergencySwitchesResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetEmergencySwitchesResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse} GetEmergencySwitchesResponse instance
+                         */
+                        GetEmergencySwitchesResponse.create = function create(properties) {
+                            return new GetEmergencySwitchesResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchesResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesResponse} message GetEmergencySwitchesResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchesResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchesResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchesResponse} message GetEmergencySwitchesResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchesResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchesResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse} GetEmergencySwitchesResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchesResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchesResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse} GetEmergencySwitchesResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchesResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetEmergencySwitchesResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetEmergencySwitchesResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetEmergencySwitchesResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse} GetEmergencySwitchesResponse
+                         */
+                        GetEmergencySwitchesResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetEmergencySwitchesResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse} message GetEmergencySwitchesResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetEmergencySwitchesResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetEmergencySwitchesResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetEmergencySwitchesResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetEmergencySwitchesResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                             * @interface IGetEmergencySwitchesResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatuses|null} [statuses] GetEmergencySwitchesResponseV0 statuses
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetEmergencySwitchesResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetEmergencySwitchesResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetEmergencySwitchesResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse
+                             * @classdesc Represents a GetEmergencySwitchesResponseV0.
+                             * @implements IGetEmergencySwitchesResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.IGetEmergencySwitchesResponseV0=} [properties] Properties to set
+                             */
+                            function GetEmergencySwitchesResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetEmergencySwitchesResponseV0 statuses.
+                             * @member {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatuses|null|undefined} statuses
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @instance
+                             */
+                            GetEmergencySwitchesResponseV0.prototype.statuses = null;
+
+                            /**
+                             * GetEmergencySwitchesResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @instance
+                             */
+                            GetEmergencySwitchesResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetEmergencySwitchesResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @instance
+                             */
+                            GetEmergencySwitchesResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetEmergencySwitchesResponseV0 result.
+                             * @member {"statuses"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetEmergencySwitchesResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["statuses", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetEmergencySwitchesResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.IGetEmergencySwitchesResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0} GetEmergencySwitchesResponseV0 instance
+                             */
+                            GetEmergencySwitchesResponseV0.create = function create(properties) {
+                                return new GetEmergencySwitchesResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchesResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.IGetEmergencySwitchesResponseV0} message GetEmergencySwitchesResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchesResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.statuses != null && Object.hasOwnProperty.call(message, "statuses"))
+                                    $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.encode(message.statuses, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchesResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.IGetEmergencySwitchesResponseV0} message GetEmergencySwitchesResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchesResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchesResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0} GetEmergencySwitchesResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchesResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.statuses = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchesResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0} GetEmergencySwitchesResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchesResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetEmergencySwitchesResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetEmergencySwitchesResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.statuses != null && message.hasOwnProperty("statuses")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.verify(message.statuses);
+                                        if (error)
+                                            return "statuses." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetEmergencySwitchesResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0} GetEmergencySwitchesResponseV0
+                             */
+                            GetEmergencySwitchesResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0();
+                                if (object.statuses != null) {
+                                    if (typeof object.statuses !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.statuses: object expected");
+                                    message.statuses = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.fromObject(object.statuses);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetEmergencySwitchesResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0} message GetEmergencySwitchesResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetEmergencySwitchesResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.statuses != null && message.hasOwnProperty("statuses")) {
+                                    object.statuses = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.toObject(message.statuses, options);
+                                    if (options.oneofs)
+                                        object.result = "statuses";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetEmergencySwitchesResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetEmergencySwitchesResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetEmergencySwitchesResponseV0.EmergencySwitchStatus = (function() {
+
+                                /**
+                                 * Properties of an EmergencySwitchStatus.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                                 * @interface IEmergencySwitchStatus
+                                 * @property {number|null} [switchId] EmergencySwitchStatus switchId
+                                 * @property {number|null} [flippedEvonodes] EmergencySwitchStatus flippedEvonodes
+                                 * @property {number|null} [totalEvonodes] EmergencySwitchStatus totalEvonodes
+                                 * @property {number|null} [pauseTiersFired] EmergencySwitchStatus pauseTiersFired
+                                 * @property {number|Long|null} [pausedUntilMs] EmergencySwitchStatus pausedUntilMs
+                                 * @property {number|Long|null} [offSinceMs] EmergencySwitchStatus offSinceMs
+                                 */
+
+                                /**
+                                 * Constructs a new EmergencySwitchStatus.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                                 * @classdesc Represents an EmergencySwitchStatus.
+                                 * @implements IEmergencySwitchStatus
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatus=} [properties] Properties to set
+                                 */
+                                function EmergencySwitchStatus(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * EmergencySwitchStatus switchId.
+                                 * @member {number} switchId
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 */
+                                EmergencySwitchStatus.prototype.switchId = 0;
+
+                                /**
+                                 * EmergencySwitchStatus flippedEvonodes.
+                                 * @member {number} flippedEvonodes
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 */
+                                EmergencySwitchStatus.prototype.flippedEvonodes = 0;
+
+                                /**
+                                 * EmergencySwitchStatus totalEvonodes.
+                                 * @member {number} totalEvonodes
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 */
+                                EmergencySwitchStatus.prototype.totalEvonodes = 0;
+
+                                /**
+                                 * EmergencySwitchStatus pauseTiersFired.
+                                 * @member {number} pauseTiersFired
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 */
+                                EmergencySwitchStatus.prototype.pauseTiersFired = 0;
+
+                                /**
+                                 * EmergencySwitchStatus pausedUntilMs.
+                                 * @member {number|Long} pausedUntilMs
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 */
+                                EmergencySwitchStatus.prototype.pausedUntilMs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * EmergencySwitchStatus offSinceMs.
+                                 * @member {number|Long} offSinceMs
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 */
+                                EmergencySwitchStatus.prototype.offSinceMs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * Creates a new EmergencySwitchStatus instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatus=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus} EmergencySwitchStatus instance
+                                 */
+                                EmergencySwitchStatus.create = function create(properties) {
+                                    return new EmergencySwitchStatus(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchStatus message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatus} message EmergencySwitchStatus message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchStatus.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.switchId != null && Object.hasOwnProperty.call(message, "switchId"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.switchId);
+                                    if (message.flippedEvonodes != null && Object.hasOwnProperty.call(message, "flippedEvonodes"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.flippedEvonodes);
+                                    if (message.totalEvonodes != null && Object.hasOwnProperty.call(message, "totalEvonodes"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.totalEvonodes);
+                                    if (message.pauseTiersFired != null && Object.hasOwnProperty.call(message, "pauseTiersFired"))
+                                        writer.uint32(/* id 4, wireType 0 =*/32).uint32(message.pauseTiersFired);
+                                    if (message.pausedUntilMs != null && Object.hasOwnProperty.call(message, "pausedUntilMs"))
+                                        writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.pausedUntilMs);
+                                    if (message.offSinceMs != null && Object.hasOwnProperty.call(message, "offSinceMs"))
+                                        writer.uint32(/* id 6, wireType 0 =*/48).uint64(message.offSinceMs);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchStatus message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatus} message EmergencySwitchStatus message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchStatus.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchStatus message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus} EmergencySwitchStatus
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchStatus.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.switchId = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.flippedEvonodes = reader.uint32();
+                                            break;
+                                        case 3:
+                                            message.totalEvonodes = reader.uint32();
+                                            break;
+                                        case 4:
+                                            message.pauseTiersFired = reader.uint32();
+                                            break;
+                                        case 5:
+                                            message.pausedUntilMs = reader.uint64();
+                                            break;
+                                        case 6:
+                                            message.offSinceMs = reader.uint64();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchStatus message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus} EmergencySwitchStatus
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchStatus.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an EmergencySwitchStatus message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                EmergencySwitchStatus.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.switchId != null && message.hasOwnProperty("switchId"))
+                                        if (!$util.isInteger(message.switchId))
+                                            return "switchId: integer expected";
+                                    if (message.flippedEvonodes != null && message.hasOwnProperty("flippedEvonodes"))
+                                        if (!$util.isInteger(message.flippedEvonodes))
+                                            return "flippedEvonodes: integer expected";
+                                    if (message.totalEvonodes != null && message.hasOwnProperty("totalEvonodes"))
+                                        if (!$util.isInteger(message.totalEvonodes))
+                                            return "totalEvonodes: integer expected";
+                                    if (message.pauseTiersFired != null && message.hasOwnProperty("pauseTiersFired"))
+                                        if (!$util.isInteger(message.pauseTiersFired))
+                                            return "pauseTiersFired: integer expected";
+                                    if (message.pausedUntilMs != null && message.hasOwnProperty("pausedUntilMs"))
+                                        if (!$util.isInteger(message.pausedUntilMs) && !(message.pausedUntilMs && $util.isInteger(message.pausedUntilMs.low) && $util.isInteger(message.pausedUntilMs.high)))
+                                            return "pausedUntilMs: integer|Long expected";
+                                    if (message.offSinceMs != null && message.hasOwnProperty("offSinceMs"))
+                                        if (!$util.isInteger(message.offSinceMs) && !(message.offSinceMs && $util.isInteger(message.offSinceMs.low) && $util.isInteger(message.offSinceMs.high)))
+                                            return "offSinceMs: integer|Long expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an EmergencySwitchStatus message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus} EmergencySwitchStatus
+                                 */
+                                EmergencySwitchStatus.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus();
+                                    if (object.switchId != null)
+                                        message.switchId = object.switchId >>> 0;
+                                    if (object.flippedEvonodes != null)
+                                        message.flippedEvonodes = object.flippedEvonodes >>> 0;
+                                    if (object.totalEvonodes != null)
+                                        message.totalEvonodes = object.totalEvonodes >>> 0;
+                                    if (object.pauseTiersFired != null)
+                                        message.pauseTiersFired = object.pauseTiersFired >>> 0;
+                                    if (object.pausedUntilMs != null)
+                                        if ($util.Long)
+                                            (message.pausedUntilMs = $util.Long.fromValue(object.pausedUntilMs)).unsigned = true;
+                                        else if (typeof object.pausedUntilMs === "string")
+                                            message.pausedUntilMs = parseInt(object.pausedUntilMs, 10);
+                                        else if (typeof object.pausedUntilMs === "number")
+                                            message.pausedUntilMs = object.pausedUntilMs;
+                                        else if (typeof object.pausedUntilMs === "object")
+                                            message.pausedUntilMs = new $util.LongBits(object.pausedUntilMs.low >>> 0, object.pausedUntilMs.high >>> 0).toNumber(true);
+                                    if (object.offSinceMs != null)
+                                        if ($util.Long)
+                                            (message.offSinceMs = $util.Long.fromValue(object.offSinceMs)).unsigned = true;
+                                        else if (typeof object.offSinceMs === "string")
+                                            message.offSinceMs = parseInt(object.offSinceMs, 10);
+                                        else if (typeof object.offSinceMs === "number")
+                                            message.offSinceMs = object.offSinceMs;
+                                        else if (typeof object.offSinceMs === "object")
+                                            message.offSinceMs = new $util.LongBits(object.offSinceMs.low >>> 0, object.offSinceMs.high >>> 0).toNumber(true);
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an EmergencySwitchStatus message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus} message EmergencySwitchStatus
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                EmergencySwitchStatus.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.switchId = 0;
+                                        object.flippedEvonodes = 0;
+                                        object.totalEvonodes = 0;
+                                        object.pauseTiersFired = 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.pausedUntilMs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.pausedUntilMs = options.longs === String ? "0" : 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.offSinceMs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.offSinceMs = options.longs === String ? "0" : 0;
+                                    }
+                                    if (message.switchId != null && message.hasOwnProperty("switchId"))
+                                        object.switchId = message.switchId;
+                                    if (message.flippedEvonodes != null && message.hasOwnProperty("flippedEvonodes"))
+                                        object.flippedEvonodes = message.flippedEvonodes;
+                                    if (message.totalEvonodes != null && message.hasOwnProperty("totalEvonodes"))
+                                        object.totalEvonodes = message.totalEvonodes;
+                                    if (message.pauseTiersFired != null && message.hasOwnProperty("pauseTiersFired"))
+                                        object.pauseTiersFired = message.pauseTiersFired;
+                                    if (message.pausedUntilMs != null && message.hasOwnProperty("pausedUntilMs"))
+                                        if (typeof message.pausedUntilMs === "number")
+                                            object.pausedUntilMs = options.longs === String ? String(message.pausedUntilMs) : message.pausedUntilMs;
+                                        else
+                                            object.pausedUntilMs = options.longs === String ? $util.Long.prototype.toString.call(message.pausedUntilMs) : options.longs === Number ? new $util.LongBits(message.pausedUntilMs.low >>> 0, message.pausedUntilMs.high >>> 0).toNumber(true) : message.pausedUntilMs;
+                                    if (message.offSinceMs != null && message.hasOwnProperty("offSinceMs"))
+                                        if (typeof message.offSinceMs === "number")
+                                            object.offSinceMs = options.longs === String ? String(message.offSinceMs) : message.offSinceMs;
+                                        else
+                                            object.offSinceMs = options.longs === String ? $util.Long.prototype.toString.call(message.offSinceMs) : options.longs === Number ? new $util.LongBits(message.offSinceMs.low >>> 0, message.offSinceMs.high >>> 0).toNumber(true) : message.offSinceMs;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this EmergencySwitchStatus to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                EmergencySwitchStatus.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return EmergencySwitchStatus;
+                            })();
+
+                            GetEmergencySwitchesResponseV0.EmergencySwitchStatuses = (function() {
+
+                                /**
+                                 * Properties of an EmergencySwitchStatuses.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                                 * @interface IEmergencySwitchStatuses
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatus>|null} [statuses] EmergencySwitchStatuses statuses
+                                 */
+
+                                /**
+                                 * Constructs a new EmergencySwitchStatuses.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0
+                                 * @classdesc Represents an EmergencySwitchStatuses.
+                                 * @implements IEmergencySwitchStatuses
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatuses=} [properties] Properties to set
+                                 */
+                                function EmergencySwitchStatuses(properties) {
+                                    this.statuses = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * EmergencySwitchStatuses statuses.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatus>} statuses
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @instance
+                                 */
+                                EmergencySwitchStatuses.prototype.statuses = $util.emptyArray;
+
+                                /**
+                                 * Creates a new EmergencySwitchStatuses instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatuses=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses} EmergencySwitchStatuses instance
+                                 */
+                                EmergencySwitchStatuses.create = function create(properties) {
+                                    return new EmergencySwitchStatuses(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchStatuses message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatuses} message EmergencySwitchStatuses message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchStatuses.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.statuses != null && message.statuses.length)
+                                        for (var i = 0; i < message.statuses.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.encode(message.statuses[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchStatuses message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.IEmergencySwitchStatuses} message EmergencySwitchStatuses message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchStatuses.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchStatuses message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses} EmergencySwitchStatuses
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchStatuses.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.statuses && message.statuses.length))
+                                                message.statuses = [];
+                                            message.statuses.push($root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchStatuses message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses} EmergencySwitchStatuses
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchStatuses.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an EmergencySwitchStatuses message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                EmergencySwitchStatuses.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.statuses != null && message.hasOwnProperty("statuses")) {
+                                        if (!Array.isArray(message.statuses))
+                                            return "statuses: array expected";
+                                        for (var i = 0; i < message.statuses.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.verify(message.statuses[i]);
+                                            if (error)
+                                                return "statuses." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an EmergencySwitchStatuses message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses} EmergencySwitchStatuses
+                                 */
+                                EmergencySwitchStatuses.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses();
+                                    if (object.statuses) {
+                                        if (!Array.isArray(object.statuses))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.statuses: array expected");
+                                        message.statuses = [];
+                                        for (var i = 0; i < object.statuses.length; ++i) {
+                                            if (typeof object.statuses[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.statuses: object expected");
+                                            message.statuses[i] = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.fromObject(object.statuses[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an EmergencySwitchStatuses message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses} message EmergencySwitchStatuses
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                EmergencySwitchStatuses.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.statuses = [];
+                                    if (message.statuses && message.statuses.length) {
+                                        object.statuses = [];
+                                        for (var j = 0; j < message.statuses.length; ++j)
+                                            object.statuses[j] = $root.org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.toObject(message.statuses[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this EmergencySwitchStatuses to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                EmergencySwitchStatuses.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return EmergencySwitchStatuses;
+                            })();
+
+                            return GetEmergencySwitchesResponseV0;
+                        })();
+
+                        return GetEmergencySwitchesResponse;
+                    })();
+
+                    v0.GetEmergencySwitchFlipsRequest = (function() {
+
+                        /**
+                         * Properties of a GetEmergencySwitchFlipsRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetEmergencySwitchFlipsRequest
+                         * @property {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.IGetEmergencySwitchFlipsRequestV0|null} [v0] GetEmergencySwitchFlipsRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetEmergencySwitchFlipsRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetEmergencySwitchFlipsRequest.
+                         * @implements IGetEmergencySwitchFlipsRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsRequest=} [properties] Properties to set
+                         */
+                        function GetEmergencySwitchFlipsRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetEmergencySwitchFlipsRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.IGetEmergencySwitchFlipsRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @instance
+                         */
+                        GetEmergencySwitchFlipsRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetEmergencySwitchFlipsRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetEmergencySwitchFlipsRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetEmergencySwitchFlipsRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest} GetEmergencySwitchFlipsRequest instance
+                         */
+                        GetEmergencySwitchFlipsRequest.create = function create(properties) {
+                            return new GetEmergencySwitchFlipsRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchFlipsRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsRequest} message GetEmergencySwitchFlipsRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchFlipsRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchFlipsRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsRequest} message GetEmergencySwitchFlipsRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchFlipsRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchFlipsRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest} GetEmergencySwitchFlipsRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchFlipsRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchFlipsRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest} GetEmergencySwitchFlipsRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchFlipsRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetEmergencySwitchFlipsRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetEmergencySwitchFlipsRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetEmergencySwitchFlipsRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest} GetEmergencySwitchFlipsRequest
+                         */
+                        GetEmergencySwitchFlipsRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetEmergencySwitchFlipsRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest} message GetEmergencySwitchFlipsRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetEmergencySwitchFlipsRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetEmergencySwitchFlipsRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetEmergencySwitchFlipsRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetEmergencySwitchFlipsRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                             * @interface IGetEmergencySwitchFlipsRequestV0
+                             * @property {number|null} [switchId] GetEmergencySwitchFlipsRequestV0 switchId
+                             * @property {Uint8Array|null} [startAtProTxHash] GetEmergencySwitchFlipsRequestV0 startAtProTxHash
+                             * @property {boolean|null} [startAtIncluded] GetEmergencySwitchFlipsRequestV0 startAtIncluded
+                             * @property {number|null} [limit] GetEmergencySwitchFlipsRequestV0 limit
+                             * @property {boolean|null} [prove] GetEmergencySwitchFlipsRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetEmergencySwitchFlipsRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest
+                             * @classdesc Represents a GetEmergencySwitchFlipsRequestV0.
+                             * @implements IGetEmergencySwitchFlipsRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.IGetEmergencySwitchFlipsRequestV0=} [properties] Properties to set
+                             */
+                            function GetEmergencySwitchFlipsRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetEmergencySwitchFlipsRequestV0 switchId.
+                             * @member {number} switchId
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsRequestV0.prototype.switchId = 0;
+
+                            /**
+                             * GetEmergencySwitchFlipsRequestV0 startAtProTxHash.
+                             * @member {Uint8Array} startAtProTxHash
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsRequestV0.prototype.startAtProTxHash = $util.newBuffer([]);
+
+                            /**
+                             * GetEmergencySwitchFlipsRequestV0 startAtIncluded.
+                             * @member {boolean} startAtIncluded
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsRequestV0.prototype.startAtIncluded = false;
+
+                            /**
+                             * GetEmergencySwitchFlipsRequestV0 limit.
+                             * @member {number} limit
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsRequestV0.prototype.limit = 0;
+
+                            /**
+                             * GetEmergencySwitchFlipsRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsRequestV0.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetEmergencySwitchFlipsRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.IGetEmergencySwitchFlipsRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0} GetEmergencySwitchFlipsRequestV0 instance
+                             */
+                            GetEmergencySwitchFlipsRequestV0.create = function create(properties) {
+                                return new GetEmergencySwitchFlipsRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchFlipsRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.IGetEmergencySwitchFlipsRequestV0} message GetEmergencySwitchFlipsRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchFlipsRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.switchId != null && Object.hasOwnProperty.call(message, "switchId"))
+                                    writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.switchId);
+                                if (message.startAtProTxHash != null && Object.hasOwnProperty.call(message, "startAtProTxHash"))
+                                    writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.startAtProTxHash);
+                                if (message.startAtIncluded != null && Object.hasOwnProperty.call(message, "startAtIncluded"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).bool(message.startAtIncluded);
+                                if (message.limit != null && Object.hasOwnProperty.call(message, "limit"))
+                                    writer.uint32(/* id 4, wireType 0 =*/32).uint32(message.limit);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 5, wireType 0 =*/40).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchFlipsRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.IGetEmergencySwitchFlipsRequestV0} message GetEmergencySwitchFlipsRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchFlipsRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchFlipsRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0} GetEmergencySwitchFlipsRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchFlipsRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.switchId = reader.uint32();
+                                        break;
+                                    case 2:
+                                        message.startAtProTxHash = reader.bytes();
+                                        break;
+                                    case 3:
+                                        message.startAtIncluded = reader.bool();
+                                        break;
+                                    case 4:
+                                        message.limit = reader.uint32();
+                                        break;
+                                    case 5:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchFlipsRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0} GetEmergencySwitchFlipsRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchFlipsRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetEmergencySwitchFlipsRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetEmergencySwitchFlipsRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.switchId != null && message.hasOwnProperty("switchId"))
+                                    if (!$util.isInteger(message.switchId))
+                                        return "switchId: integer expected";
+                                if (message.startAtProTxHash != null && message.hasOwnProperty("startAtProTxHash"))
+                                    if (!(message.startAtProTxHash && typeof message.startAtProTxHash.length === "number" || $util.isString(message.startAtProTxHash)))
+                                        return "startAtProTxHash: buffer expected";
+                                if (message.startAtIncluded != null && message.hasOwnProperty("startAtIncluded"))
+                                    if (typeof message.startAtIncluded !== "boolean")
+                                        return "startAtIncluded: boolean expected";
+                                if (message.limit != null && message.hasOwnProperty("limit"))
+                                    if (!$util.isInteger(message.limit))
+                                        return "limit: integer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetEmergencySwitchFlipsRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0} GetEmergencySwitchFlipsRequestV0
+                             */
+                            GetEmergencySwitchFlipsRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0();
+                                if (object.switchId != null)
+                                    message.switchId = object.switchId >>> 0;
+                                if (object.startAtProTxHash != null)
+                                    if (typeof object.startAtProTxHash === "string")
+                                        $util.base64.decode(object.startAtProTxHash, message.startAtProTxHash = $util.newBuffer($util.base64.length(object.startAtProTxHash)), 0);
+                                    else if (object.startAtProTxHash.length >= 0)
+                                        message.startAtProTxHash = object.startAtProTxHash;
+                                if (object.startAtIncluded != null)
+                                    message.startAtIncluded = Boolean(object.startAtIncluded);
+                                if (object.limit != null)
+                                    message.limit = object.limit >>> 0;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetEmergencySwitchFlipsRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0} message GetEmergencySwitchFlipsRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetEmergencySwitchFlipsRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    object.switchId = 0;
+                                    if (options.bytes === String)
+                                        object.startAtProTxHash = "";
+                                    else {
+                                        object.startAtProTxHash = [];
+                                        if (options.bytes !== Array)
+                                            object.startAtProTxHash = $util.newBuffer(object.startAtProTxHash);
+                                    }
+                                    object.startAtIncluded = false;
+                                    object.limit = 0;
+                                    object.prove = false;
+                                }
+                                if (message.switchId != null && message.hasOwnProperty("switchId"))
+                                    object.switchId = message.switchId;
+                                if (message.startAtProTxHash != null && message.hasOwnProperty("startAtProTxHash"))
+                                    object.startAtProTxHash = options.bytes === String ? $util.base64.encode(message.startAtProTxHash, 0, message.startAtProTxHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.startAtProTxHash) : message.startAtProTxHash;
+                                if (message.startAtIncluded != null && message.hasOwnProperty("startAtIncluded"))
+                                    object.startAtIncluded = message.startAtIncluded;
+                                if (message.limit != null && message.hasOwnProperty("limit"))
+                                    object.limit = message.limit;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetEmergencySwitchFlipsRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetEmergencySwitchFlipsRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetEmergencySwitchFlipsRequestV0;
+                        })();
+
+                        return GetEmergencySwitchFlipsRequest;
+                    })();
+
+                    v0.GetEmergencySwitchFlipsResponse = (function() {
+
+                        /**
+                         * Properties of a GetEmergencySwitchFlipsResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetEmergencySwitchFlipsResponse
+                         * @property {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.IGetEmergencySwitchFlipsResponseV0|null} [v0] GetEmergencySwitchFlipsResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetEmergencySwitchFlipsResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetEmergencySwitchFlipsResponse.
+                         * @implements IGetEmergencySwitchFlipsResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsResponse=} [properties] Properties to set
+                         */
+                        function GetEmergencySwitchFlipsResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetEmergencySwitchFlipsResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.IGetEmergencySwitchFlipsResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @instance
+                         */
+                        GetEmergencySwitchFlipsResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetEmergencySwitchFlipsResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetEmergencySwitchFlipsResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetEmergencySwitchFlipsResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse} GetEmergencySwitchFlipsResponse instance
+                         */
+                        GetEmergencySwitchFlipsResponse.create = function create(properties) {
+                            return new GetEmergencySwitchFlipsResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchFlipsResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsResponse} message GetEmergencySwitchFlipsResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchFlipsResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetEmergencySwitchFlipsResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetEmergencySwitchFlipsResponse} message GetEmergencySwitchFlipsResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetEmergencySwitchFlipsResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchFlipsResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse} GetEmergencySwitchFlipsResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchFlipsResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetEmergencySwitchFlipsResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse} GetEmergencySwitchFlipsResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetEmergencySwitchFlipsResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetEmergencySwitchFlipsResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetEmergencySwitchFlipsResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetEmergencySwitchFlipsResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse} GetEmergencySwitchFlipsResponse
+                         */
+                        GetEmergencySwitchFlipsResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetEmergencySwitchFlipsResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse} message GetEmergencySwitchFlipsResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetEmergencySwitchFlipsResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetEmergencySwitchFlipsResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetEmergencySwitchFlipsResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetEmergencySwitchFlipsResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                             * @interface IGetEmergencySwitchFlipsResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlips|null} [flips] GetEmergencySwitchFlipsResponseV0 flips
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetEmergencySwitchFlipsResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetEmergencySwitchFlipsResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetEmergencySwitchFlipsResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse
+                             * @classdesc Represents a GetEmergencySwitchFlipsResponseV0.
+                             * @implements IGetEmergencySwitchFlipsResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.IGetEmergencySwitchFlipsResponseV0=} [properties] Properties to set
+                             */
+                            function GetEmergencySwitchFlipsResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetEmergencySwitchFlipsResponseV0 flips.
+                             * @member {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlips|null|undefined} flips
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsResponseV0.prototype.flips = null;
+
+                            /**
+                             * GetEmergencySwitchFlipsResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetEmergencySwitchFlipsResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @instance
+                             */
+                            GetEmergencySwitchFlipsResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetEmergencySwitchFlipsResponseV0 result.
+                             * @member {"flips"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetEmergencySwitchFlipsResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["flips", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetEmergencySwitchFlipsResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.IGetEmergencySwitchFlipsResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0} GetEmergencySwitchFlipsResponseV0 instance
+                             */
+                            GetEmergencySwitchFlipsResponseV0.create = function create(properties) {
+                                return new GetEmergencySwitchFlipsResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchFlipsResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.IGetEmergencySwitchFlipsResponseV0} message GetEmergencySwitchFlipsResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchFlipsResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.flips != null && Object.hasOwnProperty.call(message, "flips"))
+                                    $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.encode(message.flips, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetEmergencySwitchFlipsResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.IGetEmergencySwitchFlipsResponseV0} message GetEmergencySwitchFlipsResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetEmergencySwitchFlipsResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchFlipsResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0} GetEmergencySwitchFlipsResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchFlipsResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.flips = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetEmergencySwitchFlipsResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0} GetEmergencySwitchFlipsResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetEmergencySwitchFlipsResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetEmergencySwitchFlipsResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetEmergencySwitchFlipsResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.flips != null && message.hasOwnProperty("flips")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.verify(message.flips);
+                                        if (error)
+                                            return "flips." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetEmergencySwitchFlipsResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0} GetEmergencySwitchFlipsResponseV0
+                             */
+                            GetEmergencySwitchFlipsResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0();
+                                if (object.flips != null) {
+                                    if (typeof object.flips !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.flips: object expected");
+                                    message.flips = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.fromObject(object.flips);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetEmergencySwitchFlipsResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0} message GetEmergencySwitchFlipsResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetEmergencySwitchFlipsResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.flips != null && message.hasOwnProperty("flips")) {
+                                    object.flips = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.toObject(message.flips, options);
+                                    if (options.oneofs)
+                                        object.result = "flips";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetEmergencySwitchFlipsResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetEmergencySwitchFlipsResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip = (function() {
+
+                                /**
+                                 * Properties of an EmergencySwitchFlip.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                                 * @interface IEmergencySwitchFlip
+                                 * @property {Uint8Array|null} [proTxHash] EmergencySwitchFlip proTxHash
+                                 * @property {boolean|null} [flipped] EmergencySwitchFlip flipped
+                                 * @property {number|null} [changes] EmergencySwitchFlip changes
+                                 */
+
+                                /**
+                                 * Constructs a new EmergencySwitchFlip.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                                 * @classdesc Represents an EmergencySwitchFlip.
+                                 * @implements IEmergencySwitchFlip
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlip=} [properties] Properties to set
+                                 */
+                                function EmergencySwitchFlip(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * EmergencySwitchFlip proTxHash.
+                                 * @member {Uint8Array} proTxHash
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @instance
+                                 */
+                                EmergencySwitchFlip.prototype.proTxHash = $util.newBuffer([]);
+
+                                /**
+                                 * EmergencySwitchFlip flipped.
+                                 * @member {boolean} flipped
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @instance
+                                 */
+                                EmergencySwitchFlip.prototype.flipped = false;
+
+                                /**
+                                 * EmergencySwitchFlip changes.
+                                 * @member {number} changes
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @instance
+                                 */
+                                EmergencySwitchFlip.prototype.changes = 0;
+
+                                /**
+                                 * Creates a new EmergencySwitchFlip instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlip=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip} EmergencySwitchFlip instance
+                                 */
+                                EmergencySwitchFlip.create = function create(properties) {
+                                    return new EmergencySwitchFlip(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchFlip message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlip} message EmergencySwitchFlip message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchFlip.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.proTxHash != null && Object.hasOwnProperty.call(message, "proTxHash"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.proTxHash);
+                                    if (message.flipped != null && Object.hasOwnProperty.call(message, "flipped"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).bool(message.flipped);
+                                    if (message.changes != null && Object.hasOwnProperty.call(message, "changes"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.changes);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchFlip message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlip} message EmergencySwitchFlip message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchFlip.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchFlip message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip} EmergencySwitchFlip
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchFlip.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.proTxHash = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.flipped = reader.bool();
+                                            break;
+                                        case 3:
+                                            message.changes = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchFlip message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip} EmergencySwitchFlip
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchFlip.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an EmergencySwitchFlip message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                EmergencySwitchFlip.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.proTxHash != null && message.hasOwnProperty("proTxHash"))
+                                        if (!(message.proTxHash && typeof message.proTxHash.length === "number" || $util.isString(message.proTxHash)))
+                                            return "proTxHash: buffer expected";
+                                    if (message.flipped != null && message.hasOwnProperty("flipped"))
+                                        if (typeof message.flipped !== "boolean")
+                                            return "flipped: boolean expected";
+                                    if (message.changes != null && message.hasOwnProperty("changes"))
+                                        if (!$util.isInteger(message.changes))
+                                            return "changes: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an EmergencySwitchFlip message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip} EmergencySwitchFlip
+                                 */
+                                EmergencySwitchFlip.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip();
+                                    if (object.proTxHash != null)
+                                        if (typeof object.proTxHash === "string")
+                                            $util.base64.decode(object.proTxHash, message.proTxHash = $util.newBuffer($util.base64.length(object.proTxHash)), 0);
+                                        else if (object.proTxHash.length >= 0)
+                                            message.proTxHash = object.proTxHash;
+                                    if (object.flipped != null)
+                                        message.flipped = Boolean(object.flipped);
+                                    if (object.changes != null)
+                                        message.changes = object.changes >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an EmergencySwitchFlip message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip} message EmergencySwitchFlip
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                EmergencySwitchFlip.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.proTxHash = "";
+                                        else {
+                                            object.proTxHash = [];
+                                            if (options.bytes !== Array)
+                                                object.proTxHash = $util.newBuffer(object.proTxHash);
+                                        }
+                                        object.flipped = false;
+                                        object.changes = 0;
+                                    }
+                                    if (message.proTxHash != null && message.hasOwnProperty("proTxHash"))
+                                        object.proTxHash = options.bytes === String ? $util.base64.encode(message.proTxHash, 0, message.proTxHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.proTxHash) : message.proTxHash;
+                                    if (message.flipped != null && message.hasOwnProperty("flipped"))
+                                        object.flipped = message.flipped;
+                                    if (message.changes != null && message.hasOwnProperty("changes"))
+                                        object.changes = message.changes;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this EmergencySwitchFlip to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                EmergencySwitchFlip.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return EmergencySwitchFlip;
+                            })();
+
+                            GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips = (function() {
+
+                                /**
+                                 * Properties of an EmergencySwitchFlips.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                                 * @interface IEmergencySwitchFlips
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlip>|null} [flips] EmergencySwitchFlips flips
+                                 */
+
+                                /**
+                                 * Constructs a new EmergencySwitchFlips.
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0
+                                 * @classdesc Represents an EmergencySwitchFlips.
+                                 * @implements IEmergencySwitchFlips
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlips=} [properties] Properties to set
+                                 */
+                                function EmergencySwitchFlips(properties) {
+                                    this.flips = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * EmergencySwitchFlips flips.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlip>} flips
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @instance
+                                 */
+                                EmergencySwitchFlips.prototype.flips = $util.emptyArray;
+
+                                /**
+                                 * Creates a new EmergencySwitchFlips instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlips=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips} EmergencySwitchFlips instance
+                                 */
+                                EmergencySwitchFlips.create = function create(properties) {
+                                    return new EmergencySwitchFlips(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchFlips message. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlips} message EmergencySwitchFlips message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchFlips.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.flips != null && message.flips.length)
+                                        for (var i = 0; i < message.flips.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.encode(message.flips[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified EmergencySwitchFlips message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.IEmergencySwitchFlips} message EmergencySwitchFlips message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                EmergencySwitchFlips.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchFlips message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips} EmergencySwitchFlips
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchFlips.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.flips && message.flips.length))
+                                                message.flips = [];
+                                            message.flips.push($root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an EmergencySwitchFlips message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips} EmergencySwitchFlips
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                EmergencySwitchFlips.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an EmergencySwitchFlips message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                EmergencySwitchFlips.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.flips != null && message.hasOwnProperty("flips")) {
+                                        if (!Array.isArray(message.flips))
+                                            return "flips: array expected";
+                                        for (var i = 0; i < message.flips.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.verify(message.flips[i]);
+                                            if (error)
+                                                return "flips." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an EmergencySwitchFlips message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips} EmergencySwitchFlips
+                                 */
+                                EmergencySwitchFlips.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips();
+                                    if (object.flips) {
+                                        if (!Array.isArray(object.flips))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.flips: array expected");
+                                        message.flips = [];
+                                        for (var i = 0; i < object.flips.length; ++i) {
+                                            if (typeof object.flips[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.flips: object expected");
+                                            message.flips[i] = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.fromObject(object.flips[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an EmergencySwitchFlips message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips} message EmergencySwitchFlips
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                EmergencySwitchFlips.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.flips = [];
+                                    if (message.flips && message.flips.length) {
+                                        object.flips = [];
+                                        for (var j = 0; j < message.flips.length; ++j)
+                                            object.flips[j] = $root.org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.toObject(message.flips[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this EmergencySwitchFlips to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                EmergencySwitchFlips.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return EmergencySwitchFlips;
+                            })();
+
+                            return GetEmergencySwitchFlipsResponseV0;
+                        })();
+
+                        return GetEmergencySwitchFlipsResponse;
                     })();
 
                     v0.GetContestedResourceVoteStateRequest = (function() {

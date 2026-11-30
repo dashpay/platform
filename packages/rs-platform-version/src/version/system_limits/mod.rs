@@ -4,11 +4,34 @@ pub mod v3;
 pub mod v4;
 pub mod v5;
 
+/// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
+/// fraction, and how long the gated feature is paused when it fires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmergencySwitchPauseTier {
+    /// The numerator of the share of the evonodes that fires the tier.
+    pub share_numerator: u32,
+    /// The denominator of the share of the evonodes that fires the tier.
+    pub share_denominator: u32,
+    /// How long the feature is paused when the tier fires, in milliseconds of block time.
+    pub pause_duration_ms: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
     /// Maximum retained revisions removed by one erase, read by
     /// `erase_document_for_contract_operations` 0; absent before lifecycle activation.
     pub max_document_revisions_erased_per_transition: Option<u16>,
+    /// Most allowed values a document's `enum` violation lists in its parameters and its
+    /// message, the first the schema writes; the others are counted, not listed. Read by the
+    /// native document validator (`validation_schema` 0, which `validate_document` 2 of
+    /// protocol version 15 runs). `None` in the earlier tables, whose document validation
+    /// never reaches it.
+    pub max_enum_violation_listed_values: Option<u16>,
+    /// Most bytes the JSON of the allowed values a document's `enum` violation lists takes
+    /// together; listing stops before the first value that would go past it, or that is an
+    /// array or an object. Read with `max_enum_violation_listed_values`, and `None` where it
+    /// is.
+    pub max_enum_violation_listed_bytes: Option<u16>,
     /// Maximum ordered note page read by the CREDIT nullifier activation migration.
     pub credit_pool_nullifier_backfill_page_size: u16,
     /// Maximum insert operations per batch in the CREDIT nullifier activation migration.
@@ -35,8 +58,9 @@ pub struct SystemLimits {
     /// under a `pattern` key, and every `regexPattern` of a contested index's `fieldMatches`,
     /// one in `$defs` counted once for each document type.
     /// Each is compiled when the contract is parsed and again for the validator its documents
-    /// are checked with, so this and `max_schema_pattern_compiled_size` bound the work and the
-    /// memory one contract costs every node. Read by `DataContract::validate_schema_patterns`
+    /// are checked with, so this, `max_schema_pattern_compiled_size` and the pattern length and
+    /// case-folding bounds below bound the work compiling one contract's patterns takes every
+    /// node. Read by `DataContract::validate_schema_patterns`
     /// 0, which contract registration and update run under full validation from protocol
     /// version 15 and never before; `check_tx` holds a contract to the same bound at every
     /// protocol version, as mempool policy where consensus has no such rule.
@@ -44,6 +68,22 @@ pub struct SystemLimits {
     /// The `regex` size limit, in bytes, every such pattern must compile within. Read with
     /// `max_contract_schema_patterns`.
     pub max_schema_pattern_compiled_size: u32,
+    /// Most bytes one such pattern may take as written. Read with
+    /// `max_contract_schema_patterns`, before any pattern is compiled.
+    pub max_schema_pattern_bytes: u16,
+    /// Most bytes the patterns of one contract may take together as written, one in `$defs`
+    /// counted once for each document type, as the schema check reads every definition for
+    /// each type it checks. Compiling a pattern takes time in proportion to its length as well
+    /// as to its compiled size, so this bounds the time compiling a contract's patterns takes.
+    /// Read with `max_contract_schema_patterns`, before any pattern is compiled.
+    pub max_contract_schema_pattern_bytes: u32,
+    /// Most code points translating one such pattern may case-fold, as
+    /// `validate_schema_patterns` 0 estimates them from the pattern's syntax (an estimate, not
+    /// an exact count: the walk it bounds stays within a small multiple of it): under
+    /// case-insensitive matching the `regex` crate walks every code point of a class before it
+    /// compiles the pattern, a walk the compiled size does not reflect. Read with
+    /// `max_contract_schema_patterns`, before any pattern is compiled.
+    pub max_schema_pattern_case_folded_code_points: u32,
     /// Maximum bytes of a contract stored compiled (format version 2, its document types
     /// compiled beside its schemas): 1 MiB from `SYSTEM_LIMITS_V5` (protocol version 15),
     /// `None` in the earlier tables, which store no contract compiled. The format transitions
@@ -354,6 +394,20 @@ pub struct SystemLimits {
     /// list total a share minimum is measured against. Read by masternode vote
     /// `transform_into_action` v1 and `check_for_ended_vote_polls` v1 (protocol version 15).
     pub yes_no_vote_poll_evonode_vote_strength: u8,
+    /// The shares of the evonodes that pause the feature an emergency switch gates, in rising
+    /// order, each with how long it pauses. A tier fires once per switch: the first block in
+    /// which the flipped share reaches it. Read by `EmergencySwitchStatus::advance` 0 (protocol
+    /// version 16); no switch exists before that, so nothing reads it there.
+    pub emergency_switch_pause_tiers: [EmergencySwitchPauseTier; 3],
+    /// The share of the evonodes that turns the feature an emergency switch gates off for good,
+    /// as a fraction. Read by `EmergencySwitchStatus::advance` 0 (protocol version 16).
+    pub emergency_switch_off_share_numerator: u32,
+    /// The denominator of the share that turns a gated feature off.
+    pub emergency_switch_off_share_denominator: u32,
+    /// How many times an evonode may change its flip of one emergency switch, its first flip
+    /// included: the votes are free, so this bounds them. Read by masternode vote
+    /// `transform_into_action` 2 (protocol version 16).
+    pub max_emergency_switch_flip_changes_per_evonode: u16,
     /// Maximum number of warnings one identity may carry on a contract's warning list at a
     /// time: a warn that would exceed it is refused until the warnings are cleared. Read by
     /// the `ContractUserModeration` state validation v0 (protocol version 14) and never
@@ -415,6 +469,21 @@ pub struct SystemLimits {
     /// v0 keeps reading.
     pub max_evonode_reward_claim_epochs: u16,
     pub max_shielded_transition_actions: u16,
+    /// Bytes the Halo 2 proof and the action itself add to a serialized shielded transition
+    /// for each Orchard action. Measured on the serialized transitions: every extra action of
+    /// a spend or `ShieldFromAssetLock` transition adds exactly this much (2 actions 8,189 B,
+    /// 3 actions 10,870 B, 6 actions 18,913 B for a transfer). Read only by the client-side
+    /// bounds in `dpp::shielded::max_actions_per_transition`, never by consensus: 2,681 in
+    /// every table.
+    pub shielded_action_wire_size: u64,
+    /// Bytes of a serialized shielded transition that do not depend on its action count: the
+    /// proof base, the anchor, the binding signature and the transition's own fields. Measured
+    /// for 2 actions: transfer 2,827 B, unshield 2,848 B, withdrawal with a P2PKH script
+    /// 2,855 B, identity top-up 2,859 B, `ShieldFromAssetLock` 2,932 B (6 actions: 19,018 B).
+    /// The value is the largest of these rounded up, so it holds for every kind and leaves
+    /// room for a longer Core script. Read only by the client-side bounds in
+    /// `dpp::shielded::max_actions_per_transition`, never by consensus: 3,000 in every table.
+    pub shielded_transition_fixed_wire_size: u64,
     /// Highest `minimumPoolNotesForOutgoing` a token's configuration may set. The threshold
     /// refuses outflows from the token's shielded pool while the pool holds fewer notes, so
     /// without an upper bound an issuer could set one no pool ever reaches and strand every
@@ -517,6 +586,33 @@ pub struct SystemLimits {
     ///
     /// `None` preserves the behavior of protocol versions whose parsers do not read it.
     pub max_expiring_signed_summed_value_magnitude: Option<u64>,
+    /// The largest magnitude a summed property may admit on a document type that keeps no
+    /// total a write can be checked against, enforced when a contract is registered or updated
+    /// (full validation only, like `max_contested_summed_value_magnitude`): unless the
+    /// property's schema declares a `maximum` of at most this and a `minimum` of at least its
+    /// negation, it must declare a `minimum` of at least 0 and the type must keep the total of
+    /// the property over all its documents (`documentsSummable` or `documentsAverageable`).
+    /// With every value this small, a sum of fewer than 2^36 documents stays in `i64`. With
+    /// values that are never negative, no sum of the type exceeds the type's total times the
+    /// entries one document adds to an index, so state validation holds every sum in `i64` by
+    /// reading that one total before a create or a replace. Read by the document type parser
+    /// from generation 3 on and by the document create and replace state validation of
+    /// protocol version 15.
+    ///
+    /// `None` preserves the behavior of protocol versions that do not read it.
+    pub max_summed_value_magnitude_without_type_total: Option<u64>,
+    /// The largest magnitude a summed property may declare for its document type to keep its
+    /// sums in 64 bits. A type whose summed property declares a `maximum` of at most this and a
+    /// `minimum` of at least its negation keeps every sum in the trees with an `i64` total,
+    /// where a sum of fewer than 2^36 documents cannot leave the range. Any other summed
+    /// property, one that declares no bound included, has its type keep every sum in the trees
+    /// with an `i128` total, which no number of `i64` values can leave. Read by the document
+    /// type parser from generation 3 on, which records the outcome on the type
+    /// (`DocumentTypeV2Getters::uses_big_sums`) and on its index levels
+    /// (`IndexLevelTypeInfo::big_sums`).
+    ///
+    /// `None` keeps every sum in 64 bits, as the protocol versions that do not read it do.
+    pub max_summed_value_magnitude_in_64_bit_sums: Option<u64>,
     /// The highest `maxItems` a typed array may declare when an index keys the document by
     /// its elements, enforced when a contract is registered or updated (full validation only,
     /// like `max_typed_array_items`). Each distinct element is one index entry, so this is the
@@ -568,6 +664,22 @@ pub struct SystemLimits {
     ///
     /// `None` in the tables of protocol versions that never run the rewrite.
     pub max_rekey_batch_moves: Option<u32>,
+    /// How many GroveDB operations the move of retained document histories to the composite-key
+    /// layout on the first block of protocol version 15
+    /// (`Drive::migrate_document_history_storage`) gathers before it applies them, across
+    /// documents, types and contracts: one batch per document would propagate to the root once
+    /// per document. A document's operations are never split, so a batch holds at most one
+    /// document's operations more. Part of what that block writes, since the batch boundaries
+    /// shape the Merk trees the documents' keys are deleted from and inserted into.
+    ///
+    /// It also bounds the block's stack: a batch deletes the keys of up to about a sixth of
+    /// this many documents from a type's primary-key tree, and Merk's batch delete recurses
+    /// about once per key it removes from a tree. 500 operations stay under 512 KiB of stack
+    /// for a type of 32,000 documents; 10,000 need more than 2 MiB.
+    ///
+    /// `None` in the tables of protocol versions before 15, which never run the migration; every
+    /// table from protocol version 15 on sets it.
+    pub max_history_migration_batch_operations: Option<u32>,
 }
 
 #[cfg(test)]
@@ -665,6 +777,45 @@ mod tests {
                 .max_document_value_depth,
             Some(256)
         );
+    }
+
+    /// An emergency switch's pause tiers fire in the order of the table, each spending the ones
+    /// before it (`EmergencySwitchStatus::advance` 0 stops at the first tier the share has not
+    /// reached), so their shares must rise, and the off share must be above all of them: a tier
+    /// out of order would never fire, and an off share below a tier would make that tier dead.
+    #[test]
+    fn should_keep_the_emergency_switch_shares_rising_up_to_the_off_share() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let mut shares: Vec<(u64, u64)> = limits
+                .emergency_switch_pause_tiers
+                .iter()
+                .map(|tier| (tier.share_numerator as u64, tier.share_denominator as u64))
+                .collect();
+            shares.push((
+                limits.emergency_switch_off_share_numerator as u64,
+                limits.emergency_switch_off_share_denominator as u64,
+            ));
+            for (numerator, denominator) in &shares {
+                assert!(*denominator > 0 && numerator <= denominator);
+                assert!(
+                    *numerator > 0,
+                    "a share of zero would fire with no flip at all"
+                );
+            }
+            for pair in shares.windows(2) {
+                let ((lower_n, lower_d), (higher_n, higher_d)) = (pair[0], pair[1]);
+                assert!(
+                    lower_n * higher_d < higher_n * lower_d,
+                    "protocol version {}: the emergency switch share {}/{} does not rise to {}/{}",
+                    platform_version.protocol_version,
+                    lower_n,
+                    lower_d,
+                    higher_n,
+                    higher_d
+                );
+            }
+        }
     }
 
     /// The Core-anchored withdrawal limit never drops below its floor, and pooling stops at the

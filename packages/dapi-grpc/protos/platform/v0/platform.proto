@@ -113,6 +113,15 @@ service Platform {
   // later)
   rpc getMasternodeYesNoVote(GetMasternodeYesNoVoteRequest)
       returns (GetMasternodeYesNoVoteResponse);
+  // Where does each emergency switch stand: how many evonodes have it flipped,
+  // until when the feature it gates is paused, and whether the feature is off
+  // (protocol version 16 and later)
+  rpc getEmergencySwitches(GetEmergencySwitchesRequest)
+      returns (GetEmergencySwitchesResponse);
+  // Which evonodes voted on an emergency switch, and how? (protocol version 16
+  // and later)
+  rpc getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest)
+      returns (GetEmergencySwitchFlipsResponse);
   rpc getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest)
       returns (GetPrefundedSpecializedBalanceResponse);
   rpc getTotalCreditsInPlatform(GetTotalCreditsInPlatformRequest)
@@ -2700,6 +2709,17 @@ message WaitForStateTransitionResultRequest {
     // identity updates and key limit updates, contract moderation) carries
     // the owner's balance itself.
     bool request_user_balance = 3;
+    // Flag to request, with `prove`, a proof of the transition's keys at the
+    // block before the one that executed it (`state_before_block` in the
+    // response). The node can only make it when it is asked before that block
+    // is finalized, and only for credit transfers, top-ups and credit
+    // withdrawals of an identity. When the node has it, the response's `proof`
+    // and `metadata` are of the block that executed the transition, which can
+    // be behind the node's latest block; without this flag they stay of the
+    // node's latest block. While the node keeps the pair, any caller who knows
+    // the transition's hash gets it: its presence shows that this node was
+    // asked for it before the block was finalized, though not by whom.
+    bool prove_state_before_block = 4;
   }
   oneof version { WaitForStateTransitionResultRequestV0 v0 = 1; }
 }
@@ -2722,6 +2742,20 @@ message WaitForStateTransitionResultResponse {
       SuccessWithOwnerBalance success_with_owner_balance = 4;
     }
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
+    // The state of the proof's keys at the block before the one the node
+    // reports executed the state transition. Present only when the request set
+    // `prove_state_before_block` and the node made the proof: `proof` and
+    // `metadata` are then of the block that executed the transition, so the two
+    // proofs show what that block changed. Neither proof covers the
+    // transition's inclusion in that block. Absent otherwise, and `proof` is
+    // then of whatever block the node had reached when it answered.
+    StateBeforeBlock state_before_block = 5;
+  }
+  // A proof of a state transition's keys at the block before the one that
+  // executed it, with that block's metadata
+  message StateBeforeBlock {
+    Proof proof = 1;
+    ResponseMetadata metadata = 2;
   }
   oneof version { WaitForStateTransitionResultResponseV0 v0 = 1; }
 }
@@ -3206,6 +3240,92 @@ message GetMasternodeYesNoVoteResponse {
   }
 
   oneof version { GetMasternodeYesNoVoteResponseV0 v0 = 1; }
+}
+
+message GetEmergencySwitchesRequest {
+  message GetEmergencySwitchesRequestV0 { bool prove = 1; }
+
+  oneof version { GetEmergencySwitchesRequestV0 v0 = 1; }
+}
+
+message GetEmergencySwitchesResponse {
+  message GetEmergencySwitchesResponseV0 {
+    message EmergencySwitchStatus {
+      // The switch's id: its position in the EmergencySwitch enum
+      uint32 switch_id = 1;
+      // The evonodes that were not banned and had the switch flipped when a
+      // block last advanced it
+      uint32 flipped_evonodes = 2;
+      // The evonodes that were not banned at that block
+      uint32 total_evonodes = 3;
+      // How many of the pause tiers have fired; a fired tier never fires again
+      uint32 pause_tiers_fired = 4;
+      // The block time the current or last pause ends at, in milliseconds. Not
+      // set when no pause ever fired
+      optional uint64 paused_until_ms = 5 [ jstype = JS_STRING ];
+      // The time of the block that turned the feature off, in milliseconds.
+      // Not set while the feature is not off
+      optional uint64 off_since_ms = 6 [ jstype = JS_STRING ];
+    }
+
+    message EmergencySwitchStatuses {
+      // The switches that have a stored status. A switch nobody has voted on
+      // has none and is not listed: nobody has it flipped and nothing fired
+      repeated EmergencySwitchStatus statuses = 1;
+    }
+
+    oneof result {
+      EmergencySwitchStatuses statuses = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetEmergencySwitchesResponseV0 v0 = 1; }
+}
+
+message GetEmergencySwitchFlipsRequest {
+  message GetEmergencySwitchFlipsRequestV0 {
+    // The switch's id: its position in the EmergencySwitch enum
+    uint32 switch_id = 1;
+    // The pro tx hash (32 bytes) to start at. Not set starts at the first
+    optional bytes start_at_pro_tx_hash = 2;
+    // Whether the flip of start_at_pro_tx_hash itself is returned
+    bool start_at_included = 3;
+    // The most flips to return. Not set returns the node's default query
+    // limit; 0, or more than that limit, is refused
+    optional uint32 limit = 4;
+    bool prove = 5;
+  }
+
+  oneof version { GetEmergencySwitchFlipsRequestV0 v0 = 1; }
+}
+
+message GetEmergencySwitchFlipsResponse {
+  message GetEmergencySwitchFlipsResponseV0 {
+    message EmergencySwitchFlip {
+      // The evonode's pro tx hash (32 bytes)
+      bytes pro_tx_hash = 1;
+      // Whether the evonode has the switch flipped. An evonode that withdrew
+      // its flip is still listed, with false
+      bool flipped = 2;
+      // How many times the evonode changed its flip, its first flip included
+      uint32 changes = 3;
+    }
+
+    message EmergencySwitchFlips {
+      // In pro tx hash order
+      repeated EmergencySwitchFlip flips = 1;
+    }
+
+    oneof result {
+      EmergencySwitchFlips flips = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetEmergencySwitchFlipsResponseV0 v0 = 1; }
 }
 
 // What's the state of a contested resource vote? (ie who is winning?)

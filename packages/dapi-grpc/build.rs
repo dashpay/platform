@@ -111,7 +111,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // Derive features for versioned messages
     //
     // "GetConsensusParamsRequest" is excluded as this message does not support proofs
-    const VERSIONED_REQUESTS: [&str; 75] = [
+    const VERSIONED_REQUESTS: [&str; 77] = [
         "GetContractModerationStatusRequest",
         "GetContractModerationEntriesRequest",
         "GetContractDocumentRemovalsRequest",
@@ -155,6 +155,8 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetVotePollsByEndDateRequest",
         "GetYesNoVotePollStateRequest",
         "GetMasternodeYesNoVoteRequest",
+        "GetEmergencySwitchesRequest",
+        "GetEmergencySwitchFlipsRequest",
         "GetTotalCreditsInPlatformRequest",
         "GetEvonodesProposedEpochBlocksByIdsRequest",
         "GetEvonodesProposedEpochBlocksByRangeRequest",
@@ -204,7 +206,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // - "GetIdentityByNonUniquePublicKeyHashResponse" (V0 carries two proofs)
     //
     //  "GetEvonodesProposedEpochBlocksResponse" is used for 2 Requests
-    const VERSIONED_RESPONSES: [&str; 69] = [
+    const VERSIONED_RESPONSES: [&str; 71] = [
         "GetContractModerationStatusResponse",
         "GetContractModerationEntriesResponse",
         "GetContractDocumentRemovalsResponse",
@@ -246,6 +248,8 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetVotePollsByEndDateResponse",
         "GetYesNoVotePollStateResponse",
         "GetMasternodeYesNoVoteResponse",
+        "GetEmergencySwitchesResponse",
+        "GetEmergencySwitchFlipsResponse",
         "GetTotalCreditsInPlatformResponse",
         "GetEvonodesProposedEpochBlocksResponse",
         "GetIdentityTokenBalancesResponse",
@@ -415,6 +419,12 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         .field_attribute("GetDocumentsRequest.WhereClause.time_range", SERDE_DEFAULT)
         .field_attribute(
             "GetDocumentsRequest.WhereClause.integer_range",
+            SERDE_DEFAULT,
+        )
+        // Waits recorded before the flag existed carry no
+        // `prove_state_before_block` key; they did not ask for it.
+        .field_attribute(
+            "WaitForStateTransitionResultRequestV0.prove_state_before_block",
             SERDE_DEFAULT,
         )
         .field_attribute("ResponseMetadata.height", SERDE_WITH_STRING)

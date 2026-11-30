@@ -195,6 +195,14 @@ CF_EXTERN_C_BEGIN
 @class GetDocumentsResponse_GetDocumentsResponseV1_SumEntries;
 @class GetDocumentsResponse_GetDocumentsResponseV1_SumEntry;
 @class GetDocumentsResponse_GetDocumentsResponseV1_SumResults;
+@class GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0;
+@class GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0;
+@class GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip;
+@class GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips;
+@class GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0;
+@class GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0;
+@class GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus;
+@class GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses;
 @class GetEpochsInfoRequest_GetEpochsInfoRequestV0;
 @class GetEpochsInfoResponse_GetEpochsInfoResponseV0;
 @class GetEpochsInfoResponse_GetEpochsInfoResponseV0_EpochInfo;
@@ -417,6 +425,7 @@ CF_EXTERN_C_BEGIN
 @class TenderdashBlockProof_Header;
 @class TenderdashTransactionProof;
 @class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0;
+@class WaitForStateTransitionResultResponse_StateBeforeBlock;
 @class WaitForStateTransitionResultResponse_SuccessWithOwnerBalance;
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0;
 
@@ -7906,6 +7915,7 @@ typedef GPB_ENUM(WaitForStateTransitionResultRequest_WaitForStateTransitionResul
   WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_StateTransitionHash = 1,
   WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_Prove = 2,
   WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_RequestUserBalance = 3,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_ProveStateBeforeBlock = 4,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0 : GPBMessage
@@ -7925,6 +7935,20 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  * the owner's balance itself.
  **/
 @property(nonatomic, readwrite) BOOL requestUserBalance;
+
+/**
+ * Flag to request, with `prove`, a proof of the transition's keys at the
+ * block before the one that executed it (`state_before_block` in the
+ * response). The node can only make it when it is asked before that block
+ * is finalized, and only for credit transfers, top-ups and credit
+ * withdrawals of an identity. When the node has it, the response's `proof`
+ * and `metadata` are of the block that executed the transition, which can
+ * be behind the node's latest block; without this flag they stay of the
+ * node's latest block. While the node keeps the pair, any caller who knows
+ * the transition's hash gets it: its presence shows that this node was
+ * asked for it before the block was finalized, though not by whom.
+ **/
+@property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
 
 @end
 
@@ -7978,6 +8002,7 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_Proof = 2,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_Metadata = 3,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_SuccessWithOwnerBalance = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_StateBeforeBlock = 5,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_Result_OneOfCase) {
@@ -8008,12 +8033,48 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 /** Test to see if @c metadata has been set. */
 @property(nonatomic, readwrite) BOOL hasMetadata;
 
+/**
+ * The state of the proof's keys at the block before the one the node
+ * reports executed the state transition. Present only when the request set
+ * `prove_state_before_block` and the node made the proof: `proof` and
+ * `metadata` are then of the block that executed the transition, so the two
+ * proofs show what that block changed. Neither proof covers the
+ * transition's inclusion in that block. Absent otherwise, and `proof` is
+ * then of whatever block the node had reached when it answered.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
+/** Test to see if @c stateBeforeBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasStateBeforeBlock;
+
 @end
 
 /**
  * Clears whatever value was set for the oneof 'result'.
  **/
 void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_ClearResultOneOfCase(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0 *message);
+
+#pragma mark - WaitForStateTransitionResultResponse_StateBeforeBlock
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber) {
+  WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber_Proof = 1,
+  WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber_Metadata = 2,
+};
+
+/**
+ * A proof of a state transition's keys at the block before the one that
+ * executed it, with that block's metadata
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_StateBeforeBlock : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+/** Test to see if @c proof has been set. */
+@property(nonatomic, readwrite) BOOL hasProof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
 
 #pragma mark - GetRecentStateTransitionStatusRequest
 
@@ -9765,6 +9826,315 @@ GPB_FINAL @interface GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteRespon
 @property(nonatomic, readwrite, strong, null_resettable) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote *vote;
 /** Test to see if @c vote has been set. */
 @property(nonatomic, readwrite) BOOL hasVote;
+
+@end
+
+#pragma mark - GetEmergencySwitchesRequest
+
+typedef GPB_ENUM(GetEmergencySwitchesRequest_FieldNumber) {
+  GetEmergencySwitchesRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchesRequest_Version_OneOfCase) {
+  GetEmergencySwitchesRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchesRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesRequest : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchesRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchesRequest_ClearVersionOneOfCase(GetEmergencySwitchesRequest *message);
+
+#pragma mark - GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0
+
+typedef GPB_ENUM(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0_FieldNumber) {
+  GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0_FieldNumber_Prove = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 : GPBMessage
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetEmergencySwitchesResponse
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_FieldNumber) {
+  GetEmergencySwitchesResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_Version_OneOfCase) {
+  GetEmergencySwitchesResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchesResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchesResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchesResponse_ClearVersionOneOfCase(GetEmergencySwitchesResponse *message);
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Statuses = 1,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Proof = 2,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase_Statuses = 1,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses *statuses;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_ClearResultOneOfCase(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *message);
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_SwitchId = 1,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_FlippedEvonodes = 2,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_TotalEvonodes = 3,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PauseTiersFired = 4,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PausedUntilMs = 5,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_OffSinceMs = 6,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus : GPBMessage
+
+/** The switch's id: its position in the EmergencySwitch enum */
+@property(nonatomic, readwrite) uint32_t switchId;
+
+/**
+ * The evonodes that were not banned and had the switch flipped when a
+ * block last advanced it
+ **/
+@property(nonatomic, readwrite) uint32_t flippedEvonodes;
+
+/** The evonodes that were not banned at that block */
+@property(nonatomic, readwrite) uint32_t totalEvonodes;
+
+/** How many of the pause tiers have fired; a fired tier never fires again */
+@property(nonatomic, readwrite) uint32_t pauseTiersFired;
+
+/**
+ * The block time the current or last pause ends at, in milliseconds. Not
+ * set when no pause ever fired
+ **/
+@property(nonatomic, readwrite) uint64_t pausedUntilMs;
+
+@property(nonatomic, readwrite) BOOL hasPausedUntilMs;
+/**
+ * The time of the block that turned the feature off, in milliseconds.
+ * Not set while the feature is not off
+ **/
+@property(nonatomic, readwrite) uint64_t offSinceMs;
+
+@property(nonatomic, readwrite) BOOL hasOffSinceMs;
+@end
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses_FieldNumber) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses_FieldNumber_StatusesArray = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses : GPBMessage
+
+/**
+ * The switches that have a stored status. A switch nobody has voted on
+ * has none and is not listed: nobody has it flipped and nothing fired
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus*> *statusesArray;
+/** The number of items in @c statusesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger statusesArray_Count;
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsRequest
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsRequest_FieldNumber) {
+  GetEmergencySwitchFlipsRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsRequest_Version_OneOfCase) {
+  GetEmergencySwitchFlipsRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchFlipsRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsRequest : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchFlipsRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchFlipsRequest_ClearVersionOneOfCase(GetEmergencySwitchFlipsRequest *message);
+
+#pragma mark - GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber) {
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_SwitchId = 1,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtProTxHash = 2,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtIncluded = 3,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Limit = 4,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Prove = 5,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 : GPBMessage
+
+/** The switch's id: its position in the EmergencySwitch enum */
+@property(nonatomic, readwrite) uint32_t switchId;
+
+/** The pro tx hash (32 bytes) to start at. Not set starts at the first */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAtProTxHash;
+/** Test to see if @c startAtProTxHash has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAtProTxHash;
+
+/** Whether the flip of start_at_pro_tx_hash itself is returned */
+@property(nonatomic, readwrite) BOOL startAtIncluded;
+
+/**
+ * The most flips to return. Not set returns the node's default query
+ * limit; 0, or more than that limit, is refused
+ **/
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_Version_OneOfCase) {
+  GetEmergencySwitchFlipsResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchFlipsResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchFlipsResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchFlipsResponse_ClearVersionOneOfCase(GetEmergencySwitchFlipsResponse *message);
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Flips = 1,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Proof = 2,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase_Flips = 1,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips *flips;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_ClearResultOneOfCase(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *message);
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_ProTxHash = 1,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Flipped = 2,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Changes = 3,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip : GPBMessage
+
+/** The evonode's pro tx hash (32 bytes) */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proTxHash;
+
+/**
+ * Whether the evonode has the switch flipped. An evonode that withdrew
+ * its flip is still listed, with false
+ **/
+@property(nonatomic, readwrite) BOOL flipped;
+
+/** How many times the evonode changed its flip, its first flip included */
+@property(nonatomic, readwrite) uint32_t changes;
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips_FieldNumber_FlipsArray = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips : GPBMessage
+
+/** In pro tx hash order */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip*> *flipsArray;
+/** The number of items in @c flipsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger flipsArray_Count;
 
 @end
 
