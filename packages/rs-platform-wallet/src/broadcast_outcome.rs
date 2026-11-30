@@ -332,7 +332,9 @@ where
     .await;
     let endpoint = match delivery {
         BroadcastDelivery::NeverDelivered(_) => None,
-        _ => reached.into_inner().ok().flatten(),
+        BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
+            reached.into_inner().ok().flatten()
+        }
     };
     (delivery, endpoint)
 }
@@ -1032,6 +1034,35 @@ mod tests {
             assert_ne!(first, second, "the second dispatch went to another node");
             assert_eq!(endpoint, second, "the node that admitted it, not the first");
         }
+    }
+
+    /// A later dispatch goes to a node no earlier one went to, while there is
+    /// one, wherever the shared rotation stands: other requests move it
+    /// between the dispatches, here back to the node of the first.
+    #[tokio::test]
+    async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_stands() {
+        const NODES: usize = 2;
+        let sdk = test_sdks::sdk_with_nodes(NODES);
+        let sent = Mutex::new(Vec::new());
+        let (delivery, endpoint) = track_endpoint(&sdk, &withdrawal(), |address| {
+            for _ in 1..NODES {
+                sdk.address_list().get_live_address();
+            }
+            sent.lock().expect("sent").push(address);
+            std::future::ready(Err(grpc(Code::Unavailable)))
+        })
+        .await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none());
+        let sent = sent.into_inner().expect("sent");
+        assert!(sent[0].is_some() && sent[1].is_some());
+        assert_ne!(
+            sent[0], sent[1],
+            "the second dispatch repeated a tried node"
+        );
     }
 
     /// With no live address, the dispatch goes through the shared SDK and

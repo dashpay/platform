@@ -5026,7 +5026,15 @@ fn judge_identity_create_reads(
         ) if read_at >= consumed_by_height => {
             IdentityCreateProbe::InputsConsumed { consumed_by_height }
         }
-        _ => IdentityCreateProbe::Unknown,
+        (
+            Ok(
+                TransitionOutcome::ExecutedOrSuperseded { .. }
+                | TransitionOutcome::CannotExecute(_)
+                | TransitionOutcome::StillPossible { .. },
+            )
+            | Err(_),
+            Ok((None, _)) | Err(_),
+        ) => IdentityCreateProbe::Unknown,
     }
 }
 
