@@ -34,9 +34,9 @@ use key_wallet::bip32::{ChildNumber, DerivationPath};
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
 use crate::error::PlatformWalletError;
-use crate::wallet::masternode_withdrawal::{DerivedKeyIdentitySigner, PROVIDER_KEY_WINDOW};
+use crate::wallet::masternode_withdrawal::DerivedKeyIdentitySigner;
 use crate::wallet::platform_wallet::PlatformWallet;
-use crate::wallet::provider_key_at_index::ProviderKeyKind;
+use crate::wallet::provider_key_at_index::{ProviderKeyKind, PROVIDER_KEY_WINDOW};
 
 /// The wallet's `ProviderVotingKeys` key a masternode registered as its
 /// voting key. Produced by [`PlatformWallet::masternode_voting_key`];
@@ -95,7 +95,7 @@ impl PlatformWallet {
         // Voting keys are non-hardened children: a hint that is not one
         // names no key, so it is skipped like any other stale hint.
         let hint = index_hint.filter(|hint| ChildNumber::from_normal_idx(*hint).is_ok());
-        // At least the floor the owner-key lookup scans: a restored wallet's
+        // At least the provider-key floor every lookup scans: a restored wallet's
         // voting pool may not have reached the registered key's index yet.
         let scan = self
             .provider_voting_tracked_window()?

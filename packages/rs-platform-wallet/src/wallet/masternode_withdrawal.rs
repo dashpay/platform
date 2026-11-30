@@ -134,7 +134,7 @@ pub struct MasternodeWithdrawalRequest {
 
 /// Default provider-key scan window when the owner pool has no deeper
 /// watermark — the same floor the operator derive-and-compare uses.
-pub(crate) const PROVIDER_KEY_WINDOW: u32 = 20;
+const PROVIDER_KEY_WINDOW: u32 = 20;
 
 impl PlatformWallet {
     /// Which masternode-withdrawal keys this wallet holds for the node
