@@ -720,6 +720,27 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
             .map(|key| key.key_type()),
         Some(KeyType::ECDSA_HASH160)
     );
+    // No switch gates a vote on a switch, so a recheck reads no signing key for one.
+    let switch_vote = MasternodeVoteTransition::try_from_vote_with_signer(
+        Vote::EmergencySwitchVote(EmergencySwitchVote::new(SWITCH, false)),
+        &evonodes[3].signer,
+        evonodes[3].pro_tx_hash,
+        &evonodes[3].voting_key,
+        evonodes[3].nonce,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .expect("expected to make the vote transition");
+    let read_for_switch_vote = StateTransition::from(switch_vote)
+        .emergency_switch_signing_identity_for_recheck(
+            &platform.drive,
+            &platform_state,
+            now(&platform),
+            PlatformVersion::latest(),
+        )
+        .expect("expected the recheck lookup to run");
+    assert!(read_for_switch_vote.is_none());
 
     let result = StateTransition::from(yes_no_vote)
         .validate_emergency_switches(

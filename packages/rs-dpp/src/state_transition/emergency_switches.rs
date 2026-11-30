@@ -43,10 +43,8 @@ impl StateTransition {
         signing_key_type: Option<KeyType>,
     ) -> BTreeSet<EmergencySwitch> {
         let mut switches = BTreeSet::new();
-        if let StateTransition::MasternodeVote(masternode_vote) = self {
-            if matches!(masternode_vote.vote(), Vote::EmergencySwitchVote(_)) {
-                return switches;
-            }
+        if self.is_exempt_from_emergency_switches() {
+            return switches;
         }
         if let Some(key_type) = signing_key_type {
             switches.insert(EmergencySwitch::for_key_type(key_type));
@@ -63,6 +61,17 @@ impl StateTransition {
             switches.insert(EmergencySwitch::StopTransfersToCore);
         }
         switches
+    }
+
+    /// Whether no emergency switch gates this state transition, whatever key signed it. True
+    /// for a masternode vote on an emergency switch and for nothing else, so a caller that
+    /// would read the signing key only to check the switches can skip the read.
+    pub fn is_exempt_from_emergency_switches(&self) -> bool {
+        matches!(
+            self,
+            StateTransition::MasternodeVote(masternode_vote)
+                if matches!(masternode_vote.vote(), Vote::EmergencySwitchVote(_))
+        )
     }
 
     /// The identity keys this transition adds to an identity, new or existing.
@@ -264,5 +273,8 @@ mod tests {
             true,
         )));
         assert!(switches(&switch_vote, Some(KeyType::ECDSA_HASH160)).is_empty());
+        assert!(switch_vote.is_exempt_from_emergency_switches());
+        assert!(!masternode_vote(Vote::default()).is_exempt_from_emergency_switches());
+        assert!(!batch().is_exempt_from_emergency_switches());
     }
 }

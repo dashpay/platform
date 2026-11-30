@@ -47,9 +47,9 @@ pub(crate) trait StateTransitionEmergencySwitchValidationV0 {
     /// A recheck verifies no signature and loads no signing key, so the key is read here, and
     /// only while the switch of some key type refuses at `time_ms`: outside that a recheck
     /// reads nothing more than it did, a pause of withdrawals or of platform address spends
-    /// included. `None` when no key type is refused, when the transition is not signed with
-    /// an identity key, or when the identity or the key is gone, which the block's signature
-    /// check refuses.
+    /// included. `None` when no key type is refused, when the transition is a vote on an
+    /// emergency switch (no switch gates it), when it is not signed with an identity key, or
+    /// when the identity or the key is gone, which the block's signature check refuses.
     ///
     /// # Parameters
     /// - `drive`: Drive, read at the committed state.
@@ -137,6 +137,10 @@ impl StateTransitionEmergencySwitchValidationV0 for StateTransition {
             .validate_emergency_switches
             .is_none()
         {
+            return Ok(None);
+        }
+        // A vote on an emergency switch is gated by nothing: its signing key is of no use.
+        if self.is_exempt_from_emergency_switches() {
             return Ok(None);
         }
         // Only the switch of a key type depends on the signing key. A pause of anything else
