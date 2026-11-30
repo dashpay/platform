@@ -1,0 +1,211 @@
+//! Emergency switches (protocol version 16): off switches for single Platform features, each
+//! defined in code and flipped by the evonodes.
+//!
+//! The share of the evonodes that have flipped a switch decides what happens to the feature it
+//! gates: a quarter pauses it for an hour, a half for six hours, two thirds for ten days, and
+//! three quarters turn it off. Each pause fires once per switch, ever, and off is latched: only
+//! a later protocol version can turn the feature back on. The shares and durations are in
+//! `SystemLimits`; [`EmergencySwitchStatus::advance`] applies them.
+
+pub mod flip;
+pub mod status;
+
+use crate::identity::KeyType;
+#[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
+use crate::serialization::JsonConvertible;
+use crate::ProtocolError;
+use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_version::version::PlatformVersion;
+#[cfg(feature = "serde-conversion")]
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub use flip::EmergencySwitchFlip;
+pub use status::EmergencySwitchStatus;
+
+/// A feature the evonodes can pause and turn off.
+///
+/// A switch is stored and voted on by its position in this enum, so variants are appended and
+/// never reordered or removed. Which of them exist at a protocol version is
+/// [`EmergencySwitch::existing`].
+// @append_only
+#[derive(
+    Debug, Clone, Copy, Encode, Decode, PartialEq, Eq, PartialOrd, Ord, Hash, DecodeUntrusted,
+)]
+#[cfg_attr(
+    feature = "serde-conversion",
+    derive(Serialize, Deserialize),
+    serde(rename_all = "camelCase")
+)]
+#[repr(u16)]
+pub enum EmergencySwitch {
+    /// Transfers of credits to Dash Core: withdrawals from an identity, from platform
+    /// addresses and from the shielded pool are refused, and the withdrawals already queued
+    /// are not pooled, signed or re-signed. A transaction Core already holds is not recalled.
+    StopTransfersToCore = 0,
+    /// Spends from platform addresses, which are authorized by ECDSA signatures that are not
+    /// identity keys: every state transition that names an address as an input is refused.
+    /// Receiving to an address stays allowed.
+    PlatformAddressSpends = 1,
+    /// Identity keys of type `ECDSA_SECP256K1`: a state transition signed with one, or adding
+    /// one, is refused.
+    KeyTypeEcdsaSecp256k1 = 2,
+    /// Identity keys of type `BLS12_381`: a state transition signed with one, or adding one, is
+    /// refused. Quorum signatures, chain locks and instant locks are consensus and are not
+    /// gated.
+    KeyTypeBls12381 = 3,
+    /// Identity keys of type `ECDSA_HASH160`: a state transition signed with one, or adding
+    /// one, is refused. A vote that flips an emergency switch is exempt: masternode voting keys
+    /// are of this type.
+    KeyTypeEcdsaHash160 = 4,
+    /// Identity keys of type `BIP13_SCRIPT_HASH`, which sign no state transition: adding one is
+    /// refused.
+    KeyTypeBip13ScriptHash = 5,
+    /// Identity keys of type `EDDSA_25519_HASH160`, which sign no state transition: adding one
+    /// is refused.
+    KeyTypeEddsa25519Hash160 = 6,
+}
+
+/// The switches of protocol version 16, in id order.
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
+    EmergencySwitch::StopTransfersToCore,
+    EmergencySwitch::PlatformAddressSpends,
+    EmergencySwitch::KeyTypeEcdsaSecp256k1,
+    EmergencySwitch::KeyTypeBls12381,
+    EmergencySwitch::KeyTypeEcdsaHash160,
+    EmergencySwitch::KeyTypeBip13ScriptHash,
+    EmergencySwitch::KeyTypeEddsa25519Hash160,
+];
+
+impl EmergencySwitch {
+    /// The switch's id: its position in the enum.
+    pub fn id(&self) -> u16 {
+        *self as u16
+    }
+
+    /// The key a switch's status is stored under, and the prefix of the keys of its flips: the
+    /// id, big endian.
+    pub fn storage_key(&self) -> [u8; 2] {
+        self.id().to_be_bytes()
+    }
+
+    /// The switch a storage key names, among the switches this software knows.
+    pub fn from_storage_key(key: &[u8]) -> Option<Self> {
+        let id = u16::from_be_bytes(key.try_into().ok()?);
+        EMERGENCY_SWITCHES_V0
+            .iter()
+            .copied()
+            .find(|switch| switch.id() == id)
+    }
+
+    /// The switches that exist at `platform_version`, in id order. None exists before protocol
+    /// version 16. A switch that does not exist cannot be flipped and gates nothing.
+    pub fn existing(
+        platform_version: &PlatformVersion,
+    ) -> Result<&'static [EmergencySwitch], ProtocolError> {
+        match platform_version.dpp.voting_versions.emergency_switches {
+            None => Ok(&[]),
+            Some(0) => Ok(&EMERGENCY_SWITCHES_V0),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "EmergencySwitch::existing".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// Whether this switch exists at `platform_version`.
+    pub fn exists(&self, platform_version: &PlatformVersion) -> Result<bool, ProtocolError> {
+        Ok(Self::existing(platform_version)?.contains(self))
+    }
+
+    /// The switch that gates identity keys of `key_type`. The match is exhaustive on purpose: a
+    /// key type added later does not compile until its switch is decided.
+    pub fn for_key_type(key_type: KeyType) -> Self {
+        match key_type {
+            KeyType::ECDSA_SECP256K1 => EmergencySwitch::KeyTypeEcdsaSecp256k1,
+            KeyType::BLS12_381 => EmergencySwitch::KeyTypeBls12381,
+            KeyType::ECDSA_HASH160 => EmergencySwitch::KeyTypeEcdsaHash160,
+            KeyType::BIP13_SCRIPT_HASH => EmergencySwitch::KeyTypeBip13ScriptHash,
+            KeyType::EDDSA_25519_HASH160 => EmergencySwitch::KeyTypeEddsa25519Hash160,
+        }
+    }
+}
+
+impl fmt::Display for EmergencySwitch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            EmergencySwitch::StopTransfersToCore => "StopTransfersToCore",
+            EmergencySwitch::PlatformAddressSpends => "PlatformAddressSpends",
+            EmergencySwitch::KeyTypeEcdsaSecp256k1 => "KeyTypeEcdsaSecp256k1",
+            EmergencySwitch::KeyTypeBls12381 => "KeyTypeBls12381",
+            EmergencySwitch::KeyTypeEcdsaHash160 => "KeyTypeEcdsaHash160",
+            EmergencySwitch::KeyTypeBip13ScriptHash => "KeyTypeBip13ScriptHash",
+            EmergencySwitch::KeyTypeEddsa25519Hash160 => "KeyTypeEddsa25519Hash160",
+        };
+        write!(f, "{}", name)
+    }
+}
+
+#[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
+impl JsonConvertible for EmergencySwitch {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_version::version::feature_initial_protocol_versions::EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
+
+    #[test]
+    fn should_have_no_switch_before_the_initial_protocol_version() {
+        let before = PlatformVersion::get(EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION - 1)
+            .expect("the version before the initial one exists");
+        assert!(EmergencySwitch::existing(before)
+            .expect("a known version")
+            .is_empty());
+        assert!(!EmergencySwitch::StopTransfersToCore
+            .exists(before)
+            .expect("a known version"));
+    }
+
+    #[test]
+    fn should_list_every_switch_in_id_order_at_the_latest_version() {
+        let existing =
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version");
+        assert!(!existing.is_empty());
+        for (position, switch) in existing.iter().enumerate() {
+            assert_eq!(switch.id() as usize, position);
+            assert_eq!(
+                EmergencySwitch::from_storage_key(&switch.storage_key()),
+                Some(*switch)
+            );
+        }
+    }
+
+    #[test]
+    fn should_not_read_a_storage_key_of_another_length_or_an_unknown_id() {
+        assert_eq!(EmergencySwitch::from_storage_key(&[0]), None);
+        assert_eq!(EmergencySwitch::from_storage_key(&[0, 0, 0]), None);
+        assert_eq!(EmergencySwitch::from_storage_key(&[0xff, 0xff]), None);
+    }
+
+    #[test]
+    fn should_gate_each_key_type_with_its_own_switch() {
+        let switches: std::collections::BTreeSet<_> = KeyType::all_key_types()
+            .into_iter()
+            .map(EmergencySwitch::for_key_type)
+            .collect();
+        assert_eq!(switches.len(), KeyType::all_key_types().len());
+        let existing =
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version");
+        assert!(switches.iter().all(|switch| existing.contains(switch)));
+    }
+
+    #[test]
+    fn should_keep_the_bincode_discriminant_equal_to_the_id() {
+        let config = bincode::config::standard();
+        for switch in EMERGENCY_SWITCHES_V0 {
+            let bytes = bincode::encode_to_vec(switch, config).expect("encodes");
+            assert_eq!(bytes, vec![switch.id() as u8]);
+        }
+    }
+}

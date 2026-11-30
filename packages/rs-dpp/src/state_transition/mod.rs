@@ -19,7 +19,9 @@ use dashcore::signer::double_sha;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
 };
-use platform_version::version::feature_initial_protocol_versions::YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION;
+use platform_version::version::feature_initial_protocol_versions::{
+    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+};
 use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
 #[cfg(any(
@@ -40,6 +42,7 @@ use crate::util::ecdsa;
 use crate::util::hash::ripemd160_sha256;
 use crate::util::hash::{hash_double_to_vec, hash_single};
 
+mod emergency_switches;
 pub mod proof_result;
 mod serialization;
 pub mod state_transitions;
@@ -1283,6 +1286,12 @@ impl StateTransition {
                     }
                 },
                 Vote::YesNoVote(_) => YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
+                // A vote on an emergency switch exists from protocol version 16, in the same
+                // way: an earlier version rejects it without charging, and no masternode vote
+                // validator selected before 16 ever sees one.
+                Vote::EmergencySwitchVote(_) => {
+                    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+                }
             },
             // From protocol version 14 the bundle must bind its kind and its asset lock, which
             // only version 1 does. Version 0 is refused there on its version byte, before any
