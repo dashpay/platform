@@ -7,11 +7,12 @@
 //!
 //! [`IdentityCreationKeys`] is the write-path pre-flight. Every
 //! identity-creating entry point of this crate takes it instead of a raw
-//! key map, so a key set without an AUTHENTICATION key at each of MASTER,
-//! CRITICAL and HIGH, or with a disabled key, is refused before anything is
-//! signed or broadcast. Consensus does not enforce the level rule, so this
-//! client check does not duplicate a `rs-dpp` validation. The structure rules
-//! consensus does enforce are `rs-dpp`'s, which the pre-flight calls.
+//! key map, so a key set without an AUTHENTICATION key that can sign at each
+//! of MASTER, CRITICAL and HIGH, or with a disabled key, is refused before
+//! anything is signed or broadcast. Consensus does not enforce the level
+//! rule, so this client check does not duplicate a `rs-dpp` validation.
+//! The structure rules consensus does enforce are `rs-dpp`'s, which the
+//! pre-flight calls.
 //!
 //! Every asset-lock funded registration must also be able to pay for its
 //! keys: `register_identity_with_funding` refuses a lock it would build, or
@@ -199,12 +200,12 @@ pub enum IdentityCreationKeysError {
         /// The disabled key's id.
         key_id: KeyID,
     },
-    /// Key id 0 is missing or is not an AUTHENTICATION key at MASTER level.
+    /// Key id 0 is missing or cannot sign as AUTHENTICATION at MASTER level.
     /// It signs the identity-creation transition.
-    #[error("key id 0 must be an AUTHENTICATION key at MASTER security level")]
+    #[error("key id 0 must be an AUTHENTICATION key at MASTER security level that can sign state transitions")]
     KeyZeroNotMasterAuthentication,
-    /// The key set has no AUTHENTICATION key at this security level.
-    #[error("a new identity must have an AUTHENTICATION key at {security_level:?} security level")]
+    /// The key set has no AUTHENTICATION key that can sign at this security level.
+    #[error("a new identity must have an AUTHENTICATION key at {security_level:?} security level that can sign state transitions")]
     MissingAuthenticationKey {
         /// The security level without an authentication key.
         security_level: SecurityLevel,
@@ -254,11 +255,11 @@ pub struct IdentityCreationKeys {
 impl IdentityCreationKeys {
     /// Validate `keys` for a new identity: non-empty, each key under its own
     /// id, no key disabled, key id 0 AUTHENTICATION/MASTER, and an
-    /// AUTHENTICATION key at each of MASTER, CRITICAL and HIGH. Security
-    /// levels are minimums for signing, but one key AT each level is
-    /// required here. Then runs `rs-dpp`'s structure validation for identity
-    /// creation at `platform_version`, which leaves secp256k1 key data to the
-    /// proof of possession made when signing.
+    /// AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, each with a
+    /// type that can sign state transitions. Security levels are minimums
+    /// for signing, but one key AT each level is required here. Then runs
+    /// `rs-dpp`'s structure validation for identity creation at `platform_version`,
+    /// which leaves secp256k1 key data to the proof of possession made when signing.
     pub(crate) fn new_identity(
         keys: BTreeMap<KeyID, IdentityPublicKey>,
         platform_version: &PlatformVersion,
@@ -278,12 +279,15 @@ impl IdentityCreationKeys {
         match keys.get(&0) {
             Some(key)
                 if key.purpose() == Purpose::AUTHENTICATION
-                    && key.security_level() == SecurityLevel::MASTER => {}
+                    && key.security_level() == SecurityLevel::MASTER
+                    && key.key_type().can_sign_state_transitions() => {}
             _ => return Err(IdentityCreationKeysError::KeyZeroNotMasterAuthentication),
         }
         for security_level in REQUIRED_AUTHENTICATION_LEVELS {
             let present = keys.values().any(|key| {
-                key.purpose() == Purpose::AUTHENTICATION && key.security_level() == security_level
+                key.purpose() == Purpose::AUTHENTICATION
+                    && key.security_level() == security_level
+                    && key.key_type().can_sign_state_transitions()
             });
             if !present {
                 return Err(IdentityCreationKeysError::MissingAuthenticationKey { security_level });
@@ -833,6 +837,103 @@ mod tests {
             let validated = new_identity(keys.clone()).unwrap_or_else(|e| panic!("{keys:?}: {e}"));
             assert_eq!(validated.keys(), &keys);
             assert_eq!(validated.into_keys(), keys);
+        }
+    }
+
+    #[test]
+    fn should_refuse_non_signing_master_creation_keys() {
+        for key_type in [KeyType::BIP13_SCRIPT_HASH, KeyType::EDDSA_25519_HASH160] {
+            let keys = with_key(
+                keys_from_layout(IdentityCreationKeyLayout::NewIdentity),
+                key(0, key_type, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            );
+            assert!(
+                matches!(
+                    new_identity(keys),
+                    Err(IdentityCreationKeysError::KeyZeroNotMasterAuthentication)
+                ),
+                "{key_type:?} cannot sign identity updates"
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_non_signing_required_creation_keys() {
+        for key_type in [KeyType::BIP13_SCRIPT_HASH, KeyType::EDDSA_25519_HASH160] {
+            for (id, level) in [(1, SecurityLevel::CRITICAL), (2, SecurityLevel::HIGH)] {
+                let keys = with_key(
+                    keys_from_layout(IdentityCreationKeyLayout::NewIdentity),
+                    key(id, key_type, Purpose::AUTHENTICATION, level),
+                );
+                assert!(
+                    matches!(
+                        new_identity(keys),
+                        Err(IdentityCreationKeysError::MissingAuthenticationKey { security_level })
+                            if security_level == level
+                    ),
+                    "{key_type:?} cannot fulfill {level:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_non_signing_creation_keys_before_funding_or_signing() {
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        for key_type in [KeyType::BIP13_SCRIPT_HASH, KeyType::EDDSA_25519_HASH160] {
+            for (id, level) in [
+                (0, SecurityLevel::MASTER),
+                (1, SecurityLevel::CRITICAL),
+                (2, SecurityLevel::HIGH),
+            ] {
+                let keys = with_key(
+                    keys_from_layout(IdentityCreationKeyLayout::NewIdentity),
+                    key(id, key_type, Purpose::AUTHENTICATION, level),
+                );
+                // Exercise write-path revalidation even if construction was bypassed.
+                assert_stale_keys_refused_at_write(&wallet, IdentityCreationKeys { keys }).await;
+            }
+        }
+    }
+
+    #[test]
+    fn should_accept_signing_creation_keys_of_each_supported_type() {
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
+            KeyType::BLS12_381,
+        ] {
+            let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+            for (id, level) in [
+                (0, SecurityLevel::MASTER),
+                (1, SecurityLevel::CRITICAL),
+                (2, SecurityLevel::HIGH),
+            ] {
+                let mut signing_key = key(id, key_type, Purpose::AUTHENTICATION, level);
+                signing_key.set_data(
+                    key_type
+                        .public_key_data_from_private_key_data(
+                            &[id as u8 + 1; 32],
+                            dashcore::Network::Testnet,
+                        )
+                        .expect("valid signing key")
+                        .into(),
+                );
+                keys.insert(id, signing_key);
+            }
+            new_identity(keys).unwrap_or_else(|error| panic!("{key_type:?}: {error}"));
+        }
+    }
+
+    #[test]
+    fn should_accept_extra_non_signing_creation_keys_when_required_roles_are_usable() {
+        for key_type in [KeyType::BIP13_SCRIPT_HASH, KeyType::EDDSA_25519_HASH160] {
+            let keys = with_key(
+                keys_from_layout(IdentityCreationKeyLayout::NewIdentity),
+                key(4, key_type, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            );
+            new_identity(keys).unwrap_or_else(|error| panic!("{key_type:?}: {error}"));
         }
     }
 
