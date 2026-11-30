@@ -779,6 +779,45 @@ mod tests {
         );
     }
 
+    /// An emergency switch's pause tiers fire in the order of the table, each spending the ones
+    /// before it (`EmergencySwitchStatus::advance` 0 stops at the first tier the share has not
+    /// reached), so their shares must rise, and the off share must be above all of them: a tier
+    /// out of order would never fire, and an off share below a tier would make that tier dead.
+    #[test]
+    fn should_keep_the_emergency_switch_shares_rising_up_to_the_off_share() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let mut shares: Vec<(u64, u64)> = limits
+                .emergency_switch_pause_tiers
+                .iter()
+                .map(|tier| (tier.share_numerator as u64, tier.share_denominator as u64))
+                .collect();
+            shares.push((
+                limits.emergency_switch_off_share_numerator as u64,
+                limits.emergency_switch_off_share_denominator as u64,
+            ));
+            for (numerator, denominator) in &shares {
+                assert!(*denominator > 0 && numerator <= denominator);
+                assert!(
+                    *numerator > 0,
+                    "a share of zero would fire with no flip at all"
+                );
+            }
+            for pair in shares.windows(2) {
+                let ((lower_n, lower_d), (higher_n, higher_d)) = (pair[0], pair[1]);
+                assert!(
+                    lower_n * higher_d < higher_n * lower_d,
+                    "protocol version {}: the emergency switch share {}/{} does not rise to {}/{}",
+                    platform_version.protocol_version,
+                    lower_n,
+                    lower_d,
+                    higher_n,
+                    higher_d
+                );
+            }
+        }
+    }
+
     /// The Core-anchored withdrawal limit never drops below its floor, and pooling stops at the
     /// first queued withdrawal that does not fit: a floor below one maximal withdrawal would let
     /// a maximal withdrawal wait forever on a small credit pool, with everything queued behind

@@ -5,7 +5,7 @@ use crate::error::Error;
 use crate::query::emergency_switch_query::EmergencySwitchFlipsDriveQuery;
 use crate::verify::RootHash;
 use dpp::version::PlatformVersion;
-use dpp::voting::emergency_switch::EmergencySwitchFlip;
+use dpp::voting::emergency_switch::EvonodeEmergencySwitchFlip;
 
 impl EmergencySwitchFlipsDriveQuery {
     /// Verifies a proof of the evonodes' stored flips of one emergency switch, by the method
@@ -22,7 +22,7 @@ impl EmergencySwitchFlipsDriveQuery {
         &self,
         proof: &[u8],
         platform_version: &PlatformVersion,
-    ) -> Result<(RootHash, Vec<([u8; 32], EmergencySwitchFlip)>), Error> {
+    ) -> Result<(RootHash, Vec<EvonodeEmergencySwitchFlip>), Error> {
         match platform_version
             .drive
             .methods

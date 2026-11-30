@@ -39,6 +39,46 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The token market contract v1 (`token_market: 1`, `SYSTEM_DATA_CONTRACT_VERSIONS_V5`) is
 ///      registered at genesis and stored without storage flags by the upgrade. Its `ask` and
 ///      `bid` types hold the open orders.
+///
+/// 2. **Emergency switches**: off switches for single features, defined in code and flipped by
+///    the evonodes (`EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION`). A share of the evonodes
+///    that are not banned pauses the feature a switch gates, and a larger share turns it off:
+///    a quarter pauses it for an hour, a half for six hours, two thirds for ten days, each
+///    once per switch ever, and three quarters turn it off until a later protocol version
+///    turns it back on (`emergency_switch_pause_tiers` and the off share, in `SystemLimits`,
+///    backfilled; `EmergencySwitchStatus::advance` 0, `VOTING_VERSION_V4`).
+///    - The switches of this version (`EmergencySwitch::existing` 0, `VOTING_VERSION_V4`):
+///      `StopTransfersToCore` gates withdrawals to Dash Core, `PlatformAddressSpends` every
+///      transition that names a platform address as an input, and one switch per identity key
+///      type gates transitions signed with a key of that type and transitions adding one.
+///      Which switches gate a transition is `StateTransition::gating_emergency_switches`.
+///    - A flip is a masternode vote, `Vote::EmergencySwitchVote`, which does not decode before
+///      this version. Masternode vote `transform_into_action` 2
+///      (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) holds it to the rules of a flip: only an
+///      evonode votes, a flip changes at most `max_emergency_switch_flip_changes_per_evonode`
+///      times, it is not withdrawn during a pause, and nothing is voted on a switch that is
+///      off. The vote answers no poll and is paid from no fund: it is free. It is exempt from
+///      the key type switches, since masternode voting keys are `ECDSA_HASH160`.
+///    - Flips and statuses are stored under a new branch of the votes tree
+///      (`DRIVE_VOTE_METHOD_VERSIONS_V5`), created at genesis by `create_initial_state_structure`
+///      5 and by the upgrade to this version through the same helper,
+///      `Drive::insert_emergency_switch_trees`. `register_identity_vote` 2 stores a flip and
+///      `remove_all_votes_given_by_identities` 2 removes the flips of a masternode that left
+///      the list.
+///    - `evaluate_emergency_switches` `Some(0)` (`DRIVE_ABCI_METHOD_VERSIONS_V12`) advances
+///      every switch once per block, after the masternode list is updated and before the
+///      withdrawal steps and the state transitions, so a vote in one block takes effect in the
+///      next. The statuses are kept in the platform state and read from Drive when it is
+///      loaded.
+///    - `validate_emergency_switches` `Some(0)` (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) refuses
+///      a gated transition without a fee, in check tx and in a block.
+///    - While `StopTransfersToCore` is paused or off, the withdrawal steps that move a
+///      withdrawal towards Core do nothing: `rebroadcast_expired_withdrawal_documents` 3,
+///      `dequeue_and_build_unsigned_withdrawal_transactions` 1 and
+///      `pool_withdrawals_into_transactions_queue` 3, which still reads the Core blocks the
+///      withdrawal limit is measured from. A transaction Core already holds is not recalled.
+///    - The proofs of the statuses and of the flips are verified by
+///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)

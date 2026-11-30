@@ -20,7 +20,7 @@ use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub use flip::EmergencySwitchFlip;
+pub use flip::{EmergencySwitchFlip, EvonodeEmergencySwitchFlip};
 pub use status::EmergencySwitchStatus;
 
 /// A feature the evonodes can pause and turn off.

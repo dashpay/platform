@@ -137,3 +137,132 @@ impl StateTransition {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::address_funds::PlatformAddress;
+    use crate::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
+    use crate::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
+    use crate::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+    use crate::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+    use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+    use crate::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+    use crate::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+    use crate::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+    use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
+    use crate::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
+    use crate::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+    use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+    use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+
+    fn switches(
+        state_transition: &StateTransition,
+        signing_key_type: Option<KeyType>,
+    ) -> Vec<EmergencySwitch> {
+        state_transition
+            .gating_emergency_switches(signing_key_type)
+            .into_iter()
+            .collect()
+    }
+
+    fn batch() -> StateTransition {
+        StateTransition::Batch(BatchTransition::V0(BatchTransitionV0::default()))
+    }
+
+    fn masternode_vote(vote: Vote) -> StateTransition {
+        StateTransition::MasternodeVote(MasternodeVoteTransition::V0(MasternodeVoteTransitionV0 {
+            vote,
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn should_gate_a_transition_by_the_type_of_the_key_that_signed_it() {
+        assert!(switches(&batch(), None).is_empty());
+        for key_type in KeyType::all_key_types() {
+            assert_eq!(
+                switches(&batch(), Some(key_type)),
+                vec![EmergencySwitch::for_key_type(key_type)]
+            );
+        }
+    }
+
+    #[test]
+    fn should_gate_a_withdrawal_to_core_and_its_signing_key() {
+        let withdrawal = StateTransition::IdentityCreditWithdrawal(
+            IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1::default()),
+        );
+        assert_eq!(
+            switches(&withdrawal, Some(KeyType::BLS12_381)),
+            vec![
+                EmergencySwitch::StopTransfersToCore,
+                EmergencySwitch::KeyTypeBls12381
+            ]
+        );
+    }
+
+    #[test]
+    fn should_gate_each_key_type_a_transition_adds() {
+        let key = |key_type| {
+            IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
+                key_type,
+                ..Default::default()
+            })
+        };
+        let update = StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+            IdentityUpdateTransitionV0 {
+                add_public_keys: vec![
+                    key(KeyType::EDDSA_25519_HASH160),
+                    key(KeyType::BIP13_SCRIPT_HASH),
+                ],
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            switches(&update, Some(KeyType::ECDSA_SECP256K1)),
+            vec![
+                EmergencySwitch::KeyTypeEcdsaSecp256k1,
+                EmergencySwitch::KeyTypeBip13ScriptHash,
+                EmergencySwitch::KeyTypeEddsa25519Hash160
+            ]
+        );
+    }
+
+    #[test]
+    fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
+        let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+            AddressFundsTransferTransitionV0 {
+                inputs: [(PlatformAddress::P2pkh([1; 20]), (1, 1000))].into(),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            switches(&transfer, None),
+            vec![EmergencySwitch::PlatformAddressSpends]
+        );
+        // Funding addresses from an asset lock alone spends from no address.
+        let funding = StateTransition::AddressFundingFromAssetLock(
+            AddressFundingFromAssetLockTransition::V0(
+                AddressFundingFromAssetLockTransitionV0::default(),
+            ),
+        );
+        assert!(switches(&funding, None).is_empty());
+    }
+
+    #[test]
+    fn should_gate_a_vote_on_a_poll_and_never_a_vote_on_an_emergency_switch() {
+        assert_eq!(
+            switches(
+                &masternode_vote(Vote::default()),
+                Some(KeyType::ECDSA_HASH160)
+            ),
+            vec![EmergencySwitch::KeyTypeEcdsaHash160]
+        );
+        let switch_vote = masternode_vote(Vote::EmergencySwitchVote(EmergencySwitchVote::new(
+            EmergencySwitch::KeyTypeEcdsaHash160,
+            true,
+        )));
+        assert!(switches(&switch_vote, Some(KeyType::ECDSA_HASH160)).is_empty());
+    }
+}

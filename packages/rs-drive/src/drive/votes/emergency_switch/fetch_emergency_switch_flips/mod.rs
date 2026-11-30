@@ -4,7 +4,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use dpp::version::PlatformVersion;
-use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchFlip};
+use dpp::voting::emergency_switch::{EmergencySwitch, EvonodeEmergencySwitchFlip};
 use grovedb::TransactionArg;
 
 impl Drive {
@@ -29,7 +29,7 @@ impl Drive {
         limit: Option<u16>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Vec<([u8; 32], EmergencySwitchFlip)>, Error> {
+    ) -> Result<Vec<EvonodeEmergencySwitchFlip>, Error> {
         match platform_version
             .drive
             .methods

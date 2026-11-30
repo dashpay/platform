@@ -34,6 +34,7 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
 use crate::execution::validation::state_transition::processor::addresses_minimum_balance::StateTransitionAddressesMinimumBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
+use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::identity_based_signature::StateTransitionIdentityBasedSignatureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::{StateTransitionHasIdentityNonceValidationV0, StateTransitionIdentityNonceValidationV0};
@@ -240,6 +241,19 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             } else {
                 None
             };
+
+            // An emergency switch that is paused or off refuses what it gates, as a block
+            // does, at the time of the last committed block. Not active before protocol
+            // version 16.
+            let result = state_transition.validate_emergency_switches(
+                maybe_identity.as_ref(),
+                platform.state,
+                platform.state.last_block_info().time_ms,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
 
             // A contract create or update is held to the mempool's pattern bound before the
             // balance pre-check estimates its registration fee: before protocol version 15 the
@@ -526,6 +540,20 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             )))
         }
         CheckTxLevel::Recheck => {
+            // A transition admitted before an emergency switch was flipped leaves the mempool
+            // once the switch gates it. A recheck verifies no signature and loads no signing
+            // key, so the switch of the signing key's type is left to the block, which refuses
+            // the transition without a fee.
+            let result = state_transition.validate_emergency_switches(
+                None,
+                platform.state,
+                platform.state.last_block_info().time_ms,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
+
             if let Some(asset_lock_proof) = state_transition.optional_asset_lock_proof() {
                 let mut signable_bytes_hasher =
                     SignableBytesHasher::Bytes(state_transition.signable_bytes()?);

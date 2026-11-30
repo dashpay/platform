@@ -47,6 +47,9 @@ pub enum EmergencySwitchFlip {
     V0(EmergencySwitchFlipV0),
 }
 
+/// An evonode's stored flip of an emergency switch, with the evonode's pro tx hash.
+pub type EvonodeEmergencySwitchFlip = ([u8; 32], EmergencySwitchFlip);
+
 impl EmergencySwitchFlip {
     /// A flip as an evonode's vote leaves it.
     pub fn new(flipped: bool, changes: u16) -> Self {

@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::query::emergency_switch_query::EmergencySwitchFlipsDriveQuery;
 use crate::verify::bounded_decode::decode_emergency_switch_flip;
 use crate::verify::RootHash;
-use dpp::voting::emergency_switch::EmergencySwitchFlip;
+use dpp::voting::emergency_switch::EvonodeEmergencySwitchFlip;
 use grovedb::GroveDb;
 use platform_version::version::PlatformVersion;
 
@@ -15,7 +15,7 @@ impl EmergencySwitchFlipsDriveQuery {
         &self,
         proof: &[u8],
         platform_version: &PlatformVersion,
-    ) -> Result<(RootHash, Vec<([u8; 32], EmergencySwitchFlip)>), Error> {
+    ) -> Result<(RootHash, Vec<EvonodeEmergencySwitchFlip>), Error> {
         let path_query = self.construct_path_query();
         let (root_hash, proved_key_values) =
             GroveDb::verify_query(proof, &path_query, &platform_version.drive.grove_version)?;

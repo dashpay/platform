@@ -6,7 +6,9 @@ use crate::error::drive::DriveError;
 use crate::error::Error;
 use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::version::PlatformVersion;
-use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchFlip};
+use dpp::voting::emergency_switch::{
+    EmergencySwitch, EmergencySwitchFlip, EvonodeEmergencySwitchFlip,
+};
 use grovedb::query_result_type::QueryResultType;
 use grovedb::TransactionArg;
 
@@ -18,7 +20,7 @@ impl Drive {
         limit: Option<u16>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Vec<([u8; 32], EmergencySwitchFlip)>, Error> {
+    ) -> Result<Vec<EvonodeEmergencySwitchFlip>, Error> {
         let path_query = emergency_switch_flips_path_query(switch, start_at, limit);
         self.grove_get_raw_path_query(
             &path_query,

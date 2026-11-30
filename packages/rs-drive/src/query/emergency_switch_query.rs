@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use dpp::voting::emergency_switch::EmergencySwitch;
 #[cfg(feature = "server")]
-use dpp::voting::emergency_switch::{EmergencySwitchFlip, EmergencySwitchStatus};
+use dpp::voting::emergency_switch::{EmergencySwitchStatus, EvonodeEmergencySwitchFlip};
 use grovedb::PathQuery;
 #[cfg(feature = "server")]
 use grovedb::TransactionArg;
@@ -137,7 +137,7 @@ impl EmergencySwitchFlipsDriveQuery {
         drive: &Drive,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Vec<([u8; 32], EmergencySwitchFlip)>, Error> {
+    ) -> Result<Vec<EvonodeEmergencySwitchFlip>, Error> {
         drive.fetch_emergency_switch_flips(
             self.switch,
             self.start_at,
@@ -154,6 +154,7 @@ mod tests {
     use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
+    use dpp::voting::emergency_switch::EmergencySwitchFlip;
 
     fn flip(
         drive: &Drive,

@@ -2941,6 +2941,50 @@ mod tests {
         }
     }
 
+    /// A vote on an emergency switch does not decode before protocol version 16, so the
+    /// masternode vote validators selected before it never meet one.
+    #[test]
+    fn should_make_a_masternode_vote_on_an_emergency_switch_active_from_protocol_version_16() {
+        use crate::serialization::PlatformSerializable;
+        use crate::voting::emergency_switch::EmergencySwitch;
+        use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let version_16 = PlatformVersion::get(16).expect("protocol version 16");
+        let state_transition = StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
+            MasternodeVoteTransitionV0 {
+                pro_tx_hash: Identifier::from([3u8; 32]),
+                voter_identity_id: Identifier::from([4u8; 32]),
+                vote: Vote::EmergencySwitchVote(EmergencySwitchVote::new(
+                    EmergencySwitch::StopTransfersToCore,
+                    true,
+                )),
+                nonce: 2,
+                signature_public_key_id: 5,
+                signature: BinaryData::new(vec![9u8; 10]),
+            },
+        ));
+        assert_eq!(
+            state_transition.active_version_range(),
+            EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
+
+        let bytes = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize the vote");
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_15),
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError { .. }
+            ))
+        ));
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
+                .expect("expected the vote to be active at 16"),
+            state_transition
+        );
+    }
+
     #[test]
     fn test_unique_identifiers_non_empty() {
         let ids = sample_transfer_st().unique_identifiers();
