@@ -340,3 +340,273 @@ async fn should_update_a_contract_only_keeping_its_permissions() {
     let outcome = process_update(&owner, updated, 3).await;
     assert_executed(&outcome, "the update adding a type with permissions");
 }
+
+// ---- shared roles naming another contract ------------------------------------------------------
+
+/// The create transition of `contract` by `owner` with the identity nonce `nonce`, and the id it
+/// gives the contract.
+async fn create_transition_with_nonce(
+    owner: &Owner,
+    contract: DataContract,
+    nonce: u64,
+) -> (StateTransition, Identifier) {
+    let state_transition = DataContractCreateTransition::new_from_data_contract(
+        contract,
+        nonce,
+        &owner.identity.clone().into_partial_identity_info(),
+        owner.key.id(),
+        &owner.signer,
+        &TEST_PLATFORM_V5,
+        None,
+    )
+    .await
+    .expect("the create transition is built");
+    let StateTransition::DataContractCreate(create) = &state_transition else {
+        panic!("expected a contract create transition");
+    };
+    let id = create.data_contract().id();
+    (state_transition, id)
+}
+
+/// Another contract the club's roles may name: profiles one per owner, badges whose holder may
+/// change, rosters listing members, and cards that keep history and may be deleted.
+fn membership_registry() -> Value {
+    json!({
+        "$formatVersion": "1",
+        "id": dpp::tests::fixtures::document_permissions::base58(1),
+        "ownerId": dpp::tests::fixtures::document_permissions::base58(2),
+        "version": 1,
+        "documentSchemas": {
+            "profile": {
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": true,
+                "indices": [{ "name": "byOwner", "properties": [{ "$ownerId": "asc" }], "unique": true }],
+                "properties": { "name": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["name"],
+                "additionalProperties": false
+            },
+            "badge": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "indices": [{ "name": "byHolder", "properties": [{ "holderId": "asc" }], "unique": true }],
+                "properties": { "holderId": { "type": "identifier", "position": 0 } },
+                "required": ["holderId"],
+                "additionalProperties": false
+            },
+            "roster": {
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 63, "position": 0 },
+                    "members": { "type": "array", "items": { "type": "identifier" }, "maxItems": 16, "position": 1 }
+                },
+                "required": ["title", "members"],
+                "additionalProperties": false
+            },
+            "card": {
+                "type": "object",
+                "documentsMutable": false,
+                "documentsKeepHistory": true,
+                "canBeDeleted": true,
+                "indices": [{ "name": "byOwner", "properties": [{ "$ownerId": "asc" }], "unique": true }],
+                "properties": { "name": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["name"],
+                "additionalProperties": false
+            }
+        }
+    })
+}
+
+/// The club, whose members also post events when they hold `leaf`, a role found in the
+/// contract `registry`.
+fn club_naming(registry: Identifier, mut leaf: Value) -> Value {
+    leaf["contractId"] =
+        json!(registry.to_string(dpp::platform_value::string_encoding::Encoding::Base58));
+    let mut contract = club();
+    contract["config"]["roles"]["registered"] = leaf;
+    contract["documentSchemas"]["event"]["permissions"]["registeredPost"] =
+        json!({ "roles": "@registered", "actions": ["create"], "fields": ["*"] });
+    contract
+}
+
+/// The registry, created by `owner` with the identity nonce 1.
+async fn register_registry(owner: &Owner) -> Identifier {
+    let (state_transition, id) =
+        create_transition_with_nonce(owner, parsed(&membership_registry()), 1).await;
+    assert_executed(
+        &process_create(owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "the registry",
+    );
+    id
+}
+
+fn profile_by_owner() -> Value {
+    json!({ "type": "deletableDocument", "documentType": "profile", "findBy": { "$ownerId": "." } })
+}
+
+/// A role found in another contract is checked against that contract at the create: it
+/// registers when the leaf holds there, and is refused, paid, with the error a cross-contract
+/// `refersTo` gets, or as a lookup a role cannot make, when it does not.
+#[tokio::test]
+async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_state() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+
+    let (state_transition, _) = create_transition_with_nonce(
+        &owner,
+        parsed(&club_naming(registry, profile_by_owner())),
+        2,
+    )
+    .await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "a role found by its owner's profile",
+    );
+
+    // Each refusal is paid, so each spends the next identity nonce, from 3
+    for (nonce, (what, contract, code)) in (3u64..).zip([
+        (
+            "a type the registry does not define",
+            club_naming(
+                registry,
+                json!({ "type": "deletableDocument", "documentType": "ghost", "findBy": { "$ownerId": "." } }),
+            ),
+            40121,
+        ),
+        (
+            "a contract that does not exist",
+            {
+                let mut contract = club_naming(registry, profile_by_owner());
+                contract["config"]["roles"]["registered"]["contractId"] =
+                    json!(dpp::tests::fixtures::document_permissions::base58(99));
+                contract
+            },
+            40121,
+        ),
+        (
+            "a findBy no unique index answers",
+            club_naming(
+                registry,
+                json!({ "type": "deletableDocument", "documentType": "profile", "findBy": { "name": "." } }),
+            ),
+            40137,
+        ),
+        (
+            "a findBy key the found documents may change",
+            club_naming(
+                registry,
+                json!({ "type": "deletableDocument", "documentType": "badge", "findBy": { "holderId": "." } }),
+            ),
+            40137,
+        ),
+        (
+            "an inList of no list",
+            {
+                let mut contract = club_naming(
+                    registry,
+                    json!({
+                        "type": "permanentDocument",
+                        "documentType": "roster",
+                        "findBy": { "$id": "rosterId" },
+                        "inList": "title"
+                    }),
+                );
+                contract["documentSchemas"]["event"]["properties"]["rosterId"] =
+                    json!({ "type": "identifier", "position": 2 });
+                contract["documentSchemas"]["event"]["required"] =
+                    json!(["title", "startsAt", "rosterId"]);
+                contract["documentSchemas"]["event"]["immutable"] = json!(["rosterId"]);
+                contract
+            },
+            40138,
+        ),
+        (
+            "a where entry on a property the type does not define",
+            {
+                let mut leaf = profile_by_owner();
+                leaf["where"] = json!({ "ghost": { "const": "x" } });
+                club_naming(registry, leaf)
+            },
+            40126,
+        ),
+    ]) {
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+                assert_eq!(error.code(), code, "{what}: {error:?}")
+            }
+            result => panic!("{what}: expected a paid refusal, got {result:?}"),
+        }
+    }
+}
+
+/// Roles are frozen, so an update checks none of them again: a change of the other contract a
+/// create would now refuse does not block the update. The registry's card withdraws deletion,
+/// which turns it into a permanent type a `deletableDocument` leaf no longer fits.
+#[tokio::test]
+async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let card_by_owner = json!({ "type": "deletableDocument", "documentType": "card", "findBy": { "$ownerId": "." } });
+    let club_with_card = club_naming(registry, card_by_owner.clone());
+    let (state_transition, club_id) =
+        create_transition_with_nonce(&owner, parsed(&club_with_card), 2).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "the club naming the registry's cards",
+    );
+
+    // The registry's cards can no longer be deleted
+    let mut withdrawn = membership_registry();
+    withdrawn["version"] = json!(2);
+    withdrawn["documentSchemas"]["card"]["canBeDeleted"] = json!(false);
+    let mut withdrawn = parsed(&withdrawn);
+    withdrawn.set_id(registry);
+    withdrawn.set_owner_id(owner.identity.id());
+    // The contract nonce after a create is 1
+    assert_executed(
+        &process_update(&owner, withdrawn, 2).await,
+        "the registry withdrawing deletion of its cards",
+    );
+
+    // A create naming the cards as deletable is now refused
+    let (state_transition, _) =
+        create_transition_with_nonce(&owner, parsed(&club_with_card), 3).await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    assert!(
+        matches!(
+            outcome.block,
+            StateTransitionExecutionResult::PaidConsensusError { .. }
+        ),
+        "a create naming a permanent type as deletable: {:?}",
+        outcome.block
+    );
+
+    // The club, created before, still updates
+    let mut added_type = club_with_card;
+    added_type["version"] = json!(2);
+    added_type["documentSchemas"]["notice"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
+        "required": ["text"],
+        "additionalProperties": false,
+        "permissions": {
+            "registeredPost": { "roles": "@registered", "actions": ["create"], "fields": ["*"] },
+            "authorRemoves": { "roles": "$owner", "actions": ["delete"] }
+        }
+    });
+    let mut updated = parsed(&added_type);
+    updated.set_id(club_id);
+    updated.set_owner_id(owner.identity.id());
+    assert_executed(
+        &process_update(&owner, updated, 2).await,
+        "the club's update adding a type naming the role",
+    );
+}
