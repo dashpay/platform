@@ -27,6 +27,7 @@ use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
 use super::super::orchestration::UNCONFIRMED_BROADCAST_PROOF_TIMEOUT;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
+use super::proof::FinalityReadPolicy;
 
 // ---------------------------------------------------------------------------
 // Blocking accessor (for synchronous / evo-tool contexts)
@@ -737,12 +738,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// its current outcome. The row is left where it was, so the caller can
     /// read a newly-arrived proof immediately or the next resume can return it
     /// from the record on `wait_for_proof`'s first pass.
-    async fn input_conflict_verdict(&self, out_point: &OutPoint) -> Option<PlatformWalletError> {
-        if self
-            .wait_for_proof(out_point, Some(Duration::ZERO))
-            .await
-            .is_ok()
-        {
+    async fn input_conflict_verdict(
+        &self,
+        out_point: &OutPoint,
+        read_policy: FinalityReadPolicy,
+    ) -> Option<PlatformWalletError> {
+        let probe = self
+            .read_with_policy(
+                *out_point,
+                read_policy,
+                self.wait_for_proof(out_point, Some(Duration::ZERO)),
+            )
+            .await;
+        if let Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) = probe {
+            return Some(cancelled);
+        }
+        if probe.is_ok() {
             tracing::info!(
                 outpoint = %out_point,
                 "resume_asset_lock: local finality is present before the input \
@@ -752,7 +763,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return None;
         }
 
-        let wm = self.wallet_manager.read().await;
+        let wm = match self
+            .read_with_policy(*out_point, read_policy, async {
+                Ok(self.wallet_manager.read().await)
+            })
+            .await
+        {
+            Ok(wm) => wm,
+            Err(cancelled) => return Some(cancelled),
+        };
         let info = wm.get_wallet_info(&self.wallet_id)?;
         let lock = info.tracked_asset_locks.get(out_point)?;
         // Finality that landed during the probe. The record can carry it
@@ -979,6 +998,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         transport_missed: &AtomicBool,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
+        // Only the caller's zero, never an exhausted readiness budget, is a probe.
+        let read_policy = FinalityReadPolicy::from(timeout);
 
         // 1. Look up the tracked lock — snapshot the fields we need.
         let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
@@ -1098,9 +1119,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // this function: the transaction is final, so no sibling can take it.
         let local_finality = match status {
             AssetLockStatus::Built | AssetLockStatus::Broadcast => self
-                .wait_for_proof(out_point, Some(Duration::ZERO))
+                .read_with_policy(
+                    *out_point,
+                    read_policy,
+                    self.wait_for_proof(out_point, Some(Duration::ZERO)),
+                )
                 .await
-                .ok(),
+                .map(Some)
+                .or_else(|error| match error {
+                    PlatformWalletError::FinalityCancelled(_) => Err(error),
+                    _ => Ok(None),
+                })?,
             AssetLockStatus::InstantSendLocked
             | AssetLockStatus::ChainLocked
             | AssetLockStatus::RecoveredFromChain
@@ -1261,7 +1290,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                             .as_mut()
                             .expect("Built resumes hold a cleanup-exclusion claim")
                             .release_on_drop();
-                        match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
+                        match self
+                            .read_with_policy(
+                                *out_point,
+                                read_policy,
+                                self.wait_for_proof(out_point, Some(Duration::ZERO)),
+                            )
+                            .await
+                        {
                             Ok(proof) => {
                                 dispatch_claim
                                     .as_mut()
@@ -1276,6 +1312,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                      proof"
                                 );
                                 local_proof = Some(proof);
+                            }
+                            Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
+                                return Err(cancelled);
                             }
                             Err(probe_err) => {
                                 // No proof, and this attempt never left the
@@ -1382,13 +1421,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     } else {
                         timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT))
                     };
-                    match self.wait_for_resumed_proof(out_point, bounded).await {
-                        Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
-                            if let Some(claim) = dispatch_claim.as_mut() {
-                                claim.preserve_on_drop();
-                            }
-                            return Err(cancelled);
-                        }
+                    match self
+                        .read_with_policy(
+                            *out_point,
+                            read_policy,
+                            self.wait_for_resumed_proof(out_point, bounded),
+                        )
+                        .await
+                    {
                         Ok(proof) => {
                             if undispatched.is_some() {
                                 dispatch_claim
@@ -1405,7 +1445,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                             // honest explanation for the expiry; one it has
                             // retracted meanwhile leaves the pre-existing
                             // outcome untouched.
-                            if let Some(contested) = self.input_conflict_verdict(out_point).await {
+                            if let Some(contested) =
+                                self.input_conflict_verdict(out_point, read_policy).await
+                            {
                                 return Err(contested);
                             }
                             // A caller who chose its own bound is left exactly
@@ -1564,7 +1606,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut local_proof = None;
                 if let Err(e) = self.broadcaster.broadcast(&tx).await {
                     if matches!(e, BroadcastError::Rejected { .. }) {
-                        match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
+                        match self
+                            .read_with_policy(
+                                *out_point,
+                                read_policy,
+                                self.wait_for_proof(out_point, Some(Duration::ZERO)),
+                            )
+                            .await
+                        {
                             Ok(proof) => {
                                 tracing::info!(
                                     outpoint = %out_point,
@@ -1576,12 +1625,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                 );
                                 local_proof = Some(proof);
                             }
+                            Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
+                                return Err(cancelled);
+                            }
                             Err(probe_err) => {
                                 if input_conflict.is_some() {
                                     if transport_missed.load(Ordering::Relaxed) {
-                                        if let Some(contested) =
-                                            self.input_conflict_verdict(out_point).await
+                                        if let Some(contested) = self
+                                            .input_conflict_verdict(out_point, read_policy)
+                                            .await
                                         {
+                                            if matches!(
+                                                contested,
+                                                PlatformWalletError::FinalityCancelled(_)
+                                            ) {
+                                                return Err(contested);
+                                            }
                                             tracing::warn!(
                                                 outpoint = %out_point,
                                                 error = %e,
@@ -1602,7 +1661,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                         // record can become final inside the verdict's own
                                         // persister fallback, after that probe missed it.
                                         let attached_proof = {
-                                            let wm = self.wallet_manager.read().await;
+                                            let wm = self
+                                                .read_with_policy(*out_point, read_policy, async {
+                                                    Ok(self.wallet_manager.read().await)
+                                                })
+                                                .await?;
                                             wm.get_wallet_info(&self.wallet_id)
                                                 .and_then(|info| {
                                                     info.tracked_asset_locks.get(out_point)
@@ -1612,7 +1675,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                         match attached_proof {
                                             Some(proof) => local_proof = Some(proof),
                                             None => match self
-                                                .wait_for_proof(out_point, Some(Duration::ZERO))
+                                                .read_with_policy(
+                                                    *out_point,
+                                                    read_policy,
+                                                    self.wait_for_proof(out_point, Some(Duration::ZERO)),
+                                                )
                                                 .await
                                             {
                                                 Ok(proof) => local_proof = Some(proof),
@@ -1728,14 +1795,23 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     } else {
                         timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT))
                     };
-                    match self.wait_for_resumed_proof(out_point, bounded).await {
+                    match self
+                        .read_with_policy(
+                            *out_point,
+                            read_policy,
+                            self.wait_for_resumed_proof(out_point, bounded),
+                        )
+                        .await
+                    {
                         Ok(proof) => proof,
                         Err(expiry @ PlatformWalletError::FinalityTimeout(_)) => {
                             // Same reading as the `Built` arm: the wait gave
                             // live synchronization its window, so the screen
                             // is re-read afterwards and a conflict that still
                             // stands explains the expiry.
-                            if let Some(contested) = self.input_conflict_verdict(out_point).await {
+                            if let Some(contested) =
+                                self.input_conflict_verdict(out_point, read_policy).await
+                            {
                                 return Err(contested);
                             }
                             if timeout.is_some() {
@@ -2008,9 +2084,12 @@ mod tests {
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet::wallet::Wallet;
     use key_wallet_manager::WalletManager;
-    use tokio::sync::{Notify, RwLock};
+    use tokio::sync::{Notify, OwnedRwLockWriteGuard, RwLock};
+    use tokio_util::sync::CancellationToken;
 
-    use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
+    use super::{
+        FinalityReadPolicy, BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT,
+    };
     use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
     use crate::changeset::{
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -2133,6 +2212,9 @@ mod tests {
     struct InterleavedPersistence {
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_id: WalletId,
+        hold_write: bool,
+        record: Option<TransactionRecord>,
+        held_write: Mutex<Option<OwnedRwLockWriteGuard<WalletManager<PlatformWalletInfo>>>>,
         /// Zero-based index of the persister lookup to mutate on.
         target_lookup: usize,
         lookups: std::sync::atomic::AtomicUsize,
@@ -2151,6 +2233,9 @@ mod tests {
             Self {
                 wallet_manager,
                 wallet_id,
+                hold_write: false,
+                record: None,
+                held_write: Mutex::new(None),
                 target_lookup,
                 lookups: std::sync::atomic::AtomicUsize::new(0),
                 mutate: Mutex::new(Some(Box::new(mutate))),
@@ -2190,13 +2275,17 @@ mod tests {
             if lookup == self.target_lookup {
                 if let Some(mutate) = self.mutate.lock().expect("interleave mutex").take() {
                     let mut wm = loop {
-                        if let Ok(guard) = self.wallet_manager.try_write() {
+                        if let Ok(guard) = self.wallet_manager.clone().try_write_owned() {
                             break guard;
                         }
                         std::thread::yield_now();
                     };
                     mutate(&mut wm, self.wallet_id);
+                    if self.hold_write {
+                        *self.held_write.lock().expect("held write mutex") = Some(wm);
+                    }
                 }
+                return Ok(self.record.clone());
             }
             // This backend keeps no records of its own; the mutation above is
             // its whole purpose.
@@ -2314,6 +2403,7 @@ mod tests {
                 AssetLockStatus::Consumed
             );
         }
+        manager.finality_cancel.cancel();
         let consumed = manager
             .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
             .await
@@ -3171,6 +3261,461 @@ mod tests {
     }
 
     struct MissedReadinessBroadcaster;
+
+    struct BudgetExhaustingBroadcaster {
+        cancel: CancellationToken,
+        cancel_on_broadcast: bool,
+        rejected: bool,
+        sends: AtomicU32,
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for BudgetExhaustingBroadcaster {
+        async fn wait_until_ready(&self, timeout: Duration) -> bool {
+            tokio::time::sleep(timeout).await;
+            true
+        }
+
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            if self.cancel_on_broadcast {
+                self.cancel.cancel();
+            }
+            if self.rejected {
+                return Err(BroadcastError::Rejected {
+                    reason: "test transport rejected before dispatch".to_owned(),
+                });
+            }
+            Ok(transaction.txid())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_distinguish_exhausted_readiness_budget_from_explicit_zero_probe() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            for timeout in [Duration::from_secs(5), Duration::ZERO] {
+                for cancelled in [true, false] {
+                    for rejected in [true, false] {
+                        let broadcaster = Arc::new(BudgetExhaustingBroadcaster {
+                            cancel: CancellationToken::new(),
+                            cancel_on_broadcast: cancelled,
+                            rejected,
+                            sends: AtomicU32::new(0),
+                        });
+                        let mut fixture =
+                            tracked_lock_at(broadcaster.clone(), status.clone()).await;
+                        fixture.manager.finality_cancel = broadcaster.cancel.clone();
+                        let error = fixture
+                            .manager
+                            .resume_asset_lock(&fixture.out_point, Some(timeout))
+                            .await
+                            .expect_err("no proof arrives");
+                        if cancelled && !timeout.is_zero() {
+                            assert!(
+                                matches!(error,
+                                    PlatformWalletError::FinalityCancelled(Some(op)) if op == fixture.out_point
+                                ),
+                                "{status:?}, {timeout:?}, rejected={rejected}: {error:?}"
+                            );
+                        } else if rejected {
+                            assert!(
+                                matches!(
+                                    error,
+                                    PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+                                ),
+                                "{error:?}"
+                            );
+                        } else {
+                            assert!(
+                                matches!(error,
+                                    PlatformWalletError::FinalityTimeout(op) if op == fixture.out_point
+                                ),
+                                "{status:?}, {timeout:?}: {error:?}"
+                            );
+                        }
+                        assert_eq!(broadcaster.sends.load(Ordering::SeqCst), 1);
+                        let expected = if rejected {
+                            status.clone()
+                        } else {
+                            AssetLockStatus::Broadcast
+                        };
+                        assert_eq!(fixture.status().await, Some(expected));
+                        assert!(!fixture.retry_deferred());
+                    }
+                }
+            }
+        }
+    }
+
+    struct PausedBroadcast {
+        finish: Notify,
+        rejected: bool,
+        sends: AtomicU32,
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for PausedBroadcast {
+        async fn wait_until_ready(&self, timeout: Duration) -> bool {
+            tokio::time::sleep(timeout).await;
+            true
+        }
+
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.finish.notified().await;
+            if self.rejected {
+                Err(BroadcastError::Rejected {
+                    reason: "not dispatched".to_owned(),
+                })
+            } else {
+                Ok(transaction.txid())
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_preserve_caller_policy_when_proof_arrives_during_broadcast() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            for timeout in [Duration::ZERO, Duration::from_secs(5)] {
+                for rejected in [false, true] {
+                    let broadcaster = Arc::new(PausedBroadcast {
+                        finish: Notify::new(),
+                        rejected,
+                        sends: AtomicU32::new(0),
+                    });
+                    let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+                    let wait = fixture
+                        .manager
+                        .resume_asset_lock(&fixture.out_point, Some(timeout));
+                    tokio::pin!(wait);
+                    assert!(futures::poll!(&mut wait).is_pending());
+                    tokio::time::advance(timeout).await;
+                    assert!(futures::poll!(&mut wait).is_pending());
+                    assert_eq!(broadcaster.sends.load(Ordering::SeqCst), 1);
+                    {
+                        let mut wm = fixture.wallet_manager.write().await;
+                        let info = wm.get_wallet_info_mut(&fixture.wallet_id).unwrap();
+                        let tx = info.tracked_asset_locks[&fixture.out_point]
+                            .transaction
+                            .clone();
+                        insert_record(info, record_for(tx, chain_locked_at(1_500)));
+                    }
+                    fixture.manager.finality_cancel.cancel();
+                    broadcaster.finish.notify_one();
+                    let result = wait.await;
+                    let (proof, _) = result.expect("ready proof wins cancellation");
+                    assert!(matches!(proof, dpp::prelude::AssetLockProof::Chain(p)
+                        if p.out_point == fixture.out_point && p.core_chain_locked_height == 1_500));
+                    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+                    assert!(!fixture.retry_deferred());
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_release_rejected_resume_claim_before_cancelled_read_allows_cleanup() {
+        let broadcaster = Arc::new(PausedBroadcast {
+            finish: Notify::new(),
+            rejected: true,
+            sends: AtomicU32::new(0),
+        });
+        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+        let wait = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(5)));
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(broadcaster.sends.load(Ordering::SeqCst), 1);
+        assert!(fixture
+            .manager
+            .untrack_asset_lock(&fixture.out_point)
+            .await
+            .removed
+            .is_empty());
+        fixture.manager.finality_cancel.cancel();
+        broadcaster.finish.notify_one();
+        assert!(
+            matches!(wait.await, Err(PlatformWalletError::FinalityCancelled(Some(op)))
+            if op == fixture.out_point)
+        );
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
+        assert!(fixture
+            .manager
+            .untrack_asset_lock(&fixture.out_point)
+            .await
+            .removed
+            .contains(&fixture.out_point));
+        assert_eq!(fixture.status().await, None);
+        assert!(!fixture.retry_deferred());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_observed_proof_claim_when_initial_read_cancels() {
+        assert_observed_proof_claim_survives_cancellation(0).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_observed_proof_claim_when_rejected_read_cancels() {
+        assert_observed_proof_claim_survives_cancellation(1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_observed_proof_claim_when_conflicted_wait_cancels() {
+        assert_observed_proof_claim_survives_cancellation(2).await;
+    }
+
+    async fn assert_observed_proof_claim_survives_cancellation(target_lookup: usize) {
+        for interrupt_status_write in [false, true] {
+            let mut fixture = ConflictFixture::rejecting().await;
+            fixture.track(AssetLockStatus::Built, None).await;
+            if target_lookup == 2 {
+                fixture
+                    .file_record(record_for(
+                        transaction_spending(fixture.funded_input()),
+                        confirmed_at(1_234),
+                    ))
+                    .await;
+            }
+            let cancel = fixture.manager.finality_cancel.clone();
+            let mut persistence = InterleavedPersistence::new(
+                fixture.wallet_manager.clone(),
+                fixture.wallet_id,
+                target_lookup,
+                move |_, _| cancel.cancel(),
+            );
+            persistence.record = Some(record_for(
+                fixture.transaction.clone(),
+                chain_locked_at(1_500),
+            ));
+            persistence.hold_write = interrupt_status_write;
+            let persistence = Arc::new(persistence);
+            fixture.manager.persister =
+                WalletPersister::new(fixture.wallet_id, persistence.clone());
+            let mut resume = Box::pin(
+                fixture
+                    .manager
+                    .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(5))),
+            );
+            if interrupt_status_write {
+                // The proof is observed, but the status write cannot acquire the wallet.
+                assert!(futures::poll!(&mut resume).is_pending());
+                assert!(persistence.held_write.lock().unwrap().is_some());
+                drop(resume);
+                persistence.held_write.lock().unwrap().take();
+            } else {
+                let (proof, _) = resume.await.expect("observed proof wins cancellation");
+                assert!(matches!(proof, dpp::prelude::AssetLockProof::Chain(p)
+                    if p.out_point == fixture.out_point && p.core_chain_locked_height == 1_500));
+            }
+            assert!(persistence.fired());
+            assert_eq!(fixture.broadcast_count(), usize::from(target_lookup != 0));
+            let expected_status = if interrupt_status_write {
+                AssetLockStatus::Built
+            } else {
+                AssetLockStatus::ChainLocked
+            };
+            {
+                let wm = fixture.wallet_manager.read().await;
+                let lock = &wm
+                    .get_wallet_info(&fixture.wallet_id)
+                    .unwrap()
+                    .tracked_asset_locks[&fixture.out_point];
+                assert_eq!(lock.status, expected_status);
+                assert_eq!(lock.proof.is_none(), interrupt_status_write);
+            }
+            assert!(
+                fixture
+                    .manager
+                    .untrack_asset_lock(&fixture.out_point)
+                    .await
+                    .removed
+                    .is_empty(),
+                "observed finality must exclude rejection cleanup"
+            );
+            assert_eq!(
+                fixture
+                    .wallet_manager
+                    .read()
+                    .await
+                    .get_wallet_info(&fixture.wallet_id)
+                    .unwrap()
+                    .tracked_asset_locks[&fixture.out_point]
+                    .status,
+                expected_status
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_apply_caller_policy_to_initial_ready_proof() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            for timeout in [Duration::ZERO, Duration::from_secs(5)] {
+                let broadcaster = Arc::new(RecordingBroadcaster::default());
+                let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+                {
+                    let mut wm = fixture.wallet_manager.write().await;
+                    let info = wm.get_wallet_info_mut(&fixture.wallet_id).unwrap();
+                    let tx = info.tracked_asset_locks[&fixture.out_point]
+                        .transaction
+                        .clone();
+                    insert_record(info, record_for(tx, chain_locked_at(1_500)));
+                }
+                fixture.manager.finality_cancel.cancel();
+                let result = fixture
+                    .manager
+                    .resume_asset_lock(&fixture.out_point, Some(timeout))
+                    .await;
+                let (proof, _) = result.expect("ready proof wins cancellation");
+                assert!(matches!(proof, dpp::prelude::AssetLockProof::Chain(p)
+                    if p.out_point == fixture.out_point && p.core_chain_locked_height == 1_500));
+                assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+                assert!(broadcaster.transactions.lock().unwrap().is_empty());
+                assert!(!fixture.retry_deferred());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_release_rejected_resume_claim_when_conflict_wait_is_cancelled() {
+        let mut fixture = ConflictFixture::rejecting().await;
+        fixture.track(AssetLockStatus::Built, None).await;
+        fixture
+            .file_record(record_for(
+                transaction_spending(fixture.funded_input()),
+                confirmed_at(1_234),
+            ))
+            .await;
+        let cancel = fixture.manager.finality_cancel.clone();
+        let persistence = Arc::new(InterleavedPersistence::new(
+            fixture.wallet_manager.clone(),
+            fixture.wallet_id,
+            2,
+            move |_, _| cancel.cancel(),
+        ));
+        fixture.manager.persister = WalletPersister::new(fixture.wallet_id, persistence.clone());
+        let error = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(5)))
+            .await
+            .expect_err("cancelled in the post-rejection proof wait");
+        assert!(persistence.fired());
+        assert!(
+            matches!(error, PlatformWalletError::FinalityCancelled(Some(op)) if op == fixture.out_point)
+        );
+        assert_eq!(fixture.broadcast_count(), 1);
+        assert!(fixture
+            .manager
+            .untrack_asset_lock(&fixture.out_point)
+            .await
+            .removed
+            .contains(&fixture.out_point));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_exhausted_resume_when_persister_cancels_during_the_final_poll() {
+        assert_cancelled_during_resume_lookup(false, 1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_exhausted_resume_when_rejected_probe_cancels() {
+        assert_cancelled_during_resume_lookup(true, 1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_exhausted_resume_when_conflict_probe_cancels() {
+        assert_cancelled_during_resume_lookup(false, 2).await;
+    }
+
+    async fn assert_cancelled_during_resume_lookup(rejected: bool, target_lookup: usize) {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            for timeout in [Duration::ZERO, Duration::from_secs(5)] {
+                let cancel = CancellationToken::new();
+                let broadcaster = Arc::new(BudgetExhaustingBroadcaster {
+                    cancel: cancel.clone(),
+                    cancel_on_broadcast: false,
+                    rejected,
+                    sends: AtomicU32::new(0),
+                });
+                let mut fixture = tracked_lock_at(broadcaster, status.clone()).await;
+                fixture.manager.finality_cancel = cancel.clone();
+                let persistence = Arc::new(InterleavedPersistence::new(
+                    fixture.wallet_manager.clone(),
+                    fixture.wallet_id,
+                    target_lookup,
+                    move |_, _| cancel.cancel(),
+                ));
+                fixture.manager.persister =
+                    WalletPersister::new(fixture.wallet_id, persistence.clone());
+                let error = fixture
+                    .manager
+                    .resume_asset_lock(&fixture.out_point, Some(timeout))
+                    .await
+                    .expect_err("no proof arrives");
+                assert!(persistence.fired());
+                if !timeout.is_zero() {
+                    assert!(
+                        matches!(error, PlatformWalletError::FinalityCancelled(Some(op)) if op == fixture.out_point),
+                        "{error:?}"
+                    );
+                } else if rejected {
+                    assert!(
+                        matches!(
+                            error,
+                            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+                        ),
+                        "{error:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(error, PlatformWalletError::FinalityTimeout(op) if op == fixture.out_point),
+                        "{error:?}"
+                    );
+                }
+                let expected = if rejected {
+                    status.clone()
+                } else {
+                    AssetLockStatus::Broadcast
+                };
+                assert_eq!(fixture.status().await, Some(expected));
+                assert!(!fixture.retry_deferred());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_conflict_snapshot_while_writer_holds_wallet_after_probe() {
+        for policy in [FinalityReadPolicy::Probe, FinalityReadPolicy::Wait] {
+            let mut fixture = tracked_lock_at(
+                Arc::new(MissedReadinessBroadcaster),
+                AssetLockStatus::Broadcast,
+            )
+            .await;
+            let mut persistence = InterleavedPersistence::new(
+                fixture.wallet_manager.clone(),
+                fixture.wallet_id,
+                0,
+                |_, _| {},
+            );
+            persistence.hold_write = true;
+            let persistence = Arc::new(persistence);
+            fixture.manager.persister =
+                WalletPersister::new(fixture.wallet_id, persistence.clone());
+            let wait = fixture
+                .manager
+                .input_conflict_verdict(&fixture.out_point, policy);
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            assert!(persistence.fired());
+            assert!(persistence.held_write.lock().unwrap().is_some());
+            fixture.manager.finality_cancel.cancel();
+            assert!(matches!(futures::poll!(&mut wait),
+            std::task::Poll::Ready(Some(PlatformWalletError::FinalityCancelled(Some(op))))
+            if op == fixture.out_point));
+        }
+    }
 
     #[async_trait]
     impl TransactionBroadcaster for MissedReadinessBroadcaster {
@@ -4507,8 +5052,9 @@ mod tests {
     /// existed, even with a confirmed conflicting record sitting in history
     /// — and neither may broadcast.
     #[tokio::test]
-    async fn settled_locks_keep_their_outcome_despite_a_confirmed_conflicting_record() {
+    async fn settled_locks_keep_their_outcome_despite_a_confirmed_conflict_and_cancellation() {
         let fixture = ConflictFixture::new().await;
+        fixture.manager.finality_cancel.cancel();
         fixture
             .file_record(record_for(
                 transaction_spending(fixture.funded_input()),

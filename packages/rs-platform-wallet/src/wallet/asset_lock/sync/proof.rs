@@ -17,6 +17,23 @@ use super::super::manager::AssetLockManager;
 use super::super::tracked::AssetLockStatus;
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
 
+/// Cancellation precedence follows the caller's timeout, not the remaining budget.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FinalityReadPolicy {
+    Probe,
+    Wait,
+}
+
+impl From<Option<Duration>> for FinalityReadPolicy {
+    fn from(timeout: Option<Duration>) -> Self {
+        if timeout == Some(Duration::ZERO) {
+            Self::Probe
+        } else {
+            Self::Wait
+        }
+    }
+}
+
 /// Least time between two mined-height lookups of the same transaction while a
 /// ChainLock-proof wait is parked. Lock events arrive every block and per
 /// InstantSend lock; this keeps them from turning into a DAPI request each.
@@ -669,16 +686,31 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
         fut: impl Future<Output = T>,
     ) -> Result<T, PlatformWalletError> {
-        // A zero-duration call probes local state even after cancellation.
-        if timeout == Some(Duration::ZERO) {
-            return Ok(fut.await);
-        }
+        self.read_with_policy(out_point, timeout.into(), async { Ok(fut.await) })
+            .await
+    }
+
+    /// Apply cancellation only around reads, never around dispatch or status writes.
+    pub(super) async fn read_with_policy<T>(
+        &self,
+        out_point: OutPoint,
+        policy: FinalityReadPolicy,
+        fut: impl Future<Output = Result<T, PlatformWalletError>>,
+    ) -> Result<T, PlatformWalletError> {
+        // Cancellation stops waiting; it never discards a completed proof read.
         tokio::select! {
             biased;
+            result = fut => match result {
+                Err(PlatformWalletError::FinalityTimeout(_))
+                    if policy == FinalityReadPolicy::Wait && self.finality_cancel.is_cancelled() =>
+                {
+                    Err(PlatformWalletError::FinalityCancelled(Some(out_point)))
+                }
+                result => result,
+            },
             _ = self.finality_cancel.cancelled() => {
                 Err(PlatformWalletError::FinalityCancelled(Some(out_point)))
             }
-            result = fut => Ok(result),
         }
     }
 
@@ -2804,7 +2836,7 @@ mod chain_lock_wait_tests {
 
     #[tokio::test(start_paused = true)]
     async fn should_cancel_stalled_wallet_read_without_releasing_the_write_lock() {
-        for timeout in [None, Some(Duration::from_secs(300))] {
+        for timeout in [Some(Duration::ZERO), None, Some(Duration::from_secs(300))] {
             for chain in [false, true] {
                 let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
                 let _guard = ctx.wallet_manager.write().await;
