@@ -87,9 +87,7 @@ describe('getServiceList', () => {
 
     expect(helper.isBuiltLocally).to.be.true();
 
-    // The helper is always reported with its released image, while compose runs
-    // the locally built `dashmate-helper:local`. Nothing pulls the reported
-    // image because the service is built, so the two never disagree in practice
+    expect(helper.localBuildImage).to.equal('dashmate-helper:local');
     expect(helper.image).to.equal(DASHMATE_HELPER_DOCKER_IMAGE);
   });
 

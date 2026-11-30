@@ -1,6 +1,7 @@
 import { Parser } from '@oclif/core';
 import { Listr } from 'listr2';
 import GroupRestartCommand from '../../../../src/commands/group/restart.js';
+import DockerCompose from '../../../../src/docker/DockerCompose.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
 
 describe('Group restart command', () => {
@@ -58,7 +59,6 @@ describe('Group restart command', () => {
 
   it('should not stop any node when a required image can not be pulled', async () => {
     dockerCompose.pullMissingImages
-      .withArgs(configGroup[1])
       .rejects(new Error('Failed to pull image dashpay/drive:4: no space left on device'));
 
     const error = await run().then(() => null, (e) => e);
@@ -75,7 +75,7 @@ describe('Group restart command', () => {
   it('should make sure images of every node are present before stopping the first one', async () => {
     await run();
 
-    expect(dockerCompose.pullMissingImages).to.have.been.calledTwice();
+    expect(dockerCompose.pullMissingImages).to.have.been.calledOnceWith(configGroup);
     expect(dockerCompose.pullMissingImages).to.have.been.calledBefore(stopNodeTask);
     expect(stopNodeTask).to.have.been.calledTwice();
     expect(startGroupNodesTask).to.have.been.calledOnce();
@@ -93,6 +93,69 @@ describe('Group restart command', () => {
 
     expect(buildServicesTask).to.have.been.calledOnceWith(buildConfig);
     expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
+  });
+
+  it('should build from the last eligible member when it enables an extra rs-dapi build', async () => {
+    const [first, last] = configGroup;
+    buildDriveFromSources(first);
+    buildDriveFromSources(last);
+    last.get.withArgs('platform.dapi.rsDapi.docker.build.enabled').returns(true);
+
+    await run();
+
+    expect(buildServicesTask).to.have.been.calledOnceWith(last);
+    expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
+  });
+
+  [false, true].forEach((cached) => {
+    const scenario = cached ? 'wait for local image inspection before stopping'
+      : 'abort before any pull or stop when a later member requires a missing local tag';
+
+    it(`should ${scenario}`, async function it() {
+      const [first, last] = configGroup;
+      buildDriveFromSources(last);
+
+      const tag = 'drive:local';
+      const images = new Set(cached ? [tag] : []);
+      const services = new Map([
+        [first, [{ image: tag, profiles: [] }]],
+        [last, [{
+          image: tag, localBuildImage: tag, isBuiltLocally: true, profiles: [],
+        }, { image: 'dashpay/dashd:23', profiles: [] }]],
+      ]);
+      const completedInspections = [];
+      const docker = {
+        getImage: (image) => ({
+          inspect: async () => {
+            await new Promise((resolve) => { setImmediate(resolve); });
+            if (!images.has(image)) {
+              throw Object.assign(new Error('missing image'), { statusCode: 404 });
+            }
+            completedInspections.push(image);
+          },
+        }),
+      };
+      const pull = this.sinon.stub().callsFake(async (image) => { images.add(image); });
+      dockerCompose = new DockerCompose(docker, null, null, null, (c) => services.get(c), pull);
+      this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+
+      if (cached) {
+        stopNodeTask.callsFake(() => {
+          expect(completedInspections).to.include.members([tag, 'dashpay/dashd:23']);
+        });
+        await run();
+        expect(pull).to.have.been.calledOnceWith('dashpay/dashd:23');
+        expect(stopNodeTask.firstCall.firstArg).to.equal(last);
+        expect(stopNodeTask.secondCall.firstArg).to.equal(first);
+      } else {
+        const error = await run().then(() => null, (e) => e);
+        expect(error, 'restart must fail').to.not.equal(null);
+        expect(error.getError().message).to.include(tag);
+        expect(pull).to.not.have.been.called();
+        expect(stopNodeTask).to.not.have.been.called();
+        expect(startGroupNodesTask).to.not.have.been.called();
+      }
+    });
   });
 
   it('should not stop any node when a local image can not be built', async () => {

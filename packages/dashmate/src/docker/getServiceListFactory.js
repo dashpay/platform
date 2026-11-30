@@ -57,20 +57,16 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
         // so its image exists only locally and can't be pulled from a registry
         const isBuiltLocally = Boolean(serviceBuild);
 
-        // Use hardcoded version for dashmate helper
-        // Or parse image env variable name and extract version from the env
         const serviceImageEnv = serviceImage.match(/([A-Z_]+)/);
-
-        // eslint-disable-next-line no-nested-ternary
-        const image = serviceName === 'dashmate_helper'
-          ? DASHMATE_HELPER_DOCKER_IMAGE : serviceImageEnv?.length
-            ? envs[serviceImageEnv[0]] : serviceImage;
+        const composeImage = serviceImageEnv ? envs[serviceImageEnv[0]] : serviceImage;
 
         return ({
           name: serviceName,
           title,
-          image,
+          // Status reports the helper release even when Compose runs a local build.
+          image: serviceName === 'dashmate_helper' ? DASHMATE_HELPER_DOCKER_IMAGE : composeImage,
           isBuiltLocally,
+          localBuildImage: isBuiltLocally ? composeImage : undefined,
           profiles: serviceProfiles ?? [],
         });
       });

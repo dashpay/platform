@@ -705,16 +705,17 @@ export default class DockerCompose {
    * A failed pull would then leave the node down, so images are fetched
    * upfront and the caller can abort while the node is still running.
    *
-   * @param {Config} config
+   * @param {Config|Config[]} configOrGroup
    * @param {Object} [options]
    * @param {string[]} [options.profiles] - Filter by profiles
    * @param {function} [options.onProgress] - Called with pull progress messages
    * @return {Promise<string[]>} images that have been pulled
    */
-  async pullMissingImages(config, { profiles = [], onProgress = undefined } = {}) {
+  async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined } = {}) {
     await this.throwErrorIfNotInstalled();
 
-    let serviceList = this.#getServiceList(config);
+    const configs = Array.isArray(configOrGroup) ? configOrGroup : [configOrGroup];
+    let serviceList = configs.flatMap((config) => this.#getServiceList(config));
 
     if (profiles.length > 0) {
       // Compose creates a service when one of its profiles is enabled, and
@@ -723,14 +724,28 @@ export default class DockerCompose {
         || service.profiles.some((profile) => profiles.includes(profile)));
     }
 
-    const images = serviceList
-      // Images built from sources on this host are not available in a registry
-      .filter((service) => !service.isBuiltLocally)
-      .map((service) => service.image);
+    const localImages = new Set();
+    const remoteImages = new Set();
+    for (const service of serviceList) {
+      if (service.isBuiltLocally) {
+        localImages.add(service.localBuildImage);
+      } else {
+        remoteImages.add(service.image);
+      }
+    }
+
+    // All members share one Docker host. A registry pull must never supply
+    // a tag that another active service expects from a local source build.
+    for (const image of localImages) {
+      if (!await this.#isImagePresent(image)) {
+        throw new Error(`Locally built image ${image} is missing on the host`);
+      }
+      remoteImages.delete(image);
+    }
 
     const pulledImages = [];
 
-    for (const image of new Set(images)) {
+    for (const image of remoteImages) {
       if (await this.#isImagePresent(image)) {
         continue;
       }

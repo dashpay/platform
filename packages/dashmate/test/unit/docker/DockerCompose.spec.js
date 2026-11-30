@@ -267,17 +267,37 @@ describe('DockerCompose', () => {
         .to.deep.equal(['dashpay/dashd:23', 'dashpay/drive:4']);
     });
 
-    it('should not try to pull images built from local sources', async () => {
+    it('should check the built helper tag even when its released image is cached', async () => {
+      const image = 'dashpay/dashmate-helper:5';
+      const localBuildImage = 'dashmate-helper:local';
+      presentImages.push(image);
+      getServiceList.returns([{
+        image, localBuildImage, isBuiltLocally: true, profiles: [],
+      }]);
+
+      await expect(dockerCompose.pullMissingImages(config)).to.be.rejectedWith(localBuildImage);
+      expect(dockerPull).to.not.have.been.called();
+
+      presentImages.push(localBuildImage);
+      expect(await dockerCompose.pullMissingImages(config)).to.deep.equal([]);
+      expect(dockerPull).to.not.have.been.called();
+    });
+
+    it('should check a shared tag as local before pulling any remote service', async () => {
       getServiceList.returns([
+        { image: 'dashpay/dashd:23', profiles: ['core'] },
+        { image: 'drive:local', profiles: [] },
         {
-          name: 'drive_abci', image: 'drive:local', isBuiltLocally: true, profiles: ['platform'],
+          image: 'drive:local', localBuildImage: 'drive:local', isBuiltLocally: true, profiles: [],
         },
       ]);
 
-      const pulledImages = await dockerCompose.pullMissingImages(config);
+      await expect(dockerCompose.pullMissingImages(config)).to.be.rejectedWith('drive:local');
+      expect(dockerPull).to.not.have.been.called();
 
-      expect(pulledImages).to.deep.equal([]);
-      expect(dockerPull).to.have.not.been.called();
+      presentImages.push('drive:local');
+      await dockerCompose.pullMissingImages(config);
+      expect(dockerPull).to.have.been.calledOnceWith('dashpay/dashd:23');
     });
 
     it('should not pull images of services the requested profiles exclude', async () => {
