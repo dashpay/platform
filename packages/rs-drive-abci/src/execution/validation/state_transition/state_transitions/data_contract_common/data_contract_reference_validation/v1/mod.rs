@@ -716,9 +716,9 @@ fn validate_role_leaves_v1(
         return Ok(SimpleConsensusValidationResult::new());
     };
     for (role, declaration) in declared {
-        // A declaration the role grammar refuses never registers: the contract parse refuses
-        // it in the block, and check_tx, which parses without full validation, may reach here
-        // with it
+        // State validation runs in the block only, after the contract was parsed with full
+        // validation, which refuses a declaration the role grammar does not read: one never
+        // reaches here, and is skipped rather than judged should it
         let Some(target) = parsed_role_declaration(&declaration.0, platform_version) else {
             continue;
         };
