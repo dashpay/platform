@@ -10,7 +10,7 @@ object IdentityAssetLockRecovery {
 
     /**
      * Top-up locks a resume pays: bound ones for the selected identity, and
-     * unbound ones Rust has not flagged unassigned. A resume
+     * unbound ones recording an identity. A resume
      * (`IdentityCredits.resumeTopUpToRecordedRecipient`) pays the identity
      * the lock is for — an unbound lock's recorded recipient, which may be
      * someone else's identity — so the screen's identity is never passed.
@@ -23,16 +23,23 @@ object IdentityAssetLockRecovery {
             (it.fundingType == TrackedAssetLock.FundingType.IDENTITY_TOP_UP &&
                 it.registrationIndex == selectedIdentityIndex) ||
                 (it.fundingType == TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND &&
-                    !it.identityRecipientUnassigned)
+                    it.identityRecipient != null)
         }
 
     /**
-     * Unbound top-up locks recording no identity (Rust's
-     * `identity_recipient_unassigned`): no resume pays them, so they are
-     * listed apart, for the user to assign an identity first.
+     * Unbound top-up locks recording no identity: no resume pays them (it
+     * fails with `AssetLockRecipientUnknown`, code 89), so they are listed
+     * apart, for the user to assign an identity first. That covers the
+     * ones Rust flags `identity_recipient_unassigned` and a restored
+     * `RECOVERED_FROM_CHAIN` lock, which Rust does not flag because the
+     * chain may already have consumed it; either way the assignment needs
+     * the "may already be spent" acknowledgement.
      */
     fun unassignedTopUps(rows: List<TrackedAssetLock>): List<TrackedAssetLock> =
-        rows.filter { it.identityRecipientUnassigned }
+        rows.filter {
+            it.fundingType == TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND &&
+                it.identityRecipient == null
+        }
 
     /** Resume-only dispatch: callers cannot accidentally select a fresh-funding operation. */
     suspend fun <T> submitRegistrationResume(

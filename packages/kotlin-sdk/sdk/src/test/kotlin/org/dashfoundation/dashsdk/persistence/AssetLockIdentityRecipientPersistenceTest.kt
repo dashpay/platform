@@ -1,7 +1,9 @@
 package org.dashfoundation.dashsdk.persistence
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.wallet.PlatformWalletPersistenceCapabilities
@@ -137,9 +139,28 @@ class AssetLockIdentityRecipientPersistenceTest {
     }
 
     @Test
+    fun shouldRefuseAnyOtherWriterChangingAStoredRecipient() = runTest {
+        val op = outpoint(6)
+        storeLockWithRecipient(op, status = 1)
+        val hex = encodeOutPointHex(op)
+
+        // Rewriting the same identity is a no-op the trigger lets through.
+        assertEquals(1, db.assetLockDao().setIdentityRecipient(hex, recipient))
+        assertThrows(SQLiteConstraintException::class.java) {
+            runBlocking { db.assetLockDao().setIdentityRecipient(hex, otherRecipient) }
+        }
+        assertThrows(SQLiteConstraintException::class.java) {
+            runBlocking {
+                db.assetLockDao().upsert(requireNotNull(row(op)).copy(identityRecipientId = null))
+            }
+        }
+        assertArrayEquals(recipient, requireNotNull(row(op)).identityRecipientId)
+    }
+
+    @Test
     fun shouldFailTheLoadOnAStoredRecipientOfTheWrongSize() = runTest {
         val op = outpoint(5)
-        storeLockWithRecipient(op, status = 1)
+        round { upsert(op, status = 1) }
         db.assetLockDao().upsert(requireNotNull(row(op)).copy(identityRecipientId = ByteArray(31)))
 
         assertThrows(IllegalStateException::class.java) {

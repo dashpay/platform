@@ -248,7 +248,8 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * `onLoadAssetLockIdentityRecipient` (SQLite
  * `V024__asset_lock_identity_recipient`). NULL for every pre-existing lock:
  * a lock tracked before recipients were recorded pays no recorded identity,
- * and an unbound one must be assigned before it can be resumed.
+ * and an unbound one must be assigned before it can be resumed. A trigger
+ * refuses changing a stored recipient (see `createIdentityRecipientTrigger`).
  */
 @Database(
     version = 22,
@@ -900,6 +901,34 @@ abstract class DashDatabase : RoomDatabase() {
         val MIGRATION_21_22: Migration = object : Migration(21, 22) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `asset_locks` ADD COLUMN `identityRecipientId` BLOB")
+                createIdentityRecipientTrigger(db)
+            }
+        }
+
+        /**
+         * A lock's identity recipient is permanent once stored: an UPDATE
+         * that changes a non-NULL `asset_locks.identityRecipientId` aborts,
+         * as the SQLite store's `V024__asset_lock_identity_recipient`
+         * trigger does (packages/rs-platform-wallet-storage/migrations). The
+         * handler refuses a different identity before it gets here; this
+         * stops any other writer. Room does not describe triggers in its
+         * schema, so [MIGRATION_21_22] creates it for an upgraded database
+         * and [identityRecipientTriggerCallback] for a new one.
+         */
+        internal fun createIdentityRecipientTrigger(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS `asset_locks_identityRecipientId_immutable` " +
+                    "BEFORE UPDATE OF `identityRecipientId` ON `asset_locks` " +
+                    "WHEN OLD.`identityRecipientId` IS NOT NULL " +
+                    "AND NEW.`identityRecipientId` IS NOT OLD.`identityRecipientId` " +
+                    "BEGIN SELECT RAISE(ABORT, 'asset lock identity recipient cannot change'); END",
+            )
+        }
+
+        /** Installs [createIdentityRecipientTrigger] on a newly created database. */
+        private val identityRecipientTriggerCallback = object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                createIdentityRecipientTrigger(db)
             }
         }
 
@@ -941,12 +970,14 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_20_21,
                     MIGRATION_21_22,
                 )
+                .addCallback(identityRecipientTriggerCallback)
                 .build()
 
         /** In-memory variant for tests. */
         fun createInMemory(context: Context): DashDatabase =
             Room.inMemoryDatabaseBuilder(context, DashDatabase::class.java)
                 .allowMainThreadQueries()
+                .addCallback(identityRecipientTriggerCallback)
                 .build()
     }
 }

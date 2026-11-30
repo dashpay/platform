@@ -72,9 +72,10 @@ import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
  * (`platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`):
  * the lock pays the identity it is for — a bound lock this identity, an
  * unbound lock the identity its row recorded, possibly someone else's — and
- * never the identity this screen shows by default. Unbound locks Rust reports
- * as unassigned (`TrackedAssetLock.identityRecipientUnassigned`) are listed
- * apart with an "assign identity" action
+ * never the identity this screen shows by default. Unbound locks recording
+ * no identity (flagged `TrackedAssetLock.identityRecipientUnassigned`, or
+ * restored as `RECOVERED_FROM_CHAIN`) are listed apart with an "assign
+ * identity" action
  * ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]);
  * once assigned they resume like any other (dashpay/platform#5924).
  */

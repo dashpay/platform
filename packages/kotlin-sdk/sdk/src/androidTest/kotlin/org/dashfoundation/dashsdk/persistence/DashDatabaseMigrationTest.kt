@@ -1,9 +1,11 @@
 package org.dashfoundation.dashsdk.persistence
 
+import android.database.SQLException
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1004,6 +1006,14 @@ class DashDatabaseMigrationTest {
         db.query("SELECT identityRecipientId FROM asset_locks WHERE outPointHex = 'aa:0'").use { c ->
             assertTrue(c.moveToFirst())
             assertTrue(byteArrayOf(0x0C).contentEquals(c.getBlob(0)))
+        }
+        // Rewriting the same recipient is allowed; changing it is not.
+        db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0C' WHERE outPointHex = 'aa:0'")
+        assertThrows(SQLException::class.java) {
+            db.execSQL("UPDATE asset_locks SET identityRecipientId = x'0D' WHERE outPointHex = 'aa:0'")
+        }
+        assertThrows(SQLException::class.java) {
+            db.execSQL("UPDATE asset_locks SET identityRecipientId = NULL WHERE outPointHex = 'aa:0'")
         }
         db.close()
     }
