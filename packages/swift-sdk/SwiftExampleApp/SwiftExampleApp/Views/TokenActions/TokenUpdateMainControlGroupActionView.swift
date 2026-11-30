@@ -41,7 +41,7 @@ struct TokenUpdateMainControlGroupActionView: View {
         Self.change(removeGroup: removeGroup, positionText: positionText)
     }
 
-    static func change(removeGroup: Bool, positionText: String) -> TokenConfigChange? {
+    nonisolated static func change(removeGroup: Bool, positionText: String) -> TokenConfigChange? {
         if removeGroup {
             return .mainControlGroup(position: nil)
         }

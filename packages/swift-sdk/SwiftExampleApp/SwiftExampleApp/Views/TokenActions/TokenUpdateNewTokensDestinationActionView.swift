@@ -43,7 +43,7 @@ struct TokenUpdateNewTokensDestinationActionView: View {
         Self.change(removeDestination: removeDestination, destinationText: destinationText)
     }
 
-    static func change(removeDestination: Bool, destinationText: String) -> TokenConfigChange? {
+    nonisolated static func change(removeDestination: Bool, destinationText: String) -> TokenConfigChange? {
         if removeDestination {
             return .newTokensDestinationIdentity(nil)
         }
