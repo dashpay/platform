@@ -331,10 +331,18 @@ sealed class DashSdkError(
         /**
          * `ErrorShieldedMerkleWitnessUnavailable` (native code 88). A shielded
          * spend selected a note no checkpoint of the wallet's local commitment
-         * tree covers yet. Refused before any proof or broadcast, with the
-         * notes released, so this **is** retryable once the next shielded sync
-         * checkpoints the tree. Only that case: a store that cannot produce the
-         * path arrives as the generic wallet failure, not as this.
+         * tree covers yet, or a token pool transfer or unshield selected a note
+         * past the leaves its pool's scan kept. Refused before any proof or
+         * broadcast, with the notes released, so this **is** retryable. For a
+         * credit pool note, the next shielded sync checkpoints the tree. For a
+         * token pool note, a sync gets past it only when its scan reads the
+         * missing positions; a gap before the point the scan resumes from
+         * returns this after every sync until a scan starts at or before it (a
+         * shielded Clear restarts the scan from position 0). The message is the
+         * wallet's diagnostic, which says how to get past it, with no "try
+         * again shortly" prefix. Only those cases:
+         * a store that cannot produce the path arrives as the generic wallet
+         * failure, not as this.
          * ← Swift `PlatformWalletError.shieldedMerkleWitnessUnavailable`.
          */
         class ShieldedMerkleWitnessUnavailable(message: String, cause: Throwable? = null) :
@@ -893,6 +901,52 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedPlanChanged` (native code 77). A shielded spend run
+         * against a plan (`platform_wallet_manager_shielded_plan_spend`, then
+         * a `_with_plan` spend) selected different notes or a different fee
+         * than the plan, as the wallet's notes changed since, or is priced at
+         * another protocol version than the plan. Nothing is built or
+         * broadcast and no note stays reserved: plan again and confirm the
+         * new fee.
+         * ← Swift `PlatformWalletError.shieldedPlanChanged`.
+         */
+        class ShieldedPlanChanged(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedSpendTooManyNotes` (native code 78). The wallet's
+         * notes cover a shielded spend, or its plan, only with more notes
+         * than one shielded transition spends
+         * (`max_shielded_actions_per_transition`). Nothing was reserved, built or
+         * broadcast: a smaller amount fits, or the notes can be merged first.
+         * ← Swift `PlatformWalletError.shieldedSpendTooManyNotes`.
+         */
+        class ShieldedSpendTooManyNotes(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedWithdrawalAmountOutOfRange` (native code 79). A
+         * shielded withdrawal, or its plan, reserves an amount for Core below
+         * the protocol minimum for its Core fee rate or above the maximum.
+         * Nothing was reserved, built or broadcast: another amount fits.
+         * ← Swift `PlatformWalletError.shieldedWithdrawalAmountOutOfRange`.
+         */
+        class ShieldedWithdrawalAmountOutOfRange(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
+         * network runs a protocol version this SDK has no tables for, so a
+         * shielded transfer, unshield, withdrawal or identity top-up from the
+         * pool, or its plan, cannot be priced. Nothing is built or broadcast
+         * and no note stays reserved. A retry does not help: ask the user to
+         * update the app.
+         * ← Swift `PlatformWalletError.networkProtocolVersionUnsupported`.
+         */
+        class NetworkProtocolVersionUnsupported(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityLookupFailed` (native code 80). Platform could not be
          * asked for an identity the operation names (the lookup failed, which
          * is not Platform's answer that it does not exist, code 7). Nothing
@@ -1209,7 +1263,11 @@ sealed class DashSdkError(
             74 -> PlatformWallet.PrivateContactStoreNotRead(message, cause) // ErrorPrivateContactStoreNotRead
             75 -> PlatformWallet.SdkPinnedBelowProtocolVersion(message, cause) // ErrorSdkPinnedBelowProtocolVersion
             76 -> PlatformWallet.PublicContactRequestUnconfirmed(message, cause) // ErrorPublicContactRequestUnconfirmed
+            77 -> PlatformWallet.ShieldedPlanChanged(message, cause) // ErrorShieldedPlanChanged
+            78 -> PlatformWallet.ShieldedSpendTooManyNotes(message, cause) // ErrorShieldedSpendTooManyNotes
+            79 -> PlatformWallet.ShieldedWithdrawalAmountOutOfRange(message, cause) // ErrorShieldedWithdrawalAmountOutOfRange
             80 -> PlatformWallet.IdentityLookupFailed(message, cause) // ErrorIdentityLookupFailed
+            81 -> PlatformWallet.NetworkProtocolVersionUnsupported(message, cause) // ErrorNetworkProtocolVersionUnsupported
             83 -> PlatformWallet.BalanceHistoryInconsistentHeights(message, cause) // ErrorBalanceHistoryInconsistentHeights
             84 -> PlatformWallet.ShieldedOperationInProgress(message, cause) // ErrorShieldedOperationInProgress
             85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending

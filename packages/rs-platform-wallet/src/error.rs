@@ -174,6 +174,17 @@ pub enum PlatformWalletError {
     /// reporting a success that didn't reach disk.
     Persistence(String),
 
+    /// An asset lock was built, and its outpoint handed to the caller, but its
+    /// row could not be made durable before the broadcast. The row's removal
+    /// then was, and its inputs were released: nothing was sent, nothing can
+    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// leaves the outcome of a write open, this one is settled.
+    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    AssetLockAbandonedBeforeSend {
+        out_point: dashcore::OutPoint,
+        reason: String,
+    },
+
     #[error("Contact request not found: {0}")]
     ContactRequestNotFound(Identifier),
 
@@ -530,19 +541,21 @@ pub enum PlatformWalletError {
     #[error("Asset lock {0} cannot be reused; Platform completion is unconfirmed")]
     AssetLockAlreadyConsumed(dashcore::OutPoint),
 
-    /// An unbound identity top-up lock that records no recipient cannot be
-    /// assigned one, because whether Platform already consumed it is unknown
-    /// ([`AssetLockStatus::RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)):
-    /// a lock rebuilt from a finalized transaction after a restore, which may
-    /// have topped up an identity long ago. Assigning is permanent, and no
-    /// query tells the wallet whether Platform has used an asset-lock
-    /// outpoint, so binding it could ask the user to pay an identity from a
-    /// lock that is already spent. Nothing was assigned. The FFI reports it
-    /// with the same code as [`Self::AssetLockAlreadyConsumed`]: this lock
-    /// cannot be used here.
+    /// An unbound identity top-up lock that records no recipient was assigned
+    /// one without `acknowledge_unknown_consumption`. Every build of an
+    /// unbound lock records its recipient, so one without a recipient was
+    /// rebuilt from the chain (status
+    /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
+    /// after a restore), recovered from a host's record, or built before
+    /// recipients were recorded: whether Platform already used it is unknown,
+    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// must acknowledge that the lock may be spent; assigning again with the
+    /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
+    /// lock is refused there and nothing is paid twice. Nothing was assigned.
+    /// The FFI reports it as `ErrorAssetLockConsumptionUnknown` (90).
     #[error(
         "Asset lock {0} may already have been consumed on Platform; it records no identity \
-         and cannot be assigned one"
+         and is assigned one only with the acknowledgement that it may be spent"
     )]
     AssetLockConsumptionUnknown(dashcore::OutPoint),
 
@@ -763,13 +776,13 @@ pub enum PlatformWalletError {
     },
 
     /// An unbound identity top-up lock records no recipient (it was rebuilt
-    /// from the chain, for example after a restore from the seed, and its
-    /// credit output names no identity), so no resume pays it: it may have
-    /// been meant for someone else's identity. Nothing was submitted or paid.
-    /// The funds stay recoverable: assign the lock a recipient the user
-    /// chooses, then resume it. That holds while the wallet knows the lock is
-    /// unconsumed; one whose Platform consumption is unknown cannot be
-    /// assigned ([`Self::AssetLockConsumptionUnknown`]).
+    /// from the chain or recovered from a host's record, and its credit
+    /// output names no identity), so no resume pays it: it may have been
+    /// meant for someone else's identity. Nothing was submitted or paid. The
+    /// funds may be recoverable: assign the lock a recipient the user chooses,
+    /// acknowledging that Platform may already have used it
+    /// ([`Self::AssetLockConsumptionUnknown`] without the acknowledgement),
+    /// then resume it.
     #[error("Asset lock {0} records no identity to top up; assign a recipient before resuming it")]
     AssetLockRecipientUnknown(dashcore::OutPoint),
 
@@ -1234,6 +1247,44 @@ pub enum PlatformWalletError {
     #[error("Insufficient shielded balance: available {available}, required {required}")]
     ShieldedInsufficientBalance { available: u64, required: u64 },
 
+    /// A spend run against a `ShieldedSpendPlan` selected different notes, or a
+    /// different fee, than the plan: the wallet's notes changed since it was made (a sync
+    /// added or spent one, or another spend reserved one), or the spend is priced at another
+    /// protocol version than the plan. Nothing is built or broadcast and no note stays
+    /// reserved; plan again and confirm the new fee. `fresh_selection` is the selection the
+    /// notes make now, only when the spend actually ran one; `None` when it has none to quote:
+    /// the notes no longer make any selection, or the protocol version or the fee moved, which
+    /// a new plan prices from a selection of its own.
+    #[error("{}", describe_plan_change(.fresh_selection.as_ref()))]
+    ShieldedPlanChanged {
+        fresh_selection: Option<ShieldedFreshSelection>,
+    },
+
+    /// The notes cover the spend only with more notes than one shielded transition can spend
+    /// (`max_shielded_actions_per_transition`). Refused before any note was reserved or anything
+    /// built; a smaller amount, or merging notes first, fits.
+    #[error("Shielded spend needs {needed} notes, more than the {max} one transition can spend")]
+    ShieldedSpendTooManyNotes { needed: usize, max: usize },
+
+    /// A shielded withdrawal's amount (the reserve for Core) is below the protocol minimum for
+    /// its Core fee rate or above the maximum. Refused before any note was reserved or anything
+    /// built; consensus would reject it after the proof.
+    #[error("Shielded withdrawal amount {amount} is outside the allowed range {min} to {max}")]
+    ShieldedWithdrawalAmountOutOfRange { amount: u64, min: u64, max: u64 },
+
+    /// The network runs a protocol version this SDK has no tables for, so an operation priced
+    /// or built at it (a shielded transfer, unshield, withdrawal or identity top-up from the
+    /// pool, or its plan; not a private document create) cannot be. Nothing is built or
+    /// broadcast and no note stays reserved: a version verified before the spend refuses it
+    /// before any note is reserved or the network asked, and one the spend learns from its
+    /// anchor fetch releases its notes. A retry does not lift it: only an SDK that knows the
+    /// version does, so a host asks the user to update the app.
+    #[error(
+        "The network runs protocol version {network}, which this SDK does not support \
+         (it supports up to {latest_supported}); update the app"
+    )]
+    NetworkProtocolVersionUnsupported { network: u32, latest_supported: u32 },
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     /// Distinct from [`ShieldedInsufficientBalance`](Self::ShieldedInsufficientBalance),
@@ -1443,15 +1494,25 @@ pub enum PlatformWalletError {
     /// No checkpoint of the local commitment tree covers a note selected for a
     /// shielded spend yet: the note's position was appended after the latest
     /// checkpoint (a sync pass that appended and stopped before checkpointing).
+    /// A token pool spend (token transfer or unshield) raises it for a note
+    /// past the leaves its pool's scan kept; a token pool tree that does not
+    /// build from those leaves is [`Self::ShieldedStoreError`].
     ///
     /// Raised while the spend is assembled, **before** any proof is built or
     /// anything is broadcast; the caller's generic error path releases the
-    /// note reservations, so nothing left the wallet. **Retryable**: the next
-    /// shielded sync checkpoints the tree at its size. Only this case: a store
+    /// note reservations, so nothing left the wallet. **Retryable**: for a
+    /// credit pool note, the next shielded sync checkpoints the tree at its
+    /// size. For a token pool note, a sync gets past it only when its scan
+    /// reads the missing positions: the scan resumes from the lowest account
+    /// watermark rounded down to a chunk boundary, so a gap in the kept leaves
+    /// before that point stays until a scan starts at or before it (a Clear
+    /// restarts the scan from position 0). Only these cases: a store
     /// that cannot produce the path (unreadable, poisoned, a position the tree
     /// does not hold, or a covered position the tree cannot witness) is [`Self::ShieldedStoreError`],
     /// which no sync repairs. FFI mirror:
-    /// `PlatformWalletFFIResultCode::ErrorShieldedMerkleWitnessUnavailable`.
+    /// `PlatformWalletFFIResultCode::ErrorShieldedMerkleWitnessUnavailable`,
+    /// whose message is this Display alone (no code 19 prefix), so every text
+    /// it carries says how to get past the refusal.
     #[error("Shielded Merkle witness unavailable: {0}")]
     ShieldedMerkleWitnessUnavailable(String),
 
@@ -1717,6 +1778,28 @@ impl PlatformWalletError {
             }
             _ => ContextProviderError::Generic(self.to_string()),
         }
+    }
+}
+
+/// The selection a planned spend's notes make now, when it no longer matches the plan: what a
+/// new plan of the same spend would select, at the same protocol version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShieldedFreshSelection {
+    pub fee: u64,
+    pub note_count: usize,
+}
+
+/// [`PlatformWalletError::ShieldedPlanChanged`]'s message: the fresh selection when the spend
+/// ran one, never a quote it did not select.
+fn describe_plan_change(fresh_selection: Option<&ShieldedFreshSelection>) -> String {
+    match fresh_selection {
+        Some(ShieldedFreshSelection { fee, note_count }) => format!(
+            "Shielded spend plan changed: the notes now select {note_count} notes for a fee of \
+             {fee}; plan the spend again"
+        ),
+        None => "Shielded spend plan changed: the notes, the protocol version or the fee no \
+                 longer match the plan; plan the spend again"
+            .to_string(),
     }
 }
 

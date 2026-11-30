@@ -551,15 +551,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout.map(|t| t.saturating_sub(waited))
     }
 
-    /// The status `out_point` would be deferred from: its current status
-    /// when that is one of the two that still need a send, `None` for a
-    /// row that is settled, consumed or gone.
-    async fn status_needing_a_send(&self, out_point: &OutPoint) -> Option<AssetLockStatus> {
+    /// The row `out_point` would be deferred from: its current metadata
+    /// when its status is one of the two that still need a send, `None` for
+    /// a row that is settled, consumed or gone.
+    async fn row_needing_a_send(&self, out_point: &OutPoint) -> Option<TrackedResumeMetadata> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .map(|lock| lock.status.clone())
-            .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast))
+            .map(TrackedResumeMetadata::of)
+            .filter(|row| {
+                matches!(
+                    row.status,
+                    AssetLockStatus::Built | AssetLockStatus::Broadcast
+                )
+            })
     }
 
     /// Retry a resume whose bounded transport wait expired, once the
@@ -597,7 +602,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn resume_when_transport_ready(
         &self,
         out_point: OutPoint,
-        deferred_from: AssetLockStatus,
+        deferred_from: TrackedResumeMetadata,
         timeout: Option<Duration>,
     ) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -647,8 +652,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 return;
             }
-            let current = manager.status_needing_a_send(&out_point).await;
-            if current.as_ref() != Some(&deferred_from) {
+            let current = manager.row_needing_a_send(&out_point).await;
+            let unchanged = current.as_ref().is_some_and(|row| {
+                row.status == deferred_from.status && row.same_lock_as(&deferred_from)
+            });
+            if !unchanged {
                 tracing::info!(
                     outpoint = %out_point,
                     ?deferred_from,
@@ -658,7 +666,21 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 return;
             }
-            match manager.resume_asset_lock_attempt(&out_point, timeout).await {
+            // Re-checked under the retry's own claim: the row can still be
+            // replaced between the read above and the resume.
+            let same_lock = |row: &TrackedResumeMetadata| {
+                if row.same_lock_as(&deferred_from) {
+                    Ok(())
+                } else {
+                    Err(PlatformWalletError::AssetLockProofWait(format!(
+                        "asset lock {out_point} was replaced since its resume was deferred"
+                    )))
+                }
+            };
+            match manager
+                .resume_asset_lock_attempt(&out_point, timeout, &same_lock)
+                .await
+            {
                 Ok(_) => tracing::info!(
                     outpoint = %out_point,
                     "deferred resume: completed once the transport came up"
@@ -947,12 +969,26 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         let transport_missed = AtomicBool::new(false);
+        // The row `authorize` approved, so a deferred retry resumes that lock
+        // and no other: cleanup may remove it meanwhile and a build for
+        // another recipient recreate the same outpoint.
+        let approved: Mutex<Option<TrackedResumeMetadata>> = Mutex::new(None);
+        let recording = |row: &TrackedResumeMetadata| {
+            authorize(row)?;
+            *approved.lock().unwrap_or_else(|e| e.into_inner()) = Some(row.clone());
+            Ok(())
+        };
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed, authorize)
+            .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
             .await;
         if transport_missed.load(Ordering::Relaxed) {
-            if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
-                self.resume_when_transport_ready(*out_point, deferred_from, timeout);
+            let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let (Some(approved), Some(current)) =
+                (approved, self.row_needing_a_send(out_point).await)
+            {
+                if approved.same_lock_as(&current) {
+                    self.resume_when_transport_ready(*out_point, current, timeout);
+                }
             }
         }
         result
@@ -964,8 +1000,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
+        authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), &|_| Ok(()))
+        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), authorize)
             .await
     }
 
@@ -986,6 +1023,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            // Only on the generation this manager was created for, as a build
+            // is (`build.rs`). A handle kept across a removal and re-creation
+            // from the same seed would otherwise read the replacement's row,
+            // claim its dispatch window in this manager's map, which the
+            // replacement's rejection cleanup never consults, and send a lock
+            // that cleanup has removed and called safe to rebuild.
+            if !Arc::ptr_eq(&info.generation, &self.generation) {
+                return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                    self.wallet_id,
+                )));
+            }
             let tracked_count = info.tracked_asset_locks.len();
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 tracing::warn!(
@@ -2206,6 +2254,113 @@ mod tests {
             .expect("funded fixture has BIP44 account 0")
             .transactions_mut()
             .insert(record.txid, record);
+    }
+
+    /// A handle from a wallet that was removed and re-created from the same
+    /// seed resumes nothing: the row it would read is the replacement's, and
+    /// its dispatch claim would sit in a map the replacement's rejection
+    /// cleanup never consults. Two managers for one wallet id, each with its
+    /// own generation, not two clones of one manager.
+    #[tokio::test]
+    async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
+        let (wallet_manager, wallet_id, generation, signer) =
+            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .build()
+                .expect("mock sdk"),
+        );
+        let current_broadcaster = Arc::new(RecordingBroadcaster::default());
+        let current = AssetLockManager::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::clone(&current_broadcaster),
+            WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+            Arc::clone(&generation),
+        );
+        let stale_broadcaster = Arc::new(RecordingBroadcaster::default());
+        let stale = AssetLockManager::new(
+            sdk,
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::clone(&stale_broadcaster),
+            WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+            Arc::new(WalletGeneration::new()),
+        );
+        let (transaction, _path) = current
+            .build_asset_lock_transaction(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                4,
+                &signer,
+            )
+            .await
+            .expect("build asset lock");
+        let out_point = OutPoint::new(transaction.txid(), 0);
+        {
+            let mut wm = wallet_manager.write().await;
+            let info = wm
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet must remain registered");
+            info.tracked_asset_locks.insert(
+                out_point,
+                TrackedAssetLock {
+                    operation_id: None,
+                    shielded_recipient: None,
+                    identity_recipient: None,
+                    out_point,
+                    transaction: transaction.clone(),
+                    account_index: 0,
+                    funding_type: AssetLockFundingType::IdentityRegistration,
+                    identity_index: 4,
+                    amount: 1_000_000,
+                    status: AssetLockStatus::Built,
+                    proof: None,
+                },
+            );
+        }
+
+        let refused = stale
+            .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
+            .await
+            .expect_err("a replaced generation must not resume");
+        assert!(
+            matches!(refused, PlatformWalletError::WalletNotFound(_)),
+            "unexpected error: {refused:?}"
+        );
+        assert!(stale_broadcaster
+            .transactions
+            .lock()
+            .expect("recording broadcaster mutex")
+            .is_empty());
+        assert!(
+            stale
+                .resume_dispatch_claims
+                .lock()
+                .expect("claims mutex")
+                .is_empty(),
+            "the stale manager must not claim the replacement's lock"
+        );
+
+        // The manager of the current generation still resumes it.
+        let timed_out = current
+            .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
+            .await
+            .expect_err("no proof event should arrive");
+        assert!(matches!(timed_out, PlatformWalletError::FinalityTimeout(_)));
+        assert_eq!(
+            current_broadcaster
+                .transactions
+                .lock()
+                .expect("recording broadcaster mutex")
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -4570,6 +4725,46 @@ mod tests {
             "the deferred retry saw a row that had moved on and sent nothing"
         );
         assert!(!fixture.retry_deferred());
+    }
+
+    /// The deferred retry resumes only the lock its first resume authorized.
+    /// If that row is replaced meanwhile by one for another recipient at the
+    /// same outpoint, still `Built` (cleanup removed it, and a build for
+    /// another identity recreated it), the retry sends nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_retry_stands_down_when_the_row_was_replaced_meanwhile() {
+        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
+            TRANSPORT_COMES_UP_AFTER_THE_CEILING,
+        ));
+        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+
+        let _ = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
+            .await;
+        assert!(fixture.retry_deferred());
+        assert_eq!(broadcaster.attempts().len(), 1);
+
+        {
+            let mut wm = fixture.wallet_manager.write().await;
+            let lock = wm
+                .get_wallet_info_mut(&fixture.wallet_id)
+                .expect("wallet must remain registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("tracked");
+            lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+            assert_eq!(lock.status, AssetLockStatus::Built);
+        }
+
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert_eq!(
+            broadcaster.attempts().len(),
+            1,
+            "the retry saw another lock at the outpoint and sent nothing"
+        );
+        assert!(!fixture.retry_deferred());
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
     }
 
     /// A lock consumed while its resume is suspended stays consumed.

@@ -157,7 +157,8 @@ pub struct TrackedAssetLockSnapshot {
     /// upstream `AssetLockFundingType` enum into a u8 lazily — see
     /// [`asset_lock_funding_type_to_u8`].
     pub lock_type: u8,
-    /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked.
+    /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
+    /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
@@ -165,10 +166,17 @@ pub struct TrackedAssetLockSnapshot {
     /// The identity an unbound identity top-up (lock type 2) pays; a resume
     /// pays it and refuses any other (`TrackedAssetLock::identity_recipient`).
     pub identity_recipient: Option<dpp::prelude::Identifier>,
-    /// An unbound top-up that records no identity and is known not to be
-    /// consumed (never `RecoveredFromChain`, whose consumption is unknown):
-    /// no resume pays it until the user assigns a recipient
+    /// An unbound top-up that records no identity and has a live status
+    /// (never `RecoveredFromChain`, which Platform has most likely used): no
+    /// resume pays it until the user assigns a recipient, with the
+    /// acknowledgement that Platform may already have used it
     /// (`TrackedAssetLock::is_unassigned_identity_top_up`).
+    ///
+    /// `false` does not mean the lock records an identity: an unbound top-up
+    /// at status 5 with no `identity_recipient` is left unflagged, so it stays
+    /// out of the ordinary pending list, yet it can still be assigned with
+    /// that acknowledgement. Test `identity_recipient` for a missing
+    /// recipient.
     pub identity_recipient_unassigned: bool,
 }
 

@@ -823,6 +823,28 @@ pub enum PlatformWalletFFIResultCode {
     /// [`Self::ErrorPrivateContactRequestPending`] (71).
     ErrorPublicContactRequestUnconfirmed = 76,
 
+    /// Maps `PlatformWalletError::ShieldedPlanChanged`: a shielded spend run
+    /// against a plan (`platform_wallet_manager_shielded_plan_spend`, then a
+    /// `_with_plan` spend export) selected different notes or a different fee
+    /// than the plan, as the wallet's notes changed since (a sync added or
+    /// spent one, or another spend reserved one), or it is priced at another
+    /// protocol version than the plan. Nothing is built or broadcast and no
+    /// note stays reserved. Plan again and have the new fee confirmed.
+    ErrorShieldedPlanChanged = 77,
+
+    /// Maps `PlatformWalletError::ShieldedSpendTooManyNotes`: the wallet's
+    /// notes cover a shielded spend (or its plan) only with more notes than
+    /// one shielded transition can spend (`max_shielded_actions_per_transition`).
+    /// Nothing was reserved, built or broadcast. A smaller amount fits, or the
+    /// notes can be merged first.
+    ErrorShieldedSpendTooManyNotes = 78,
+
+    /// Maps `PlatformWalletError::ShieldedWithdrawalAmountOutOfRange`: a
+    /// shielded withdrawal (or its plan) reserves an amount for Core below the
+    /// protocol minimum for its Core fee rate or above the maximum. Nothing was
+    /// reserved, built or broadcast. Another amount fits.
+    ErrorShieldedWithdrawalAmountOutOfRange = 79,
+
     /// Maps `PlatformWalletError::IdentityLookupFailed`: Platform could not be
     /// asked for an identity the operation names (a transport or proof
     /// failure of the lookup, not Platform's answer that the identity does not
@@ -833,6 +855,17 @@ pub enum PlatformWalletFFIResultCode {
     /// signing): the top-up of any identity and the deprecated external and
     /// managed ones.
     ErrorIdentityLookupFailed = 80,
+
+    /// Maps `PlatformWalletError::NetworkProtocolVersionUnsupported`: the
+    /// network runs a protocol version this SDK has no tables for, so a
+    /// shielded transfer, unshield, withdrawal or identity top-up from the
+    /// pool, or its plan, cannot be priced (private document create does not
+    /// check it). Nothing was built or broadcast and no note stays reserved:
+    /// a version verified before the spend refuses it before any note is
+    /// reserved or the network asked, and one the spend learns from its anchor
+    /// fetch releases its notes. Retrying does not help: the host asks the user to update
+    /// the app.
+    ErrorNetworkProtocolVersionUnsupported = 81,
 
     /// Maps `PlatformWalletError::BalanceHistoryInconsistentHeights`: the
     /// balance history read kept getting one page of Platform's address
@@ -889,38 +922,53 @@ pub enum PlatformWalletFFIResultCode {
 
     /// Maps `PlatformWalletError::ShieldedMerkleWitnessUnavailable`: no
     /// checkpoint of the wallet's local commitment tree covers a selected note
-    /// yet (its position was appended after the latest checkpoint). Raised
+    /// yet (its position was appended after the latest checkpoint), or a token
+    /// pool spend selected a note past the leaves its pool's scan kept. Raised
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
-    /// wallet: RETRYABLE after the next shielded sync, which checkpoints the
-    /// tree at its size. Only that case: a store that cannot produce the path
-    /// (unreadable, poisoned, or a covered position the tree cannot witness)
-    /// is `ShieldedStoreError`, which keeps the generic code. Returned by every
-    /// note spend (transfer, unshield, withdrawal, identity top-up and identity
-    /// create from the pool, private document create). Distinct from
+    /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
+    /// checkpoints the tree at its size. For a token pool note, a sync gets
+    /// past it only when its scan reads the missing positions: the scan
+    /// resumes from the lowest account watermark rounded down to a chunk
+    /// boundary, so a gap before that point returns 88 after every sync until
+    /// a scan starts at or before it (a shielded Clear restarts the scan from
+    /// position 0). Only those cases: a store that cannot produce the path
+    /// (unreadable, poisoned, a covered position the tree cannot witness, or a
+    /// token pool tree that does not build) is `ShieldedStoreError`, which
+    /// keeps the generic code. Returned by every note spend (transfer,
+    /// unshield, withdrawal, identity top-up and identity create from the
+    /// pool, private document create, token purchase from the pool) and by
+    /// the token pool transfer and unshield. The message is the wallet's
+    /// diagnostic alone, which says how to get past it, without code 19's
+    /// "try again shortly" prefix. Distinct from
     /// [`Self::ErrorShieldedSpendUnconfirmed`] (18), which must NOT be retried.
     ErrorShieldedMerkleWitnessUnavailable = 88,
 
     /// Maps `PlatformWalletError::AssetLockRecipientUnknown`: an unbound
     /// identity top-up lock records no identity to pay (it was rebuilt from
-    /// the chain, for example after a restore from the seed, and its credit
-    /// output names none), so no resume pays it: it may have been meant for
-    /// someone else's identity. Nothing was submitted or paid. Not retryable
-    /// as is. A lock the tracked-lock lists flag `identity_recipient_unassigned`
-    /// is recoverable once the user assigns it a recipient
-    /// (`platform_wallet_assign_identity_top_up_recipient`), after which a
-    /// resume to that identity proceeds. One whose Platform consumption is
-    /// unknown (status `RecoveredFromChain`) is not flagged, and assigning it
-    /// is refused with [`Self::ErrorAssetLockConsumptionUnknown`] (90).
+    /// the chain or recovered from a host's record, and its credit output
+    /// names none), so no resume pays it: it may have been meant for someone
+    /// else's identity. Nothing was submitted or paid. Not retryable as is.
+    /// The lock may be recoverable once the user assigns it a recipient
+    /// (`platform_wallet_assign_identity_top_up_recipient` with
+    /// `acknowledge_unknown_consumption` set, after telling the user Platform
+    /// may already have used it; without it the assignment is
+    /// [`Self::ErrorAssetLockConsumptionUnknown`] (90)), after which a resume
+    /// to that identity proceeds. The tracked-lock lists flag the likely
+    /// candidates `identity_recipient_unassigned`; a lock with status 5
+    /// (`RecoveredFromChain`) is not flagged but may be assigned the same way.
     ErrorAssetLockRecipientUnknown = 89,
     /// Maps `PlatformWalletError::AssetLockConsumptionUnknown`: an unbound
-    /// identity top-up lock that records no recipient and whose Platform
-    /// consumption is unknown (rebuilt from the chain after a restore, status
-    /// `RecoveredFromChain`) cannot be assigned a recipient, since Platform
-    /// may already have used it. Nothing was assigned; the lock stays
-    /// tracked. Distinct from [`Self::ErrorAssetLockAlreadyConsumed`] (24),
-    /// a confirmed use: this one is unknown, and the funds may still be
-    /// unspent on Platform.
+    /// identity top-up lock that records no recipient was assigned one
+    /// without `acknowledge_unknown_consumption`. Such a lock was not built
+    /// with a recipient (it was rebuilt from the chain or recovered from a
+    /// host's record), so whether Platform already used it is unknown.
+    /// Nothing was assigned; the lock stays tracked. Retryable with the
+    /// acknowledgement, once the user has been told the lock may be spent:
+    /// Platform uses an outpoint once, so a spent lock is refused there
+    /// (24 on the resume) and nothing is paid twice. Distinct from
+    /// [`Self::ErrorAssetLockAlreadyConsumed`] (24), a confirmed use: this
+    /// one is unknown, and the funds may still be unspent on Platform.
     ErrorAssetLockConsumptionUnknown = 90,
 
     /// The named thing does not exist.
@@ -1201,8 +1249,9 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
 }
 
 /// The message of a shielded spend refused until the next shielded sync
-/// (codes 19 and 88): what a host can show the user, with the wallet's own
-/// diagnostic after it.
+/// (code 19): what a host can show the user, with the wallet's own
+/// diagnostic after it. Code 88 carries the wallet's diagnostic alone, which
+/// says how to get past it (for a token pool gap, a sync alone may not).
 pub(crate) fn retry_after_sync_message(error: &PlatformWalletError) -> String {
     format!("Wallet is still syncing to a confirmed state — try again shortly. ({error})")
 }
@@ -1305,6 +1354,18 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             }
             PlatformWalletError::PlatformShieldCapacityExceeded { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedInsufficientBalance
+            }
+            PlatformWalletError::ShieldedPlanChanged { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedPlanChanged
+            }
+            PlatformWalletError::ShieldedSpendTooManyNotes { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedSpendTooManyNotes
+            }
+            PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedWithdrawalAmountOutOfRange
+            }
+            PlatformWalletError::NetworkProtocolVersionUnsupported { .. } => {
+                PlatformWalletFFIResultCode::ErrorNetworkProtocolVersionUnsupported
             }
             // The core-transaction sibling of the shielded pair above: the
             // do-not-retry signal must survive the boundary as a typed code
@@ -1651,15 +1712,7 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             }) => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
             _ => PlatformWalletFFIResultCode::ErrorUnknown,
         };
-        // A spend refused until the next sync says so in words a host can
-        // show, as the spend contract (`map_spend_result`) words it.
-        let message = match &error {
-            PlatformWalletError::ShieldedMerkleWitnessUnavailable(..) => {
-                retry_after_sync_message(&error)
-            }
-            _ => error.to_string(),
-        };
-        PlatformWalletFFIResult::err(code, message).with_consensus_of(&error)
+        PlatformWalletFFIResult::err(code, error.to_string()).with_consensus_of(&error)
     }
 }
 
@@ -3751,8 +3804,10 @@ mod private_contact_request_error_tests {
     }
 
     /// A note no checkpoint covers yet is refused before the proof and the
-    /// broadcast, so it reaches the host by its own retryable code and code
-    /// 19's wording, never as the catch-all a host reads as possibly sent.
+    /// broadcast, so it reaches the host by its own retryable code with the
+    /// wallet's own diagnostic (no code 19 prefix: for a token pool gap a
+    /// retry after the next sync is not enough), never as the catch-all a host
+    /// reads as possibly sent.
     #[test]
     fn should_report_an_unavailable_merkle_witness_by_its_own_code() {
         let result = PlatformWalletFFIResult::from(
@@ -3764,7 +3819,8 @@ mod private_contact_request_error_tests {
         );
         assert_eq!(result.code as u32, 88);
         let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
-        assert!(message.contains("try again shortly"), "{message}");
+        assert!(!message.contains("try again shortly"), "{message}");
+        assert!(message.contains("position 7"), "{message}");
     }
 
     /// A public contact request a loaded wallet refuses until its private

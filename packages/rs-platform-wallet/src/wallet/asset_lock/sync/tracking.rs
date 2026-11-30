@@ -143,8 +143,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Assign the identity an unbound identity top-up lock pays, for a lock
     /// that records none (see [`TrackedAssetLock::is_unassigned_identity_top_up`]):
-    /// one rebuilt from the chain after a restore, whose credit output names
-    /// no identity. The user chooses the identity; afterwards a resume pays it
+    /// one rebuilt from the chain after a restore or recovered from a host's
+    /// record, whose credit output names no identity. The user chooses the identity; afterwards a resume pays it
     /// and refuses any other, exactly as for a lock built with a recipient.
     /// Callers outside the crate go through
     /// `IdentityWallet::assign_identity_top_up_recipient`, which first checks
@@ -153,9 +153,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Refused on a backend that cannot keep the assignment
     /// ([`PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS`]). Only an
     /// unbound top-up lock that is not consumed can be assigned
-    /// ([`PlatformWalletError::AssetLockAlreadyConsumed`] otherwise). One
-    /// rebuilt from the chain ([`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain)),
-    /// which Platform may already have used, is assigned only when the caller
+    /// ([`PlatformWalletError::AssetLockAlreadyConsumed`] otherwise). Every
+    /// build of an unbound lock records its recipient, so one without a
+    /// recipient was not built with one, and Platform may already have used
+    /// it whatever its status: it is assigned only when the caller
     /// acknowledges that (`acknowledge_unknown_consumption`), and is
     /// [`PlatformWalletError::AssetLockConsumptionUnknown`] otherwise. Platform
     /// uses an outpoint once, so a lock it already used is refused there and
@@ -877,12 +878,13 @@ fn check_identity_recipient_assignable(
         ));
     }
     // A lock that already records this identity may be assigned it again; a
-    // recipient-less one rebuilt from the chain only when the caller
-    // acknowledges that Platform may already have used it.
-    if lock.identity_recipient.is_none()
-        && lock.status == AssetLockStatus::RecoveredFromChain
-        && !acknowledge_unknown_consumption
-    {
+    // recipient-less one only when the caller acknowledges that Platform may
+    // already have used it. Every build of an unbound lock records its
+    // recipient, so a lock without one was not built here with one: it was
+    // rebuilt from the chain, recovered from a host's record, or built before
+    // recipients were recorded, and whether Platform used it is unknown
+    // whatever its status.
+    if lock.identity_recipient.is_none() && !acknowledge_unknown_consumption {
         return Err(PlatformWalletError::AssetLockConsumptionUnknown(
             lock.out_point,
         ));
@@ -918,6 +920,7 @@ pub(crate) fn not_an_unbound_top_up(
 
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
+#[derive(Clone, Debug)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
@@ -933,6 +936,15 @@ impl TrackedResumeMetadata {
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
         }
+    }
+
+    /// Whether `other` is the lock this row was, as far as a resume's
+    /// authorization can tell: same role, same index, same recipient.
+    /// Status is left out; it is what a resume moves.
+    pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
+        self.funding_type == other.funding_type
+            && self.identity_index == other.identity_index
+            && self.identity_recipient == other.identity_recipient
     }
 }
 

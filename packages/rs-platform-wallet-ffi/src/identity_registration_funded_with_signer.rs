@@ -425,6 +425,9 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
     check_ptr!(core_signer_handle);
     check_ptr!(out_identity_id);
     check_ptr!(out_new_balance);
+    // Copied before the outputs are cleared: a caller may reuse an output
+    // buffer for the outpoint it passes.
+    let out_point = dashcore::OutPoint::from(&*out_point);
     *out_identity_id = [0; 32];
     *out_new_balance = 0;
     // `block_on_worker` cannot block a runtime thread (a host calling from a
@@ -432,7 +435,6 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
     if let Err(result) = ensure_not_on_runtime("identity top-up resume") {
         return result;
     }
-    let out_point = dashcore::OutPoint::from(&*out_point);
     let core_signer_addr = core_signer_handle as usize;
 
     // Read what the call needs out of the registry, then release it before
@@ -466,10 +468,15 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
 }
 
 /// Assign the identity an unassigned unbound identity top-up lock pays, as
-/// the user chose it. A lock is unassigned when it records no identity
-/// (`identity_recipient_unassigned` on the tracked-lock lists): it was rebuilt
-/// from the chain, for example after a restore from the seed, and its credit
-/// output names none, so no resume pays it. Afterwards resume it with
+/// the user chose it. A lock is unassigned when it records no identity: it
+/// was rebuilt from the chain, for example after a restore from the seed, and
+/// its credit output names none, so no resume pays it. The tracked-lock
+/// lists flag such a lock `identity_recipient_unassigned` only at a live
+/// status; an unbound lock at status 5 (`RecoveredFromChain`) with no
+/// recorded identity is not flagged, because the chain may well have used
+/// it, but it is just as assignable (with the acknowledgement below). A host
+/// offering assignment for a lock the user picked tests for a missing
+/// recorded identity, not the flag. Afterwards resume it with
 /// [`platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`],
 /// which pays this identity, whether or not this wallet holds it, and
 /// refuses any other.
@@ -479,11 +486,13 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
 /// (7) and nothing is assigned; a failed lookup is
 /// `ErrorIdentityLookupFailed` (80).
 ///
-/// A lock rebuilt from the chain (status `RecoveredFromChain`, not flagged
-/// `identity_recipient_unassigned`) may already have been used on Platform,
-/// which the wallet cannot tell. It is assigned only when
-/// `acknowledge_unknown_consumption` is `true`, after the user has been told
-/// so; with `false` it is `ErrorAssetLockConsumptionUnknown` (90). Platform
+/// A lock that records no recipient was not built with one (it was rebuilt
+/// from the chain or recovered from a host's record), so it may already have
+/// been used on Platform, which the wallet cannot tell. It is assigned only
+/// when `acknowledge_unknown_consumption` is `true`, after the user has been
+/// told so; with `false` it is `ErrorAssetLockConsumptionUnknown` (90).
+/// Assigning a lock the identity it already records needs no
+/// acknowledgement. Platform
 /// uses an outpoint once: if it already used this one, the resume is refused
 /// there and reports `ErrorAssetLockAlreadyConsumed` (24), and nothing is paid
 /// twice.
