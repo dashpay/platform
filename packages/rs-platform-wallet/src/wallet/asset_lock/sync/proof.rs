@@ -2869,6 +2869,30 @@ mod chain_lock_wait_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn should_cancel_zero_probe_behind_writer_with_token_already_cancelled() {
+        for chain in [false, true] {
+            let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+            let _guard = ctx.wallet_manager.write().await;
+            ctx.manager.finality_cancel.cancel();
+            let wait = async {
+                if chain {
+                    ctx.manager
+                        .wait_for_chain_lock(0, &ctx.out_point, Some(Duration::ZERO))
+                        .await
+                } else {
+                    ctx.manager
+                        .wait_for_proof(&ctx.out_point, Some(Duration::ZERO))
+                        .await
+                        .map(chain_proof_height)
+                }
+            };
+            tokio::pin!(wait);
+            assert!(matches!(futures::poll!(&mut wait),
+                std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op)))) if op == ctx.out_point));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn should_cancel_chain_fallback_with_wallet_write_lock_held() {
         for timeout in [None, Some(Duration::from_secs(300))] {
             let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;

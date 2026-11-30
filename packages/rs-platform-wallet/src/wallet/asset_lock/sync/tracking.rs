@@ -23,12 +23,11 @@ use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
 /// cleanup from releasing the funding reservation and the in-broadcast
 /// fence under a send that is still coming.
 ///
-/// A claim releases on drop until the resume observes local finality or
-/// enters a broadcast that may have side effects. From that point it becomes
-/// sticky: cancellation cannot prove that releasing the inputs is safe, so
-/// the exclusion survives until a status transition makes the `Built`
-/// cleanup inapplicable. Exits proven to be pre-dispatch restore ordinary
-/// RAII release.
+/// A claim becomes sticky when the resume observes local finality, enters a
+/// broadcast that may have side effects, or returns `FinalityCancelled` with
+/// a resumable outpoint. Exclusion then survives until a status transition
+/// makes `Built` cleanup inapplicable. Ordinary pre-dispatch errors restore
+/// RAII release; cancellation preserves the outpoint promised to the caller.
 pub(crate) struct ResumeDispatchClaim<'a> {
     claims: &'a std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     out_point: OutPoint,

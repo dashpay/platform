@@ -286,8 +286,23 @@ impl PlatformWallet {
             };
             loop {
                 attempt += 1;
-                match self
-                    .shielded_fund_from_asset_lock(
+                let result = {
+                    let out_point = match &funding {
+                        AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                            Some(*out_point)
+                        }
+                        _ => None,
+                    };
+                    let token = &self.asset_locks.finality_cancel;
+                    let _shield_guard = tokio::select! {
+                        biased;
+                        _ = token.cancelled() => return Err(PlatformWalletError::FinalityCancelled(out_point)),
+                        guard = self.shield_guard.lock() => guard,
+                    };
+                    if token.is_cancelled() {
+                        return Err(PlatformWalletError::FinalityCancelled(out_point));
+                    }
+                    self.shielded_fund_from_asset_lock_inner(
                         coordinator,
                         funding,
                         vec![(recipient, None)],
@@ -302,7 +317,8 @@ impl PlatformWallet {
                         None,
                     )
                     .await
-                {
+                };
+                match result {
                     Ok(()) => break,
                     Err(PlatformWalletError::FinalityTimeout(out_point))
                         if attempt < SEED_BATCH_FINALITY_RETRIES =>
@@ -424,6 +440,8 @@ fn estimate_batches(current: u64, target: u64, per_batch: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wallet::shielded::OrchardKeySet;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use crate::test_support::{fund_test_platform_wallet, test_platform_wallet_manager};
     use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
@@ -489,6 +507,71 @@ mod tests {
             .expect("wallet")
             .tracked_asset_locks
             .is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_seed_at_shield_guard_before_building() {
+        for cancel_in_progress in [false, true] {
+            for hold_guard in [false, true] {
+                if !cancel_in_progress && !hold_guard {
+                    continue;
+                }
+                let (manager, wallet_id) = test_platform_wallet_manager().await;
+                let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+                let signer =
+                    fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 1_000_000).await;
+                let dir = tempfile::tempdir().unwrap();
+                let coordinator = coordinator_at(dir.path());
+                let keys = OrchardKeySet::from_seed(&[42; 64], wallet.sdk().network, 0)
+                    .unwrap()
+                    .viewing_keys();
+                *wallet.shielded_keys.write().await = Some([(0, keys)].into());
+                let mut sdk = wallet.sdk().clone();
+                sdk.mock()
+                    .expect_fetch(NoParamQuery {}, Some(ShieldedNotesCount(0)))
+                    .await
+                    .unwrap();
+                let _guard = if hold_guard {
+                    Some(wallet.shield_guard.lock().await)
+                } else {
+                    None
+                };
+                let token = &wallet.asset_locks.finality_cancel;
+                let progress_calls = AtomicU32::new(0);
+                let seed = wallet.shielded_seed_pool_notes(
+                    &coordinator,
+                    &wallet_id,
+                    0,
+                    1,
+                    0,
+                    &signer,
+                    |_| {
+                        progress_calls.fetch_add(1, Ordering::SeqCst);
+                        if cancel_in_progress {
+                            token.cancel();
+                        }
+                    },
+                    None,
+                );
+                tokio::pin!(seed);
+                if !cancel_in_progress {
+                    assert!(futures::poll!(&mut seed).is_pending());
+                    assert_eq!(progress_calls.load(Ordering::SeqCst), 1);
+                    token.cancel();
+                }
+                assert!(matches!(
+                    futures::poll!(&mut seed),
+                    std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(None)))
+                ));
+                let wm = wallet.wallet_manager().read().await;
+                assert!(wm
+                    .get_wallet_info(&wallet_id)
+                    .unwrap()
+                    .tracked_asset_locks
+                    .is_empty());
+                assert_eq!(progress_calls.load(Ordering::SeqCst), 1);
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

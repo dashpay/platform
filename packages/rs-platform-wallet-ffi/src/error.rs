@@ -3678,7 +3678,9 @@ mod private_contact_request_error_tests {
             let error = PlatformWalletError::FinalityCancelled(op);
             let expected = match op {
                 Some(op) => format!("asset-lock finality wait cancelled for {op}"),
-                None => "asset-lock finality wait cancelled before an asset lock was built".into(),
+                None => {
+                    "asset-lock finality wait cancelled with no pending asset lock to resume".into()
+                }
             };
             assert_eq!(error.to_string(), expected);
             let mut result = PlatformWalletFFIResult::from(error);

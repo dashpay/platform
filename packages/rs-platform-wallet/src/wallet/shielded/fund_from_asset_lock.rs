@@ -281,7 +281,8 @@ impl PlatformWallet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn shielded_fund_from_asset_lock_inner<AS, P>(
+    /// Fund while the caller holds `shield_guard`; seed runs acquire it cancellably.
+    pub(super) async fn shielded_fund_from_asset_lock_inner<AS, P>(
         &self,
         coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         funding: AssetLockFunding,

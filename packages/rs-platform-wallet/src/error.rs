@@ -1167,8 +1167,8 @@ pub enum PlatformWalletError {
     /// unproven locks share that key.
     FinalityTimeout(dashcore::OutPoint),
 
-    /// Cancelled before building a lock, or while an existing lock remains tracked for resume.
-    #[error("asset-lock finality wait cancelled {}", match .0 { Some(op) => format!("for {op}"), None => "before an asset lock was built".to_string() })]
+    /// Cancelled with no pending lock, or while an existing lock remains tracked for resume.
+    #[error("asset-lock finality wait cancelled {}", match .0 { Some(op) => format!("for {op}"), None => "with no pending asset lock to resume".to_string() })]
     FinalityCancelled(Option<dashcore::OutPoint>),
 
     #[error("Asset lock proof expired (IS proof too old, CL not yet available): {0}")]
