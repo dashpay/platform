@@ -71,6 +71,10 @@
 @class GetDocumentHistoryResponse;
 @class GetDocumentsRequest;
 @class GetDocumentsResponse;
+@class GetEmergencySwitchFlipsRequest;
+@class GetEmergencySwitchFlipsResponse;
+@class GetEmergencySwitchesRequest;
+@class GetEmergencySwitchesResponse;
 @class GetEpochsInfoRequest;
 @class GetEpochsInfoResponse;
 @class GetEvonodesProposedEpochBlocksByIdsRequest;
@@ -413,6 +417,23 @@ NS_ASSUME_NONNULL_BEGIN
  * later)
  */
 - (GRPCUnaryProtoCall *)getMasternodeYesNoVoteWithMessage:(GetMasternodeYesNoVoteRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse)
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getEmergencySwitchesWithMessage:(GetEmergencySwitchesRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse)
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ */
+- (GRPCUnaryProtoCall *)getEmergencySwitchFlipsWithMessage:(GetEmergencySwitchFlipsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)
 
@@ -988,6 +1009,46 @@ NS_ASSUME_NONNULL_BEGIN
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
 - (GRPCProtoCall *)RPCTogetMasternodeYesNoVoteWithRequest:(GetMasternodeYesNoVoteRequest *)request handler:(void(^)(GetMasternodeYesNoVoteResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse)
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getEmergencySwitchesWithRequest:(GetEmergencySwitchesRequest *)request handler:(void(^)(GetEmergencySwitchesResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetEmergencySwitchesWithRequest:(GetEmergencySwitchesRequest *)request handler:(void(^)(GetEmergencySwitchesResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse)
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)

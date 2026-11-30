@@ -5,7 +5,9 @@ use crate::impl_wasm_conversions_inner;
 use crate::impl_wasm_type_info;
 use crate::voting::resource_vote_choice::ResourceVoteChoiceWasm;
 use crate::voting::vote_poll::VotePollWasm;
+use dpp::voting::emergency_switch::EmergencySwitch;
 use dpp::voting::votes::Vote;
+use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
@@ -22,11 +24,27 @@ const TS_TYPES: &str = r#"
 export type YesNoAbstainVoteChoiceName = "yes" | "no" | "abstain";
 
 /**
+ * An emergency switch, the same as a plain object and as JSON: a feature the
+ * evonodes can pause and turn off.
+ */
+export type EmergencySwitchName =
+    | "stopTransfersToCore"
+    | "platformAddressSpends"
+    | "keyTypeEcdsaSecp256k1"
+    | "keyTypeBls12381"
+    | "keyTypeEcdsaHash160"
+    | "keyTypeBip13ScriptHash"
+    | "keyTypeEddsa25519Hash160"
+    | "keyTypeMlDsa65";
+
+/**
  * Vote serialized as a plain object.
  *
  * Internally tagged with `$type` ($-prefix because the level also carries
  * the inner vote's `$formatVersion`). Each variant flattens its V0 body — no
- * `data` wrapper. A yes/no vote names its poll by id only.
+ * `data` wrapper. A yes/no vote names its poll by id only. A vote on an
+ * emergency switch answers no poll: it flips the switch or withdraws the
+ * voter's flip.
  */
 export type VoteObject =
     | {
@@ -40,6 +58,12 @@ export type VoteObject =
           $formatVersion: string;
           votePollId: Uint8Array;
           voteChoice: YesNoAbstainVoteChoiceName;
+      }
+    | {
+          $type: "emergencySwitchVote";
+          $formatVersion: string;
+          switch: EmergencySwitchName;
+          flipped: boolean;
       };
 
 /**
@@ -57,6 +81,12 @@ export type VoteJSON =
           $formatVersion: string;
           votePollId: string;
           voteChoice: YesNoAbstainVoteChoiceName;
+      }
+    | {
+          $type: "emergencySwitchVote";
+          $formatVersion: string;
+          switch: EmergencySwitchName;
+          flipped: boolean;
       };
 "#;
 
@@ -109,6 +139,7 @@ impl VoteWasm {
         match &self.0 {
             Vote::ResourceVote(vote) => Ok(vote.vote_poll().clone().into()),
             Vote::YesNoVote(_) => Err(names_its_poll_by_id()),
+            Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
 
@@ -118,6 +149,7 @@ impl VoteWasm {
         match &self.0 {
             Vote::ResourceVote(_) => Err(not_a_yes_no_vote()),
             Vote::YesNoVote(vote) => Ok(vote.vote_poll_id().into()),
+            Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
 
@@ -127,6 +159,7 @@ impl VoteWasm {
         match &self.0 {
             Vote::ResourceVote(vote) => Ok(vote.resource_vote_choice().into()),
             Vote::YesNoVote(_) => Err(not_a_resource_vote()),
+            Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
         }
     }
 
@@ -143,6 +176,62 @@ impl VoteWasm {
                 .ok_or_else(|| {
                     WasmDppError::serialization("a yes/no vote choice without a name".to_string())
                 }),
+            Vote::EmergencySwitchVote(_) => Err(answers_no_poll()),
+        }
+    }
+
+    /// A vote on an emergency switch: it flips `emergencySwitch`, or withdraws the voter's
+    /// flip of it when `flipped` is false. Only an evonode's vote is accepted, and the vote
+    /// is free.
+    #[wasm_bindgen(js_name = "emergencySwitch")]
+    pub fn emergency_switch_vote(
+        #[wasm_bindgen(
+            js_name = "emergencySwitch",
+            unchecked_param_type = "EmergencySwitchName"
+        )]
+        emergency_switch: String,
+        flipped: bool,
+    ) -> WasmDppResult<VoteWasm> {
+        // The name the switch's serde reads, so it always matches `toJSON()`.
+        let switch: EmergencySwitch = serde_json::from_value(serde_json::Value::String(
+            emergency_switch.clone(),
+        ))
+        .map_err(|_| {
+            WasmDppError::invalid_argument(format!(
+                "'{emergency_switch}' is not an emergency switch"
+            ))
+        })?;
+        Ok(VoteWasm(Vote::EmergencySwitchVote(
+            EmergencySwitchVote::new(switch, flipped),
+        )))
+    }
+
+    /// The switch a vote on an emergency switch names; `undefined` for a vote on a poll.
+    #[wasm_bindgen(
+        getter = "emergencySwitchName",
+        unchecked_return_type = "EmergencySwitchName | undefined"
+    )]
+    pub fn emergency_switch_name(&self) -> WasmDppResult<Option<String>> {
+        match &self.0 {
+            Vote::ResourceVote(_) | Vote::YesNoVote(_) => Ok(None),
+            // The name the switch's serde writes, so it always matches `toJSON()`.
+            Vote::EmergencySwitchVote(vote) => serde_json::to_value(vote.switch())
+                .map_err(|e| WasmDppError::serialization(e.to_string()))?
+                .as_str()
+                .map(|name| Some(name.to_owned()))
+                .ok_or_else(|| {
+                    WasmDppError::serialization("an emergency switch without a name".to_string())
+                }),
+        }
+    }
+
+    /// Whether a vote on an emergency switch flips it (`true`) or withdraws the voter's flip
+    /// (`false`); `undefined` for a vote on a poll.
+    #[wasm_bindgen(getter = flipped)]
+    pub fn flipped(&self) -> Option<bool> {
+        match &self.0 {
+            Vote::ResourceVote(_) | Vote::YesNoVote(_) => None,
+            Vote::EmergencySwitchVote(vote) => Some(vote.flipped()),
         }
     }
 
@@ -153,6 +242,7 @@ impl VoteWasm {
                 ResourceVoteV0::try_new(poll.clone().into(), vote.resource_vote_choice())?,
             )),
             Vote::YesNoVote(_) => return Err(names_its_poll_by_id()),
+            Vote::EmergencySwitchVote(_) => return Err(answers_no_poll()),
         };
 
         Ok(())
@@ -170,6 +260,7 @@ impl VoteWasm {
                 vote_poll_id,
                 vote_choice: vote.vote_choice(),
             })),
+            Vote::EmergencySwitchVote(_) => return Err(answers_no_poll()),
         };
 
         Ok(())
@@ -182,6 +273,7 @@ impl VoteWasm {
                 ResourceVoteV0::try_new(vote.vote_poll().clone(), choice.clone().into())?,
             )),
             Vote::YesNoVote(_) => return Err(not_a_resource_vote()),
+            Vote::EmergencySwitchVote(_) => return Err(answers_no_poll()),
         };
 
         Ok(())
@@ -196,6 +288,13 @@ fn not_a_resource_vote() -> WasmDppError {
 /// The poll id and the yes/no answer exist on a yes/no vote only.
 fn not_a_yes_no_vote() -> WasmDppError {
     WasmDppError::invalid_argument("this vote is a resource vote, not a yes/no vote".to_string())
+}
+
+/// A vote on an emergency switch answers no poll and carries no choice.
+fn answers_no_poll() -> WasmDppError {
+    WasmDppError::invalid_argument(
+        "this vote is on an emergency switch: it answers no poll and has no choice".to_string(),
+    )
 }
 
 /// A yes/no vote carries its poll's id, not the poll.

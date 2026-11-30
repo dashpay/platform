@@ -140,7 +140,8 @@ signature is over the signable bytes themselves with the empty context string, i
 deterministic variant of the scheme. A transition that registers one is not active before
 protocol version 16. It signs and cannot encrypt, so it is registered for `AUTHENTICATION` or
 `TRANSFER`; one registered for `ENCRYPTION` or `DECRYPTION` is refused with
-`IdentityPublicKeyTypeNotAllowedForPurposeError` (10540). An identity is only protected
+`IdentityPublicKeyTypeNotAllowedForPurposeError` (10540). The evonodes can pause or turn off
+the key type alone with its emergency switch, `KeyTypeMlDsa65`. An identity is only protected
 against a quantum computer once every key that can change its keys or move its funds is an
 `ML_DSA_65` key, the master key included.
 

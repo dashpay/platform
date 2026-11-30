@@ -40,6 +40,9 @@ pub const MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion
 /// the mode: the stored form of the mode is not final until the order transitions ship, so no
 /// contract may store it before then.
 pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// The protocol version emergency switches exist from: the first at which an evonode's vote
+/// flipping one decodes, and at which a paused or switched-off feature is refused.
+pub const EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Yes/no masternode vote polls activate with protocol version 15: a masternode vote naming one
 /// (a `YesNoVote`, or a resource vote on a `YesNoVotePoll`) is not active before it, every
 /// yes/no method slot is `None` in the tables before it, and the vote decisions trees are

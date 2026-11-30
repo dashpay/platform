@@ -204,6 +204,13 @@ use dpp::consensus::state::voting::vote_choice_not_allowed_for_vote_poll_error::
 use dpp::consensus::state::voting::vote_poll_not_found_error::VotePollNotFoundError;
 use dpp::consensus::state::voting::yes_no_vote_poll_not_available_for_voting_error::YesNoVotePollNotAvailableForVotingError;
 use dpp::consensus::state::decision_proposal::DecisionProposalEndDateOutOfRangeError;
+use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+use dpp::consensus::state::emergency_switch::emergency_switch_does_not_exist_error::EmergencySwitchDoesNotExistError;
+use dpp::consensus::state::emergency_switch::emergency_switch_voter_not_evonode_error::EmergencySwitchVoterNotEvonodeError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_error::EmergencySwitchFlipUnchangedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
 };
@@ -843,6 +850,27 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::DocumentSumOverflowError(e) => {
             generic_consensus_error!(DocumentSumOverflowError, e).into()
+        }
+        StateError::StateTransitionRefusedByEmergencySwitchError(e) => {
+            generic_consensus_error!(StateTransitionRefusedByEmergencySwitchError, e).into()
+        }
+        StateError::EmergencySwitchDoesNotExistError(e) => {
+            generic_consensus_error!(EmergencySwitchDoesNotExistError, e).into()
+        }
+        StateError::EmergencySwitchVoterNotEvonodeError(e) => {
+            generic_consensus_error!(EmergencySwitchVoterNotEvonodeError, e).into()
+        }
+        StateError::EmergencySwitchFlipUnchangedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipUnchangedError, e).into()
+        }
+        StateError::EmergencySwitchFlipChangeLimitReachedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipChangeLimitReachedError, e).into()
+        }
+        StateError::EmergencySwitchFlipWithdrawalWhilePausedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipWithdrawalWhilePausedError, e).into()
+        }
+        StateError::EmergencySwitchAlreadyOffError(e) => {
+            generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
         }
     }
 }

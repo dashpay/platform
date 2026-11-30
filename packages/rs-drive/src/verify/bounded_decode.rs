@@ -6,6 +6,7 @@ use dpp::bincode;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::DataContract;
+use dpp::voting::emergency_switch::{EmergencySwitchFlip, EmergencySwitchStatus};
 use dpp::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -110,6 +111,22 @@ pub(super) fn decode_yes_no_vote_reference(
     serialized_reference: &[u8],
 ) -> Result<YesNoVoteReferenceStorageForm, Error> {
     decode_bounded_vote_reference(serialized_reference)
+}
+
+/// An emergency switch's proved status, decoded under the same budget and exact-length rule
+/// as a vote reference.
+pub(super) fn decode_emergency_switch_status(
+    serialized_status: &[u8],
+) -> Result<EmergencySwitchStatus, Error> {
+    decode_bounded_vote_reference(serialized_status)
+}
+
+/// An evonode's proved flip of an emergency switch, decoded under the same budget and
+/// exact-length rule as a vote reference.
+pub(super) fn decode_emergency_switch_flip(
+    serialized_flip: &[u8],
+) -> Result<EmergencySwitchFlip, Error> {
+    decode_bounded_vote_reference(serialized_flip)
 }
 
 fn decode_bounded_vote_reference<T: bincode::de::DecodeUntrusted<()>>(
