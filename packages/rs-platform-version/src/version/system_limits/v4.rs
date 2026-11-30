@@ -1,4 +1,4 @@
-use crate::version::system_limits::SystemLimits;
+use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 
 /// System limits for protocol version 14 and above. Relative to the last
 /// released table (V3) this changes the withdrawal limit, adds the
@@ -190,6 +190,26 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     min_yes_no_vote_poll_supermajority_percent: 50,  // a simple majority
     yes_no_vote_poll_masternode_vote_strength: 1,
     yes_no_vote_poll_evonode_vote_strength: 4,
+    emergency_switch_pause_tiers: [
+        EmergencySwitchPauseTier {
+            share_numerator: 1,
+            share_denominator: 4,
+            pause_duration_ms: 60 * 60 * 1000,
+        },
+        EmergencySwitchPauseTier {
+            share_numerator: 1,
+            share_denominator: 2,
+            pause_duration_ms: 6 * 60 * 60 * 1000,
+        },
+        EmergencySwitchPauseTier {
+            share_numerator: 2,
+            share_denominator: 3,
+            pause_duration_ms: 10 * 24 * 60 * 60 * 1000,
+        },
+    ],
+    emergency_switch_off_share_numerator: 3,
+    emergency_switch_off_share_denominator: 4,
+    max_emergency_switch_flip_changes_per_evonode: 4,
     max_contract_warnings_per_identity: 16,
     max_contract_moderation_reason_documents: 16,
     min_mainnet_contract_moderation_election_window_seconds: 86_400, // one day

@@ -752,6 +752,18 @@ impl Platform for PlatformServiceImpl {
         dapi_grpc::platform::v0::GetMasternodeYesNoVoteResponse
     );
 
+    drive_method!(
+        get_emergency_switches,
+        dapi_grpc::platform::v0::GetEmergencySwitchesRequest,
+        dapi_grpc::platform::v0::GetEmergencySwitchesResponse
+    );
+
+    drive_method!(
+        get_emergency_switch_flips,
+        dapi_grpc::platform::v0::GetEmergencySwitchFlipsRequest,
+        dapi_grpc::platform::v0::GetEmergencySwitchFlipsResponse
+    );
+
     // Token balance methods
     drive_method!(
         get_identity_token_balances,

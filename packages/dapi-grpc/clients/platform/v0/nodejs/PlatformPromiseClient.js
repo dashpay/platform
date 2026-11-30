@@ -68,6 +68,10 @@ const {
             GetYesNoVotePollStateResponse: PBJSGetYesNoVotePollStateResponse,
             GetMasternodeYesNoVoteRequest: PBJSGetMasternodeYesNoVoteRequest,
             GetMasternodeYesNoVoteResponse: PBJSGetMasternodeYesNoVoteResponse,
+            GetEmergencySwitchesRequest: PBJSGetEmergencySwitchesRequest,
+            GetEmergencySwitchesResponse: PBJSGetEmergencySwitchesResponse,
+            GetEmergencySwitchFlipsRequest: PBJSGetEmergencySwitchFlipsRequest,
+            GetEmergencySwitchFlipsResponse: PBJSGetEmergencySwitchFlipsResponse,
             GetPrivateDocumentEntriesRequest: PBJSGetPrivateDocumentEntriesRequest,
             GetPrivateDocumentEntriesResponse: PBJSGetPrivateDocumentEntriesResponse,
             GetRecentStateTransitionStatusRequest: PBJSGetRecentStateTransitionStatusRequest,
@@ -105,6 +109,8 @@ const {
   GetIdentityBalanceResponse: ProtocGetIdentityBalanceResponse,
   GetYesNoVotePollStateResponse: ProtocGetYesNoVotePollStateResponse,
   GetMasternodeYesNoVoteResponse: ProtocGetMasternodeYesNoVoteResponse,
+  GetEmergencySwitchesResponse: ProtocGetEmergencySwitchesResponse,
+  GetEmergencySwitchFlipsResponse: ProtocGetEmergencySwitchFlipsResponse,
   GetPrivateDocumentEntriesResponse: ProtocGetPrivateDocumentEntriesResponse,
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
   GetOwnerTransactionsInBlockResponse: ProtocGetOwnerTransactionsInBlockResponse,
@@ -217,6 +223,14 @@ class PlatformPromiseClient {
 
     this.client.getMasternodeYesNoVote = promisify(
       this.client.getMasternodeYesNoVote.bind(this.client),
+    );
+
+    this.client.getEmergencySwitches = promisify(
+      this.client.getEmergencySwitches.bind(this.client),
+    );
+
+    this.client.getEmergencySwitchFlips = promisify(
+      this.client.getEmergencySwitchFlips.bind(this.client),
     );
 
     this.client.getPrivateDocumentEntries = promisify(
@@ -902,6 +916,76 @@ class PlatformPromiseClient {
             ),
             protobufToJsonFactory(
               PBJSGetMasternodeYesNoVoteRequest,
+            ),
+          ),
+        ],
+        ...options,
+      },
+    );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchesRequest} getEmergencySwitchesRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetEmergencySwitchesResponse>}
+   */
+  getEmergencySwitches(
+    getEmergencySwitchesRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    return this.client.getEmergencySwitches(
+      getEmergencySwitchesRequest,
+      convertObjectToMetadata(metadata),
+      {
+        interceptors: [
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetEmergencySwitchesResponse,
+              PBJSGetEmergencySwitchesResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetEmergencySwitchesRequest,
+            ),
+          ),
+        ],
+        ...options,
+      },
+    );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetEmergencySwitchFlipsResponse>}
+   */
+  getEmergencySwitchFlips(
+    getEmergencySwitchFlipsRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    return this.client.getEmergencySwitchFlips(
+      getEmergencySwitchFlipsRequest,
+      convertObjectToMetadata(metadata),
+      {
+        interceptors: [
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetEmergencySwitchFlipsResponse,
+              PBJSGetEmergencySwitchFlipsResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetEmergencySwitchFlipsRequest,
             ),
           ),
         ],
