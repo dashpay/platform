@@ -8,6 +8,7 @@ import util from 'node:util';
 import semver from 'semver';
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
+import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
@@ -789,7 +790,7 @@ export default class DockerCompose {
         return false;
       }
 
-      throw new Error(`Failed to check image ${image}: ${e.message}`);
+      throw new Error(`Failed to check image ${image}: ${sanitizeRemoteText(e.message)}`);
     }
   }
 

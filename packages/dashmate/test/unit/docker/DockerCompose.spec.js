@@ -222,7 +222,7 @@ describe('DockerCompose', () => {
         .to.be.rejectedWith('Failed to pull image dashpay/drive:4: it is still not present on the host');
     });
 
-    it('should report which image could not be checked when Docker fails', async () => {
+    it('should report the image and daemon inspection error on one line', async () => {
       getServiceList.returns([
         {
           name: 'drive_abci', image: 'dashpay/drive:4', isBuiltLocally: false, profiles: ['platform'],
@@ -231,7 +231,7 @@ describe('DockerCompose', () => {
 
       docker.getImage.returns({
         inspect: async () => {
-          const error = new Error('server error');
+          const error = new Error('server error:\nimage metadata unavailable');
           error.statusCode = 500;
 
           throw error;
@@ -239,7 +239,7 @@ describe('DockerCompose', () => {
       });
 
       await expect(dockerCompose.pullMissingImages(config))
-        .to.be.rejectedWith('Failed to check image dashpay/drive:4: server error');
+        .to.be.rejectedWith(/^Failed to check image dashpay\/drive:4: server error: image metadata unavailable$/);
 
       expect(dockerPull).to.have.not.been.called();
     });
