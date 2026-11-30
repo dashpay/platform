@@ -1,3 +1,7 @@
+use crate::drive::votes::emergency_switch::paths::{
+    EMERGENCY_SWITCHES_TREE_KEY, EMERGENCY_SWITCH_FLIPS_TREE_KEY, EMERGENCY_SWITCH_FLIP_KEY_LEN,
+    EMERGENCY_SWITCH_STATUSES_TREE_KEY,
+};
 use crate::drive::votes::paths::{
     ACTIVE_POLLS_TREE_KEY, CONTESTED_DOCUMENT_INDEXES_TREE_KEY,
     CONTESTED_DOCUMENT_STORAGE_TREE_KEY, CONTESTED_RESOURCE_TREE_KEY, END_DATE_QUERIES_TREE_KEY,
@@ -11,6 +15,7 @@ use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
 
 const SOURCE: &str = "packages/rs-drive/src/drive/votes/paths.rs";
+const EMERGENCY_SWITCH_SOURCE: &str = "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs";
 const CONTENDER_FLAGS: &str =
     "The owner is the contender whose document created the level, who is \
      refunded when the poll is cleaned up. Written without storage flags, it carries none.";
@@ -98,6 +103,7 @@ pub(crate) fn structure() -> StructureNode {
              cast.",
         )
         .children(vec![decision_identity_votes(), decision_active_polls()]),
+        emergency_switches(),
         StructureNode::fixed(
             "end_date_queries",
             &[END_DATE_QUERIES_TREE_KEY as u8],
@@ -438,6 +444,82 @@ fn decision_active_polls() -> StructureNode {
             ),
         ]),
     )
+}
+
+fn emergency_switches() -> StructureNode {
+    StructureNode::fixed(
+        "emergency_switches",
+        &[EMERGENCY_SWITCHES_TREE_KEY as u8],
+        "EmergencySwitches",
+        "EMERGENCY_SWITCHES_TREE_KEY",
+    )
+    .ascii()
+    .kind(ElementKind::Tree)
+    .since(16)
+    .source(EMERGENCY_SWITCH_SOURCE)
+    .describe(
+        "Emergency switches: off switches for single features, defined in code \
+         and flipped by the evonodes. A share of the evonodes pauses the feature \
+         a switch gates, and a larger share turns it off.",
+    )
+    .children(vec![
+        StructureNode::fixed(
+            "statuses",
+            &[EMERGENCY_SWITCH_STATUSES_TREE_KEY],
+            "EmergencySwitchStatuses",
+            "EMERGENCY_SWITCH_STATUSES_TREE_KEY",
+        )
+        .kind(ElementKind::Tree)
+        .source(EMERGENCY_SWITCH_SOURCE)
+        .describe(
+            "Where each switch stands. A switch nobody has voted on has no \
+             entry: its status is the default one.",
+        )
+        .child(
+            StructureNode::dynamic(
+                "status",
+                "switch_id",
+                KeyMatcher::Len(2),
+                KeyEncoding::U16Be,
+                "The switch's id: its position in the EmergencySwitch enum, u16 big endian",
+            )
+            .kind(ElementKind::Item)
+            .value("serialized EmergencySwitchStatus")
+            .describe(
+                "How many evonodes had the switch flipped when a block last \
+                 advanced it, which of its pauses have fired, until when the \
+                 feature is paused, and since when it is off.",
+            ),
+        ),
+        StructureNode::fixed(
+            "flips",
+            &[EMERGENCY_SWITCH_FLIPS_TREE_KEY],
+            "EmergencySwitchFlips",
+            "EMERGENCY_SWITCH_FLIPS_TREE_KEY",
+        )
+        .kind(ElementKind::Tree)
+        .source(EMERGENCY_SWITCH_SOURCE)
+        .describe(
+            "Each evonode's flip of each switch. The flips of one switch are \
+             the keys that start with its id.",
+        )
+        .child(
+            StructureNode::dynamic(
+                "flip",
+                "switch_id_and_pro_tx_hash",
+                KeyMatcher::Len(EMERGENCY_SWITCH_FLIP_KEY_LEN),
+                KeyEncoding::Raw,
+                "The switch's id, u16 big endian, followed by the evonode's pro tx hash",
+            )
+            .kind(ElementKind::Item)
+            .value("serialized EmergencySwitchFlip")
+            .describe(
+                "Whether the evonode has the switch flipped, and how many times \
+                 it changed that. Stays when the flip is withdrawn, and is \
+                 dropped when the masternode leaves the list.",
+            ),
+        ),
+    ])
 }
 
 fn decision_identity_votes() -> StructureNode {

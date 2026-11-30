@@ -250,6 +250,18 @@ GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_ResultData);
 GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_SumEntries);
 GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_SumEntry);
 GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_SumResults);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsRequest);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips);
+GPBObjCClassDeclaration(GetEmergencySwitchesRequest);
+GPBObjCClassDeclaration(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses);
 GPBObjCClassDeclaration(GetEpochsInfoRequest);
 GPBObjCClassDeclaration(GetEpochsInfoRequest_GetEpochsInfoRequestV0);
 GPBObjCClassDeclaration(GetEpochsInfoResponse);
@@ -21072,6 +21084,787 @@ typedef struct GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_M
                                    storageSize:sizeof(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchesRequest
+
+@implementation GetEmergencySwitchesRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchesRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 *v0;
+} GetEmergencySwitchesRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0),
+        .number = GetEmergencySwitchesRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchesRequest_ClearVersionOneOfCase(GetEmergencySwitchesRequest *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchesRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0
+
+@implementation GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0
+
+@dynamic prove;
+
+typedef struct GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+} GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0_FieldNumber_Prove,
+        .hasIndex = 0,
+        .offset = 1,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchesResponse
+
+@implementation GetEmergencySwitchesResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchesResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *v0;
+} GetEmergencySwitchesResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0),
+        .number = GetEmergencySwitchesResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchesResponse_ClearVersionOneOfCase(GetEmergencySwitchesResponse *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchesResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0
+
+@implementation GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic statuses;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses *statuses;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "statuses",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Statuses,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_, statuses),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_ClearResultOneOfCase(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus
+
+@implementation GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus
+
+@dynamic switchId;
+@dynamic flippedEvonodes;
+@dynamic totalEvonodes;
+@dynamic pauseTiersFired;
+@dynamic hasPausedUntilMs, pausedUntilMs;
+@dynamic hasOffSinceMs, offSinceMs;
+
+typedef struct GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t switchId;
+  uint32_t flippedEvonodes;
+  uint32_t totalEvonodes;
+  uint32_t pauseTiersFired;
+  uint64_t pausedUntilMs;
+  uint64_t offSinceMs;
+} GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "switchId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_SwitchId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, switchId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "flippedEvonodes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_FlippedEvonodes,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, flippedEvonodes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "totalEvonodes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_TotalEvonodes,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, totalEvonodes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pauseTiersFired",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PauseTiersFired,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, pauseTiersFired),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pausedUntilMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PausedUntilMs,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, pausedUntilMs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "offSinceMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_OffSinceMs,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, offSinceMs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses
+
+@implementation GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses
+
+@dynamic statusesArray, statusesArray_Count;
+
+typedef struct GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *statusesArray;
+} GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "statusesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses_FieldNumber_StatusesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_, statusesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsRequest
+
+@implementation GetEmergencySwitchFlipsRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchFlipsRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 *v0;
+} GetEmergencySwitchFlipsRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0),
+        .number = GetEmergencySwitchFlipsRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchFlipsRequest_ClearVersionOneOfCase(GetEmergencySwitchFlipsRequest *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchFlipsRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0
+
+@implementation GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0
+
+@dynamic switchId;
+@dynamic hasStartAtProTxHash, startAtProTxHash;
+@dynamic startAtIncluded;
+@dynamic hasLimit, limit;
+@dynamic prove;
+
+typedef struct GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t switchId;
+  uint32_t limit;
+  NSData *startAtProTxHash;
+} GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "switchId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_SwitchId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_, switchId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "startAtProTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtProTxHash,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_, startAtProTxHash),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAtIncluded",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtIncluded,
+        .hasIndex = 2,
+        .offset = 3,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Limit,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Prove,
+        .hasIndex = 5,
+        .offset = 6,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse
+
+@implementation GetEmergencySwitchFlipsResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchFlipsResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *v0;
+} GetEmergencySwitchFlipsResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0),
+        .number = GetEmergencySwitchFlipsResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchFlipsResponse_ClearVersionOneOfCase(GetEmergencySwitchFlipsResponse *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchFlipsResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
+
+@implementation GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic flips;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips *flips;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "flips",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Flips,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_, flips),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_ClearResultOneOfCase(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip
+
+@implementation GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip
+
+@dynamic proTxHash;
+@dynamic flipped;
+@dynamic changes;
+
+typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t changes;
+  NSData *proTxHash;
+} GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "proTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_ProTxHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_, proTxHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "flipped",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Flipped,
+        .hasIndex = 1,
+        .offset = 2,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "changes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Changes,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_, changes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips
+
+@implementation GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips
+
+@dynamic flipsArray, flipsArray_Count;
+
+typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *flipsArray;
+} GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "flipsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips_FieldNumber_FlipsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_, flipsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG

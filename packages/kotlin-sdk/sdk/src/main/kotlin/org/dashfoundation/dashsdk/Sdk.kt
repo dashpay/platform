@@ -106,6 +106,14 @@ class Sdk private constructor(
     }
 
     /**
+     * Emergency switch reads and the evonode vote that flips a switch (protocol version 16);
+     * mirrors the Swift SDK's `SDK+EmergencySwitches.swift`.
+     */
+    val emergencySwitches: org.dashfoundation.dashsdk.voting.EmergencySwitches by lazy {
+        org.dashfoundation.dashsdk.voting.EmergencySwitches(this)
+    }
+
+    /**
      * Contract moderation and fee pot reads (protocol version 14); mirrors the Swift SDK's
      * `SDK+ContractModeration.swift`.
      */

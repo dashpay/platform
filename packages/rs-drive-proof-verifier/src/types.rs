@@ -19,6 +19,8 @@ pub mod contract_moderation;
 pub mod data_contracts_by_range;
 /// The current versions of data contracts
 pub mod data_contracts_latest_versions;
+/// The state of a yes/no vote poll and a masternode's answer on one
+pub mod emergency_switches;
 /// Evonode status
 pub mod evonode_status;
 /// Groups
@@ -35,7 +37,6 @@ pub mod token_contract_info;
 pub mod token_info;
 /// Token status
 pub mod token_status;
-/// The state of a yes/no vote poll and a masternode's answer on one
 pub mod yes_no_vote_polls;
 
 use dpp::address_funds::PlatformAddress;
