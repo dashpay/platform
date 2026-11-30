@@ -129,11 +129,16 @@ type QueryMethod<RQ, RS> = fn(
 // A stale Platform snapshot cannot catch up with Drive's committed height. Bound
 // each wait so the caller reloads the snapshot instead of retaining a worker forever.
 fn wait_for_matching_committed_height(
-    mut heights_match: impl FnMut() -> bool,
+    snapshot_height: u64,
+    mut committed_height: impl FnMut() -> u64,
     mut wait: impl FnMut(),
 ) -> bool {
     for _ in 0..100 {
-        if heights_match() {
+        let height = committed_height();
+        if height > snapshot_height {
+            return false;
+        }
+        if height == snapshot_height {
             return true;
         }
         wait();
@@ -183,11 +188,11 @@ impl QueryService {
                 // that query is executed only after/before both states are updated.
                 // Try for up to 1 second before reloading the state snapshot.
                 let needs_restart = !wait_for_matching_committed_height(
+                    platform_state.last_committed_block_height(),
                     || {
-                        platform_state.last_committed_block_height()
-                            == platform
-                                .committed_block_height_guard
-                                .load(Ordering::Relaxed)
+                        platform
+                            .committed_block_height_guard
+                            .load(Ordering::Relaxed)
                     },
                     || sleep(Duration::from_millis(10)),
                 );
@@ -1517,7 +1522,8 @@ mod tests {
     #[test]
     fn should_continue_immediately_when_committed_heights_match() {
         assert!(wait_for_matching_committed_height(
-            || true,
+            10,
+            || 10,
             || panic!("matching heights must not wait"),
         ));
     }
@@ -1527,9 +1533,14 @@ mod tests {
         let mut polls = 0;
         let mut waits = 0;
         assert!(wait_for_matching_committed_height(
+            10,
             || {
                 polls += 1;
-                polls == 4
+                if polls == 4 {
+                    10
+                } else {
+                    9
+                }
             },
             || waits += 1,
         ));
@@ -1538,13 +1549,25 @@ mod tests {
     }
 
     #[test]
+    fn should_reload_immediately_when_committed_height_is_ahead() {
+        let mut waits = 0;
+        assert!(!wait_for_matching_committed_height(
+            10,
+            || 11,
+            || waits += 1,
+        ));
+        assert_eq!(waits, 0);
+    }
+
+    #[test]
     fn should_request_a_new_snapshot_after_100_committed_height_mismatches() {
         let mut polls = 0;
         let mut waits = 0;
         assert!(!wait_for_matching_committed_height(
+            10,
             || {
                 polls += 1;
-                false
+                9
             },
             || waits += 1,
         ));
