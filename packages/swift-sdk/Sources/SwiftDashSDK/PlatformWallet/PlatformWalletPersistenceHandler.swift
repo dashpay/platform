@@ -4472,6 +4472,42 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     parent.addPublicKey(row)
                 }
             }
+            // Rust is the source of truth for the key's type, purpose and
+            // security level too, and they never change for an (identity,
+            // key id), so an existing row takes them from the snapshot. This
+            // repairs a row an older build stored under a substitute (an
+            // ML-DSA-65 key stored as ECDSA secp256k1), which the signer's
+            // ML-DSA-65 refusal would otherwise never see. The columns hold
+            // `String(rawValue)` of the `UInt8`, as the initializer writes
+            // them, so the raw snapshot byte is written even when this SDK
+            // cannot name it: the row then reads back as unknown (left out
+            // of `toIdentityPublicKey`, shown as "type N") and cold restore
+            // hands Rust the byte it sent, instead of keeping a wrong label.
+            row.purpose = String(entry.purpose)
+            row.securityLevel = String(entry.securityLevel)
+            row.keyType = String(entry.keyType)
+            // Only an existing row reaches here with an unknown byte: a new
+            // one was skipped above.
+            if KeyPurpose(rawValue: entry.purpose) == nil
+                || SecurityLevel(rawValue: entry.securityLevel) == nil
+                || KeyType(rawValue: entry.keyType) == nil
+            {
+                SDKLogger.event(
+                    "persistence_identity_key_unreadable",
+                    category: .persistence,
+                    severity: .warning,
+                    fields: [
+                        "identity_reference": .reference(entry.identityId),
+                        "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                        "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                        "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                        "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                        "reason": .publicText("unknown_discriminant_existing_row"),
+                        "wallet_reference": .reference(walletId),
+                    ]
+                )
+            }
+
             // Refresh mutable fields every upsert.
             row.publicKeyData = entry.publicKeyData
             row.readOnly = entry.readOnly

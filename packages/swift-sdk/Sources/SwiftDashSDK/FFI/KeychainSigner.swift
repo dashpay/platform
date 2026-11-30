@@ -509,7 +509,16 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             )
 
-            if let row = try? context.fetch(descriptor).first,
+            let row = try? context.fetch(descriptor).first
+            // A stored ML-DSA-65 seed must never reach the ECDSA signer,
+            // whatever key type byte the caller passed. Return before the
+            // Keychain fallback below, which would find the same seed.
+            if let row, row.keyTypeEnum == .mlDsa65 {
+                captured = .failure(.unsupportedKeyType(keyType: KeyType.mlDsa65.rawValue))
+                return
+            }
+
+            if let row,
                 let identifier = row.privateKeyKeychainIdentifier,
                 let keyData = self.keychain.retrieveKeyData(identifier: identifier)
             {
@@ -601,6 +610,13 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             )
             if let row = try? context.fetch(descriptor).first {
+                // The caller's key type byte can be wrong (the legacy
+                // `canSign(identityPublicKey:)` always passes ECDSA), so the
+                // stored row's own type decides too. Return before the
+                // Keychain fallback below, which would find the stored seed.
+                if row.keyTypeEnum == .mlDsa65 {
+                    return
+                }
                 // Stored scalar present (legacy / not-yet-backfilled key).
                 // The row's reference alone is not enough: the Keychain
                 // item can be gone (a reset Keychain, a restore onto
@@ -906,7 +922,11 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.publicKeyData == publicKey
                 }
             )
+            // No breadcrumb for an ML-DSA-65 row: the resolver derive-signs
+            // ECDSA, so the caller falls through to the stored-key lookup,
+            // which refuses the key with `unsupportedKeyType`.
             guard let row = try? context.fetch(descriptor).first,
+                row.keyTypeEnum != .mlDsa65,
                 let wid = row.walletId,
                 let path = row.identityDerivationPath,
                 !path.isEmpty,

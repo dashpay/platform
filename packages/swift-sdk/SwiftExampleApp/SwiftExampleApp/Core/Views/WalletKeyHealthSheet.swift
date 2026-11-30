@@ -30,6 +30,14 @@ struct WalletKeyHealth: Identifiable {
         /// belongs to a different wallet (or a stale mnemonic).
         /// Repair is destructive — only delete-identity.
         case orphan(reason: String)
+        /// The key's type (or an unreadable stored type) is one the
+        /// diagnostic cannot compare with a derived pubkey, so it can
+        /// neither confirm nor rule out that the key belongs to this
+        /// wallet. Kept apart from `orphan` because an identity derived
+        /// from this wallet can still carry such a key (for example an
+        /// ML-DSA-65 key added by another client), and an unverifiable
+        /// key must not offer the identity for deletion. No repair.
+        case notSupported(reason: String)
     }
 
     var iconName: String {
@@ -37,6 +45,7 @@ struct WalletKeyHealth: Identifiable {
         case .healthy: return "checkmark.circle.fill"
         case .needsRederive: return "exclamationmark.triangle.fill"
         case .orphan: return "xmark.circle.fill"
+        case .notSupported: return "questionmark.circle.fill"
         }
     }
 
@@ -45,6 +54,7 @@ struct WalletKeyHealth: Identifiable {
         case .healthy: return .green
         case .needsRederive: return .orange
         case .orphan: return .red
+        case .notSupported: return .secondary
         }
     }
 
@@ -53,6 +63,7 @@ struct WalletKeyHealth: Identifiable {
         case .healthy: return "Healthy"
         case .needsRederive(let reason): return "Needs re-derive — \(reason)"
         case .orphan(let reason): return "Orphan — \(reason)"
+        case .notSupported(let reason): return "Not verified: \(reason)"
         }
     }
 
@@ -67,7 +78,10 @@ struct WalletKeyHealth: Identifiable {
 
 /// Per-identity rollup. Severity is the highest-severity child key
 /// status; drives which repair action is offered (re-derive vs
-/// delete-identity).
+/// delete-identity). A `notSupported` key has nothing to repair and
+/// does not raise the severity: an identity whose other keys are
+/// healthy reads as healthy, and the unverified key stays visible in
+/// its per-key row with the reason.
 struct WalletIdentityKeyHealthReport: Identifiable {
     let id: Data  // identity id bytes
     let identityIdBase58: String
@@ -159,27 +173,37 @@ enum WalletKeyHealthChecker {
                     // for `.ecdsaHash160`. The Rust-derived preview
                     // is always the raw 33-byte pubkey; hash it
                     // ourselves before comparing for HASH160 rows.
-                    // (Other variants — BLS, BIP13 script-hash,
-                    // EdDSA, ML-DSA-65 — aren't produced by this preview path
-                    // today; treat them as `notSupported` so the
-                    // diagnostic surfaces them instead of silently
-                    // misclassifying them as orphans.)
+                    // (Other variants, BLS, BIP13 script-hash, EdDSA
+                    // and ML-DSA-65, aren't produced by this preview
+                    // path today, and a stored type string that can't
+                    // be read names no type at all. Those keys get
+                    // `notSupported`: the diagnostic can't verify
+                    // them, which doesn't make the identity an orphan.)
                     let derivedComparableHex: String?
-                    switch row.keyTypeEnum ?? .ecdsaSecp256k1 {
-                    case .ecdsaSecp256k1:
+                    let keyTypeSupported: Bool
+                    switch row.keyTypeEnum {
+                    case .ecdsaSecp256k1?:
                         derivedComparableHex = preview.publicKeyHex
                         derivedHex = preview.publicKeyHex
-                    case .ecdsaHash160:
+                        keyTypeSupported = true
+                    case .ecdsaHash160?:
                         let hashHex = SwiftDashSDK.KeychainManager
                             .computePublicKeyHashHex(preview.publicKeyData)
                         derivedComparableHex = hashHex.isEmpty ? nil : hashHex
                         derivedHex = hashHex
-                    case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65:
+                        keyTypeSupported = true
+                    case .bls12_381?, .bip13ScriptHash?, .eddsa25519Hash160?, .mlDsa65?, nil:
                         derivedComparableHex = nil
                         derivedHex = preview.publicKeyHex
+                        keyTypeSupported = false
                     }
 
-                    if let derivedComparableHex,
+                    if !keyTypeSupported {
+                        let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
+                        status = .notSupported(
+                            reason: "Key type \(label) isn't supported by the diagnostic, so it can't be compared with a derived pubkey"
+                        )
+                    } else if let derivedComparableHex,
                        derivedComparableHex.caseInsensitiveCompare(storedHex) == .orderedSame {
                         // pubkey matches the wallet's mnemonic →
                         // look up the keychain bytes at the expected
@@ -214,15 +238,14 @@ enum WalletKeyHealthChecker {
                             )
                         }
                     } else if derivedComparableHex == nil {
-                        // Key type isn't one the diagnostic knows
-                        // how to compare against a Rust-derived
-                        // pubkey today (BLS / BIP13 / EdDSA). Report
-                        // it as orphan with a clear reason so the
-                        // user knows we can't verify it, rather than
-                        // silently passing.
-                        let label = row.keyTypeEnum?.name ?? "type \(row.keyType)"
+                        // A supported type whose comparable form
+                        // couldn't be computed (the HASH160 of the
+                        // derived pubkey came back empty). The key
+                        // can't be matched to this wallet, so it stays
+                        // an orphan as before; only the reason is
+                        // specific.
                         status = .orphan(
-                            reason: "Key type \(label) isn't supported by the diagnostic — can't verify against derived pubkey"
+                            reason: "Couldn't compute the HASH160 of the derived pubkey to compare with stored \(storedHex.prefix(12))…"
                         )
                     } else {
                         status = .orphan(
