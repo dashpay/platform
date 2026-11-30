@@ -50,8 +50,10 @@ use crate::{check_ptr, unwrap_result_or_return};
 /// registered hash (`NotFound`). A resolver that has no mnemonic for the
 /// wallet (the wallet is locked) fails with `ErrorSigningKeyUnavailable`
 /// before anything is sent. Platform's own refusals carry their consensus
-/// code. A vote may be sent again: Platform keeps one vote per masternode and
-/// poll.
+/// code. `ErrorTransactionBroadcastUnconfirmed` means the vote may have been
+/// recorded: the host reads the masternode's vote on the poll before voting
+/// again, since Platform refuses a repeat of the recorded choice and counts
+/// every changed choice against the masternode's vote changes.
 ///
 /// The host authenticates the user before this call if it requires that; this
 /// function asks nothing of the user.

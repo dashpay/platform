@@ -61,9 +61,9 @@ impl PlatformWallet {
     /// `index_hint` is an index the caller already knows for this key (a
     /// previous call's result, or the host's own address join). It is
     /// VERIFIED, never trusted: the key at that index is derived and compared
-    /// first. Without a hint, or if the hint does not match, the indices the
-    /// voting pool holds ([`Self::provider_voting_tracked_window`]) are
-    /// scanned.
+    /// first. Without a hint, or if the hint does not match or is not an
+    /// index the account can derive (a hardened one), the indices the voting
+    /// pool holds ([`Self::provider_voting_tracked_window`]) are scanned.
     ///
     /// Blocking (takes the wallet-manager read lock): call from a plain
     /// thread, not from inside the async runtime.
@@ -89,8 +89,11 @@ impl PlatformWallet {
         };
         let network = self.network();
 
+        // Voting keys are non-hardened children: a hint that is not one
+        // names no key, so it is skipped like any other stale hint.
+        let hint = index_hint.filter(|hint| ChildNumber::from_normal_idx(*hint).is_ok());
         let scan = self.provider_voting_tracked_window()?;
-        for index in index_hint.into_iter().chain(0..scan) {
+        for index in hint.into_iter().chain(0..scan) {
             match self.voting_key_matches_at(index, target)? {
                 // No provider-voting-keys account at all: nothing to match.
                 None => return Err(not_in_wallet()),
@@ -133,8 +136,11 @@ impl PlatformWallet {
     /// `voting_key.key_hash160` before it emits a signature, so a wrong index
     /// or a wrong seed never signs.
     ///
-    /// A vote is safe to send again: Platform keeps one vote per masternode
-    /// and poll, and a repeated identical vote returns the recorded one.
+    /// A failure after the broadcast (the SDK's unconfirmed result) leaves the
+    /// vote possibly recorded. Read the masternode's vote on the poll before
+    /// voting again: Platform refuses a repeat of the recorded choice
+    /// (`MasternodeVoteAlreadyPresentError`), and every changed choice counts
+    /// against the masternode's vote changes.
     ///
     /// # Errors
     /// - [`PlatformWalletError::InvalidParameter`]: `signer` cannot sign
@@ -360,7 +366,8 @@ mod tests {
             let index = window - 1;
             let hash = voting_key_hash(&wallet, index);
 
-            for hint in [None, Some(window + 7)] {
+            // A hint past the pool, and one that is a hardened index.
+            for hint in [None, Some(window + 7), Some(0x8000_0000), Some(u32::MAX)] {
                 let found = wallet
                     .masternode_voting_key(Some(&hash), hint)
                     .expect("scanned key");

@@ -38,8 +38,10 @@ extension PlatformWalletManager {
     ///   the masternode or holds no voting key with the registered hash
     ///   (nothing was signed or sent); `.signingKeyUnavailable` when the
     ///   wallet's mnemonic cannot be read; Platform's own refusals otherwise.
-    ///   A vote may be sent again: Platform keeps one vote per masternode
-    ///   and poll.
+    ///   `.transactionBroadcastUnconfirmed` means the vote may have been
+    ///   recorded: read the masternode's vote on the poll before voting
+    ///   again, since Platform refuses a repeat of the recorded choice and
+    ///   counts every changed choice against the masternode's vote changes.
     public func castMasternodeContestedResourceVote(
         walletId: Data,
         proTxHash: Data,

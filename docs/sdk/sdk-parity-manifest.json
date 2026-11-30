@@ -3628,7 +3628,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote names the wallet, the masternode, the poll and the choice; Rust finds which ProviderVotingKeys key the masternode registered, derives it through the mnemonic resolver, signs and broadcasts, so no voting private key reaches Swift. The wrapper's input guards are unit-tested, and the key lookup, the signature and the locked-wallet refusal are unit-tested in platform-wallet. ContestDetailView offers it as Vote with a Wallet Masternode (WalletMasternodeVoteSheet.swift, TEST_PLAN VOTE-12). No gate recorded here casts such a vote against a network holding a masternode whose voting key is in the wallet. The vote is one call and may be sent again, so there is nothing to resume."
+          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote names the wallet, the masternode, the poll and the choice; Rust finds which ProviderVotingKeys key the masternode registered, derives it through the mnemonic resolver, signs and broadcasts, so no voting private key reaches Swift. The wrapper's input guards are unit-tested, and the key lookup, the signature and the locked-wallet refusal are unit-tested in platform-wallet. ContestDetailView offers it as Vote with a Wallet Masternode (WalletMasternodeVoteSheet.swift, TEST_PLAN VOTE-12). No gate recorded here casts such a vote against a network holding a masternode whose voting key is in the wallet. The vote is one call and nothing is stored for it, so there is nothing to resume."
         },
         "kotlin": {
           "sdk": "unsupported",
