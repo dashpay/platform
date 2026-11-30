@@ -64,10 +64,16 @@ pub enum EmergencySwitch {
     /// Identity keys of type `EDDSA_25519_HASH160`, which sign no state transition: adding one
     /// is refused.
     KeyTypeEddsa25519Hash160 = 6,
+    /// Every shielded pool, the credit pool and the pool of each token: a state transition
+    /// that carries a shielded bundle is refused, whether it moves value into a pool, inside
+    /// one or out of one. That is every shielded state transition, and a batch with a token
+    /// action on a token's pool or a document paid for from one. Reading a pool stays
+    /// allowed, and nothing already in a pool is changed.
+    ShieldedPools = 7,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 8] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -75,6 +81,7 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
     EmergencySwitch::KeyTypeEcdsaHash160,
     EmergencySwitch::KeyTypeBip13ScriptHash,
     EmergencySwitch::KeyTypeEddsa25519Hash160,
+    EmergencySwitch::ShieldedPools,
 ];
 
 impl EmergencySwitch {
@@ -142,6 +149,7 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeEcdsaHash160 => "KeyTypeEcdsaHash160",
             EmergencySwitch::KeyTypeBip13ScriptHash => "KeyTypeBip13ScriptHash",
             EmergencySwitch::KeyTypeEddsa25519Hash160 => "KeyTypeEddsa25519Hash160",
+            EmergencySwitch::ShieldedPools => "ShieldedPools",
         };
         write!(f, "{}", name)
     }

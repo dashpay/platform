@@ -16,7 +16,11 @@ use dpp::voting::votes::yes_no_vote::accessors::v0::YesNoVoteGettersV0;
 use dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-#[wasm_bindgen(typescript_custom_section)]
+// The custom section is a wasm-target artifact, so only the attribute is gated on it. The
+// constant itself stays visible to Rust, which lets the switch names this type lists be
+// checked against the ones rs-dpp has.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen(typescript_custom_section))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 const TS_TYPES: &str = r#"
 /**
  * A yes/no vote's answer, the same as a plain object and as JSON.
@@ -34,7 +38,8 @@ export type EmergencySwitchName =
     | "keyTypeBls12381"
     | "keyTypeEcdsaHash160"
     | "keyTypeBip13ScriptHash"
-    | "keyTypeEddsa25519Hash160";
+    | "keyTypeEddsa25519Hash160"
+    | "shieldedPools";
 
 /**
  * Vote serialized as a plain object.
@@ -306,3 +311,25 @@ fn names_its_poll_by_id() -> WasmDppError {
 impl_try_from_js_value!(VoteWasm, "Vote");
 impl_wasm_conversions_inner!(VoteWasm, Vote, Vote, VoteObjectJs, VoteJSONJs);
 impl_wasm_type_info!(VoteWasm, Vote);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::version::PlatformVersion;
+
+    /// `EmergencySwitchName` is written by hand, so a switch added to rs-dpp must be added to
+    /// it too: TypeScript callers could not name the new switch otherwise.
+    #[test]
+    fn should_name_every_emergency_switch_in_the_typescript_type() {
+        let existing =
+            EmergencySwitch::existing(PlatformVersion::latest()).expect("a known version");
+        assert!(!existing.is_empty());
+        for switch in existing {
+            let name = serde_json::to_string(switch).expect("a switch serializes to its name");
+            assert!(
+                TS_TYPES.contains(&format!("| {name}")),
+                "EmergencySwitchName lacks {name}"
+            );
+        }
+    }
+}

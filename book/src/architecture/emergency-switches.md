@@ -50,6 +50,7 @@ run time: which switches exist at a protocol version is
 | `KeyTypeEcdsaHash160` | The same for `ECDSA_HASH160` identity keys. |
 | `KeyTypeBip13ScriptHash` | Adding a key of that type (it signs nothing). |
 | `KeyTypeEddsa25519Hash160` | Adding a key of that type (it signs nothing). |
+| `ShieldedPools` | Every state transition that carries a shielded bundle, for the credit pool or for a token's pool, whichever way the value moves: shielding, shielded transfers, unshielding, shielded withdrawals, identities created or topped up from the pool, and in a batch the token actions on a token's pool and documents paid for from one. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.
@@ -67,6 +68,16 @@ Things worth knowing before anyone flips one:
 - **`StopTransfersToCore` cannot recall a transaction Core already holds.**
 - **A switch never gates what the system writes.** Block execution keeps writing
   masternode identity keys of every type.
+- **`ShieldedPools` is one switch for every pool**, the credit pool and the pool
+  of each token. It refuses value going in as well as value coming out: a
+  deposit into a pool whose proofs cannot be trusted is not safe either.
+- **Nothing inside a pool is touched.** Notes stay where they are, reads stay
+  open so wallets keep syncing, and each pool keeps its latest anchor while
+  nothing moves, so a note is spendable again when the pause ends. If the
+  switch goes off, what is in the pools stays there until a later protocol
+  version turns them back on or gives a way out.
+- **A refused shielded transition costs nothing**: the switch is checked before
+  the bundle's proof, and an asset lock that was to be shielded stays unspent.
 
 ## Flipping a switch
 
