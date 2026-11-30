@@ -1095,43 +1095,53 @@ fn should_keep_an_unreadable_used_funding_row_used_under_recovery() {
     );
 }
 
-/// A funding row whose index is past the normal child range names no key the
-/// account can derive or hand out. Under `LoadPolicy::Recovery` it is skipped
-/// and the wallet loads with its other pools; under Strict it fails the load.
+/// A funding row whose index is outside the normal child range (hardened,
+/// past `u32`, or negative: the column has no range constraint) names no key
+/// the account can derive or hand out. Under `LoadPolicy::Recovery` it is
+/// skipped, sets no issuance floor, and the wallet loads with its other pools;
+/// under Strict it fails the load.
 #[test]
 fn should_skip_a_funding_row_past_the_normal_index_range_under_recovery() {
-    let (persister, _tmp, path) = fresh_persister();
-    let w = wid(0xE9);
-    let (_wallet, _info, manifest) = funding_test_wallet(0x4E);
-    register_wallet(&persister, w, manifest, Vec::new());
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute(
-        "INSERT INTO core_address_pool \
-            (wallet_id, account_type, account_index, key_class, user_identity_id, \
-             friend_identity_id, pool_type, address_index, script, used) \
-         VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
-                 2, 2147483648, x'6a', 1)",
-        rusqlite::params![w.as_slice()],
-    )
-    .unwrap();
-    drop(conn);
-    drop(persister);
+    for (seed, stored_index) in [(0xE9u8, 2_147_483_648i64), (0xEA, 1i64 << 32), (0xEB, -1)] {
+        let (persister, _tmp, path) = fresh_persister();
+        let w = wid(seed);
+        let (_wallet, _info, manifest) = funding_test_wallet(seed);
+        register_wallet(&persister, w, manifest, Vec::new());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, user_identity_id, \
+                 friend_identity_id, pool_type, address_index, script, used) \
+             VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
+                     2, ?2, x'6a', 1)",
+            rusqlite::params![w.as_slice(), stored_index],
+        )
+        .unwrap();
+        drop(conn);
+        drop(persister);
 
-    assert!(
-        reopen(&path).load().is_err(),
-        "Strict refuses the contradictory row"
-    );
-    let recovery = SqlitePersister::open(
-        SqlitePersisterConfig::new(&path)
-            .with_load_policy(platform_wallet_storage::LoadPolicy::Recovery),
-    )
-    .unwrap();
-    let state = recovery.load().expect("tolerated under Recovery");
-    let mut restored = state.wallets[&w].wallet_info.clone();
-    let pool = unbound_top_up_pool(&mut restored);
-    assert!(!pool.addresses().contains_key(&2_147_483_648));
-    assert!(
-        !pool.addresses().values().any(|address| address.is_used()),
-        "the skipped row closes nothing"
-    );
+        assert!(
+            reopen(&path).load().is_err(),
+            "{stored_index}: Strict refuses the contradictory row"
+        );
+        let recovery = SqlitePersister::open(
+            SqlitePersisterConfig::new(&path)
+                .with_load_policy(platform_wallet_storage::LoadPolicy::Recovery),
+        )
+        .unwrap();
+        let state = recovery.load().expect("tolerated under Recovery");
+        let start = &state.wallets[&w];
+        assert!(
+            !start
+                .funding_issuance_floors
+                .contains_key(&key_wallet::account::AccountType::IdentityTopUpNotBoundToIdentity),
+            "{stored_index}: the skipped row sets no floor, which would close the pool"
+        );
+        let mut restored = start.wallet_info.clone();
+        let pool = unbound_top_up_pool(&mut restored);
+        assert!(
+            !pool.addresses().values().any(|address| address.is_used()),
+            "{stored_index}: the skipped row closes nothing"
+        );
+    }
 }

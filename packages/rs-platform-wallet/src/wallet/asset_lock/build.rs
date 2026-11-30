@@ -4291,9 +4291,13 @@ mod tests {
         let teardown = tokio::spawn(async move {
             let _guard = generation.teardown_guard().await;
         });
-        while manager.generation.try_payment_guard_owned().is_some() {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while manager.generation.try_payment_guard_owned().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the teardown queues for the gate, which then admits no new payment");
 
         let result = tokio::time::timeout(
             Duration::from_secs(5),

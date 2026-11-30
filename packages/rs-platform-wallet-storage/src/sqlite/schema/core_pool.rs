@@ -364,8 +364,11 @@ pub fn mark_funding_address_used(
 }
 
 /// One stored funding-address row: `(address_index, script, public_key, used)`,
-/// the public key only when an ECDSA key of the right width is stored.
-pub type FundingPoolRow = (u32, Vec<u8>, Option<Vec<u8>>, bool);
+/// the public key only when an ECDSA key of the right width is stored. The
+/// index is the stored value as is: the column has no range constraint, and
+/// one no account can derive is the loader's to tolerate or refuse
+/// (`restore_asset_lock_funding_pools`), not a reason to fail this read.
+pub type FundingPoolRow = (i64, Vec<u8>, Option<Vec<u8>>, bool);
 
 /// Load every stored row of one funding account's pool, ordered by index,
 /// whether or not it carries key material.
@@ -402,10 +405,7 @@ pub fn load_funding_pool_rows(
     ])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let address_index = crate::sqlite::util::safe_cast::i64_to_u32(
-            "core_address_pool.address_index",
-            row.get::<_, i64>(0)?,
-        )?;
+        let address_index = row.get::<_, i64>(0)?;
         blob::check_size(row.get::<_, i64>(1)?)?;
         let script = row.get::<_, Vec<u8>>(2)?;
         let ecdsa_key = row.get::<_, Option<i64>>(3)? == Some(KEY_TYPE_ECDSA)

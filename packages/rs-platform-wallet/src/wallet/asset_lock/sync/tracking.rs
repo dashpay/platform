@@ -920,6 +920,7 @@ pub(crate) fn not_an_unbound_top_up(
 
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
+#[derive(Clone, Debug)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
@@ -935,6 +936,15 @@ impl TrackedResumeMetadata {
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
         }
+    }
+
+    /// Whether `other` is the lock this row was, as far as a resume's
+    /// authorization can tell: same role, same index, same recipient.
+    /// Status is left out; it is what a resume moves.
+    pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
+        self.funding_type == other.funding_type
+            && self.identity_index == other.identity_index
+            && self.identity_recipient == other.identity_recipient
     }
 }
 
