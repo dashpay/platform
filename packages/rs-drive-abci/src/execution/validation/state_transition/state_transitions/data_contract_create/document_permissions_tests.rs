@@ -938,3 +938,63 @@ async fn should_check_a_by_id_role_leaf_naming_another_contract() {
         }
     }
 }
+
+/// A role no type names has no referring type yet, but its `where` entries are still judged on
+/// the side they read of the found document: a property the found type lacks, or a literal it
+/// cannot hold, is refused at the create, in the contract or in another one.
+#[tokio::test]
+async fn should_check_the_referenced_side_of_a_role_no_type_names() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let unnamed = |mut contract: Value| {
+        if let Some(permissions) =
+            contract["documentSchemas"]["event"]["permissions"].as_object_mut()
+        {
+            permissions.remove("registeredPost");
+            permissions.remove("seniorsPost");
+        }
+        contract
+    };
+    let foreign_with_where = |where_entries: Value| {
+        let mut leaf = profile_by_owner();
+        leaf["where"] = where_entries;
+        unnamed(club_naming(registry, leaf))
+    };
+    for (nonce, (what, contract)) in (2u64..).zip([
+        (
+            "another contract's type without the property",
+            foreign_with_where(json!({ "ghost": { "const": "x" } })),
+        ),
+        (
+            "a literal another contract's property cannot hold",
+            foreign_with_where(json!({ "name": { "const": 7 } })),
+        ),
+        (
+            "the contract's own type without the property",
+            unnamed(club_with_senior(
+                json!({ "rank": { "const": "senior" } }),
+                None,
+            )),
+        ),
+    ]) {
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+                assert_eq!(error.code(), 40126, "{what}: {error:?}")
+            }
+            result => panic!("{what}: expected a paid refusal, got {result:?}"),
+        }
+    }
+    let (state_transition, _) = create_transition_with_nonce(
+        &owner,
+        parsed(&foreign_with_where(json!({ "name": { "const": "alice" } }))),
+        5,
+    )
+    .await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "a role no type names whose where the profile can hold",
+    );
+}

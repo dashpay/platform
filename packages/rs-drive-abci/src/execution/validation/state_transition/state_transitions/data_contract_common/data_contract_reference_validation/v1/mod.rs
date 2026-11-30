@@ -765,6 +765,24 @@ fn validate_role_leaves_v1(
                 }
             }
             let Some(foreign_contract_id) = foreign_contract_id else {
+                // A role no type names, in the contract itself: its where entries on the side
+                // they read of the found type
+                if naming_types.is_empty() {
+                    if let Some(found_type) =
+                        contract.document_type_optional_for_name(leaf.document_type_name())
+                    {
+                        let result = referenced_where_error_v1(
+                            contract,
+                            found_type,
+                            &as_reference,
+                            &declaration_path,
+                            platform_version,
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(result);
+                        }
+                    }
+                }
                 continue;
             };
 
@@ -828,6 +846,16 @@ fn validate_role_leaves_v1(
                         ));
                     }
                 }
+                let result = referenced_where_error_v1(
+                    &fetch_info.contract,
+                    found_type,
+                    &as_reference,
+                    &declaration_path,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(result);
+                }
             }
             if let Some(reason) = role_source_error(leaf, found_type) {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -835,6 +863,112 @@ fn validate_role_leaves_v1(
                         .into(),
                 ));
             }
+        }
+    }
+    Ok(SimpleConsensusValidationResult::new())
+}
+
+/// Checks the `where` entries of the role leaf `as_reference`, of a role no type names yet, on
+/// the side they read of the found type `referenced_document_type`, of `referenced_contract`,
+/// as the per-leaf check does with a referring type ([`validate_reference_target_declaration_v1`],
+/// 40126): each reads a property the type defines and stores (or a system value it records),
+/// one holding a single value unless a `contains` or `containsAll` reads a typed array of it; a
+/// literal is one that property can hold; an ordering compares integers; the writer, the
+/// acting identity, faces an identifier. What the referring side holds is judged once a type
+/// names the role.
+fn referenced_where_error_v1(
+    referenced_contract: &DataContract,
+    referenced_document_type: DocumentTypeRef,
+    as_reference: &DocumentPropertyReferenceTarget,
+    declaration_path: &str,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let Some(declaration) = as_reference.as_any_document_reference() else {
+        return Ok(SimpleConsensusValidationResult::new());
+    };
+    let invalid = |referring: String, referenced: &str, reason: &str| {
+        SimpleConsensusValidationResult::new_with_error(
+            ReferencedDocumentPropertyAgreementInvalidError::new(
+                declaration_path.to_string(),
+                referring,
+                referenced.to_string(),
+                reason.to_string(),
+            )
+            .into(),
+        )
+    };
+    for (referring_property, referenced_property) in declaration.property_agreement {
+        if let Some(reason) = referenced_side_error(
+            referenced_contract,
+            referenced_document_type,
+            referenced_property,
+            platform_version,
+        )? {
+            return Ok(invalid(
+                referring_property.clone(),
+                referenced_property,
+                reason,
+            ));
+        }
+    }
+    for (referenced_property, condition) in declaration.where_conditions {
+        let invalid = |reason: &str| invalid(condition.to_string(), referenced_property, reason);
+        if let Some(reason) = referenced_side_error(
+            referenced_contract,
+            referenced_document_type,
+            referenced_property,
+            platform_version,
+        )? {
+            return Ok(invalid(reason));
+        }
+        if condition.reads_a_list() {
+            let Some(referenced) = typed_array_property(
+                referenced_document_type.flattened_properties(),
+                referenced_property,
+            ) else {
+                return Ok(invalid(
+                    "contains and containsAll read the elements of a typed array, and the \
+                     referenced property is none",
+                ));
+            };
+            if let Some(reason) = list_element_error(referenced) {
+                return Ok(invalid(reason));
+            }
+            continue;
+        }
+        let Some(literal_kind) =
+            WhereLiteralKind::of_referenced(referenced_document_type, referenced_property)
+        else {
+            return Ok(invalid(
+                "the referenced property holds no single value a where entry compares: a \
+                 float, an object or an array",
+            ));
+        };
+        if let Some(reason) = where_condition_literal_error(
+            referenced_document_type,
+            referenced_contract.schema_defs(),
+            referenced_property,
+            literal_kind,
+            condition,
+        )
+        .map_err(|error| Error::Protocol(error.into()))?
+        {
+            return Ok(invalid(&reason));
+        }
+        match condition {
+            WhereCondition::NotEqual(WhereNotEqualBound::Writer)
+                if literal_kind != WhereLiteralKind::Identifier =>
+            {
+                return Ok(invalid(
+                    "$ownerId, the writer, is an identifier, so the referenced side must be one",
+                ));
+            }
+            WhereCondition::Ordering { .. } if literal_kind != WhereLiteralKind::Integer => {
+                return Ok(invalid(
+                    "an ordering compares integers, and the referenced property is no integer",
+                ));
+            }
+            _ => {}
         }
     }
     Ok(SimpleConsensusValidationResult::new())
