@@ -31528,7 +31528,7 @@ proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpoi
 proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.toObject = function(includeInstance, msg) {
   var f, obj = {
     status: jspb.Message.getFieldWithDefault(msg, 1, 0),
-    remainingCredits: jspb.Message.getFieldWithDefault(msg, 2, "0")
+    remainingCredits: msg.hasRemainingCredits() ? msg.getRemainingCredits() : undefined
   };
 
   if (includeInstance) {
@@ -31856,7 +31856,7 @@ proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOut
  * @return {!proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0} returns this
 */
 proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.prototype.setAssetLockOutpointInfo = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.oneofGroups_[0], value);
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.oneofGroups_[0], value == null ? undefined : value);
 };
 
 
@@ -31893,7 +31893,7 @@ proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOut
  * @return {!proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0} returns this
 */
 proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.prototype.setProof = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.oneofGroups_[0], value);
+  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.oneofGroups_[0], value == null ? undefined : value);
 };
 
 

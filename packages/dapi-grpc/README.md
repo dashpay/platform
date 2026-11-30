@@ -165,7 +165,14 @@ together, with generated-output compatibility checks. Ordinary builds never
 install system packages or start containers.
 
 Generation stages all languages before replacing `clients/`, so a failed plugin
-preserves the previous output. Java, Objective-C and Python are generated for
+preserves the previous output. `scripts/patch-asset-lock-clients.py` corrects the
+locked JavaScript generators' asset-lock optional-field, enum, unsigned-integer,
+submessage-merge and oneof edge cases during staging. It checks the expected
+generated shapes and fails without replacing clients if they change; do not
+hand-edit the generated clients. The patches are scoped to the asset-lock API,
+with existing-message decoding enabled on its scalar Proof/ResponseMetadata
+submessages only for callers that supply a merge target.
+Java, Objective-C and Python are generated for
 repository consumers; the NPM archive continues to exclude them and ships the
 Node and web clients. Run the generation regressions after installing the tools:
 
