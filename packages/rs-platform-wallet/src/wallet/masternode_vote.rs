@@ -34,14 +34,16 @@ use key_wallet::bip32::{ChildNumber, DerivationPath};
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
 use crate::error::PlatformWalletError;
-use crate::wallet::masternode_withdrawal::DerivedKeyIdentitySigner;
+use crate::wallet::masternode_withdrawal::{DerivedKeyIdentitySigner, PROVIDER_KEY_WINDOW};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
 
 /// The wallet's `ProviderVotingKeys` key a masternode registered as its
 /// voting key. Produced by [`PlatformWallet::masternode_voting_key`];
-/// consumed by [`PlatformWallet::masternode_cast_vote`].
+/// consumed by [`PlatformWallet::masternode_cast_vote`]. Built only by the
+/// wallet, so the index, the path and the hash always belong together.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MasternodeVotingKey {
     /// Index of the key in the wallet's `ProviderVotingKeys` account.
     pub index: u32,
@@ -63,7 +65,8 @@ impl PlatformWallet {
     /// VERIFIED, never trusted: the key at that index is derived and compared
     /// first. Without a hint, or if the hint does not match or is not an
     /// index the account can derive (a hardened one), the indices the voting
-    /// pool holds ([`Self::provider_voting_tracked_window`]) are scanned.
+    /// pool holds ([`Self::provider_voting_tracked_window`]) are scanned, and
+    /// never fewer than the first 20.
     ///
     /// Blocking (takes the wallet-manager read lock): call from a plain
     /// thread, not from inside the async runtime.
@@ -92,7 +95,11 @@ impl PlatformWallet {
         // Voting keys are non-hardened children: a hint that is not one
         // names no key, so it is skipped like any other stale hint.
         let hint = index_hint.filter(|hint| ChildNumber::from_normal_idx(*hint).is_ok());
-        let scan = self.provider_voting_tracked_window()?;
+        // At least the floor the owner-key lookup scans: a restored wallet's
+        // voting pool may not have reached the registered key's index yet.
+        let scan = self
+            .provider_voting_tracked_window()?
+            .max(PROVIDER_KEY_WINDOW);
         for index in hint.into_iter().chain(0..scan) {
             match self.voting_key_matches_at(index, target)? {
                 // No provider-voting-keys account at all: nothing to match.
@@ -338,8 +345,8 @@ mod tests {
     async fn should_find_the_voting_key_at_a_hinted_index() {
         let (wallet, _) = wallet_and_signer().await;
         let network = wallet.network();
-        // Past any pool depth: only the hint can find it.
-        let index = 41;
+        // Past the scan: only the hint can find it.
+        let index = 4100;
 
         let found = block_in_place(|| {
             let hash = voting_key_hash(&wallet, index);
@@ -362,12 +369,12 @@ mod tests {
             let window = wallet
                 .provider_voting_tracked_window()
                 .expect("voting window");
-            assert!(window > 0, "the test wallet's voting pool holds keys");
-            let index = window - 1;
+            // The last index of the scan, whether the pool or the floor sets it.
+            let index = window.max(PROVIDER_KEY_WINDOW) - 1;
             let hash = voting_key_hash(&wallet, index);
 
             // A hint past the pool, and one that is a hardened index.
-            for hint in [None, Some(window + 7), Some(0x8000_0000), Some(u32::MAX)] {
+            for hint in [None, Some(index + 7), Some(0x8000_0000), Some(u32::MAX)] {
                 let found = wallet
                     .masternode_voting_key(Some(&hash), hint)
                     .expect("scanned key");

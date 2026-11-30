@@ -67,8 +67,9 @@ extension PlatformWalletManager {
             return nil
         }()
 
-        let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { () -> UInt32 in
+        // Admitted, so `shutdown()` waits for the native call instead of
+        // destroying the manager under it.
+        return try await withAdmittedNativeOperation("castMasternodeContestedResourceVote") { handle -> UInt32 in
             // Resolver-backed signer: the mnemonic is fetched from the
             // Keychain inside the resolver vtable Rust-side. Kept alive
             // across the synchronous FFI call, whose callback fires during it.
@@ -111,6 +112,6 @@ extension PlatformWalletManager {
                 throw PlatformWalletError(result: result)
             }
             return outIndex
-        }.value
+        }
     }
 }
