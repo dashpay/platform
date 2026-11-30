@@ -9,6 +9,7 @@
 //! the form FIPS 204 recommends storing. It is the same size as the private key of every other
 //! key type.
 
+use crate::ProtocolError;
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, Keypair, MlDsa65, Seed, Signature, Signer, SigningKey,
     Verifier, VerifyingKey,
@@ -42,8 +43,21 @@ pub enum MlDsa65Error {
     SigningFailed,
 }
 
+/// The size of an ML-DSA-65 private key: the seed its key pair is expanded from.
+pub const SEED_SIZE: usize = 32;
+
+/// Reads `private_key` as the seed of an ML_DSA_65 key. The one place that decides what size
+/// a private key of the type has, for every caller that is handed one as a slice.
+pub fn seed_from_private_key(private_key: &[u8]) -> Result<&[u8; SEED_SIZE], ProtocolError> {
+    private_key
+        .try_into()
+        .map_err(|_| ProtocolError::PrivateKeySizeError {
+            got: private_key.len() as u32,
+        })
+}
+
 /// The encoded public key of the key pair `seed` expands into.
-pub fn public_key_from_seed(seed: &[u8; 32]) -> Vec<u8> {
+pub fn public_key_from_seed(seed: &[u8; SEED_SIZE]) -> Vec<u8> {
     SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed))
         .verifying_key()
         .encode()
@@ -51,7 +65,7 @@ pub fn public_key_from_seed(seed: &[u8; 32]) -> Vec<u8> {
 }
 
 /// Signs `data` with the key pair `seed` expands into.
-pub fn sign(data: &[u8], seed: &[u8; 32]) -> Result<Vec<u8>, MlDsa65Error> {
+pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
     SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed))
         .try_sign(data)
         .map(|signature| signature.encode().to_vec())
@@ -80,6 +94,23 @@ mod tests {
     use super::*;
 
     const SEED: [u8; 32] = [7; 32];
+
+    #[test]
+    fn should_read_only_a_32_byte_private_key_as_a_seed() {
+        assert_eq!(
+            seed_from_private_key(&SEED).expect("expected a seed"),
+            &SEED
+        );
+        for size in [0, 31, 33, 64] {
+            assert!(
+                matches!(
+                    seed_from_private_key(&vec![7; size]),
+                    Err(ProtocolError::PrivateKeySizeError { got }) if got as usize == size
+                ),
+                "{size} bytes"
+            );
+        }
+    }
 
     #[test]
     fn should_derive_a_public_key_of_the_encoded_size() {

@@ -1149,16 +1149,6 @@ fn active_version_range_for_contract(
     }
 }
 
-/// The private key of an ML_DSA_65 key: the 32 byte seed its key pair is expanded from.
-#[cfg(feature = "state-transition-signing")]
-fn ml_dsa_65_seed(private_key: &[u8]) -> Result<&[u8; 32], ProtocolError> {
-    private_key
-        .try_into()
-        .map_err(|_| ProtocolError::PrivateKeySizeError {
-            got: private_key.len() as u32,
-        })
-}
-
 /// The active range of a format no state transition may carry: it contains no protocol
 /// version.
 #[allow(clippy::reversed_empty_ranges)]
@@ -2202,7 +2192,7 @@ impl StateTransition {
                 self.sign_by_private_key(private_key, identity_public_key.key_type(), bls)
             }
             KeyType::ML_DSA_65 => {
-                let seed = ml_dsa_65_seed(private_key)?;
+                let seed = ml_dsa_65::seed_from_private_key(private_key)?;
 
                 if ml_dsa_65::public_key_from_seed(seed).as_slice()
                     != identity_public_key.data().as_slice()
@@ -2262,8 +2252,9 @@ impl StateTransition {
             }
 
             KeyType::ML_DSA_65 => {
-                let signature = ml_dsa_65::sign(&data, ml_dsa_65_seed(private_key)?)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                let signature =
+                    ml_dsa_65::sign(&data, ml_dsa_65::seed_from_private_key(private_key)?)
+                        .map_err(|e| ProtocolError::Generic(e.to_string()))?;
                 if !self.set_signature(signature.into()) {
                     return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
                         needed: self.required_number_of_private_keys(),

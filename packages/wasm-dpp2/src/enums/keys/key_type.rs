@@ -73,18 +73,21 @@ impl TryFrom<&JsValue> for KeyTypeWasm {
                 None => Err(WasmDppError::invalid_argument(
                     "cannot read value from enum",
                 )),
-                Some(enum_val) => match enum_val as u8 {
-                    0 => Ok(KeyTypeWasm::ECDSA_SECP256K1),
-                    1 => Ok(KeyTypeWasm::BLS12_381),
-                    2 => Ok(KeyTypeWasm::ECDSA_HASH160),
-                    3 => Ok(KeyTypeWasm::BIP13_SCRIPT_HASH),
-                    4 => Ok(KeyTypeWasm::EDDSA_25519_HASH160),
-                    5 => Ok(KeyTypeWasm::ML_DSA_65),
-                    _ => Err(WasmDppError::invalid_argument(format!(
-                        "unsupported key type ({})",
-                        enum_val
-                    ))),
-                },
+                // Only a whole number that fits a byte is cast: the cast alone would read 5.5
+                // as 5, and -1 and NaN as 0. Which bytes are key types is dpp's to say.
+                Some(enum_val) => {
+                    let key_type = (enum_val.fract() == 0.0
+                        && (0.0..=f64::from(u8::MAX)).contains(&enum_val))
+                    .then(|| KeyType::try_from(enum_val as u8).ok())
+                    .flatten();
+                    match key_type {
+                        Some(key_type) => Ok(key_type.into()),
+                        None => Err(WasmDppError::invalid_argument(format!(
+                            "unsupported key type ({})",
+                            enum_val
+                        ))),
+                    }
+                }
             }
         }
     }

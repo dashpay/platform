@@ -324,6 +324,63 @@ mod tests {
         }
     }
 
+    /// `RIPEMD160(SHA256(public key))` of the ML-DSA-65 key pair of the seed `07…07`, as OpenSSL
+    /// 4.1.0 gives it (`openssl genpkey -algorithm ML-DSA-65 -pkeyopt hexseed:0707…07`, the raw
+    /// public key through `openssl dgst -sha256 -binary` and `openssl dgst -ripemd160`).
+    const ML_DSA_65_KEY_HASH_OF_SEED_7: &str = "c0442bceeb999841ec0c2676717b2eda476c2237";
+
+    fn ml_dsa_65_key(data: Vec<u8>) -> IdentityPublicKeyV0 {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            data: data.into(),
+            read_only: false,
+            disabled_at: None,
+        }
+    }
+
+    /// An ML_DSA_65 key is found by the hash of its whole 1,952 byte public key. The digest is
+    /// pinned, not only recomputed, so a change of what is hashed cannot pass unnoticed.
+    #[test]
+    fn should_hash_the_whole_ml_dsa_65_public_key() {
+        let data = ml_dsa_65::public_key_from_seed(&[7u8; 32]);
+        assert_eq!(data.len(), ml_dsa_65::PUBLIC_KEY_SIZE);
+        let hash = ml_dsa_65_key(data.clone())
+            .public_key_hash()
+            .expect("expected the hash of a 1,952 byte key");
+        assert_eq!(hash, ripemd160_sha256(data.as_slice()));
+        assert_eq!(hex::encode(hash), ML_DSA_65_KEY_HASH_OF_SEED_7);
+    }
+
+    #[test]
+    fn should_not_hash_ml_dsa_65_key_data_that_is_not_1952_bytes() {
+        for size in [1, 20, 1951, 1953] {
+            match ml_dsa_65_key(vec![7u8; size]).public_key_hash() {
+                Err(ProtocolError::ParsingError(message)) => assert!(
+                    message.contains("1952 bytes for ml-dsa-65 key"),
+                    "{size} bytes: {message}"
+                ),
+                other => panic!("{size} bytes: expected a parsing error, got {other:?}"),
+            }
+        }
+    }
+
+    /// The private key of an ML_DSA_65 key is the seed its public key is expanded from, so
+    /// only that seed matches the key.
+    #[test]
+    fn should_match_an_ml_dsa_65_key_only_with_the_seed_it_is_expanded_from() {
+        let key = ml_dsa_65_key(ml_dsa_65::public_key_from_seed(&[7u8; 32]));
+        assert!(key
+            .validate_private_key_bytes(&[7u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+        assert!(!key
+            .validate_private_key_bytes(&[8u8; 32], Network::Testnet)
+            .expect("expected the seed to be checked"));
+    }
+
     #[test]
     fn test_public_key_hash_bls_returns_ripemd160_sha256_of_data() {
         use crate::util::hash::ripemd160_sha256;

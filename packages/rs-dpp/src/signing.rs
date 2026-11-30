@@ -163,13 +163,8 @@ impl PlatformMessageSignable for &[u8] {
             }
 
             KeyType::ML_DSA_65 => {
-                let seed: &[u8; 32] =
-                    private_key
-                        .try_into()
-                        .map_err(|_| ProtocolError::PrivateKeySizeError {
-                            got: private_key.len() as u32,
-                        })?;
-                ml_dsa_65::sign(self, seed).map_err(|e| ProtocolError::Generic(e.to_string()))
+                ml_dsa_65::sign(self, ml_dsa_65::seed_from_private_key(private_key)?)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
         }
     }

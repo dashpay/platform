@@ -67,7 +67,8 @@ use tokio::sync::oneshot;
 /// `Signer<PlatformAddress>` impls without an ABI change.
 ///
 /// The Swift side dispatches on this tag in the trampoline:
-/// `key_type < 5` → look up `PersistentPublicKey` by raw pubkey bytes;
+/// a `KeyType` value → look up `PersistentPublicKey` by raw pubkey bytes
+/// (an `ML_DSA_65` key is refused: the Swift signer signs ECDSA only);
 /// `key_type == 0xFF` → look up `PersistentPlatformAddress` by the
 /// 20-byte address hash. See `KeychainSigner.swift`.
 pub const SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH: u8 = 0xFF;
@@ -490,7 +491,7 @@ impl Signer<IdentityPublicKey> for VTableSigner {
 // The `Signer` trait in `rs-dpp` is generic over `K`, so the same
 // `VTableSigner` struct can satisfy both bounds — the FFI vtable
 // chooses what to do based on the `key_type` discriminant byte:
-// the standard `KeyType` values (0–4) for identity-key signing, and
+// the standard `KeyType` values (0–5) for identity-key signing, and
 // [`SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH`] (0xFF) for address signing.
 // The byte payload across the FFI is the 20-byte address hash, so the
 // Swift side can look up the matching SwiftData
@@ -904,7 +905,7 @@ pub unsafe extern "C" fn dash_sdk_signer_destroy(handle: *mut SignerHandle) {
 /// - `Inner::Native` delegates to the wrapped Rust `Signer`, which compares
 ///   the key material it holds.
 ///
-/// `key_type` is the `dpp::identity::KeyType` discriminant byte (0–4). This
+/// `key_type` is the `dpp::identity::KeyType` discriminant byte (0–5). This
 /// FFI is for *identity* public keys only; the `0xFF` platform-address tag
 /// (and any other out-of-range byte) returns `false`.
 ///
@@ -931,7 +932,7 @@ pub unsafe extern "C" fn dash_sdk_signer_can_sign(
     }
 
     // This FFI is for identity public keys only. `KeyType::try_from` rejects
-    // anything outside 0–4 (including the 0xFF platform-address tag), so an
+    // anything outside 0–5 (including the 0xFF platform-address tag), so an
     // out-of-range byte fails closed.
     let key_type = match dash_sdk::dpp::identity::KeyType::try_from(key_type) {
         Ok(kt) => kt,
@@ -1538,8 +1539,8 @@ mod tests {
             "identity-key signing must NOT use the platform-address tag"
         );
         assert!(
-            key_type < 5,
-            "identity-key signing must use a real KeyType discriminant (0–4); got {key_type}"
+            KeyType::try_from(key_type).is_ok(),
+            "identity-key signing must use a real KeyType discriminant (0–5); got {key_type}"
         );
     }
 }
