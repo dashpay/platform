@@ -28,7 +28,7 @@ use dpp::dashcore_rpc::dashcore_rpc_json::{MasternodeListItem, MasternodeType};
 use dpp::identifier::Identifier;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{IdentityPublicKey, KeyType};
+use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity};
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
@@ -40,7 +40,10 @@ use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchFlip, EmergencySwitchStatus};
+use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+use dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0;
+use dpp::voting::votes::yes_no_vote::YesNoVote;
 use dpp::voting::votes::Vote;
 use dpp::withdrawal::Pooling;
 use rand::prelude::StdRng;
@@ -649,7 +652,7 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
 
     // Every other transition a key of that type signs is refused.
     let platform_state = platform.state.load();
-    let signing_identity = dpp::identity::PartialIdentity {
+    let signing_identity = PartialIdentity {
         id: evonodes[3].pro_tx_hash,
         loaded_public_keys: [(evonodes[3].voting_key.id(), evonodes[3].voting_key.clone())].into(),
         balance: None,
@@ -657,13 +660,10 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
         not_found_public_keys: Default::default(),
     };
     let yes_no_vote = MasternodeVoteTransition::try_from_vote_with_signer(
-        Vote::YesNoVote(dpp::voting::votes::yes_no_vote::YesNoVote::V0(
-            dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0 {
-                vote_poll_id: Identifier::new([9; 32]),
-                vote_choice:
-                    dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice::Yes,
-            },
-        )),
+        Vote::YesNoVote(YesNoVote::V0(YesNoVoteV0 {
+            vote_poll_id: Identifier::new([9; 32]),
+            vote_choice: YesNoAbstainVoteChoice::Yes,
+        })),
         &evonodes[3].signer,
         evonodes[3].pro_tx_hash,
         &evonodes[3].voting_key,

@@ -13,9 +13,11 @@ use dash_sdk::platform::emergency_switches::{
     EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
 use dash_sdk::platform::Fetch;
+use dash_sdk::Sdk;
 use js_sys::{Array, BigInt, Object};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::JsValue;
+use wasm_dpp2::error::WasmDppError;
 use wasm_dpp2::identifier::{IdentifierLikeJs, IdentifierWasm};
 use wasm_dpp2::utils::{try_from_options_with, try_to_string};
 use wasm_dpp2::VoteWasm;
@@ -170,7 +172,7 @@ impl WasmSdk {
     ) -> Result<JsValue, WasmSdkError> {
         let statuses = statuses.unwrap_or_default();
         let array = Array::new();
-        let sdk: &dash_sdk::Sdk = self.as_ref();
+        let sdk: &Sdk = self.as_ref();
         let switches = EmergencySwitch::existing(sdk.version())
             .map_err(|error| WasmSdkError::generic(error.to_string()))?;
         for switch in switches {
@@ -300,13 +302,11 @@ impl WasmSdk {
         let switch = switch_from_name(&emergency_switch)?;
         let flipped = try_from_options_with(&options, "flipped", |value| {
             value.as_bool().ok_or_else(|| {
-                wasm_dpp2::error::WasmDppError::invalid_argument(
-                    "flipped must be a boolean".to_string(),
-                )
+                WasmDppError::invalid_argument("flipped must be a boolean".to_string())
             })
         })?;
         let signing = MasternodeVoteSigning::from_options(&options)?;
-        let sdk: &dash_sdk::Sdk = self.as_ref();
+        let sdk: &Sdk = self.as_ref();
         let vote = sdk.emergency_switch_vote(switch, flipped).await?;
         self.put_masternode_vote(pro_tx_hash, vote, signing).await
     }
