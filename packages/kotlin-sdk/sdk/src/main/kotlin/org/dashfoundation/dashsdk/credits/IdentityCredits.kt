@@ -592,8 +592,12 @@ class IdentityCredits internal constructor(
      * and nothing is assigned. A lock already recording another identity is
      * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch];
      * the same identity again is a no-op. The persister records the identity
-     * alone, and only once that commits can a resume pay it: on any failure
-     * nothing was stored, and any identity may be assigned again.
+     * alone, and only once that commits can a resume pay it. A refusal
+     * before that (the lookup, the mismatch, the acknowledgement) stores
+     * nothing. Any other failure, or a cancellation while the native call
+     * runs, may come after the identity was stored: re-read the tracked lock
+     * ([TrackedAssetLock.identityRecipient]) before offering another
+     * identity. Retrying the same identity is always safe.
      *
      * A lock that records no recipient was not built with one (it was
      * rebuilt from the chain or recovered from a stored record), so Platform
