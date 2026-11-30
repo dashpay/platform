@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **61**
+Capabilities tracked: **62**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 41 | 18 | 1 | 1 |
-| Swift | Example app | 7 | 40 | 4 | 10 |
-| Kotlin | SDK | 31 | 22 | 7 | 1 |
-| Kotlin | Example app | 7 | 35 | 8 | 11 |
+| Swift | SDK | 41 | 19 | 1 | 1 |
+| Swift | Example app | 7 | 40 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 7 | 1 |
+| Kotlin | Example app | 7 | 35 | 9 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 39 |
-| Kotlin | 9 | 18 | 34 |
+| Swift | 2 | 20 | 40 |
+| Kotlin | 9 | 18 | 35 |
 
 ## Capability status
 
@@ -85,6 +85,7 @@ Capabilities tracked: **61**
 | `dashpay.shielded_tips` | supported / partial / required | supported / partial / required |
 | `shielded.shield_from_identity_to_recipient` | supported / unsupported / not_applicable | supported / unsupported / not_applicable |
 | `network.masternodes_by_voting_key` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
+| `voting.emergency_switches` | partial / unsupported / not_applicable | partial / unsupported / not_applicable |
 
 Source: [`docs/sdk/sdk-parity-manifest.json`](../../docs/sdk/sdk-parity-manifest.json).
 Detailed legacy view mapping remains in [`PARITY.md`](PARITY.md), but its manual totals are not authoritative.

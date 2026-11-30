@@ -9,6 +9,7 @@ use crate::execution::validation::state_transition::processor::addresses_minimum
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
+use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::identity_based_signature::StateTransitionIdentityBasedSignatureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::{
@@ -86,6 +87,22 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
         // Currently only identity create
         None
     };
+
+    // An emergency switch that is paused or off refuses what it gates, without a fee: a
+    // withdrawal to Core, a spend from a platform address, a transition signed with or adding
+    // an identity key of a gated type. After the signature, whose verification loaded the
+    // signing key this reads the type of. Added in place in this shipped generation:
+    // `validate_emergency_switches` is `None` in the validation tables of every protocol
+    // version before 16, where the call returns without reading anything.
+    let result = state_transition.validate_emergency_switches(
+        maybe_identity.as_ref(),
+        platform.state,
+        block_info.time_ms,
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+    }
 
     if state_transition.has_address_witness_validation(platform_version)? {
         let result = state_transition.validate_address_witnesses(
