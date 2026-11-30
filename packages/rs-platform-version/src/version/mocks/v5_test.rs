@@ -13,8 +13,8 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// Protocol version 16 with the document permission tables: parser generation 5, the native
 /// schema check that admits `permissions`, config V3 with shared roles, the compiled document
 /// type form that stores permissions, the permission limits and the update checks that freeze
-/// them, and the contract create check of role leaves naming another contract. No network runs
-/// it: it exercises the permission model where no protocol version selects it.
+/// them, and the contract create and update checks of role leaves. No network runs it: it
+/// exercises the permission model where no protocol version selects it.
 pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
     protocol_version: TEST_PROTOCOL_VERSION_5,
     dpp: DPPVersion {

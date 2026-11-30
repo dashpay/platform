@@ -150,8 +150,8 @@ pub struct DriveAbciStateTransitionValidationVersions {
     /// Validation of the `refersTo` reference declarations a contract's
     /// document types carry, run at contract create and update. Only
     /// reachable from contract create/update state validation 1 and above.
-    /// From 1, contract create also checks the leaves of the contract's
-    /// shared roles that name another contract.
+    /// From 1, contract create and update also check the leaves of the
+    /// contract's shared roles.
     pub data_contract_reference_validation: FeatureVersion,
     pub batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions,
     pub identity_create_from_addresses_state_transition: DriveAbciStateTransitionValidationVersion,
