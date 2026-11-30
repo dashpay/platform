@@ -32,6 +32,14 @@ def merge_decoder(source, name):
     return source[:match.start()] + block + source[match.end():]
 
 
+def patch_shared_pbjs_dictionaries(source, type_name, next_type_name):
+    start = source.index(type_name)
+    end = next_type_name if isinstance(next_type_name, int) else source.index(next_type_name, start)
+    block = source[start:end]
+    block = block.replace('message.hasOwnProperty(', 'Object.prototype.hasOwnProperty.call(message, ')
+    return source[:start] + block + source[end:]
+
+
 def patch_pbjs(source):
     start = source.index('v0.GetAssetLockOutpointInfoRequest = (function() {')
     end = source.index('return GetAssetLockOutpointInfoResponse;', start)
@@ -76,13 +84,54 @@ def patch_pbjs(source):
     for name in ('GetAssetLockOutpointInfoRequestV0', 'GetAssetLockOutpointInfoResponseV0',
                  'AssetLockOutpointInfo', 'Proof', 'ResponseMetadata'):
         source = merge_decoder(source, name)
+    source = patch_shared_pbjs_dictionaries(
+        source, 'v0.Proof = (function()', '\n                    v0.ResponseMetadata = (function()')
+    metadata_start = source.index('v0.ResponseMetadata = (function()')
+    metadata_end = source.index('\n                    v0.', metadata_start + 10)
+    source = patch_shared_pbjs_dictionaries(
+        source, 'v0.ResponseMetadata = (function()', metadata_end)
     return source
 
 
 def patch_jspb(source):
+    def merge_jspb_fields_in_decoder(source, decoder, fields):
+        marker = f'{decoder} = function(msg, reader) {{'
+        start = source.index(marker)
+        end = source.index('\n};', start) + 3
+        block = source[start:end]
+        for field, type_name in fields:
+            old = (f'      var value = new {type_name};\n'
+                   f'      reader.readMessage(value,{type_name}.deserializeBinaryFromReader);\n'
+                   f'      msg.set{field}(value);')
+            new = (f'      var value = msg.get{field}() || new {type_name};\n'
+                   f'      reader.readMessage(value,{type_name}.deserializeBinaryFromReader);\n'
+                   f'      msg.set{field}(value);')
+            block = replace_once(block, old, new)
+        return source[:start] + block + source[end:]
+
     source = replace_once(
         source, 'remainingCredits: jspb.Message.getFieldWithDefault(msg, 2, "0")',
         'remainingCredits: msg.hasRemainingCredits() ? msg.getRemainingCredits() : undefined')
+    source = merge_jspb_fields_in_decoder(
+        source,
+        'proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.deserializeBinaryFromReader',
+        [('V0', 'proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0')],
+    )
+    source = merge_jspb_fields_in_decoder(
+        source,
+        'proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.deserializeBinaryFromReader',
+        [('V0', 'proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0')],
+    )
+    source = merge_jspb_fields_in_decoder(
+        source,
+        'proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.deserializeBinaryFromReader',
+        [
+            ('AssetLockOutpointInfo', 'proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo'),
+            ('Proof', 'proto.org.dash.platform.dapi.v0.Proof'),
+            ('Metadata', 'proto.org.dash.platform.dapi.v0.ResponseMetadata'),
+        ],
+    )
+
     for setter in ('setAssetLockOutpointInfo', 'setProof'):
         name = ('proto.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.'
                 f'GetAssetLockOutpointInfoResponseV0.prototype.{setter}')
@@ -96,6 +145,11 @@ def patch_jspb(source):
     return source
 
 
+def patch_dts(source):
+    return replace_once(source, '      remainingCredits: string,',
+                        '      remainingCredits?: string,')
+
+
 def main():
     clients = Path(sys.argv[1])
     for service in ('platform', 'drive'):
@@ -104,6 +158,8 @@ def main():
     for folder, name in (('nodejs', 'platform_protoc.js'), ('web', 'platform_pb.js')):
         path = clients / 'platform/v0' / folder / name
         path.write_text(patch_jspb(path.read_text()))
+    dts = clients / 'platform/v0/web/platform_pb.d.ts'
+    dts.write_text(patch_dts(dts.read_text()))
 
 
 if __name__ == '__main__':
