@@ -105,9 +105,12 @@ pub(super) fn parse_role_target(
     declaration: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, String> {
-    dynamic_reference::refuse_dynamic_target(Some(declaration), "in a role")
-        .map_err(refusal_message)?;
-    parse_role_node(declaration, "", platform_version)
+    let max_depth = usize::from(
+        platform_version
+            .system_limits
+            .max_reference_expression_depth,
+    );
+    parse_role_node(declaration, "", 0, max_depth, platform_version)
 }
 
 /// The role `declaration` as the role grammar reads it, `None` for a declaration the grammar
@@ -130,11 +133,16 @@ fn located(path: &str) -> String {
     }
 }
 
-/// One node of a role at `path`: an `anyOf` or `allOf` of two or more operands, none of them
-/// directly the same combinator (which says what one flat list says), or a leaf.
+/// One node of a role at `path`, inside `depth` combinators: an `anyOf` or `allOf` of two or
+/// more operands, none of them directly the same combinator (which says what one flat list
+/// says), or a leaf. A combinator past `max_depth` is refused before any operand is read, so a
+/// role nested deeper than the limit costs no deeper parse, and every walk over a parsed role
+/// is as shallow as the limit.
 fn parse_role_node(
     value: &Value,
     path: &str,
+    depth: usize,
+    max_depth: usize,
     platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, String> {
     let Ok(map) = value.to_btree_ref_string_map() else {
@@ -148,6 +156,13 @@ fn parse_role_node(
     let Some((combinator, operands_value)) = reference_combinator_of(&map) else {
         return parse_role_leaf(value, &map, path, platform_version);
     };
+    let depth = depth + 1;
+    if depth > max_depth {
+        return Err(format!(
+            "declares a reference expression nested {depth} deep, above the maximum of \
+             {max_depth}"
+        ));
+    }
     let name = combinator.wire_name();
     let here = if path.is_empty() {
         name.to_string()
@@ -182,6 +197,8 @@ fn parse_role_node(
         operands.push(parse_role_node(
             operand_value,
             &operand_path,
+            depth,
+            max_depth,
             platform_version,
         )?);
     }
@@ -200,6 +217,12 @@ fn parse_role_leaf(
     platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, String> {
     let at = located(path);
+    // A leaf holds no anyOf or allOf, so this reads the leaf alone
+    dynamic_reference::refuse_dynamic_target(Some(value), "in a role").map_err(|error| {
+        format!("{at} {}", refusal_message(error))
+            .trim_start()
+            .to_string()
+    })?;
     refuse_owner_values(map).map_err(|reason| format!("{at} {reason}").trim_start().to_string())?;
     let with_actor = with_actor_as_writer(value);
     let find_by = map

@@ -538,3 +538,51 @@ fn should_hold_the_actor_to_identifiers_in_every_where_position() {
          \"roster\"",
     );
 }
+
+/// A role nested far past `max_reference_expression_depth`, in alternating `anyOf` and `allOf`.
+fn role_nested(levels: usize) -> Value {
+    let mut role = find_by_identity("admin");
+    for level in 0..levels {
+        let combinator = if level % 2 == 0 { "anyOf" } else { "allOf" };
+        let mut sibling = find_by_identity("admin");
+        sibling["where"] =
+            json!({ "identityId": { "notEqual": { "const": base58_of(level as u16 + 1) } } });
+        let mut expression = serde_json::Map::new();
+        expression.insert(combinator.to_string(), json!([role, sibling]));
+        role = Value::Object(expression);
+    }
+    role
+}
+
+/// The parse of a role is refused at the first combinator past the depth limit, before it
+/// reads any deeper: on a thread with the default 2 MiB stack, a role nested 200 levels gets
+/// the normal refusal rather than walking all of them first.
+#[test]
+fn should_refuse_a_role_nested_past_the_depth_limit_before_reading_deeper() {
+    let max_depth = TEST_PLATFORM_V5
+        .system_limits
+        .max_reference_expression_depth;
+    let mut contract = club();
+    contract["config"]["roles"]["deep"] = role_nested(200);
+    let outcome = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            register(&contract)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .expect("a test thread starts")
+        .join()
+        .expect("the parse finishes on a default-sized stack");
+    match outcome {
+        Ok(()) => panic!("expected the deep role to be refused"),
+        Err(message) => assert!(
+            message.contains(&format!(
+                "config.roles role \"deep\" declares a reference expression nested {} deep, \
+                 above the maximum of {max_depth}",
+                max_depth + 1
+            )),
+            "{message}"
+        ),
+    }
+}
