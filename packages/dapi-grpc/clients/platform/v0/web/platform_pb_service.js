@@ -415,6 +415,24 @@ Platform.getMasternodeYesNoVote = {
   responseType: platform_pb.GetMasternodeYesNoVoteResponse
 };
 
+Platform.getEmergencySwitches = {
+  methodName: "getEmergencySwitches",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetEmergencySwitchesRequest,
+  responseType: platform_pb.GetEmergencySwitchesResponse
+};
+
+Platform.getEmergencySwitchFlips = {
+  methodName: "getEmergencySwitchFlips",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetEmergencySwitchFlipsRequest,
+  responseType: platform_pb.GetEmergencySwitchFlipsResponse
+};
+
 Platform.getPrefundedSpecializedBalance = {
   methodName: "getPrefundedSpecializedBalance",
   service: Platform,
@@ -2097,6 +2115,68 @@ PlatformClient.prototype.getMasternodeYesNoVote = function getMasternodeYesNoVot
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getMasternodeYesNoVote, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getEmergencySwitches = function getEmergencySwitches(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getEmergencySwitches, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getEmergencySwitchFlips = function getEmergencySwitchFlips(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getEmergencySwitchFlips, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

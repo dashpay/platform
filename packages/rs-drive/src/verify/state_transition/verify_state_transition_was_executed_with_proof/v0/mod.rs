@@ -1856,6 +1856,18 @@ impl Drive {
                         )?;
                         (root_hash, proved_vote.map(Vote::YesNoVote))
                     }
+                    // A vote on an emergency switch exists only from protocol version 16.
+                    Vote::EmergencySwitchVote(emergency_switch_vote) => {
+                        let (root_hash, proved_vote) =
+                            Drive::verify_masternode_emergency_switch_vote(
+                                proof,
+                                pro_tx_hash.to_buffer(),
+                                emergency_switch_vote,
+                                false,
+                                platform_version,
+                            )?;
+                        (root_hash, proved_vote.map(Vote::EmergencySwitchVote))
+                    }
                 };
                 let vote = vote.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain actual vote for masternode {} expected to exist because of state transition (masternode vote)", masternode_vote.pro_tx_hash()))))?;
                 Ok((root_hash, VerifiedMasternodeVote(vote)))

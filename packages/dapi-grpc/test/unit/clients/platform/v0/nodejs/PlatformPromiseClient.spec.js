@@ -25,6 +25,8 @@ describe('PlatformPromiseClient', () => {
       getIdentityBalance: this.sinon.stub().resolves(response),
       getYesNoVotePollState: this.sinon.stub().resolves(response),
       getMasternodeYesNoVote: this.sinon.stub().resolves(response),
+      getEmergencySwitches: this.sinon.stub().resolves(response),
+      getEmergencySwitchFlips: this.sinon.stub().resolves(response),
       getPrivateDocumentEntries: this.sinon.stub().resolves(response),
       getRecentStateTransitionStatus: this.sinon.stub().resolves(response),
       getOwnerTransactionsInBlock: this.sinon.stub().resolves(response),
@@ -220,6 +222,46 @@ describe('PlatformPromiseClient', () => {
     it('should throw an error when metadata is not an object', async () => {
       try {
         platformPromiseClient.getMasternodeYesNoVote({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#getEmergencySwitches', () => {
+    it('should get emergency switches', async () => {
+      const result = await platformPromiseClient.getEmergencySwitches(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getEmergencySwitches)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should throw an error when metadata is not an object', async () => {
+      try {
+        platformPromiseClient.getEmergencySwitches({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#getEmergencySwitchFlips', () => {
+    it('should get emergency switch flips', async () => {
+      const result = await platformPromiseClient.getEmergencySwitchFlips(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getEmergencySwitchFlips)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should throw an error when metadata is not an object', async () => {
+      try {
+        platformPromiseClient.getEmergencySwitchFlips({}, 'metadata');
 
         expect.fail('Error was not thrown');
       } catch (e) {

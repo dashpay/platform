@@ -1009,6 +1009,18 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                             .expect("expected to verify the masternode yes/no vote");
                             (root_hash, maybe_vote.map(Vote::YesNoVote))
                         }
+                        ResolvedVote::EmergencySwitchVote(emergency_switch_vote) => {
+                            let (root_hash, maybe_vote) =
+                                Drive::verify_masternode_emergency_switch_vote(
+                                    &response_proof.grovedb_proof,
+                                    masternode_vote_action.pro_tx_hash().into_buffer(),
+                                    &(*emergency_switch_vote).into(),
+                                    false,
+                                    platform_version,
+                                )
+                                .expect("expected to verify the vote on an emergency switch");
+                            (root_hash, maybe_vote.map(Vote::EmergencySwitchVote))
+                        }
                     };
 
                     assert_eq!(

@@ -1410,6 +1410,68 @@ public final class PlatformGrpc {
     return getGetMasternodeYesNoVoteMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getGetEmergencySwitchesMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getEmergencySwitches",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getGetEmergencySwitchesMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getGetEmergencySwitchesMethod;
+    if ((getGetEmergencySwitchesMethod = PlatformGrpc.getGetEmergencySwitchesMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetEmergencySwitchesMethod = PlatformGrpc.getGetEmergencySwitchesMethod) == null) {
+          PlatformGrpc.getGetEmergencySwitchesMethod = getGetEmergencySwitchesMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getEmergencySwitches"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getEmergencySwitches"))
+              .build();
+        }
+      }
+    }
+    return getGetEmergencySwitchesMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getEmergencySwitchFlips",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod;
+    if ((getGetEmergencySwitchFlipsMethod = PlatformGrpc.getGetEmergencySwitchFlipsMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetEmergencySwitchFlipsMethod = PlatformGrpc.getGetEmergencySwitchFlipsMethod) == null) {
+          PlatformGrpc.getGetEmergencySwitchFlipsMethod = getGetEmergencySwitchFlipsMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getEmergencySwitchFlips"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getEmergencySwitchFlips"))
+              .build();
+        }
+      }
+    }
+    return getGetEmergencySwitchFlipsMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> getGetPrefundedSpecializedBalanceMethod;
 
@@ -2862,6 +2924,29 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public void getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetEmergencySwitchesMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public void getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetEmergencySwitchFlipsMethod(), responseObserver);
+    }
+
+    /**
      */
     public void getPrefundedSpecializedBalance(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> responseObserver) {
@@ -3425,6 +3510,20 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse>(
                   this, METHODID_GET_MASTERNODE_YES_NO_VOTE)))
+          .addMethod(
+            getGetEmergencySwitchesMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>(
+                  this, METHODID_GET_EMERGENCY_SWITCHES)))
+          .addMethod(
+            getGetEmergencySwitchFlipsMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>(
+                  this, METHODID_GET_EMERGENCY_SWITCH_FLIPS)))
           .addMethod(
             getGetPrefundedSpecializedBalanceMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -4076,6 +4175,31 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public void getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchesMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public void getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchFlipsMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
      */
     public void getPrefundedSpecializedBalance(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> responseObserver) {
@@ -4718,6 +4842,29 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse getMasternodeYesNoVote(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetMasternodeYesNoVoteMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetEmergencySwitchesMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetEmergencySwitchFlipsMethod(), getCallOptions(), request);
     }
 
     /**
@@ -5377,6 +5524,31 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getEmergencySwitches(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchesMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getEmergencySwitchFlips(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchFlipsMethod(), getCallOptions()), request);
+    }
+
+    /**
      */
     public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceResponse> getPrefundedSpecializedBalance(
         org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest request) {
@@ -5703,40 +5875,42 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_VOTE_POLLS_BY_END_DATE = 42;
   private static final int METHODID_GET_YES_NO_VOTE_POLL_STATE = 43;
   private static final int METHODID_GET_MASTERNODE_YES_NO_VOTE = 44;
-  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 45;
-  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 46;
-  private static final int METHODID_GET_PATH_ELEMENTS = 47;
-  private static final int METHODID_GET_STATUS = 48;
-  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 49;
-  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 50;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 51;
-  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 52;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 53;
-  private static final int METHODID_GET_TOKEN_STATUSES = 54;
-  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 55;
-  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 56;
-  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 57;
-  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 58;
-  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 59;
-  private static final int METHODID_GET_GROUP_INFO = 60;
-  private static final int METHODID_GET_GROUP_INFOS = 61;
-  private static final int METHODID_GET_GROUP_ACTIONS = 62;
-  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 63;
-  private static final int METHODID_GET_ADDRESS_INFO = 64;
-  private static final int METHODID_GET_ADDRESSES_INFOS = 65;
-  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 66;
-  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 67;
-  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 68;
-  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 69;
-  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 70;
-  private static final int METHODID_GET_SHIELDED_ANCHORS = 71;
-  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 72;
-  private static final int METHODID_GET_SHIELDED_POOL_STATE = 73;
-  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 74;
-  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 75;
-  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 76;
-  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 77;
-  private static final int METHODID_GET_BLOCKS = 78;
+  private static final int METHODID_GET_EMERGENCY_SWITCHES = 45;
+  private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 46;
+  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 47;
+  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 48;
+  private static final int METHODID_GET_PATH_ELEMENTS = 49;
+  private static final int METHODID_GET_STATUS = 50;
+  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 51;
+  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 52;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 53;
+  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 54;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 55;
+  private static final int METHODID_GET_TOKEN_STATUSES = 56;
+  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 57;
+  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 58;
+  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 59;
+  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 60;
+  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 61;
+  private static final int METHODID_GET_GROUP_INFO = 62;
+  private static final int METHODID_GET_GROUP_INFOS = 63;
+  private static final int METHODID_GET_GROUP_ACTIONS = 64;
+  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 65;
+  private static final int METHODID_GET_ADDRESS_INFO = 66;
+  private static final int METHODID_GET_ADDRESSES_INFOS = 67;
+  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 68;
+  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 69;
+  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 70;
+  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 71;
+  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 72;
+  private static final int METHODID_GET_SHIELDED_ANCHORS = 73;
+  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 74;
+  private static final int METHODID_GET_SHIELDED_POOL_STATE = 75;
+  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 76;
+  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 77;
+  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 78;
+  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 79;
+  private static final int METHODID_GET_BLOCKS = 80;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -5934,6 +6108,14 @@ public final class PlatformGrpc {
         case METHODID_GET_MASTERNODE_YES_NO_VOTE:
           serviceImpl.getMasternodeYesNoVote((org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse>) responseObserver);
+          break;
+        case METHODID_GET_EMERGENCY_SWITCHES:
+          serviceImpl.getEmergencySwitches((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>) responseObserver);
+          break;
+        case METHODID_GET_EMERGENCY_SWITCH_FLIPS:
+          serviceImpl.getEmergencySwitchFlips((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>) responseObserver);
           break;
         case METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE:
           serviceImpl.getPrefundedSpecializedBalance((org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest) request,
@@ -6177,6 +6359,8 @@ public final class PlatformGrpc {
               .addMethod(getGetVotePollsByEndDateMethod())
               .addMethod(getGetYesNoVotePollStateMethod())
               .addMethod(getGetMasternodeYesNoVoteMethod())
+              .addMethod(getGetEmergencySwitchesMethod())
+              .addMethod(getGetEmergencySwitchFlipsMethod())
               .addMethod(getGetPrefundedSpecializedBalanceMethod())
               .addMethod(getGetTotalCreditsInPlatformMethod())
               .addMethod(getGetPathElementsMethod())
