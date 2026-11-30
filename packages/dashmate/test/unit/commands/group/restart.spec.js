@@ -107,23 +107,37 @@ describe('Group restart command', () => {
     expect(buildServicesTask).to.have.been.calledBefore(stopNodeTask);
   });
 
-  [false, true].forEach((cached) => {
-    const scenario = cached ? 'wait for local image inspection before stopping'
-      : 'abort before any pull or stop when a later member requires a missing local tag';
+  describe('with different local builds on two members', () => {
+    const drive = 'drive:local';
+    const helper = 'dashmate-helper:local';
+    const core = 'dashpay/dashd:23';
+    let first;
+    let last;
+    let images;
+    let completedInspections;
+    let pull;
 
-    it(`should ${scenario}`, async function it() {
-      const [first, last] = configGroup;
+    beforeEach(function it() {
+      [first, last] = configGroup;
+      first.get.withArgs('dashmate.helper.docker.build.enabled').returns(true);
       buildDriveFromSources(last);
 
-      const tag = 'drive:local';
-      const images = new Set(cached ? [tag] : []);
+      images = new Set();
+      completedInspections = [];
       const services = new Map([
-        [first, [{ image: tag, profiles: [] }]],
-        [last, [{
-          image: tag, localBuildImage: tag, isBuiltLocally: true, profiles: [],
-        }, { image: 'dashpay/dashd:23', profiles: [] }]],
+        [first, [
+          { image: drive, profiles: [] },
+          {
+            image: 'dashpay/dashmate-helper:5', localBuildImage: helper, isBuiltLocally: true, profiles: [],
+          },
+        ]],
+        [last, [
+          {
+            image: drive, localBuildImage: drive, isBuiltLocally: true, profiles: [],
+          },
+          { image: core, profiles: [] },
+        ]],
       ]);
-      const completedInspections = [];
       const docker = {
         getImage: (image) => ({
           inspect: async () => {
@@ -135,26 +149,46 @@ describe('Group restart command', () => {
           },
         }),
       };
-      const pull = this.sinon.stub().callsFake(async (image) => { images.add(image); });
+      pull = this.sinon.stub().callsFake(async (image) => { images.add(image); });
       dockerCompose = new DockerCompose(docker, null, null, null, (c) => services.get(c), pull);
       this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
 
-      if (cached) {
-        stopNodeTask.callsFake(() => {
-          expect(completedInspections).to.include.members([tag, 'dashpay/dashd:23']);
-        });
-        await run();
-        expect(pull).to.have.been.calledOnceWith('dashpay/dashd:23');
-        expect(stopNodeTask.firstCall.firstArg).to.equal(last);
-        expect(stopNodeTask.secondCall.firstArg).to.equal(first);
-      } else {
+      buildServicesTask.withArgs(last).callsFake(async () => {
+        await new Promise((resolve) => { setImmediate(resolve); });
+        images.add(drive);
+      });
+    });
+
+    it('should inspect the selected build output and every member before stopping', async () => {
+      images.add(helper);
+      stopNodeTask.callsFake(() => {
+        expect(completedInspections).to.include.members([drive, helper, core]);
+      });
+
+      await run();
+
+      expect(buildServicesTask).to.have.been.calledOnceWith(last);
+      expect(pull).to.have.been.calledOnceWith(core);
+      expect(stopNodeTask.firstCall.firstArg).to.equal(last);
+      expect(stopNodeTask.secondCall.firstArg).to.equal(first);
+    });
+
+    [helper, drive].forEach((missing) => {
+      it(`should abort before any pull or stop if ${missing} is missing after the build`, async () => {
+        if (missing === drive) {
+          images.add(helper);
+          buildServicesTask.withArgs(last).resolves();
+        }
+
         const error = await run().then(() => null, (e) => e);
+
         expect(error, 'restart must fail').to.not.equal(null);
-        expect(error.getError().message).to.include(tag);
+        expect(error.getError().message).to.include(missing);
+        expect(buildServicesTask).to.have.been.calledOnceWith(last);
         expect(pull).to.not.have.been.called();
         expect(stopNodeTask).to.not.have.been.called();
         expect(startGroupNodesTask).to.not.have.been.called();
-      }
+      });
     });
   });
 
