@@ -4,6 +4,7 @@
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::create_dummy_serialized_action;
 use crate::execution::validation::state_transition::state_transitions::tests::{
     setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_voting_identity,
 };
@@ -37,6 +38,8 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchFlip, EmergencySwitchStatus};
@@ -756,6 +759,72 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
             StateError::StateTransitionRefusedByEmergencySwitchError(error)
         )] if error.switch() == switch && error.paused_until_ms().is_none()
     );
+}
+
+#[tokio::test]
+async fn should_refuse_a_shielded_transition_while_the_shielded_pools_switch_is_paused() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+    let switch = EmergencySwitch::ShieldedPools;
+
+    // A shielded transfer of the right shape that pays the fee of its one action, with a
+    // proof that proves nothing.
+    let shielded_transfer = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
+        ShieldedTransferTransitionV0 {
+            actions: vec![create_dummy_serialized_action()],
+            value_balance: dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
+                .expect("expected the minimum shielded fee"),
+            anchor: [42; 32],
+            proof: vec![0; 100],
+            binding_signature: [0; 64],
+        },
+    ))
+    .serialize_to_bytes()
+    .expect("expected to serialize the shielded transfer");
+    let refused_by_the_switch = |result: &Result<(), StateTransitionExecutionResult>| {
+        matches!(
+            result,
+            Err(UnpaidConsensusError(ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(_)
+            )))
+        )
+    };
+
+    // Before anyone flips the switch the transfer reaches the pool's own checks, and those
+    // refuse it.
+    let before = process(&platform, shielded_transfer.clone());
+    assert!(before.is_err());
+    assert!(!refused_by_the_switch(&before), "{before:?}");
+
+    // One of four evonodes pauses the shielded pools for an hour. The switch refuses the
+    // transfer, in check tx and in a block, before anything of its bundle is verified.
+    flip_all(&platform, &mut evonodes[0..1], switch).await;
+    let paused_at = START + 1000;
+    start_block(&platform, paused_at);
+    for (level, result) in check_tx_at_all_levels(&platform, &shielded_transfer) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+    assert_matches!(
+        refusal(process(&platform, shielded_transfer.clone())),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == switch && error.paused_until_ms() == Some(paused_at + HOUR)
+    );
+    // The other switches stand where they stood.
+    assert_eq!(status(&platform, SWITCH), EmergencySwitchStatus::default());
+
+    // The pause over, the transfer reaches the pool's own checks again.
+    start_block(&platform, paused_at + HOUR);
+    let after = process(&platform, shielded_transfer);
+    assert!(after.is_err());
+    assert!(!refused_by_the_switch(&after), "{after:?}");
 }
 
 #[tokio::test]

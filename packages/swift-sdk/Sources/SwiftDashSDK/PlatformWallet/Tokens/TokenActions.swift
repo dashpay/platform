@@ -37,8 +37,10 @@ public enum GroupActionMode: Equatable, Sendable {
 /// One variant of `dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem`
 /// surfaceable through the FFI.
 ///
-/// The Rust enum has 32 variants; this Swift mirror only carries the
-/// ones the FFI currently knows how to decode. New variants are added
+/// The Rust enum has 35 variants; this Swift mirror only carries the
+/// ones the FFI currently knows how to decode. Platform alone decides
+/// whether a change is accepted (the signer may make it, and the identity
+/// or group it names exists); its refusal is thrown by `tokenUpdateConfig`. New variants are added
 /// here alongside a matching `change_item_tag` on the Rust side; the
 /// `(tag, payloadJSON)` shape lets the FFI grow without changing its
 /// parameter list.
@@ -54,19 +56,46 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// condition.
     case marketplaceTradeMode(TokenTradeMode)
 
+    /// NewTokensDestinationIdentity(Option<Identifier>): the identity newly
+    /// minted tokens go to when the mint names no recipient. `nil` removes
+    /// it.
+    case newTokensDestinationIdentity(Identifier?)
+
+    /// MintingAllowChoosingDestination(bool): whether a mint may name its
+    /// own recipient.
+    case mintingAllowChoosingDestination(Bool)
+
+    /// MainControlGroup(Option<GroupContractPosition>): the contract group
+    /// that rules naming `MainGroup` refer to. `nil` removes it.
+    case mainControlGroup(position: UInt16?)
+
+    /// MinimumPoolNotesForOutgoing(u64): how many notes the token's shielded
+    /// pool must hold before notes may leave it. Only a token with a
+    /// shielded pool has the setting.
+    case minimumPoolNotesForOutgoing(UInt64)
+
     /// FFI tag for `change_item_tag`. Must agree with the constants in
     /// `packages/rs-platform-wallet-ffi/src/tokens/update_config.rs`.
     public var ffiTag: UInt8 {
         switch self {
         case .maxSupply: return 0
         case .marketplaceTradeMode: return 1
+        case .newTokensDestinationIdentity: return 2
+        case .mintingAllowChoosingDestination: return 3
+        case .mainControlGroup: return 4
+        case .minimumPoolNotesForOutgoing: return 5
         }
     }
 
     /// JSON object the FFI parses for this variant. The shape is
     /// per-tag: for MaxSupply the field is `newMaxSupply` (string-encoded
     /// u64 or null); for MarketplaceTradeMode it is `tradeMode`, the mode's
-    /// name in a contract's JSON (`"Tradeable"` / `"NotTradeable"`).
+    /// name in a contract's JSON (`"Tradeable"` / `"NotTradeable"`); for
+    /// NewTokensDestinationIdentity it is `identityId` (base58 or null); for
+    /// MintingAllowChoosingDestination it is `allow` (a boolean); for
+    /// MainControlGroup it is `groupPosition` (a number or null); for
+    /// MinimumPoolNotesForOutgoing it is `minimumPoolNotes` (string-encoded
+    /// u64).
     public func payloadJSON() -> String {
         switch self {
         case .maxSupply(let newValue):
@@ -76,6 +105,20 @@ public enum TokenConfigChange: Sendable, Equatable {
             return "{\"newMaxSupply\":null}"
         case .marketplaceTradeMode(let mode):
             return "{\"tradeMode\":\"\(mode.rawValue)\"}"
+        case .newTokensDestinationIdentity(let identityId):
+            if let identityId {
+                return "{\"identityId\":\"\(identityId.toBase58String())\"}"
+            }
+            return "{\"identityId\":null}"
+        case .mintingAllowChoosingDestination(let allow):
+            return "{\"allow\":\(allow)}"
+        case .mainControlGroup(let position):
+            if let position {
+                return "{\"groupPosition\":\(position)}"
+            }
+            return "{\"groupPosition\":null}"
+        case .minimumPoolNotesForOutgoing(let minimum):
+            return "{\"minimumPoolNotes\":\"\(minimum)\"}"
         }
     }
 }
