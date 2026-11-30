@@ -296,6 +296,17 @@ describe('asset-lock Node RPC construction', () => {
     }).finish();
     assert.throws(() => rpc.requestDeserialize(request.subarray(0, -1)), RangeError);
     assert.throws(() => rpc.responseDeserialize(response.subarray(0, -1)), RangeError);
+
+    // The nested payload length must not cross the enclosing v0 boundary,
+    // even when the enclosing top-level message has more bytes available.
+    const requestCrossingV0 = Buffer.from([
+      0x0a, 0x04, 0x0a, 0x04, 0x01, 0x02, 0x10, 0x01,
+    ]);
+    const responseCrossingV0 = Buffer.from([
+      0x0a, 0x04, 0x0a, 0x04, 0x08, 0x02, 0x18, 0x01,
+    ]);
+    assert.throws(() => rpc.requestDeserialize(requestCrossingV0), RangeError);
+    assert.throws(() => rpc.responseDeserialize(responseCrossingV0), RangeError);
     assert.equal(requestDecode.callCount, 0);
     assert.equal(responseDecode.callCount, 0);
   });
