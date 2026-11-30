@@ -2638,7 +2638,7 @@ export namespace GetAssetLockOutpointInfoResponse {
   export namespace AssetLockOutpointInfo {
     export type AsObject = {
       status: GetAssetLockOutpointInfoResponse.StatusMap[keyof GetAssetLockOutpointInfoResponse.StatusMap],
-      remainingCredits: string,
+      remainingCredits?: string,
     }
   }
 
