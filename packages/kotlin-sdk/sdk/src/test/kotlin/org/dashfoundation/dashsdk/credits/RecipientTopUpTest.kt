@@ -371,9 +371,14 @@ class RecipientTopUpTest {
             val caller = launch(Dispatchers.Default) {
                 received.complete(pay(credits))
             }
-            assertTrue("payment never started", native.entered.await(5, TimeUnit.SECONDS))
-            caller.cancel()
-            native.release.countDown()
+            try {
+                assertTrue("payment never started", native.entered.await(5, TimeUnit.SECONDS))
+                caller.cancel()
+            } finally {
+                // Released even when the start check fails, so the blocked
+                // worker cannot hang runBlocking.
+                native.release.countDown()
+            }
             withTimeout(5_000) { caller.join() }
 
             assertTrue("completed payment was dropped", received.isCompleted)
