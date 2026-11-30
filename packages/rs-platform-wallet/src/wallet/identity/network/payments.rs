@@ -314,9 +314,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // record the guard without rewinding). The engine clamps `floor` to its
         // own header/birth floor, so no double-clamp here.
         //
-        // A rewind within an in-flight batch does not change its account
-        // generation, so the engine can still certify the skipped prefix.
-        // Tracked in https://github.com/dashpay/platform/issues/4955.
+        // A rewind bumps the account generation, so a batch the engine
+        // scanned before it cannot certify the skipped prefix; the engine
+        // rescans instead. This closes the gap tracked in
+        // https://github.com/dashpay/platform/issues/4955.
         if let Some(floor) = floor {
             info.core_wallet.update_synced_height(floor);
             // Advances the engine emitted before this rewind must not be
