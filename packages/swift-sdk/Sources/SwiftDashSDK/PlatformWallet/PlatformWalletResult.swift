@@ -342,16 +342,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// lookup failed, which is not Platform's answer that it does not exist,
     /// 7). Nothing was signed, reserved or broadcast: retry as it is.
     case errorIdentityLookupFailed = 80
-    /// An unbound identity top-up lock records no identity to pay (it was
-    /// rebuilt from the chain, for example after a restore from the seed),
-    /// so no resume pays it. Nothing was submitted or paid. Not retryable as
-    /// is: assign it a recipient the user chooses, then resume it.
-    case errorAssetLockRecipientUnknown = 81
-    /// A lock rebuilt from the chain may already have been used on Platform,
-    /// which the wallet cannot tell, so it was not assigned a recipient.
-    /// Nothing was stored or paid. Assign it again only after telling the
-    /// user, with `acknowledgeUnknownConsumption`.
-    case errorAssetLockConsumptionUnknown = 82
     /// The balance history could not read a page of Platform's address
     /// balance changes at a height consistent with the pages it had already
     /// read, within Rust's per-page retry bound: every attempt got a
@@ -392,6 +382,16 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorWalletOperation`. Distinct from
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
+    /// An unbound identity top-up lock records no identity to pay (it was
+    /// rebuilt from the chain, for example after a restore from the seed),
+    /// so no resume pays it. Nothing was submitted or paid. Not retryable as
+    /// is: assign it a recipient the user chooses, then resume it.
+    case errorAssetLockRecipientUnknown = 89
+    /// A lock rebuilt from the chain may already have been used on Platform,
+    /// which the wallet cannot tell, so it was not assigned a recipient.
+    /// Nothing was stored or paid. Assign it again only after telling the
+    /// user, with `acknowledgeUnknownConsumption`.
+    case errorAssetLockConsumptionUnknown = 90
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -780,7 +780,7 @@ public enum PlatformWalletError: LocalizedError {
     /// owned funding or to other recipients. Nothing was submitted; resume
     /// it with `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
     case assetLockRecipientMismatch(String)
-    /// Code 81: an unbound identity top-up lock records no identity to pay,
+    /// Code 89: an unbound identity top-up lock records no identity to pay,
     /// so no resume pays it; it may have been meant for someone else's
     /// identity. Nothing was submitted or paid. Not retryable as is: a lock
     /// flagged `identityRecipientUnassigned` on the tracked-lock lists can be
@@ -792,7 +792,7 @@ public enum PlatformWalletError: LocalizedError {
     /// `assetLockConsumptionUnknown` unless the user was told so and the
     /// assignment passes `acknowledgeUnknownConsumption`.
     case assetLockRecipientUnknown(String)
-    /// Code 82: the lock was rebuilt from the chain, so Platform may already
+    /// Code 90: the lock was rebuilt from the chain, so Platform may already
     /// have used it, which the wallet cannot tell; it was not assigned a
     /// recipient and nothing was stored or paid. Tell the user, then assign
     /// it with `acknowledgeUnknownConsumption`: if Platform already used the
