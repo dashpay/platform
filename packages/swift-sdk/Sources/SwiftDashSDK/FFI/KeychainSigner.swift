@@ -191,6 +191,11 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// the stored voting key is not a usable secp256k1 secret key, so
         /// no voting address could be formed from it.
         case invalidVotingKey(message: String)
+        /// The key's type is one this signer cannot produce a signature
+        /// for: every path here signs ECDSA secp256k1, so signing an
+        /// ML-DSA-65 key with its stored seed would yield a signature of the
+        /// wrong scheme.
+        case unsupportedKeyType(keyType: UInt8)
 
         public var errorDescription: String? {
             switch self {
@@ -222,6 +227,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     + "Unlock the device and try again."
             case .invalidVotingKey(let message):
                 return "The stored voting key is not usable: \(message)"
+            case .unsupportedKeyType(let keyType):
+                let name = KeyType(rawValue: keyType)?.name ?? "type \(keyType)"
+                return "This wallet cannot sign with a \(name) key."
             }
         }
     }
@@ -438,7 +446,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     // The Rust signer FFI sends one of two payload shapes through the
     // trampoline, distinguished by the `key_type` discriminant byte:
     //
-    //   key_type 0…4   → `Signer<IdentityPublicKey>` flow.
+    //   key_type 0…5   → `Signer<IdentityPublicKey>` flow (5,
+    //                    ML-DSA-65, is refused up front: nothing
+    //                    here signs that scheme).
     //                    `pubkey_bytes` are the raw IdentityPublicKey
     //                    `data()` bytes (33-byte compressed secp256k1
     //                    for ECDSA, 20-byte hash for ECDSA_HASH160,
@@ -481,7 +491,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// and mid-registration (the keychain item exists but the row is
     /// inserted later by the Rust persister callback).
     ///
-    /// Used by the `key_type < 5` branch only. The platform-address
+    /// Used by the identity-key branch only. The platform-address
     /// branch (`key_type == 0xFF`) takes a different path — see
     /// [`signPlatformAddressOnDemand`] — because platform-address
     /// private keys are NEVER persisted; they're derived per call
@@ -552,6 +562,14 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// derive-and-sign FFI requires. We do NOT actually derive a key
     /// here; the check is purely "are the prerequisites in place".
     func canSign(publicKey: Data, keyType: UInt8) -> Bool {
+        // Before every lookup: a stored ML-DSA-65 seed (Load Identity and
+        // the key detail screen store any private key Rust validates
+        // against its public key) would otherwise preflight as signable
+        // through the stored-scalar branch, which signs ECDSA.
+        if keyType == KeyType.mlDsa65.rawValue {
+            return false
+        }
+
         if additionalSigningKey(publicKey: publicKey) != nil {
             return true
         }
@@ -646,6 +664,13 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         keyType: UInt8,
         data: Data
     ) -> Result<Data, Error> {
+        // Matches `canSign`: every path below signs ECDSA secp256k1, so an
+        // ML-DSA-65 key fails here instead of being signed with the wrong
+        // scheme.
+        if keyType == KeyType.mlDsa65.rawValue {
+            return .failure(.unsupportedKeyType(keyType: keyType))
+        }
+
         if let result = signWithScopedKey(publicKey: publicKey, data: data) {
             return result
         }
@@ -894,7 +919,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         return resolved
     }
 
-    /// One-shot derive-and-sign for an identity key (`keyType < 5`), the
+    /// One-shot derive-and-sign for an identity key (not `0xFF`), the
     /// derive-sign-destroy counterpart of [`signPlatformAddressOnDemand`].
     /// Resolves the key's `(walletId, derivationPath)` breadcrumb and signs
     /// via the resolver, passing the on-chain key bytes as the binding so the

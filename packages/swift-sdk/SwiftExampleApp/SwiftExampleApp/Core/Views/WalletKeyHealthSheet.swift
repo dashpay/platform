@@ -160,7 +160,7 @@ enum WalletKeyHealthChecker {
                     // is always the raw 33-byte pubkey; hash it
                     // ourselves before comparing for HASH160 rows.
                     // (Other variants — BLS, BIP13 script-hash,
-                    // EdDSA — aren't produced by this preview path
+                    // EdDSA, ML-DSA-65 — aren't produced by this preview path
                     // today; treat them as `notSupported` so the
                     // diagnostic surfaces them instead of silently
                     // misclassifying them as orphans.)
@@ -174,7 +174,7 @@ enum WalletKeyHealthChecker {
                             .computePublicKeyHashHex(preview.publicKeyData)
                         derivedComparableHex = hashHex.isEmpty ? nil : hashHex
                         derivedHex = hashHex
-                    case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160:
+                    case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65:
                         derivedComparableHex = nil
                         derivedHex = preview.publicKeyHex
                     }
