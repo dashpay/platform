@@ -137,6 +137,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_identity_yes_no_vote: None,
         verify_emergency_switch_statuses_proof: None,
         verify_emergency_switch_flips_proof: None,
+        verify_masternode_emergency_switch_vote: None,
     },
     address_funds: DriveVerifyAddressFundsMethodVersions {
         verify_address_info: 0,

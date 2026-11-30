@@ -206,6 +206,9 @@ pub struct DriveVerifyVoteMethodVersions {
     /// The evonodes' flips of one emergency switch. `None` (not active) before protocol
     /// version 16.
     pub verify_emergency_switch_flips_proof: OptionalFeatureVersion,
+    /// An evonode's vote on an emergency switch against its stored flip. `None` (not active)
+    /// before protocol version 16.
+    pub verify_masternode_emergency_switch_vote: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
