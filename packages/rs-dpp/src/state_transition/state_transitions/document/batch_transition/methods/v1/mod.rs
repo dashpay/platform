@@ -626,7 +626,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError>;
 
-    /// Offers `price` credits per whole token for `amount` of a tradeable token, holding what the offer is worth in escrow. (The token marketplace, protocol version 16.)
+    /// Offers `price` credits per whole token for `amount` of a tradeable token, holding what the offer is worth in escrow, at most `max_total_price`. (The token marketplace, protocol version 16.)
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_place_bid_transition<S: Signer<IdentityPublicKey>>(
@@ -636,6 +636,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         token_contract_position: u16,
         amount: TokenAmount,
         price: Credits,
+        max_total_price: Credits,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
         user_fee_increase: UserFeeIncrease,

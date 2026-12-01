@@ -49,4 +49,16 @@ impl TokenPlaceBidTransitionV0Methods for TokenPlaceBidTransition {
             TokenPlaceBidTransition::V0(v0) => v0.set_price(price),
         }
     }
+
+    fn max_total_price(&self) -> Credits {
+        match self {
+            TokenPlaceBidTransition::V0(v0) => v0.max_total_price(),
+        }
+    }
+
+    fn set_max_total_price(&mut self, max_total_price: Credits) {
+        match self {
+            TokenPlaceBidTransition::V0(v0) => v0.set_max_total_price(max_total_price),
+        }
+    }
 }

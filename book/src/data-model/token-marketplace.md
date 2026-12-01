@@ -196,13 +196,24 @@ an offer.
 
 | Transition | Fields | Effect |
 |---|---|---|
-| `TokenPlaceBid` | `amount`, `price` | Moves what the offer is worth from the buyer's credits into escrow and records a `bid` |
+| `TokenPlaceBid` | `amount`, `price`, `maxTotalPrice` | Moves what the offer is worth, at most `maxTotalPrice`, from the buyer's credits into escrow and records a `bid` |
 | `TokenFillBid` | `orderId`, `minAmount`, `maxAmount`, `minTotalReceived` | Moves part or all of the amount still wanted from the seller to the buyer, and its price from the escrow to the seller |
 
 An offer holds what it is worth, its amount at its price rounded up, and its `escrow` property
 says what is left. Like a listing it records the token's decimals when it is placed, and its
 escrow and every sale into it are worked out at them: what an offer commits depends on the
-token's decimals when it executes, which the transition does not name. Each sale is paid the change in the offer's running total rounded down, so the
+token's decimals when it executes, which the transition does not name. The buyer bounds it with
+`maxTotalPrice`: an offer whose escrow at the token's decimals is more is refused
+(`TokenOrderPriceLimitError`, 40754, paid, in check_tx too), so a conventions update between
+signing and execution never takes more than the buyer signed for:
+
+```text
+1,000 base units at 1,000,000,000 credits per whole token, maxTotalPrice 10,000
+  token at 8 decimals when placed   escrow 10,000          placed
+  token at 4 decimals when placed   escrow 100,000,000     refused, nothing escrowed
+```
+
+Each sale is paid the change in the offer's running total rounded down, so the
 payments never add up past the escrow; when the offer closes, by a sale that takes everything
 still wanted or by a cancel, whatever is left goes back to the buyer:
 
@@ -221,6 +232,7 @@ as it does for a listing, and a sale is refused when it would be paid less than
 | The contract defines the token | `ContractHasNoTokensError`, `InvalidTokenPositionError` |
 | The amount at least the token's `minFill`, and what the offer is worth at the token's decimals at most `i64::MAX` credits | `InvalidTokenOrderFillRangeError` (10463), `InvalidTokenOrderValueError` (10465), in check_tx too |
 | The token is tradeable (to place or sell into) | `TokenNotTradeableError` (40750), in check_tx too |
+| The offer's escrow at most its `maxTotalPrice` | `TokenOrderPriceLimitError` (40754), in check_tx too |
 | A seller does not sell into their own offer | `TokenOrderSelfFillError` (40756) |
 | The seller holds the amount the sale takes | `IdentityDoesNotHaveEnoughTokenBalanceError` |
 | The token is not paused (to place or sell into) | `TokenIsPausedError` |

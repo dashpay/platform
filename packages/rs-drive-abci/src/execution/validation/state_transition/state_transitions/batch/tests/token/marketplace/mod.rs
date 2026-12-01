@@ -1929,11 +1929,21 @@ mod offers {
             }
         }
 
-        /// An offer by the buyer, and its order id.
+        /// An offer by the buyer, and its order id, with no limit on its escrow.
         async fn place_bid(
             &mut self,
             amount: u64,
             price: Credits,
+        ) -> (StateTransition, Identifier) {
+            self.place_bid_with_limit(amount, price, Credits::MAX).await
+        }
+
+        /// An offer by the buyer whose escrow may be at most `max_total_price`, and its order id.
+        async fn place_bid_with_limit(
+            &mut self,
+            amount: u64,
+            price: Credits,
+            max_total_price: Credits,
         ) -> (StateTransition, Identifier) {
             let platform_version = PlatformVersion::latest();
             let nonce = self.buyer.take_nonce();
@@ -1945,6 +1955,7 @@ mod offers {
                 0,
                 amount,
                 price,
+                max_total_price,
                 &self.buyer.key,
                 nonce,
                 0,
@@ -2037,6 +2048,7 @@ mod offers {
                 position,
                 1_000,
                 PRICE,
+                Credits::MAX,
                 &self.buyer.key,
                 nonce,
                 0,
@@ -2398,6 +2410,7 @@ mod offers {
             }),
             amount: 1_000,
             price: PRICE,
+            max_total_price: Credits::MAX,
         };
         let (placed, fee) =
             TokenPlaceBidTransitionActionV0::try_from_borrowed_token_place_bid_transition_with_contract_lookup(
@@ -2671,17 +2684,67 @@ mod offers {
     }
 
     /// An offer names no decimals: its escrow is what it is worth at the token's decimals when it
-    /// executes. 1,000 base units at 1,000,000,000 credits per whole token hold 10,000 credits at
-    /// 8 decimals and 100,000,000 at 4. The buyer signs while the token has 8; the identity
+    /// executes, bounded by the `max_total_price` the buyer signs. 1,000 base units at
+    /// 1,000,000,000 credits per whole token hold 10,000 credits at 8 decimals and 100,000,000 at
+    /// 4. The buyer signs while the token has 8, bounding the escrow at 10,000; the identity
     /// controlling the token's conventions (the contract owner) changes them to 4 before the
-    /// offer executes, so the offer is placed at 4 and holds 100,000,000.
+    /// offer executes. The offer is refused, paid, by check_tx and in a block with
+    /// `TokenOrderPriceLimitError` naming the 100,000,000 it would hold, nothing is escrowed and
+    /// the buyer keeps all but the fee.
     #[tokio::test]
-    async fn should_place_an_offer_at_the_tokens_decimals_when_it_executes() {
+    async fn should_refuse_an_offer_whose_escrow_at_the_tokens_decimals_passes_its_limit() {
         let mut market = market_with(
             make_token_tradeable_with_owner_conventions_and_freezes,
             dash_to_credits!(1.0),
         );
-        let (place, order_id) = market.place_bid(1_000, 1_000_000_000).await;
+        let (place, order_id) = market
+            .place_bid_with_limit(1_000, 1_000_000_000, 10_000)
+            .await;
+
+        market.set_decimals(4).await;
+
+        let balance_before = market.credit_balance(market.buyer.id());
+        assert_matches!(
+            market.check_tx(&place).as_slice(),
+            [ConsensusError::StateError(StateError::TokenOrderPriceLimitError(error))]
+                if error.order_id() == order_id
+                    && error.total() == 100_000_000
+                    && error.limit() == 10_000
+        );
+        let processing_result = market.process(&place);
+        let fee = match processing_result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::TokenOrderPriceLimitError(error)),
+                actual_fees,
+                ..
+            }] if error.order_id() == order_id
+                && error.total() == 100_000_000
+                && error.limit() == 10_000 =>
+            {
+                actual_fees.total_base_fee()
+            }
+            results => panic!("expected the offer refused past its limit: {results:?}"),
+        };
+        assert_eq!(market.credit_escrow(order_id), None);
+        assert_eq!(market.offer(order_id), None);
+        assert_eq!(
+            market.credit_balance(market.buyer.id()),
+            balance_before - fee
+        );
+    }
+
+    /// A limit the escrow at the token's decimals when the offer executes fits places the offer
+    /// at those decimals: signed at 8 with room for 100,000,000 credits, the offer is placed at 4
+    /// and holds exactly that.
+    #[tokio::test]
+    async fn should_place_an_offer_at_the_tokens_decimals_when_it_executes_within_its_limit() {
+        let mut market = market_with(
+            make_token_tradeable_with_owner_conventions_and_freezes,
+            dash_to_credits!(1.0),
+        );
+        let (place, order_id) = market
+            .place_bid_with_limit(1_000, 1_000_000_000, 100_000_000)
+            .await;
 
         market.set_decimals(4).await;
 

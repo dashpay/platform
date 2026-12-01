@@ -18,11 +18,14 @@ const TOKEN_PLACE_BID_OPTIONS_TS: &str = r#"
  * the offer is placed, which it keeps. What the offer is worth at them moves from the buyer's
  * credits into escrow until it is filled or cancelled. A sale takes at least the token's minimum
  * fill, unless it takes everything still wanted; `amount` must be at least that minimum.
+ * Platform refuses the offer when its escrow would be more than `maxTotalPrice` credits, so a
+ * change of the token's decimals before it is placed never takes more than that.
  */
 export interface TokenPlaceBidTransitionOptions {
     base: TokenBaseTransition;
     amount: bigint;
     price: bigint;
+    maxTotalPrice: bigint;
 }
 "#;
 
@@ -61,11 +64,16 @@ impl TokenPlaceBidTransitionWasm {
 
         let price: Credits = try_from_options_with(&options, "price", |v| try_to_u64(v, "price"))?;
 
+        let max_total_price: Credits = try_from_options_with(&options, "maxTotalPrice", |v| {
+            try_to_u64(v, "maxTotalPrice")
+        })?;
+
         Ok(TokenPlaceBidTransitionWasm(TokenPlaceBidTransition::V0(
             TokenPlaceBidTransitionV0 {
                 base: base.into(),
                 amount,
                 price,
+                max_total_price,
             },
         )))
     }
@@ -85,6 +93,11 @@ impl TokenPlaceBidTransitionWasm {
         self.0.price()
     }
 
+    #[wasm_bindgen(getter = maxTotalPrice)]
+    pub fn max_total_price(&self) -> Credits {
+        self.0.max_total_price()
+    }
+
     #[wasm_bindgen(setter = base)]
     pub fn set_base(&mut self, base: TokenBaseTransitionWasm) {
         self.0.set_base(base.into())
@@ -101,6 +114,16 @@ impl TokenPlaceBidTransitionWasm {
     #[wasm_bindgen(setter = price)]
     pub fn set_price(&mut self, price: &js_sys::BigInt) -> WasmDppResult<()> {
         self.0.set_price(try_to_u64(price, "price")?);
+        Ok(())
+    }
+
+    #[wasm_bindgen(setter = maxTotalPrice)]
+    pub fn set_max_total_price(
+        &mut self,
+        #[wasm_bindgen(js_name = "maxTotalPrice")] max_total_price: &js_sys::BigInt,
+    ) -> WasmDppResult<()> {
+        self.0
+            .set_max_total_price(try_to_u64(max_total_price, "maxTotalPrice")?);
         Ok(())
     }
 }

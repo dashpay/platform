@@ -124,6 +124,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
 ///      worked out at them (an offer worth more than an order holds bumps the nonce with
 ///      `InvalidTokenOrderValueError` 10465), and every sale into it is priced at them.
+///    - The buyer signs `max_total_price`, the most the escrow may be: an offer whose escrow at
+///      the token's decimals when it executes is more bumps the nonce with
+///      `TokenOrderPriceLimitError` 40754, so a conventions update between signing and execution
+///      never takes more than the buyer signed for.
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {

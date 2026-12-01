@@ -28,6 +28,7 @@ mod tests {
             base: Default::default(),
             amount,
             price,
+            max_total_price: u64::MAX,
         })
     }
 
