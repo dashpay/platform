@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.TokensNative
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 /**
  * Token state-transition surface — the Android analog of the Swift
@@ -296,8 +297,14 @@ class Tokens internal constructor(private val walletHandle: Long,
 
     /**
      * Update the token configuration. [change] renders the FFI change-item
-     * tag + JSON payload (only [TokenConfigChange.MaxSupply] is wired in this
-     * release, matching the FFI).
+     * tag + JSON payload ([TokenConfigChange.MaxSupply] is the only change this
+     * Kotlin type offers; the FFI also decodes the marketplace trade mode,
+     * tag 1). Returns what the update did: still pending
+     * (a group action), or applied with the contract it produced (or why
+     * that contract could not be fetched), for the host to store. If the
+     * caller is cancelled after the native call completed, the outcome is
+     * still returned (see `opReturningCompletedResult`), so a confirmed
+     * update is never reported only as a cancellation.
      */
     suspend fun updateConfig(
         identityId: ByteArray,
@@ -308,17 +315,18 @@ class Tokens internal constructor(private val walletHandle: Long,
         groupAction: GroupAction = GroupAction.None,
         signingKeyId: Int,
         signerHandle: Long,
-    ): Unit = gate.op {
+    ): TokenConfigUpdateOutcome = gate.opReturningCompletedResult {
         validateSelectors(tokenPosition, signingKeyId)
         val g = groupAction.flatten()
-        mapNativeErrors {
-            TokensNative.tokenUpdateConfig(
+        val outcome = mapNativeErrors {
+            TokensNative.tokenUpdateConfigAndRefresh(
                 walletHandle, identityId, tokenContractId, tokenPosition,
                 change.tag, change.payloadJson, publicNote,
                 g.kind, g.position, g.actionId, g.actionIsProposer,
                 signingKeyId, signerHandle,
             )
-        }
+        } ?: throw IllegalStateException("token config update returned no outcome")
+        TokenConfigUpdateOutcome.fromJson(outcome)
     }
 
     /**
@@ -345,9 +353,12 @@ enum class TokenDistributionType(val value: Int) {
 /**
  * A token-configuration change for [Tokens.updateConfig], rendered to the
  * flat `(tag, payloadJson)` the FFI decodes
- * (`rs-platform-wallet-ffi/src/tokens/update_config.rs`). Only MaxSupply is
- * wired by the FFI in this release; other change items are a documented
- * future follow-up on the Rust side.
+ * (`rs-platform-wallet-ffi/src/tokens/update_config.rs`). The FFI decodes
+ * MaxSupply (tag 0), MarketplaceTradeMode (tag 1),
+ * NewTokensDestinationIdentity (tag 2), MintingAllowChoosingDestination
+ * (tag 3), MainControlGroup (tag 4) and MinimumPoolNotesForOutgoing (tag 5);
+ * this type offers only MaxSupply so far, and the other variants are a
+ * follow-up here, not on the Rust side.
  */
 sealed class TokenConfigChange {
 

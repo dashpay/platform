@@ -56,7 +56,7 @@ use crate::version::fee::v1::FEE_VERSION1;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::{FeatureVersionBounds, PlatformVersion};
 use crate::version::system_data_contract_versions::v1::SYSTEM_DATA_CONTRACT_VERSIONS_V1;
-use crate::version::system_limits::SystemLimits;
+use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 use grovedb_version::version::v1::GROVE_V1;
 
 pub const TEST_PROTOCOL_VERSION_2: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 2;
@@ -392,6 +392,16 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                emergency_switches: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                emergency_switch_flips: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
             },
             system: DriveAbciQuerySystemVersions {
                 version_upgrade_state: FeatureVersionBounds {
@@ -575,6 +585,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                recent_address_balance_changes_max_blocks: 100,
+                recent_compacted_address_balance_changes_max_ranges: 25,
             },
         },
         checkpoints: DRIVE_ABCI_CHECKPOINT_PARAMETERS_V1,
@@ -598,6 +610,9 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V1,
     fee_version: FEE_VERSION1,
     system_limits: SystemLimits {
+        max_document_revisions_erased_per_transition: None,
+        max_enum_violation_listed_values: None,
+        max_enum_violation_listed_bytes: None,
     credit_pool_nullifier_backfill_page_size: 0,
     credit_pool_nullifier_backfill_batch_size: 0,
         estimated_contract_max_serialized_size: 16384,
@@ -605,6 +620,11 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_document_value_depth: None,
         max_typed_array_items: 1024,
         max_index_property_name_bytes: 255,
+        max_contract_schema_patterns: 32,
+        max_schema_pattern_compiled_size: 131_072,
+        max_schema_pattern_bytes: 256,
+        max_contract_schema_pattern_bytes: 4096,
+        max_schema_pattern_case_folded_code_points: 4096,
         max_compiled_contract_size: None,
         max_private_document_entry_size: None,
         private_document_store_target_chunk_bytes: None,
@@ -615,6 +635,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_reference_operands: 4,
         max_reference_expression_depth: 4,
         max_document_type_requirement_slots: 4,
+        max_document_type_requirement_condition_nodes: 16,
+        max_document_type_requirement_condition_text_length: 256,
         max_property_constraints: 16,
         max_property_constraint_nodes: 32,
         max_property_constraint_aggregates: 4,
@@ -649,6 +671,26 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         min_yes_no_vote_poll_supermajority_percent: 50, // a simple majority
         yes_no_vote_poll_masternode_vote_strength: 1,
         yes_no_vote_poll_evonode_vote_strength: 4,
+        emergency_switch_pause_tiers: [
+            EmergencySwitchPauseTier {
+                share_numerator: 1,
+                share_denominator: 4,
+                pause_duration_ms: 60 * 60 * 1000,
+            },
+            EmergencySwitchPauseTier {
+                share_numerator: 1,
+                share_denominator: 2,
+                pause_duration_ms: 6 * 60 * 60 * 1000,
+            },
+            EmergencySwitchPauseTier {
+                share_numerator: 2,
+                share_denominator: 3,
+                pause_duration_ms: 10 * 24 * 60 * 60 * 1000,
+            },
+        ],
+        emergency_switch_off_share_numerator: 3,
+        emergency_switch_off_share_denominator: 4,
+        max_emergency_switch_flip_changes_per_evonode: 4,
         max_contract_warnings_per_identity: 16,
         max_contract_moderation_reason_documents: 16,
         min_mainnet_contract_moderation_election_window_seconds: 86_400,
@@ -662,6 +704,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_token_redemption_cycles: 128,
         max_evonode_reward_claim_epochs: 100,
         max_shielded_transition_actions: 16,
+        shielded_action_wire_size: 2_681, // measured, see SystemLimits; client-side only
+        shielded_transition_fixed_wire_size: 3_000, // measured, see SystemLimits; client-side only
         max_token_pool_notes_for_outgoing: 250,
         max_time_range_overlap_factor: None,
         max_time_range_ttl_seconds: None,
@@ -672,11 +716,14 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_document_expiration_weight_per_block: 0,
         max_contested_summed_value_magnitude: None,
         max_expiring_signed_summed_value_magnitude: None,
+        max_summed_value_magnitude_without_type_total: None,
+        max_summed_value_magnitude_in_64_bit_sums: None,
         max_indexed_array_items: None,
         max_windowed_indexed_array_items: None,
         max_index_entries_per_document: None,
         max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
         max_rekey_batch_moves: None,
+        max_history_migration_batch_operations: None,
     },
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 0,

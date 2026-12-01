@@ -9,13 +9,16 @@ mod identity_based_queries;
 mod prefunded_specialized_balances;
 mod private_document_entries;
 mod proofs;
-mod response_metadata;
+pub(crate) mod response_metadata;
 mod service;
 mod shielded;
 mod system;
 mod token_queries;
 mod validator_queries;
 mod voting;
+
+#[cfg(test)]
+mod contract_cache_tests;
 
 use crate::error::query::QueryError;
 

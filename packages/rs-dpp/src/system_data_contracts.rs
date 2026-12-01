@@ -240,6 +240,96 @@ mod tests {
         }
     }
 
+    /// An object's path, with its members' names and positions in map order.
+    type ObjectMembers = (String, Vec<(String, Option<u64>)>);
+
+    /// The objects of `properties` (a `properties` map) and of the objects inside them, at
+    /// every depth.
+    fn object_members(
+        properties: &serde_json::Map<String, serde_json::Value>,
+        path: &str,
+        objects: &mut Vec<ObjectMembers>,
+    ) {
+        for (name, schema) in properties {
+            let Some(serde_json::Value::Object(members)) = schema.get("properties") else {
+                continue;
+            };
+            let path = format!("{path}.{name}");
+            objects.push((
+                path.clone(),
+                members
+                    .iter()
+                    .map(|(member, schema)| {
+                        let position = schema.get("position").and_then(serde_json::Value::as_u64);
+                        (member.clone(), position)
+                    })
+                    .collect(),
+            ));
+            object_members(members, &path, objects);
+        }
+    }
+
+    /// An object stores its members in the schema's map order, and from protocol version 15 a
+    /// contract's objects must list them in position order, one after another. Every object of
+    /// every system contract, at every protocol version that has it, already does, so the system
+    /// contracts pass the rule new contracts are held to, and their objects are stored in their
+    /// position order.
+    #[test]
+    fn should_write_every_system_contract_object_in_position_order() {
+        use platform_version::version::PLATFORM_VERSIONS;
+
+        let mut seen = BTreeSet::new();
+        for platform_version in PLATFORM_VERSIONS.iter() {
+            for system_contract in SystemDataContract::ALL {
+                // A contract a version does not have fails to load its source
+                let Ok(source) = system_contract.source(platform_version) else {
+                    continue;
+                };
+                let mut objects = Vec::new();
+                if let Some(document_schemas) = source.document_schemas.as_object() {
+                    for (name, schema) in document_schemas {
+                        if let Some(serde_json::Value::Object(properties)) =
+                            schema.get("properties")
+                        {
+                            object_members(properties, name, &mut objects);
+                        }
+                    }
+                }
+                if let Some(definitions) = source
+                    .definitions
+                    .as_ref()
+                    .and_then(serde_json::Value::as_object)
+                {
+                    object_members(definitions, "$defs", &mut objects);
+                }
+                for (path, members) in objects {
+                    let origin = format!(
+                        "{system_contract:?} {path} at protocol version {}",
+                        platform_version.protocol_version
+                    );
+                    let first = members.first().and_then(|(_, position)| *position);
+                    for (index, (member, position)) in members.iter().enumerate() {
+                        assert_eq!(
+                            *position,
+                            first.map(|first| first + index as u64),
+                            "{origin}: member {member} is not where its position puts it"
+                        );
+                    }
+                    seen.insert(format!("{system_contract:?} {path}"));
+                }
+            }
+        }
+        // The objects the system contracts are known to have: a contract that stopped loading
+        // would leave them out
+        for object in [
+            "DPNS domain.records",
+            "DPNS domain.subdomainRules",
+            "ModerationCharters submittedCharter.rewardSplit",
+        ] {
+            assert!(seen.contains(object), "{object} was not checked: {seen:?}");
+        }
+    }
+
     #[test]
     fn test_load_system_data_contract_v8_vs_v9() {
         let contract_1 = load_system_data_contract(
@@ -1468,6 +1558,109 @@ mod dpns_v3_tests {
             Some("nameHash")
         );
     }
+
+    /// A name's owner may delete it, which frees the name, or tombstone it: a tombstone is
+    /// created by the owner of the domain of that name, found through the domain's unique
+    /// index, and the create deletes the domain. A tombstone itself never changes, moves or
+    /// leaves, and says so, with what may one day undo it
+    #[test]
+    fn should_tombstone_a_name_by_consuming_its_owners_domain() {
+        let contract = dpns();
+        assert!(document_type(&contract, "domain").documents_can_be_deleted());
+
+        let tombstone = document_type(&contract, "tombstone");
+        assert!(!tombstone.documents_mutable());
+        assert!(!tombstone.documents_can_be_deleted());
+        assert!(!tombstone.documents_transferable().is_transferable());
+
+        let target = tombstone
+            .flattened_properties()
+            .get("normalizedLabel")
+            .and_then(|property| property.revealed_reference.as_ref())
+            .expect("the tombstone's normalizedLabel carries a refersTo");
+        let declaration = target
+            .as_any_document_reference()
+            .expect("the tombstone refers to a document");
+        assert_eq!(declaration.document_type_name, "domain");
+        assert_eq!(declaration.kind, DocumentReferenceKind::Deletable);
+        assert_eq!(
+            declaration.property_agreement.get("$ownerId"),
+            Some(&"$ownerId".to_string()),
+            "only the domain's owner tombstones it"
+        );
+        let lookup = declaration.lookup.expect("found by findBy");
+        assert_eq!(
+            lookup.keys,
+            BTreeMap::from([
+                (
+                    "normalizedLabel".to_string(),
+                    LookupKeySource::ReferenceValue
+                ),
+                (
+                    "normalizedParentDomainName".to_string(),
+                    LookupKeySource::Property("normalizedParentDomainName".to_string())
+                ),
+            ])
+        );
+        assert!(lookup.consume);
+
+        let description = tombstone
+            .schema()
+            .get_str("description")
+            .expect("the tombstone type describes itself");
+        assert!(
+            description.contains(
+                "may later be brought back and redistributed through a direct or indirect \
+                 will of the DAO"
+            ),
+            "{description}"
+        );
+    }
+
+    /// A name is refused while a tombstone of it exists, counted by the name through the
+    /// tombstone's countable index
+    #[test]
+    fn should_refuse_a_name_while_its_tombstone_exists() {
+        let contract = dpns();
+        let domain = document_type(&contract, "domain");
+        let tombstone = document_type(&contract, "tombstone");
+
+        let rule = domain
+            .property_constraints()
+            .get("nameIsNotTombstoned")
+            .expect("the tombstone rule");
+        let text = |path: &str| AggregateBinding::Property {
+            path: path.to_string(),
+            kind: Some(EqualityKind::Text),
+        };
+        let tombstones_of_the_name = AggregateRead {
+            kind: AggregateKind::Count,
+            document_type: "tombstone".to_string(),
+            filter: [
+                ("normalizedLabel".to_string(), text("normalizedLabel")),
+                (
+                    "normalizedParentDomainName".to_string(),
+                    text("normalizedParentDomainName"),
+                ),
+            ]
+            .into(),
+            of_own_type: false,
+        };
+        assert_eq!(
+            rule,
+            &PropertyConstraint::Compare {
+                comparison: ConstraintComparison::Equal,
+                left: ConstraintExpression::Aggregate(tombstones_of_the_name.clone()),
+                right: ConstraintExpression::Value(0),
+            }
+        );
+        assert_eq!(
+            tombstones_of_the_name
+                .answering_index(&tombstone)
+                .map(|index| index.name.as_str()),
+            Some("parentNameAndLabel")
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1481,11 +1674,12 @@ mod dashpay_v3_tests {
         ConstraintExpression, PropertyConstraint,
     };
     use crate::data_contract::document_type::{
-        DistinctFrom, DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentTypeRef,
-        EncryptedFor, EncryptedForRecipient, EncryptionScheme,
+        ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
+        DocumentPropertyType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
+        EncryptionScheme,
     };
     use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
-    use crate::document::DocumentV0;
+    use crate::document::{Document, DocumentV0, DocumentV0Getters};
     use platform_value::{Identifier, Value};
     use std::collections::BTreeMap;
 
@@ -1625,7 +1819,7 @@ mod dashpay_v3_tests {
     }
 
     /// The two checks of the contact request data trigger, as declarations: the
-    /// recipient is an identity, and not the writer. The two ECDH fields name their
+    /// recipient is an identity, and not the writer. The three ECDH fields name their
     /// encryption, so their lengths must be an IV plus whole AES blocks.
     #[test]
     fn should_declare_the_contact_request_checks_and_encryption() {
@@ -1660,9 +1854,118 @@ mod dashpay_v3_tests {
             encrypted,
             vec![
                 ("encryptedAccountLabel", recipe.clone()),
-                ("encryptedPublicKey", recipe),
+                ("encryptedPublicKey", recipe.clone()),
+                ("encryptedShieldedAddress", recipe),
             ]
         );
+    }
+
+    /// A contact request may carry the sender's shielded payment address for this
+    /// contact: 43 bytes encrypted as `encryptedPublicKey` is, so an IV and three AES
+    /// blocks (64 bytes), with the 80-byte length kept for a later encoding. The
+    /// property is optional and the last in position.
+    #[test]
+    fn should_let_a_contact_request_carry_an_encrypted_shielded_address() {
+        let contract = dashpay();
+        let contact_request = document_type(&contract, "contactRequest");
+
+        let (last_name, last_property) = contact_request
+            .properties()
+            .last()
+            .expect("contactRequest has properties");
+        assert_eq!(last_name, "encryptedShieldedAddress");
+        assert!(!last_property.required);
+        assert_eq!(
+            last_property.property_type,
+            DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
+                min_size: Some(64),
+                max_size: Some(80),
+            })
+        );
+
+        // The private request carries the same address in the clear, inside its
+        // encrypted entry, so it has no encrypted form of it.
+        assert!(document_type(&contract, "privateContactRequest")
+            .flattened_properties()
+            .get("encryptedShieldedAddress")
+            .is_none());
+    }
+
+    /// A contact request stored under DashPay v2 ends before the property v3 adds.
+    /// Read under v3 it is the same document, without a shielded address.
+    #[test]
+    fn should_read_a_contact_request_stored_before_the_shielded_address_existed() {
+        let v3 = dashpay();
+        let protocol_version_14 = PlatformVersion::get(14).expect("protocol version 14");
+        let v2 = load_system_data_contract(SystemDataContract::Dashpay, protocol_version_14)
+            .expect("DashPay v2");
+        assert!(document_type(&v2, "contactRequest")
+            .flattened_properties()
+            .get("encryptedShieldedAddress")
+            .is_none());
+
+        let stored_under_v2 = DocumentV0 {
+            id: Identifier::from([4; 32]),
+            owner_id: Identifier::from([5; 32]),
+            properties: BTreeMap::from([
+                ("toUserId".to_string(), Value::Identifier([6; 32])),
+                ("encryptedPublicKey".to_string(), Value::Bytes(vec![7; 96])),
+                ("senderKeyIndex".to_string(), Value::I64(2)),
+                ("recipientKeyIndex".to_string(), Value::I64(3)),
+                ("accountReference".to_string(), Value::I64(0x0123_4567)),
+                (
+                    "encryptedAccountLabel".to_string(),
+                    Value::Bytes(vec![8; 48]),
+                ),
+                ("autoAcceptProof".to_string(), Value::Bytes(vec![9; 38])),
+            ]),
+            created_at: Some(1_700_000_000_000),
+            created_at_core_block_height: Some(2_000_000),
+            ..Default::default()
+        };
+        let bytes = stored_under_v2
+            .serialize(
+                document_type(&v2, "contactRequest"),
+                &v2,
+                protocol_version_14,
+            )
+            .expect("the contact request serializes under v2");
+
+        let read = Document::from_bytes(
+            &bytes,
+            document_type(&v3, "contactRequest"),
+            PlatformVersion::latest(),
+        )
+        .expect("a v2 contact request reads under v3");
+        assert_eq!(read.properties(), &stored_under_v2.properties);
+        assert_eq!(read.id(), stored_under_v2.id);
+        assert_eq!(read.owner_id(), stored_under_v2.owner_id);
+        assert_eq!(read.created_at(), stored_under_v2.created_at);
+        assert_eq!(
+            read.created_at_core_block_height(),
+            stored_under_v2.created_at_core_block_height
+        );
+
+        // With the address, the stored form grows by the property and nothing else moves.
+        let mut with_address = stored_under_v2.clone();
+        with_address.properties.insert(
+            "encryptedShieldedAddress".to_string(),
+            Value::Bytes(vec![10; 64]),
+        );
+        let bytes = with_address
+            .serialize(
+                document_type(&v3, "contactRequest"),
+                &v3,
+                PlatformVersion::latest(),
+            )
+            .expect("the contact request serializes under v3");
+        let read = Document::from_bytes(
+            &bytes,
+            document_type(&v3, "contactRequest"),
+            PlatformVersion::latest(),
+        )
+        .expect("a v3 contact request reads back");
+        assert_eq!(read.properties(), &with_address.properties);
     }
 
     /// The check of the profile data trigger, as two rules: each DIP-33 payment
@@ -1707,6 +2010,7 @@ mod token_market_tests {
     use crate::document::transfer::Transferable;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::token_market_contract::v1::document_types::{ask, bid};
+    use platform_version::version::v16::PLATFORM_V16;
 
     /// The order types are what the marketplace transitions rely on: only they create orders,
     /// orders stay mutable and deletable so a partial fill can rewrite them and a close can
@@ -1714,9 +2018,9 @@ mod token_market_tests {
     /// `depth` index sums what the order holds in escrow.
     #[test]
     fn should_load_the_order_types_the_marketplace_writes() {
-        let contract =
-            load_system_data_contract(SystemDataContract::TokenMarket, PlatformVersion::latest())
-                .expect("the token market contract loads with full validation");
+        // The token marketplace starts with protocol version 16.
+        let contract = load_system_data_contract(SystemDataContract::TokenMarket, &PLATFORM_V16)
+            .expect("the token market contract loads with full validation");
         assert_eq!(contract.id(), token_market_contract::ID);
         assert_eq!(contract.owner_id(), token_market_contract::OWNER_ID);
         assert_eq!(contract.document_types().len(), 2);
@@ -1798,10 +2102,15 @@ mod token_market_tests {
     }
 
     #[test]
-    fn should_not_exist_before_protocol_version_15() {
-        let platform_version = PlatformVersion::get(14).expect("protocol version 14");
-        assert!(
-            load_system_data_contract(SystemDataContract::TokenMarket, platform_version).is_err()
-        );
+    fn should_not_exist_before_protocol_version_16() {
+        for protocol_version in [14, 15] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected the protocol version");
+            assert!(
+                load_system_data_contract(SystemDataContract::TokenMarket, platform_version)
+                    .is_err(),
+                "protocol version {protocol_version}"
+            );
+        }
     }
 }

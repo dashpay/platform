@@ -16,8 +16,10 @@ pub mod data_contracts_by_range;
 pub mod data_contracts_latest_versions;
 pub mod decision_proposals;
 mod delegate;
+pub mod document_history;
 pub mod documents;
 pub mod dpns_usernames;
+pub mod emergency_switches;
 pub mod encrypted_for;
 mod fetch;
 pub mod fetch_current_no_parameters;
@@ -26,15 +28,18 @@ mod fetch_unproved;
 pub mod group_actions;
 pub mod identities_contract_keys_query;
 pub mod identity_keys_remaining_budgets;
+pub mod identity_withdrawals;
 pub mod moderation_charters;
 pub mod private_document_entries;
 #[cfg(test)]
 mod private_document_envelope_tests;
 pub mod private_document_scan;
+pub mod private_document_seal;
 pub mod query;
 pub mod query_settings;
 #[cfg(feature = "shielded")]
 pub mod shielded;
+pub mod subscriptions;
 mod system_data_contract;
 pub mod tokens;
 pub mod transition;
@@ -45,7 +50,7 @@ pub mod yes_no_vote_polls;
 pub use dapi_grpc::platform::v0 as proto;
 #[cfg(feature = "mocks")]
 pub use dash_context_provider::MockContextProvider;
-pub use dash_context_provider::{ContextProvider, QuorumKeyFuture};
+pub use dash_context_provider::{ContextProvider, QuorumKeyFuture, QuorumKeySource};
 pub use documents::chained_document_query::ChainedDocumentQuery;
 pub use documents::composite_document_query::{
     CompositeBinding, CompositeBindingSource, CompositeSubQuery, CompositeSubQueryKind,

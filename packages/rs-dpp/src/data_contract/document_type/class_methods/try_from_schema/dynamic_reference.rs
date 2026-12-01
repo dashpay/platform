@@ -3,19 +3,24 @@
 //! version 1 of `apply_property_reference` reads (protocol version 15). See
 //! [`DynamicDocumentReference`].
 
+use crate::data_contract::config::moderation::ModerationAbility;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::property::{
     DocumentPropertyType, DocumentTypeRequirements, DynamicDocumentReference,
     DynamicDocumentReferenceKind, PropertyReference, ReferenceHolder, RequiredPropertySlot,
+    SlotCondition, SlotConditionList, SlotConditionSetting, SlotConditionValue, SlotConditions,
     SlotPropertyName, SlotRequirement, SlotRequirementTerm, SlotValue, ANY_PROPERTY_NAME,
-    REFERRING_DOCUMENT_PREFIX,
+    REFERRING_DOCUMENT_PREFIX, SLOT_CONDITION_CHANGE_FIELDS, SLOT_CONDITION_DELETE_KEEPS_FIELDS,
+    SLOT_CONDITION_DELETE_SETTLED, SLOT_CONDITION_DELETE_WITHIN, SLOT_CONDITION_ELECTED_ABILITIES,
+    SLOT_CONDITION_KIND, SLOT_CONDITION_PROPERTY,
+    SLOT_CONDITION_SETTLED_APPROVERS_PREDATE_DOCUMENT,
 };
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
-use platform_value::btreemap_extensions::BTreeValueMapHelper;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 /// The keys of a dynamic reference beside its `type`.
 const DYNAMIC_KEYS: [&str; 3] = [
@@ -27,6 +32,14 @@ const DYNAMIC_KEYS: [&str; 3] = [
 /// The two keys a dynamic reference reads from the referring document.
 const TARGET_KEYS: [&str; 2] = [property_names::CONTRACT_ID, property_names::DOCUMENT_TYPE];
 
+/// The `refersTo` `type`s of a reference to a document, on each of which version 0 of
+/// `apply_property_reference` reads `contractId` as an identifier.
+const DOCUMENT_REFERENCE_TYPES: [&str; 3] = [
+    "permanentDocument",
+    "moderatedDocument",
+    "deletableDocument",
+];
+
 /// What `"$self.<rest>"` reads from the referring document: `<rest>`. `None` for a value
 /// that is not written with the prefix, a literal contract id or document type among them.
 fn read_from_referring_document(value: &Value) -> Option<&str> {
@@ -34,33 +47,79 @@ fn read_from_referring_document(value: &Value) -> Option<&str> {
 }
 
 /// The keys of a slot of `documentTypeRequirements.properties`.
-const SLOT_KEYS: [&str; 5] = ["name", "type", "byteArray", "maxBytes", "distinctFrom"];
+const SLOT_KEYS: [&str; 6] = [
+    "name",
+    "type",
+    "byteArray",
+    "maxBytes",
+    "distinctFrom",
+    "when",
+];
+
+/// The kinds of document type a reference naming its target through the referring document
+/// points into, by the `refersTo` `type` each is written with: what `$kind` reads in a
+/// slot's `when` for a type the reference admits.
+const DYNAMIC_KIND_NAMES: [&str; 2] = ["permanentDocument", "moderatedDocument"];
+
+/// The limits a slot's `when` is parsed under, of `SystemLimits`.
+#[derive(Clone, Copy)]
+struct SlotConditionLimits {
+    /// `max_document_type_requirement_condition_nodes`.
+    nodes: usize,
+    /// `max_document_type_requirement_condition_text_length`.
+    text_length: usize,
+}
+
+impl SlotConditionLimits {
+    fn of(platform_version: &PlatformVersion) -> Self {
+        let limits = &platform_version.system_limits;
+        Self {
+            nodes: usize::from(limits.max_document_type_requirement_condition_nodes),
+            text_length: usize::from(limits.max_document_type_requirement_condition_text_length),
+        }
+    }
+}
 
 fn refused(message: String) -> DataContractError {
     DataContractError::InvalidContractStructure(message)
 }
 
-/// Whether a `refersTo` declaration names its target through the referring document: its
-/// `contractId` or its `documentType` is read from it (`"$self.<property>"`).
+/// Whether a `refersTo` declaration names its target through the referring document: a
+/// reference to a document whose `contractId` is read from it (`"$self.<property>"`), or one
+/// whose `type` lists kinds and whose `contractId` or `documentType` is read from it.
 ///
 /// Nothing else tells one. This runs on every parse, the reading of a contract stored
 /// under an earlier protocol version included, and must read such a contract as that
-/// version did. No stored declaration is written this way: before protocol version 15 a
-/// `contractId` that is no identifier does not parse, and a `documentType` names a document
-/// type that exists, whose name holds no `$` and no dot. `documentTypeRequirements` beside
-/// a target the schema names is another matter: earlier versions did not read the key, so
-/// a stored declaration may carry it, and it stays unread here. Registration refuses it
-/// (the native schema check), like every key a declaration does not take.
+/// version did. So it holds only for a declaration version 0 of `apply_property_reference`
+/// cannot read at all: version 0 reads the `contractId` of a reference to a document as an
+/// identifier, which no `"$self."` string is, and takes a `type` only as a string. Every
+/// declaration version 0 reads is read as it was, whatever a stored one carries: an
+/// `identity`, `contract`, `token` or `identityPublicKey` reference, whose `contractId` and
+/// `documentType` version 0 never reads, and a reference to a document whose `contractId` is
+/// an id or left out, whose `documentType` version 0 reads as a document type name, written
+/// `"$self."` or not. Registration refuses `"$self."` in either (the native schema check).
+/// `documentTypeRequirements` beside a target the schema names is the same: earlier
+/// versions did not read the key, so a stored declaration may carry it, and it stays unread
+/// here. Registration refuses it, like every key a declaration does not take.
 pub(super) fn declares_dynamic_target(refers_to_value: &Value) -> bool {
-    refers_to_value
-        .to_btree_ref_string_map()
-        .is_ok_and(|declaration| {
-            TARGET_KEYS.iter().any(|key| {
-                declaration
-                    .get(*key)
-                    .is_some_and(|value| read_from_referring_document(value).is_some())
-            })
-        })
+    let Ok(declaration) = refers_to_value.to_btree_ref_string_map() else {
+        return false;
+    };
+    let reads_from_referring_document = |key: &str| {
+        declaration
+            .get(key)
+            .is_some_and(|value| read_from_referring_document(value).is_some())
+    };
+    match declaration.get(property_names::TYPE) {
+        Some(Value::Text(reference_type)) => {
+            DOCUMENT_REFERENCE_TYPES.contains(&reference_type.as_str())
+                && reads_from_referring_document(property_names::CONTRACT_ID)
+        }
+        Some(Value::Array(_)) => TARGET_KEYS
+            .iter()
+            .any(|key| reads_from_referring_document(key)),
+        _ => false,
+    }
 }
 
 /// Whether a `refersTo` declaration, or an operand anywhere inside a reference expression
@@ -110,19 +169,44 @@ pub(super) fn parse_dynamic_document_reference(
     refers_to_map: &BTreeMap<String, &Value>,
     platform_version: &PlatformVersion,
 ) -> Result<DynamicDocumentReference, DataContractError> {
-    let reference_type = refers_to_map
-        .get_str(property_names::TYPE)
-        .map_err(|e| DataContractError::ValueWrongType(e.to_string()))?;
-    let kind = match reference_type {
-        "permanentDocument" => DynamicDocumentReferenceKind::Permanent,
-        "moderatedDocument" => DynamicDocumentReferenceKind::Moderated,
-        other => {
-            return Err(refused(format!(
-                "{other} refersTo reads no contractId or documentType from the referring \
-                 document and takes no documentTypeRequirements: only a permanentDocument or \
-                 a moderatedDocument reference names its target through the referring \
-                 document, since only those document types promise their documents stay"
-            )))
+    // One kind, or the list of both: a type of either is then admitted
+    let (kind, reference_type) = match refers_to_map.get(property_names::TYPE) {
+        Some(Value::Text(reference_type)) => match reference_type.as_str() {
+            "permanentDocument" => (DynamicDocumentReferenceKind::Permanent, "permanentDocument"),
+            "moderatedDocument" => (DynamicDocumentReferenceKind::Moderated, "moderatedDocument"),
+            other => {
+                return Err(refused(format!(
+                    "{other} refersTo reads no contractId or documentType from the referring \
+                     document and takes no documentTypeRequirements: only a \
+                     permanentDocument or a moderatedDocument reference names its target \
+                     through the referring document, since only those document types \
+                     promise their documents stay"
+                )))
+            }
+        },
+        Some(Value::Array(kinds)) => {
+            let listed: BTreeSet<&str> = kinds.iter().filter_map(|kind| kind.as_text()).collect();
+            if kinds.len() != DYNAMIC_KIND_NAMES.len()
+                || listed != BTreeSet::from(DYNAMIC_KIND_NAMES)
+            {
+                return Err(refused(
+                    "a refersTo type list holds permanentDocument and moderatedDocument, once \
+                     each: a reference naming its target through the referring document \
+                     points into a type of either kind, or names one kind alone"
+                        .to_string(),
+                ));
+            }
+            (
+                DynamicDocumentReferenceKind::PermanentOrModerated,
+                "permanentDocument or moderatedDocument",
+            )
+        }
+        _ => {
+            return Err(DataContractError::ValueWrongType(
+                "refersTo type must be a string, or the list of permanentDocument and \
+                 moderatedDocument"
+                    .to_string(),
+            ))
         }
     };
 
@@ -192,10 +276,11 @@ fn parse_document_type_requirements(
         .map_err(|_| refused("documentTypeRequirements must be an object".to_string()))?;
     if let Some(key) = requirements
         .keys()
-        .find(|key| !matches!(key.as_str(), "properties" | "require"))
+        .find(|key| !matches!(key.as_str(), "properties" | "require" | "when"))
     {
         return Err(refused(format!(
-            "documentTypeRequirements does not take {key}: it holds properties and require"
+            "documentTypeRequirements does not take {key}: it holds properties, require and \
+             when"
         )));
     }
     let slot_values = requirements
@@ -225,7 +310,10 @@ fn parse_document_type_requirements(
                      letters, digits or underscores"
                 )));
             }
-            Ok((slot_name.clone(), parse_slot(slot_name, slot_value)?))
+            Ok((
+                slot_name.clone(),
+                parse_slot(slot_name, slot_value, platform_version)?,
+            ))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
 
@@ -247,10 +335,41 @@ fn parse_document_type_requirements(
         .map(|value| parse_require(value, &slots))
         .transpose()?;
 
-    Ok(DocumentTypeRequirements { slots, require })
+    // What the type must say of itself, whatever fills the slots: the grammar of a slot's
+    // `when`, with no property in hand to read
+    let when = requirements
+        .get("when")
+        .map(|when| {
+            let mut nodes = 0;
+            let condition = parse_slot_condition(
+                when,
+                "documentTypeRequirements",
+                &mut nodes,
+                SlotConditionLimits::of(platform_version),
+            )?;
+            if condition.reads_the_property() {
+                return Err(refused(format!(
+                    "documentTypeRequirements when is judged for the document type as a \
+                     whole and reads no \"{SLOT_CONDITION_PROPERTY}\": a condition on a property \
+                     belongs on the slot the property fills"
+                )));
+            }
+            Ok(condition)
+        })
+        .transpose()?;
+
+    Ok(DocumentTypeRequirements {
+        slots,
+        require,
+        when,
+    })
 }
 
-fn parse_slot(slot_name: &str, value: &Value) -> Result<RequiredPropertySlot, DataContractError> {
+fn parse_slot(
+    slot_name: &str,
+    value: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<RequiredPropertySlot, DataContractError> {
     let at = || format!("documentTypeRequirements slot \"{slot_name}\"");
     let slot = value
         .to_btree_ref_string_map()
@@ -359,12 +478,326 @@ fn parse_slot(slot_name: &str, value: &Value) -> Result<RequiredPropertySlot, Da
         }
     };
 
+    let when = slot
+        .get("when")
+        .map(|when| {
+            let mut nodes = 0;
+            parse_slot_condition(
+                when,
+                &at(),
+                &mut nodes,
+                SlotConditionLimits::of(platform_version),
+            )
+        })
+        .transpose()?;
+
     Ok(RequiredPropertySlot {
         name,
         value: value_kind,
         max_bytes,
         distinct_from,
+        when,
     })
+}
+
+/// A string a slot's `when` compares: `$kind`, `$property` or `{ "const": <string> }`.
+fn slot_condition_value(
+    value: &Value,
+    at: &str,
+    max_length: usize,
+) -> Result<SlotConditionValue, DataContractError> {
+    let shape = || {
+        refused(format!(
+            "{at} when compares \"{SLOT_CONDITION_KIND}\", \"{SLOT_CONDITION_PROPERTY}\" or {{ \
+             \"const\": <a string of 1 to {max_length} characters> }}, \
+             got {value}"
+        ))
+    };
+    match value {
+        Value::Text(operand) if operand == SLOT_CONDITION_KIND => Ok(SlotConditionValue::Kind),
+        Value::Text(operand) if operand == SLOT_CONDITION_PROPERTY => {
+            Ok(SlotConditionValue::PropertyName)
+        }
+        Value::Map(_) => {
+            let constant = value.to_btree_ref_string_map().map_err(|_| shape())?;
+            match (constant.len(), constant.get("const")) {
+                (1, Some(Value::Text(constant)))
+                    if (1..=max_length).contains(&constant.chars().count()) =>
+                {
+                    Ok(SlotConditionValue::Constant(constant.clone()))
+                }
+                _ => Err(shape()),
+            }
+        }
+        _ => Err(shape()),
+    }
+}
+
+/// Refuses a constant `$kind` is compared with that names no kind the reference admits: the
+/// comparison could never hold, or always would.
+fn kind_name(constant: &str, at: &str) -> Result<(), DataContractError> {
+    if DYNAMIC_KIND_NAMES.contains(&constant) {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "{at} when compares \"{SLOT_CONDITION_KIND}\" with \"{constant}\": the kind of the \
+         referenced document type is permanentDocument or moderatedDocument"
+    )))
+}
+
+/// The conditions of an `anyOf`, `allOf`, `ifThen` or `ifThenElse`, or the one of a `not`.
+fn parse_slot_conditions(
+    values: &[Value],
+    at: &str,
+    nodes: &mut usize,
+    limits: SlotConditionLimits,
+) -> Result<SlotConditions, DataContractError> {
+    values
+        .iter()
+        .map(|value| parse_slot_condition(value, at, nodes, limits))
+        .collect::<Result<Vec<_>, _>>()
+        .map(SlotConditions::new)
+}
+
+/// Parses a slot's `when`, or a condition inside one. `nodes` counts the conditions read so
+/// far, and each string an `in` or a `notIn` lists, refused past `limits.nodes`
+/// (`SystemLimits::max_document_type_requirement_condition_nodes`) before anything is read
+/// of the one that passes it, so the count also bounds how deep this recurses.
+fn parse_slot_condition(
+    value: &Value,
+    at: &str,
+    nodes: &mut usize,
+    limits: SlotConditionLimits,
+) -> Result<SlotCondition, DataContractError> {
+    *nodes += 1;
+    let too_large = || {
+        refused(format!(
+            "{at} when is made of more than {} conditions, counting each string an in or a \
+             notIn lists",
+            limits.nodes
+        ))
+    };
+    if *nodes > limits.nodes {
+        return Err(too_large());
+    }
+    let condition = value
+        .to_btree_ref_string_map()
+        .ok()
+        .filter(|condition| condition.len() == 1)
+        .ok_or_else(|| {
+            refused(format!(
+                "{at} when, and every condition inside it, is an object of one key: equal, \
+                 notEqual, in, notIn, contains, present, absent, not, anyOf, allOf, ifThen or \
+                 ifThenElse"
+            ))
+        })?;
+    let Some((key, operand)) = condition.iter().next() else {
+        return Err(refused(format!("{at} when holds an empty condition")));
+    };
+    let key = key.as_str();
+    let items =
+        |count: RangeInclusive<usize>, what: &str| -> Result<&Vec<Value>, DataContractError> {
+            operand
+                .as_array()
+                .filter(|items| count.contains(&items.len()))
+                .ok_or_else(|| refused(format!("{at} when {key} takes {what}")))
+        };
+
+    match key {
+        "equal" | "notEqual" => {
+            let pair = items(2..=2, "two strings")?;
+            let left = slot_condition_value(&pair[0], at, limits.text_length)?;
+            let right = slot_condition_value(&pair[1], at, limits.text_length)?;
+            match (&left, &right) {
+                (SlotConditionValue::Kind, SlotConditionValue::Constant(constant))
+                | (SlotConditionValue::Constant(constant), SlotConditionValue::Kind) => {
+                    kind_name(constant, at)?
+                }
+                (SlotConditionValue::PropertyName, SlotConditionValue::Constant(_))
+                | (SlotConditionValue::Constant(_), SlotConditionValue::PropertyName) => {}
+                _ => {
+                    return Err(refused(format!(
+                        "{at} when {key} compares \"{SLOT_CONDITION_KIND}\" or \
+                         \"{SLOT_CONDITION_PROPERTY}\" with a {{ \"const\": ... }}"
+                    )))
+                }
+            }
+            Ok(if key == "equal" {
+                SlotCondition::Equal(left, right)
+            } else {
+                SlotCondition::NotEqual(left, right)
+            })
+        }
+        "in" | "notIn" => {
+            let pair = items(2..=2, "a string and a list of two or more distinct strings")?;
+            let value = slot_condition_value(&pair[0], at, limits.text_length)?;
+            // Each string listed counts toward the limit, before any of them is read: the
+            // list is what one condition could otherwise grow without bound by
+            *nodes = nodes.saturating_add(pair[1].as_array().map_or(0, Vec::len));
+            if *nodes > limits.nodes {
+                return Err(too_large());
+            }
+            let among = pair[1]
+                .as_array()
+                .filter(|among| among.len() >= 2)
+                .and_then(|among| {
+                    let texts = among
+                        .iter()
+                        .map(|text| {
+                            text.as_text()
+                                .filter(|text| {
+                                    (1..=limits.text_length).contains(&text.chars().count())
+                                })
+                                .map(str::to_string)
+                        })
+                        .collect::<Option<BTreeSet<String>>>()?;
+                    (texts.len() == among.len()).then_some(texts)
+                })
+                .ok_or_else(|| {
+                    refused(format!(
+                        "{at} when {key} takes a string and a list of two or more distinct \
+                         strings of 1 to {} characters",
+                        limits.text_length
+                    ))
+                })?;
+            match value {
+                SlotConditionValue::Kind => {
+                    for constant in &among {
+                        kind_name(constant, at)?;
+                    }
+                }
+                SlotConditionValue::PropertyName => {}
+                SlotConditionValue::Constant(_) => {
+                    return Err(refused(format!(
+                        "{at} when {key} looks for \"{SLOT_CONDITION_KIND}\" or \
+                         \"{SLOT_CONDITION_PROPERTY}\" in the list, not for a constant"
+                    )))
+                }
+            }
+            Ok(if key == "in" {
+                SlotCondition::In(value, among)
+            } else {
+                SlotCondition::NotIn(value, among)
+            })
+        }
+        "contains" => {
+            let pair = items(2..=2, "a list of the referenced type and a string")?;
+            let list = match pair[0].as_text() {
+                Some(SLOT_CONDITION_DELETE_KEEPS_FIELDS) => SlotConditionList::DeletionKeptFields,
+                Some(SLOT_CONDITION_CHANGE_FIELDS) => SlotConditionList::ModeratorChangeableFields,
+                Some(SLOT_CONDITION_ELECTED_ABILITIES) => SlotConditionList::ElectedAbilities,
+                _ => {
+                    return Err(refused(format!(
+                        "{at} when contains looks into \"{SLOT_CONDITION_DELETE_KEEPS_FIELDS}\", \
+                         \"{SLOT_CONDITION_CHANGE_FIELDS}\" or \
+                         \"{SLOT_CONDITION_ELECTED_ABILITIES}\", got {}",
+                        pair[0]
+                    )))
+                }
+            };
+            let needle = slot_condition_value(&pair[1], at, limits.text_length)?;
+            // The team's abilities are named, not properties: a constant that names one
+            if list == SlotConditionList::ElectedAbilities {
+                let names_an_ability = matches!(
+                    &needle,
+                    SlotConditionValue::Constant(name)
+                        if ModerationAbility::ALL.iter().any(|ability| ability.as_str() == name)
+                );
+                if !names_an_ability {
+                    return Err(refused(format!(
+                        "{at} when contains looks in \"{SLOT_CONDITION_ELECTED_ABILITIES}\" for \
+                         a {{ \"const\": ... }} naming an ability: {}",
+                        ModerationAbility::ALL
+                            .iter()
+                            .map(ModerationAbility::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
+                return Ok(SlotCondition::Contains(list, needle));
+            }
+            if needle == SlotConditionValue::Kind {
+                return Err(refused(format!(
+                    "{at} when contains looks for \"{SLOT_CONDITION_PROPERTY}\" or a {{ \"const\": \
+                     ... }} in {}, which lists properties, not for the kind of the type",
+                    list.wire_name()
+                )));
+            }
+            Ok(SlotCondition::Contains(list, needle))
+        }
+        "not" => {
+            // As in `propertyConstraints`: `not` of `not` says what the inner condition
+            // says, and `not` of `notIn` what `in` says
+            if operand
+                .to_btree_ref_string_map()
+                .is_ok_and(|negated| negated.contains_key("not") || negated.contains_key("notIn"))
+            {
+                return Err(refused(format!(
+                    "{at} when not holds a not or a notIn: write the condition it negates, or in"
+                )));
+            }
+            parse_slot_conditions(std::slice::from_ref(operand), at, nodes, limits)
+                .map(SlotCondition::Not)
+        }
+        "anyOf" | "allOf" => {
+            let operands = items(2..=usize::MAX, "two or more conditions")?;
+            // One directly inside itself says what one flat list says
+            if operands.iter().any(|operand| {
+                operand
+                    .to_btree_ref_string_map()
+                    .is_ok_and(|operand| operand.contains_key(key))
+            }) {
+                return Err(refused(format!(
+                    "{at} when {key} holds another {key}: list its conditions in the outer one"
+                )));
+            }
+            let conditions = parse_slot_conditions(operands, at, nodes, limits)?;
+            let listed = conditions.conditions();
+            if listed
+                .iter()
+                .enumerate()
+                .any(|(index, condition)| listed[..index].contains(condition))
+            {
+                return Err(refused(format!(
+                    "{at} when {key} lists the same condition twice"
+                )));
+            }
+            Ok(if key == "anyOf" {
+                SlotCondition::AnyOf(conditions)
+            } else {
+                SlotCondition::AllOf(conditions)
+            })
+        }
+        "ifThen" => parse_slot_conditions(items(2..=2, "two conditions")?, at, nodes, limits)
+            .map(SlotCondition::IfThen),
+        "ifThenElse" => parse_slot_conditions(items(3..=3, "three conditions")?, at, nodes, limits)
+            .map(SlotCondition::IfThenElse),
+        "present" | "absent" => {
+            let setting = match operand.as_text() {
+                Some(SLOT_CONDITION_DELETE_WITHIN) => SlotConditionSetting::DeleteWithin,
+                Some(SLOT_CONDITION_DELETE_SETTLED) => SlotConditionSetting::DeleteSettled,
+                Some(SLOT_CONDITION_SETTLED_APPROVERS_PREDATE_DOCUMENT) => {
+                    SlotConditionSetting::SettledApproversPredateDocument
+                }
+                _ => {
+                    return Err(refused(format!(
+                        "{at} when {key} tests \"{SLOT_CONDITION_DELETE_WITHIN}\", \
+                         \"{SLOT_CONDITION_DELETE_SETTLED}\" or \
+                         \"{SLOT_CONDITION_SETTLED_APPROVERS_PREDATE_DOCUMENT}\", got {operand}"
+                    )))
+                }
+            };
+            Ok(if key == "present" {
+                SlotCondition::Present(setting)
+            } else {
+                SlotCondition::Absent(setting)
+            })
+        }
+        other => Err(refused(format!(
+            "{at} when does not take {other}: a condition is equal, notEqual, in, notIn, \
+             contains, present, absent, not, anyOf, allOf, ifThen or ifThenElse"
+        ))),
+    }
 }
 
 /// The one key of a combinator object and its operands, at least two of them.

@@ -127,6 +127,7 @@ impl ErrorWithCode for BasicError {
             Self::NonTransferableTokenPaymentMustBurnError(_) => 10280,
             Self::NonTransferableTokenTradeableError(_) => 10281,
             Self::DataContractCompiledMaxSizeExceededError(_) => 10282,
+            Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
             Self::InvalidTokenOrderPriceError(_) => 10462,
             Self::InvalidTokenOrderFillRangeError(_) => 10463,
             Self::InvalidTokenOrderValueError(_) => 10465,
@@ -322,6 +323,7 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyBudgetExhaustedError(_) => 20015,
             Self::PublicKeyExpiredError(_) => 20016,
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
+            Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
         }
     }
 }
@@ -404,6 +406,7 @@ impl ErrorWithCode for StateError {
             Self::DocumentTypeNotPrivateError(_) => 40151,
             Self::PrivateDocumentEntrySizeMismatchError(_) => 40152,
             Self::ReferencedDocumentTypeRequirementNotMetError(_) => 40153,
+            Self::DocumentSumOverflowError(_) => 40154,
             Self::TokenNotTradeableError(_) => 40750,
             Self::TokenOrderNotFoundError(_) => 40751,
             Self::TokenOrderFillAmountError(_) => 40753,
@@ -553,6 +556,15 @@ impl ErrorWithCode for StateError {
 
             // Decision Proposal Errors: 41300-41349
             Self::DecisionProposalEndDateOutOfRangeError(_) => 41300,
+
+            // Emergency Switch Errors: 41400-41449
+            Self::StateTransitionRefusedByEmergencySwitchError(_) => 41400,
+            Self::EmergencySwitchDoesNotExistError(_) => 41401,
+            Self::EmergencySwitchVoterNotEvonodeError(_) => 41402,
+            Self::EmergencySwitchFlipUnchangedError(_) => 41403,
+            Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
+            Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
+            Self::EmergencySwitchAlreadyOffError(_) => 41406,
         }
     }
 }

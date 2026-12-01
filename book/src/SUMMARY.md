@@ -12,6 +12,7 @@
 - [Monorepo Overview](architecture/overview.md)
 - [Component Pipeline](architecture/component-pipeline.md)
 - [Core Fork Activations](architecture/core-fork-activations.md)
+- [Emergency Switches](architecture/emergency-switches.md)
 
 # Contributing
 
@@ -124,6 +125,7 @@
 - [Ranked Index Examples](drive/ranked-index-examples.md)
 - [Time-Range Index TTL](drive/time-range-ttl.md)
 - [Index-Only Document Types](drive/index-only-document-types.md)
+- [Keep-History Documents](drive/keep-history-documents.md)
 
 # Testing
 
@@ -152,6 +154,7 @@
 - [Fetch Traits](sdk/fetch-traits.md)
 - [Protocol Versions in the SDK](sdk/protocol-versions.md)
 - [Features from Protocol Version 14](sdk/protocol-version-gate.md)
+- [Updating Apps for Protocol Version 15](sdk/protocol-version-15-upgrade.md)
 - [Put Operations](sdk/put-operations.md)
 - [Identity Keys Deep Dive](sdk/identity-keys.md)
 - [BLAST Sync](sdk/blast-sync.md)

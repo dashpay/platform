@@ -126,6 +126,12 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// only honours the declaration when the extension carries the five
     /// scan-state callbacks.
     public static let privateContactRequestScanState: UInt64 = 1 << 15
+    /// Locked outpoints (masternode collateral, and outpoints locked by
+    /// hand) are persisted and restored across restarts, through the
+    /// persistence extension's outpoint-lock persist / load / free slots.
+    /// Mirrors `PersistenceCapabilities::OUTPOINT_LOCKS`; Rust only honours
+    /// the declaration when all three slots are wired.
+    public static let outpointLocks: UInt64 = 1 << 16
 
     public let version: UInt32
     public let bits: UInt64
@@ -340,12 +346,15 @@ struct PlatformWalletNativeLoadCalls: @unchecked Sendable {
 /// inner one the FFI's in-band "no tip" (`0` seconds), which does publish.
 struct PlatformWalletPollSnapshot: Sendable {
     var spvProgress: PlatformSpvSyncProgress?
+    var spvProgressReadStartedAt: TimeInterval?
     var spvIsRunning: Bool?
     var spvPeers: [PlatformSpvPeerInfo]?
     var platformAddressSyncIsSyncing: Bool?
     var shieldedSyncIsSyncing: Bool?
     var dashPaySyncIsSyncing: Bool?
     var spvTipBlockTime: Date??
+    /// The wallets the TXO-store reconcile schedule reports due this tick.
+    var txoReconcileDueWallets: [Data]?
 }
 
 /// One wallet's needs-unlock count, tagged with the handle it was read
@@ -412,6 +421,9 @@ struct PlatformWalletNativePollCalls: @unchecked Sendable {
     /// Takes the WALLET handle (`ManagedPlatformWallet.handle`), not the
     /// manager's.
     let pendingAccountBuildCount: Read<UInt32>
+    /// The TXO-store reconcile schedule's clock: read every tick, SPV
+    /// running or not.
+    let txoReconcileDueWallets: Read<[Data]>
 
     static let live = PlatformWalletNativePollCalls(
         syncProgress: PlatformWalletManager.readSyncProgress,
@@ -421,7 +433,8 @@ struct PlatformWalletNativePollCalls: @unchecked Sendable {
         isPlatformAddressSyncing: PlatformWalletManager.readIsPlatformAddressSyncing,
         isShieldedSyncing: PlatformWalletManager.readIsShieldedSyncing,
         isDashPaySyncing: PlatformWalletManager.readIsDashPaySyncing,
-        pendingAccountBuildCount: PlatformWalletManager.readPendingAccountBuildCount
+        pendingAccountBuildCount: PlatformWalletManager.readPendingAccountBuildCount,
+        txoReconcileDueWallets: CoreTxoReconcileFFI.dueWallets
     )
 }
 
@@ -456,6 +469,14 @@ public class PlatformWalletManager: ObservableObject {
     /// The current SPV sync progress. Updated by the polling task
     /// started in [`configure`].
     @Published public private(set) var spvProgress: PlatformSpvSyncProgress = .empty
+
+    private let spvProgressObservationSubject = PassthroughSubject<PlatformSpvProgressObservation, Never>()
+
+    /// Emits every accepted native progress read on the main actor, including unchanged values.
+    /// No previous observation is replayed, and emissions do not trigger `objectWillChange`.
+    public var spvProgressObservations: AnyPublisher<PlatformSpvProgressObservation, Never> {
+        spvProgressObservationSubject.eraseToAnyPublisher()
+    }
 
     @Published public private(set) var spvIsRunning: Bool = false
 
@@ -499,6 +520,18 @@ public class PlatformWalletManager: ObservableObject {
     /// Last completed cross-wallet DPNS marketplace sync event emitted by
     /// Rust. Every native pointer has been copied before publication.
     @Published public internal(set) var lastDpnsSyncEvent: DpnsSyncEvent?
+
+    /// The latest shielded balance update this manager accepted for each
+    /// wallet, keyed by the 32-byte wallet id. Rust emits an update when
+    /// the state it read changes and does not resend an unchanged one. This is the balance hosts show:
+    /// read `ordinaryBalance` for what the wallet holds and
+    /// `accountBalance(_:)` for what one account can spend. A wallet with
+    /// no entry has had no update yet. An update replaces the held one
+    /// only when its revision is higher. Stopping shielded sync and Clear
+    /// leave the entries to Rust (Clear's outcome arrives as an update);
+    /// shutdown empties the dictionary, because no update can arrive for
+    /// the native manager it released.
+    @Published public internal(set) var shieldedBalances: [Data: ShieldedBalanceUpdate] = [:]
 
     /// Cumulative number of encrypted notes scanned in the **current**
     /// in-flight shielded sync pass, published once per chunk (~every
@@ -653,8 +686,11 @@ public class PlatformWalletManager: ObservableObject {
     /// teardown. Cleared as soon as the last admitted operation finishes.
     private var drainingNativeHandle: Handle = NULL_HANDLE
 
-    /// Async native entrypoints (create, load, and local balance snapshots)
-    /// between admission and the end of their MainActor epilogue.
+    /// Async native entrypoints (create, load, local balance snapshots,
+    /// shielded spends and shields, the resumed pool funding, wallet drains,
+    /// private documents and contact requests) between admission and the end
+    /// of their MainActor epilogue. The fresh asset-lock pool fundings and
+    /// the pool seeding are deliberately not counted (#6003).
     /// [`shutdown()`] waits for this to reach zero before destroying the
     /// captured handle: an admitted op must complete its FULL transaction (FFI +
     /// publish) or fail on its own terms — never be failed retroactively
@@ -676,6 +712,7 @@ public class PlatformWalletManager: ObservableObject {
                 "manager shutdown is in progress; \(name) rejected")
         }
         activeNativeOpCount += 1
+        nativeOpAdmissionObserver?(name)
     }
 
     func finishNativeOp() {
@@ -685,6 +722,21 @@ public class PlatformWalletManager: ObservableObject {
             nativeOpDrainContinuations.removeAll()
             waiters.forEach { $0.resume() }
         }
+    }
+
+    /// Run `body` on a detached task with the captured handle, holding
+    /// admission through the native call and its result conversion, so
+    /// `shutdown()` waits for it and `deleteWallet` refuses meanwhile.
+    /// Cancellation of the awaiting task does not release the admission early.
+    func withAdmittedNativeOperation<T: Sendable>(
+        _ name: String, body: @escaping @Sendable (Handle) throws -> T
+    ) async throws -> T {
+        try admitNativeOp(name)
+        defer { finishNativeOp() }
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) {
+            try body(handle)
+        }.value
     }
 
     /// Validate a handle captured inside a balanced admit/finish scope.
@@ -709,9 +761,27 @@ public class PlatformWalletManager: ObservableObject {
     /// overload; same contract as [`nativeTeardownCalls`].
     internal var nativeLoadCalls = PlatformWalletNativeLoadCalls.live
 
+    /// Test seam for the native calls of the admitted shielded spend
+    /// wrappers (pool spends with and without a plan, the spend plan,
+    /// shields, identity-debit abandonment); same contract as
+    /// [`nativeTeardownCalls`].
+    internal var nativeShieldedSpendCalls = PlatformWalletNativeShieldedSpendCalls.live
+
     /// Native snapshot reads and their paired allocation release. Kept
     /// injectable so ownership and shutdown admission are tested together.
     internal var nativeShieldedLocalBalanceCalls = PlatformWalletNativeShieldedLocalBalanceCalls.live
+
+    /// Test seam for the native call behind
+    /// `shieldedShieldFromIdentityToRecipient`, so its shutdown admission is
+    /// tested without a signer or network; same contract as
+    /// [`nativeTeardownCalls`].
+    internal var nativeShieldFromIdentityToRecipientCall: ShieldFromIdentityToRecipientCall =
+        platform_wallet_manager_shielded_shield_from_identity_to_recipient
+
+    /// Test-only: told the operation name each time [`admitNativeOp`] admits
+    /// an operation, so a test can prove an entry point is admitted without a
+    /// seam for its native call. Always `nil` in production.
+    internal var nativeOpAdmissionObserver: ((String) -> Void)?
 
     /// Test seam for the native reads behind the progress poller; same
     /// contract as [`nativeTeardownCalls`].
@@ -739,14 +809,21 @@ public class PlatformWalletManager: ObservableObject {
 
     // MARK: Core TXO store reconcile state (see PlatformWalletManagerTxoReconcile.swift)
 
-    /// Wallets with a reconcile run in flight; a second run for the same
-    /// wallet is refused rather than overlapped.
+    /// Wallets whose automatically launched reconcile has not returned yet,
+    /// so the poll does not queue a second launch behind it. Bookkeeping of
+    /// this manager's own tasks only: whether and when a run may start is
+    /// the engine's schedule and start gate.
+    var coreTxoReconcileLaunched: Set<Data> = []
+    /// Wallets with a `reconcileCoreTxoStore(for:)` call between its checks
+    /// and its return, whoever called it. Runs execute one at a time on the
+    /// serial `coreTxoReconcileQueue`, so a second request for the same
+    /// wallet would queue behind the first and run in full after it — the
+    /// engine's own one-run-per-wallet check never sees the two overlap.
+    /// This set answers that request `alreadyRunning` instead.
     var coreTxoReconcileInFlight: Set<Data> = []
-    /// When each wallet's last automatic run was scheduled, for the cadence.
-    var coreTxoReconcileLastRunAt: [Data: ContinuousClock.Instant] = [:]
-    /// Whether the last progress tick was in steady state, for the
-    /// rising-edge trigger.
-    var coreTxoReconcileWasSteady = false
+    /// Test seam for the native calls that bracket a reconcile run; same
+    /// contract as [`nativeTeardownCalls`].
+    internal var nativeTxoReconcileCalls = PlatformWalletNativeTxoReconcileCalls.live
     /// Bumped by [`shutdown()`] and [`deleteWallet`]; an in-flight run
     /// re-checks it between pages and stops.
     nonisolated let coreTxoReconcileEpoch = SyncGenerationCounter()
@@ -947,7 +1024,9 @@ public class PlatformWalletManager: ObservableObject {
     /// Native calls run off-main. A stop that reports an incomplete drain
     /// is recorded in the metrics; shutdown still waits for admitted work
     /// to finish before destroying its handle, so completion is not bounded
-    /// if that work never returns.
+    /// if that work never returns. One such case: an admitted shield-class
+    /// payment queued behind an asset-lock funding that gets no ChainLock
+    /// because SPV was stopped first keeps shutdown waiting (#6003).
     ///
     /// Idempotent: the first caller starts the teardown, every later caller
     /// awaits the same task and receives the same metrics. Cancellation of
@@ -976,6 +1055,9 @@ public class PlatformWalletManager: ObservableObject {
         drainingNativeHandle = h
         handle = NULL_HANDLE
         isConfigured = false
+        // Balance updates are dropped from here on; the held ones describe
+        // a native manager that is going away.
+        shieldedBalances = [:]
         // Poll/reconcile cancellation is independent of admitted local-read
         // generations. Stop remaining reads and reconcile persistence steps
         // before the blocking shielded stop.
@@ -992,6 +1074,7 @@ public class PlatformWalletManager: ObservableObject {
         let stopQueue = shieldedStopQueue
         let queue = pollQueue
         let walletQueue = walletPollQueue
+        let reconcileQueue = coreTxoReconcileQueue
         let drainTimeout = pollDrainTimeout
         let task = Task {
             let shieldedStop = await withCheckedContinuation { continuation in
@@ -1019,6 +1102,11 @@ public class PlatformWalletManager: ObservableObject {
             // waits are bounded rather than unconditional.
             await Self.drainQueue(queue, within: drainTimeout)
             await Self.drainQueue(walletQueue, within: drainTimeout)
+            // A TXO-store reconcile staled by the epoch above stops at its
+            // next page boundary and releases its native claim; the same
+            // bounded window usually lets that release land before destroy,
+            // which would otherwise drop the claim with the manager.
+            await Self.drainQueue(reconcileQueue, within: drainTimeout)
             return await withCheckedContinuation { (continuation: CheckedContinuation<PlatformWalletShutdownMetrics, Never>) in
                 Self.destroyQueue.async {
                     continuation.resume(returning: Self.performNativeTeardown(
@@ -1133,10 +1221,11 @@ public class PlatformWalletManager: ObservableObject {
     /// is the only production path that assigns a handle).
     static func makeForTesting(
         handle: Handle,
-        calls: PlatformWalletNativeTeardownCalls
+        calls: PlatformWalletNativeTeardownCalls,
+        persistenceHandler: PlatformWalletPersistenceHandler? = nil
     ) -> PlatformWalletManager {
         let manager = PlatformWalletManager()
-        try! manager.configureForTesting(handle: handle, calls: calls)
+        try! manager.configureForTesting(handle: handle, calls: calls, persistenceHandler: persistenceHandler)
         return manager
     }
 
@@ -1151,13 +1240,17 @@ public class PlatformWalletManager: ObservableObject {
     /// separate from the factory lets tests cover shutdown-before-configure.
     func configureForTesting(
         handle: Handle,
-        calls: PlatformWalletNativeTeardownCalls
+        calls: PlatformWalletNativeTeardownCalls,
+        persistenceHandler: PlatformWalletPersistenceHandler? = nil
     ) throws {
         try ensureConfigurationAllowed()
         precondition(handle != NULL_HANDLE)
         self.handle = handle
         isConfigured = true
         nativeTeardownCalls = calls
+        // Not registered with Rust: only the paths that read the handler
+        // directly (the TXO-store reconcile) see it.
+        self.persistenceHandler = persistenceHandler
     }
 
     // MARK: - Configuration
@@ -1184,6 +1277,7 @@ public class PlatformWalletManager: ObservableObject {
         // network, matching the per-network manager design.
         try configure(
             sdkPointer: UnsafeRawPointer(innerSdkPtr),
+            sdkHandle: sdkHandle,
             modelContainer: modelContainer,
             network: sdk.network
         )
@@ -1194,6 +1288,20 @@ public class PlatformWalletManager: ObservableObject {
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
         network: Network? = nil
+    ) throws {
+        try configure(
+            sdkPointer: sdkPointer,
+            sdkHandle: nil,
+            modelContainer: modelContainer,
+            network: network
+        )
+    }
+
+    private func configure(
+        sdkPointer: UnsafeRawPointer,
+        sdkHandle: OpaquePointer?,
+        modelContainer: ModelContainer?,
+        network: Network?
     ) throws {
         try ensureConfigurationAllowed()
         SDKLogger.event(
@@ -1238,15 +1346,27 @@ public class PlatformWalletManager: ObservableObject {
         var eventHandlerExtension = eventHandler.makeCallbacksExtension()
 
         do {
-            try platform_wallet_manager_create_with_extensions(
-                sdkPointer,
-                &persistence,
-                &eventHandlerCallbacks,
-                &declaredCapabilities,
-                &persistenceExtension,
-                &eventHandlerExtension,
-                &handle
-            ).check()
+            if let sdkHandle {
+                try platform_wallet_manager_create_with_sdk(
+                    sdkHandle,
+                    &persistence,
+                    &eventHandlerCallbacks,
+                    &declaredCapabilities,
+                    &persistenceExtension,
+                    &eventHandlerExtension,
+                    &handle
+                ).check()
+            } else {
+                try platform_wallet_manager_create_with_extensions(
+                    sdkPointer,
+                    &persistence,
+                    &eventHandlerCallbacks,
+                    &declaredCapabilities,
+                    &persistenceExtension,
+                    &eventHandlerExtension,
+                    &handle
+                ).check()
+            }
         } catch {
             // A failed create never took ownership of the retained callback
             // contexts (`makeCallbacks` pre-retains for the transfer), so
@@ -1332,7 +1452,8 @@ public class PlatformWalletManager: ObservableObject {
     // MARK: - Wallet creation
 
     /// Admission gate for the SYNCHRONOUS native entrypoints (`createWallet`,
-    /// `createWalletFromSeed`, `loadFromPersistor`, `deleteWallet`). Rejects:
+    /// `createWalletFromSeed`, `loadFromPersistor`, `deleteWallet`,
+    /// `clearShielded`). Rejects:
     ///
     /// - once shutdown has closed admission — including the drain window,
     ///   where the captured native handle remains live for an
@@ -1353,7 +1474,13 @@ public class PlatformWalletManager: ObservableObject {
     /// permit mutation before a completed read's MainActor delivery: deletion
     /// could otherwise remove the wallet while its old snapshot is still queued.
     /// Both operations remain counted through delivery to close that window.
-    private func ensureSyncNativeOpAllowed(_ name: String) throws {
+    /// Whether an async native operation is admitted and has not finished.
+    /// For a synchronous entrypoint that reports that refusal by a typed
+    /// error of its own instead of [`ensureSyncNativeOpAllowed`]'s
+    /// `invalidHandle`.
+    var hasAdmittedNativeOp: Bool { activeNativeOpCount > 0 }
+
+    func ensureSyncNativeOpAllowed(_ name: String) throws {
         try ensureConfigured()
         guard !shutdownRequested else {
             throw PlatformWalletError.invalidHandle(
@@ -2740,9 +2867,9 @@ public class PlatformWalletManager: ObservableObject {
         dashPayUnlockStatus.removeValue(forKey: walletId)
         // A store reconcile in flight for any wallet stops between pages:
         // its next step would read rows `deleteWalletData` is about to
-        // remove. Coarse on purpose — the cadence re-runs the others.
+        // remove. Coarse on purpose — the cadence re-runs the others. The
+        // engine forgot this wallet's cadence when it removed the wallet.
         coreTxoReconcileEpoch.bump()
-        coreTxoReconcileLastRunAt.removeValue(forKey: walletId)
 
         try persistenceHandler.deleteWalletData(walletId: walletId)
 
@@ -3144,6 +3271,7 @@ public class PlatformWalletManager: ObservableObject {
     nonisolated static func performManagerPoll(
         _ handle: Handle,
         calls: PlatformWalletNativePollCalls = .live,
+        uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         isStale: @Sendable () -> Bool = { false }
     ) -> PlatformWalletPollSnapshot {
         let start = ContinuousClock.now
@@ -3153,7 +3281,11 @@ public class PlatformWalletManager: ObservableObject {
         // does — the remaining reads must not fire against a manager whose
         // teardown already started.
         guard !isStale() else { return snapshot }
-        snapshot.spvProgress = try? calls.syncProgress(handle)
+        let readStartedAt = uptime()
+        if let progress = try? calls.syncProgress(handle) {
+            snapshot.spvProgress = progress
+            snapshot.spvProgressReadStartedAt = readStartedAt
+        }
         guard !isStale() else { return snapshot }
         snapshot.spvIsRunning = try? calls.isSpvRunning(handle)
         guard !isStale() else { return snapshot }
@@ -3172,6 +3304,11 @@ public class PlatformWalletManager: ObservableObject {
         } catch {
             snapshot.spvTipBlockTime = nil
         }
+        guard !isStale() else { return snapshot }
+        // Every tick, SPV running or not: the poll is the reconcile
+        // schedule's clock, and a stopped client arms its next steady-state
+        // edge.
+        snapshot.txoReconcileDueWallets = try? calls.txoReconcileDueWallets(handle)
         logSlowStage("manager", since: start, walletCount: 0)
         return snapshot
     }
@@ -3239,10 +3376,10 @@ public class PlatformWalletManager: ObservableObject {
             if value != spvProgress {
                 spvProgress = value
             }
-            // Every accepted read, not only a changed one: the note is the
-            // reconcile's only clock, and a quiet steady-state wallet's
-            // progress does not change for the whole cadence.
-            noteSpvProgressForCoreTxoReconcile(value)
+            if let readStartedAt = snapshot.spvProgressReadStartedAt {
+                spvProgressObservationSubject.send(PlatformSpvProgressObservation(
+                    progress: value, readStartedAtSystemUptime: readStartedAt))
+            }
         }
         if let value = snapshot.spvIsRunning,
            spvIsRunning == baseline.spvIsRunning, value != spvIsRunning {
@@ -3270,6 +3407,9 @@ public class PlatformWalletManager: ObservableObject {
         if let value = snapshot.spvTipBlockTime,
            spvTipBlockTime == baseline.spvTipBlockTime, value != spvTipBlockTime {
             spvTipBlockTime = value
+        }
+        if let due = snapshot.txoReconcileDueWallets, !due.isEmpty {
+            launchDueCoreTxoReconciles(due)
         }
     }
 

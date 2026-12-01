@@ -494,9 +494,12 @@ mod tests {
             identity_manager: IdentityManager::new(),
             tracked_asset_locks: BTreeMap::new(),
             observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         }
     }
 
@@ -1702,6 +1705,9 @@ mod tests {
             avatar_hash: Some([0xaa; 32]),
             avatar_fingerprint: Some([0xbb; 8]),
             public_message: Some("hello world".into()),
+            core_payment_address: Some(vec![0x00; 21]),
+            platform_payment_address: Some(vec![0x01; 21]),
+            shielded_address: Some(vec![0x02; 43]),
         };
 
         // Mutate A (persists internally via noop persister).

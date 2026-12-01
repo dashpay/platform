@@ -16,6 +16,7 @@ dash-sdk = { path = "../rs-sdk", features = [
     "dashpay-contract",
 ] }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
+dash-context-provider = { path = "../rs-context-provider" }
 rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider", features = [
     "dpns-contract",
     "dashpay-contract",
@@ -54,7 +55,7 @@ serde_json = "1.0"
 bincode = { workspace = true, features = ["serde"] }
 
 # Async runtime
-tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-metrics = { workspace = true, optional = true }
 
 # Error handling

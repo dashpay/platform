@@ -315,8 +315,9 @@ mod tests {
             // document types beside its schemas, and is DashPay v3, which declares the checks of
             // its data triggers and adds the private `privateContactRequest` type, whose store
             // the insert creates, at chunk power 10 (605-byte stored entries under the 1 MiB
-            // chunk target of `SYSTEM_LIMITS_V5`).
-            _ => "adb6a2e6be5a67bb2730c27ca9a63cc4cacf485b634ec4a0ad998b0da508a7e2",
+            // chunk target of `SYSTEM_LIMITS_V5`), and a contact request's optional
+            // `encryptedShieldedAddress`.
+            _ => "16b4154171a9335540f24c1022765e1f24cd2f9720235c925825126dbf1e4ed8",
         };
 
         assert_eq!(

@@ -280,9 +280,13 @@ export type DocumentPropertyReferenceTarget =
        * as `$old` is the stored one in a rule) when it is written, where
        * consensus checks that both exist, that the type is of this kind and
        * that it meets `documentTypeRequirements` (code 40153 when it does
-       * not).
+       * not). A list of both kinds admits a type of either: the reference is
+       * then checked as one of the kind the named type is.
        */
-      type: 'permanentDocument' | 'moderatedDocument';
+      type:
+        | 'permanentDocument'
+        | 'moderatedDocument'
+        | ['permanentDocument', 'moderatedDocument'];
       /**
        * `$self.` followed by the top-level identifier property of the
        * referring document holding the id of the contract the referenced
@@ -317,6 +321,12 @@ export type DocumentTypeRequirements = {
    * when every slot must be filled.
    */
   require?: string | DocumentTypeSlotRequirement;
+  /**
+   * What the named type must say of itself, whatever fills the slots: a
+   * condition that reads no `'$property'`. A type it does not hold for does
+   * not meet the requirements.
+   */
+  when?: DocumentTypeSlotCondition;
 };
 
 export type DocumentTypeRequirementSlot = {
@@ -333,7 +343,74 @@ export type DocumentTypeRequirementSlot = {
   maxBytes?: number;
   /** The other slots this one is filled by a different property than. */
   distinctFrom?: Array<string>;
+  /**
+   * What the referenced type must say of the property: one the condition
+   * does not hold for does not fill the slot.
+   */
+  when?: DocumentTypeSlotCondition;
 };
+
+/**
+ * A string a slot's `when` compares: `'$kind'`, the kind of the referenced
+ * document type (`'permanentDocument'` or `'moderatedDocument'`), `'$property'`,
+ * the name of the property tried for the slot, or a constant.
+ */
+export type DocumentTypeSlotConditionString =
+  | '$kind'
+  | '$property'
+  | { const: string };
+
+/**
+ * A setting of the referenced document type a `present` or an `absent`
+ * tests: whether the type declares `moderatorAbilities.deleteWithin` or
+ * `moderatorAbilities.deleteSettled`, or whether that rule counts a member
+ * the team's leader added only for documents created after its addition
+ * (`approversPredateDocument`, its default applied).
+ */
+export type DocumentTypeSlotConditionSetting =
+  | '$moderatorAbilities.deleteWithin'
+  | '$moderatorAbilities.deleteSettled'
+  | '$moderatorAbilities.deleteSettled.approversPredateDocument';
+
+/**
+ * A condition of a slot's `when`, in the forms of a `propertyConstraints`
+ * condition, read against the referenced document type instead of a
+ * document. `contains` looks into the type's
+ * `moderatorAbilities.deleteKeepsFields` or `moderatorAbilities.changeFields`,
+ * empty where the type declares none, or into `'$electedAbilities'`, the
+ * abilities the type's contract gives its elected moderation team on the
+ * type (`'deleteDocuments'`, `'changeDocumentFields'`, ...), empty where it
+ * elects none or leaves the type out. `present` and `absent` test a setting
+ * of the type (`DocumentTypeSlotConditionSetting`).
+ */
+export type DocumentTypeSlotCondition =
+  | { equal: [DocumentTypeSlotConditionString, DocumentTypeSlotConditionString] }
+  | { notEqual: [DocumentTypeSlotConditionString, DocumentTypeSlotConditionString] }
+  | { in: ['$kind' | '$property', Array<string>] }
+  | { notIn: ['$kind' | '$property', Array<string>] }
+  | {
+      contains: [
+        (
+          | '$moderatorAbilities.deleteKeepsFields'
+          | '$moderatorAbilities.changeFields'
+          | '$electedAbilities'
+        ),
+        '$property' | { const: string },
+      ];
+    }
+  | { present: DocumentTypeSlotConditionSetting }
+  | { absent: DocumentTypeSlotConditionSetting }
+  | { not: DocumentTypeSlotCondition }
+  | { anyOf: Array<DocumentTypeSlotCondition> }
+  | { allOf: Array<DocumentTypeSlotCondition> }
+  | { ifThen: [DocumentTypeSlotCondition, DocumentTypeSlotCondition] }
+  | {
+      ifThenElse: [
+        DocumentTypeSlotCondition,
+        DocumentTypeSlotCondition,
+        DocumentTypeSlotCondition,
+      ];
+    };
 
 export type DocumentTypeSlotRequirement =
   | { anyOf: Array<string | { allOf: Array<string> }> }
@@ -497,7 +574,10 @@ export type DocumentReferenceConstraints = {
  * does not count. The commitments are ordered by `by`, each entry one property
  * and its direction, a last `$id` breaking ties in the direction of the entry
  * before it (ascending alone). A create is refused when a
- * valid commitment before the found one is not past its `ttl` (code 40149);
+ * valid commitment before the found one is not past its `ttl` (code 40149),
+ * unless, from protocol version 15, it opens or joins a contest and the
+ * commitments are to the contest's values alone, ranked by `$createdAtBlockHeight`
+ * ascending alone and at least `minimumAgeBlocks` old;
  * two equal on every `by` property precede neither other. A found commitment
  * past its own `ttl`, or not valid itself, reveals nothing (code 40120).
  */
@@ -897,15 +977,32 @@ fn set_reference_target_fields(
         DocumentPropertyReferenceTarget::DeletableDocument { .. }
         | DocumentPropertyReferenceTarget::DeletableDocumentLookup { .. } => "deletableDocument",
         DocumentPropertyReferenceTarget::ModeratedDocument { .. } => "moderatedDocument",
-        // Permanent or moderated, as declared
-        DocumentPropertyReferenceTarget::DynamicDocument(reference) => reference.wire_name(),
+        // Permanent or moderated, as declared; both are listed below when it admits either
+        DocumentPropertyReferenceTarget::DynamicDocument(reference) => reference
+            .wire_names()
+            .first()
+            .copied()
+            .unwrap_or("permanentDocument"),
         DocumentPropertyReferenceTarget::AnyOf(_) | DocumentPropertyReferenceTarget::AllOf(_) => {
             return Err(WasmDppError::generic(format!(
                 "the reference expression declared at '{path}' has no single target kind"
             )));
         }
     };
-    set_field(object, "type", &JsValue::from_str(kind), path)?;
+    let declared_type: JsValue = match target {
+        DocumentPropertyReferenceTarget::DynamicDocument(reference)
+            if reference.wire_names().len() > 1 =>
+        {
+            reference
+                .wire_names()
+                .iter()
+                .map(|name| JsValue::from_str(name))
+                .collect::<Array>()
+                .into()
+        }
+        _ => JsValue::from_str(kind),
+    };
+    set_field(object, "type", &declared_type, path)?;
 
     match target {
         DocumentPropertyReferenceTarget::Identity | DocumentPropertyReferenceTarget::Token => {}
@@ -1118,6 +1215,14 @@ fn document_type_requirements_to_js(
             &object,
             "require",
             &platform_value_to_object(&require.to_schema_value())?,
+            path,
+        )?;
+    }
+    if let Some(when) = &requirements.when {
+        set_field(
+            &object,
+            "when",
+            &platform_value_to_object(&when.to_schema_value())?,
             path,
         )?;
     }

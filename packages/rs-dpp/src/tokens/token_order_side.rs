@@ -10,7 +10,7 @@ use platform_value::Identifier;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// The side of a token marketplace order (protocol version 15): a listing (`Ask`), which holds
+/// The side of a token marketplace order (protocol version 16): a listing (`Ask`), which holds
 /// the tokens it offers for sale in escrow, or an offer (`Bid`), which holds the credits it offers
 /// in escrow. Each side is its own document type of the token market contract.
 #[derive(

@@ -17,9 +17,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.example.services.shielded.asWalletDrainWallet
 import org.dashfoundation.example.state.AppState
 import org.dashfoundation.example.state.AppUiState
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.hexToBytes
 
 private val Context.preferencesStore by preferencesDataStore(name = "example_prefs")
 
@@ -125,6 +127,43 @@ class AppContainer(private val context: Context) {
         )
 
     /**
+     * In-flight shields from an identity's balance (type 21), top-ups of
+     * an identity from the shielded pool (type 22) and shielded tips to a
+     * DashPay username, held past the screen
+     * that started them so a rotation or tab switch cannot start a second
+     * payment while the first is proving.
+     */
+    val shieldedIdentityPaymentCoordinator =
+        org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator(
+            applicationScope,
+        )
+
+    /**
+     * In-flight creates of private document entries (type 29) and the requests that may have
+     * gone through, held past the screen that started them so going back or a rotation cannot
+     * lose a create's outcome or start the same create again.
+     */
+    val privateDocumentEntryCreateCoordinator =
+        org.dashfoundation.example.services.shielded.PrivateDocumentEntryCreateCoordinator(
+            applicationScope,
+        )
+
+    /**
+     * Core to shielded "Max" transfers: the stored operation ids and what
+     * Rust last reported for each. Port of the `WalletDrainCoordinator` iOS
+     * hosts on `PlatformWalletManager`. App-scoped so a transfer survives
+     * its screen, and reads the SDK database's `wallet_drain_operations`
+     * table, so a stored id survives the process.
+     */
+    val walletDrainCoordinator =
+        org.dashfoundation.example.services.shielded.WalletDrainCoordinator(
+            store = org.dashfoundation.example.services.shielded.RoomWalletDrainOperationStore(
+                database.walletDrainOperationDao(),
+            ),
+            fundingCoordinator = shieldedFundCoordinator,
+        )
+
+    /**
      * Ephemeral pricing / purchase-eligibility for the state-transition
      * catalog — port of `TransitionState.swift`. App-scoped (the Swift
      * `@StateObject` lives on the app) so it survives category ↔ detail
@@ -153,6 +192,8 @@ class AppContainer(private val context: Context) {
             network = sdk.network,
             loadWallets = {
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
+                // The manager now serves the SDK its SPV quorum keys.
+                appState.refreshQuorumSource()
                 // Open the shielded store before any wallet is loaded or
                 // created: this app's persister keeps the private contact
                 // request scan state, so Rust holds every wallet published
@@ -177,6 +218,12 @@ class AppContainer(private val context: Context) {
         )
         platformBalanceSyncService.configure(manager)
 
+        // Ask Rust what became of every Max transfer stored before the last
+        // process ended (← the launch reconcile in `SwiftExampleAppApp.swift`).
+        // Its own coroutine: each read loads the wallet list from the store,
+        // and activation must not wait on that.
+        applicationScope.launch { reconcileWalletDrains(manager) }
+
         // Bind the wallet-scoped services against the deterministic first
         // wallet now, and re-bind whenever the wallet set changes (create /
         // import / remove) so a wallet created mid-session binds and starts
@@ -199,6 +246,11 @@ class AppContainer(private val context: Context) {
         spvOverlayJob?.cancel()
         spvOverlayJob = applicationScope.launch {
             publisher.progress.collect { p ->
+                // In Auto the SDK's quorum source follows SPV readiness
+                // (← QuorumSourceRefresh in SwiftExampleAppApp.swift). Its
+                // own coroutine: the read can wait on the SPV client, and the
+                // overlay must not.
+                applicationScope.launch { appState.refreshQuorumSource() }
                 syncOverlayState.publish(
                     org.dashfoundation.example.state.SpvProgress(
                         phaseTitle = p.phaseTitle,
@@ -207,6 +259,28 @@ class AppContainer(private val context: Context) {
                     ).takeIf { p.isSyncing },
                 )
             }
+        }
+    }
+
+    /**
+     * Read the status of every stored Max transfer of [manager]'s network
+     * whose wallet is loaded. Sends nothing.
+     */
+    private suspend fun reconcileWalletDrains(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        if (!shieldedService.isAvailable) return
+        try {
+            walletDrainCoordinator.refreshFromStore()
+            walletDrainCoordinator.reconcile(
+                network = manager.network,
+                walletIds = manager.wallets.value.keys.map { it.hexToBytes() },
+                wallet = manager.asWalletDrainWallet(),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to reconcile saved Max transfers", e)
         }
     }
 
@@ -382,6 +456,7 @@ class AppContainer(private val context: Context) {
             appState.initializeSdk()
             loadKnownContractsIntoSdk()
             backfillOncePerIdentityDistributions()
+            rederiveTokenRules()
             activateManager()
             _bootstrapState.value = BootstrapState.Ready
         } catch (e: Exception) {
@@ -410,8 +485,30 @@ class AppContainer(private val context: Context) {
     }
 
     /**
-     * Pre-load every locally-stored data contract into the SDK's trusted
-     * context provider — port of `AppState.loadKnownContractsIntoSDK`. This
+     * Repair token rows whose rule columns no longer match their stored
+     * contract, such as rows written before the rules parser read rs-dpp's
+     * `$type` action-taker maps (every rule stored as "NoOne", so Mint, Burn,
+     * Freeze and the other rule-gated actions show as locked). Runs on every
+     * launch rather than once, so rows an older build writes again after a
+     * downgrade are repaired too; unchanged rows are not written
+     * (`TokenMaterializer.rederiveRules`). Best-effort and non-fatal.
+     */
+    private suspend fun rederiveTokenRules() {
+        try {
+            val contracts = database.dataContractDao().observeWithTokens().first()
+            val rewritten = org.dashfoundation.example.services.tokens.TokenMaterializer
+                .rederiveRules(contracts, database.tokenDao())
+            if (rewritten > 0) {
+                android.util.Log.i(TAG, "Re-derived the rules of $rewritten token rows")
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to re-derive token rules", e)
+        }
+    }
+
+    /**
+     * Pre-load every locally-stored data contract into the SDK's context
+     * provider — port of `AppState.loadKnownContractsIntoSDK`. This
      * lets proof verification resolve those contracts without a network
      * fetch. Best-effort and non-fatal: any failure is logged, never thrown,
      * so it can't stall or fail bootstrap (mirrors iOS, where the load is
@@ -419,14 +516,14 @@ class AppContainer(private val context: Context) {
      *
      * Only contracts with a non-null [DataContractEntity.binarySerialization]
      * are loaded — that field holds the versioned binary serialization the
-     * trusted provider deserializes; the JSON `serializedContract` is the
-     * wrong shape. Ids are base58-encoded to match what the native
+     * native `addKnownContracts` deserializes; the JSON `serializedContract`
+     * is the wrong shape. Ids are base58-encoded to match what
      * `addKnownContracts` splits from its CSV.
      */
     private suspend fun loadKnownContractsIntoSdk() {
         val sdk = appState.sdk.value ?: return
         try {
-            // Scope to the SDK's own network: the trusted-context cache is
+            // Scope to the SDK's own network: the provider's contract cache is
             // keyed only by contract id, so seeding a network-locked SDK with
             // another network's contract could resolve the wrong/stale schema
             // (same network-scoping rule as onLoadWalletList).

@@ -191,7 +191,7 @@ pub enum TokenOperationType {
         notes: Vec<ShieldedActionNote>,
     },
     /// Moves `amount` of a token from `holder_id`'s balance into the escrow of the new listing
-    /// `order_id` (the token marketplace, protocol version 15). The supply is unchanged: the
+    /// `order_id` (the token marketplace, protocol version 16). The supply is unchanged: the
     /// escrow is a term of the token conservation sum beside the balances.
     TokenPlaceInOrderEscrow {
         /// The token id
@@ -205,7 +205,7 @@ pub enum TokenOperationType {
     },
     /// Moves `amount` of a token out of the escrow of the listing `order_id` into `recipient_id`'s
     /// balance: the buyer of a fill, or the seller when the listing is cancelled (the token
-    /// marketplace, protocol version 15). `remaining_after` is what the escrow holds afterwards;
+    /// marketplace, protocol version 16). `remaining_after` is what the escrow holds afterwards;
     /// at 0 its entry is removed.
     TokenReleaseFromOrderEscrow {
         /// The token id

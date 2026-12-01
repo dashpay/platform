@@ -63,6 +63,8 @@ impl DriveHighLevelBatchOperationConverter for TokenCancelOrderTransitionAction 
 
                 ops.push(DocumentOperation(DocumentOperationType::DeleteDocument {
                     document_id: order.id,
+                    // The token market contract keeps no history, so the delete writes no record.
+                    deleter_id: None,
                     contract_info: DataContractInfo::DataContractFetchInfo(
                         self.token_market_contract().clone(),
                     ),

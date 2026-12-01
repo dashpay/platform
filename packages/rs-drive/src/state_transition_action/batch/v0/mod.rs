@@ -246,7 +246,7 @@ impl BatchTransitionActionV0 {
                 BatchedTransitionAction::TokenAction(
                     // The credits a buyer pays the seller of a listing. Like the
                     // purchase-into-pool kind above, a fill is refused unpaid at the batch's
-                    // `is_allowed` gate before protocol version 15, so earlier versions see the
+                    // `is_allowed` gate before protocol version 16, so earlier versions see the
                     // same sequence of prices.
                     TokenTransitionAction::FillAskAction(fill_ask),
                 ) => Some(fill_ask.credits()),

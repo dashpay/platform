@@ -87,6 +87,7 @@ use crate::consensus::state::document::referenced_document_type_index_only_error
 use crate::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
+use crate::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
 use crate::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use crate::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use crate::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
@@ -120,6 +121,13 @@ use crate::consensus::state::identity::no_transfer_key_for_core_withdrawal_avail
 use crate::consensus::state::prefunded_specialized_balances::prefunded_specialized_balance_insufficient_error::PrefundedSpecializedBalanceInsufficientError;
 use crate::consensus::state::prefunded_specialized_balances::prefunded_specialized_balance_not_found_error::PrefundedSpecializedBalanceNotFoundError;
 use crate::consensus::state::token::{IdentityDoesNotHaveEnoughTokenBalanceError, IdentityTokenAccountFrozenError, IdentityTokenAccountNotFrozenError, InvalidGroupPositionError, NewAuthorizedActionTakerGroupDoesNotExistError, NewAuthorizedActionTakerIdentityDoesNotExistError, NewAuthorizedActionTakerMainGroupNotSetError, NewTokensDestinationIdentityDoesNotExistError, TokenMintPastMaxSupplyError, TokenSettingMaxSupplyToLessThanCurrentSupplyError, UnauthorizedTokenActionError, IdentityTokenAccountAlreadyFrozenError, TokenAlreadyPausedError, TokenIsPausedError, TokenNotPausedError, InvalidTokenClaimPropertyMismatch, InvalidTokenClaimNoCurrentRewards, InvalidTokenClaimWrongClaimant, PreProgrammedDistributionTimestampInPastError, TokenTransferRecipientIdentityNotExistError, IdentityHasNotAgreedToPayRequiredTokenAmountError, RequiredTokenPaymentInfoNotSetError, IdentityTryingToPayWithWrongTokenError, TokenDirectPurchaseUserPriceTooLow, TokenAmountUnderMinimumSaleAmount, TokenNotForDirectSale, InvalidTokenPositionStateError, TokenOncePerIdentityDistributionAlreadyClaimedError, TokenShieldedPoolNotEnabledError, TokenShieldedPaymentAmountMismatchError, TokenShieldedPaymentNotRequiredError, TokenNotTransferableError};
+use crate::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+use crate::consensus::state::emergency_switch::emergency_switch_does_not_exist_error::EmergencySwitchDoesNotExistError;
+use crate::consensus::state::emergency_switch::emergency_switch_voter_not_evonode_error::EmergencySwitchVoterNotEvonodeError;
+use crate::consensus::state::emergency_switch::emergency_switch_flip_unchanged_error::EmergencySwitchFlipUnchangedError;
+use crate::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
+use crate::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
+use crate::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
 use crate::consensus::state::voting::masternode_incorrect_voter_identity_id_error::MasternodeIncorrectVoterIdentityIdError;
 use crate::consensus::state::voting::masternode_incorrect_voting_address_error::MasternodeIncorrectVotingAddressError;
 use crate::consensus::state::voting::masternode_not_found_error::MasternodeNotFoundError;
@@ -779,31 +787,58 @@ pub enum StateError {
     #[error(transparent)]
     ReferencedDocumentTypeRequirementNotMetError(ReferencedDocumentTypeRequirementNotMetError),
 
-    // The token marketplace (protocol version 15).
+    // A document create or replace would take its type's total of the summed property past what
+    // the type's sums hold (protocol version 15).
+    #[error(transparent)]
+    DocumentSumOverflowError(DocumentSumOverflowError),
+
+    // The emergency switches (protocol version 16): the refusal of a state transition a paused
+    // or switched-off switch gates, and the refusals of a vote on a switch.
+    #[error(transparent)]
+    StateTransitionRefusedByEmergencySwitchError(StateTransitionRefusedByEmergencySwitchError),
+
+    #[error(transparent)]
+    EmergencySwitchDoesNotExistError(EmergencySwitchDoesNotExistError),
+
+    #[error(transparent)]
+    EmergencySwitchVoterNotEvonodeError(EmergencySwitchVoterNotEvonodeError),
+
+    #[error(transparent)]
+    EmergencySwitchFlipUnchangedError(EmergencySwitchFlipUnchangedError),
+
+    #[error(transparent)]
+    EmergencySwitchFlipChangeLimitReachedError(EmergencySwitchFlipChangeLimitReachedError),
+
+    #[error(transparent)]
+    EmergencySwitchFlipWithdrawalWhilePausedError(EmergencySwitchFlipWithdrawalWhilePausedError),
+
+    #[error(transparent)]
+    EmergencySwitchAlreadyOffError(EmergencySwitchAlreadyOffError),
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenNotTradeableError(TokenNotTradeableError),
 
-    // The token marketplace (protocol version 15).
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenOrderNotFoundError(TokenOrderNotFoundError),
 
-    // The token marketplace (protocol version 15).
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenOrderFillAmountError(TokenOrderFillAmountError),
 
-    // The token marketplace (protocol version 15).
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenOrderPriceLimitError(TokenOrderPriceLimitError),
 
-    // The token marketplace (protocol version 15).
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenOrderNotOwnedError(TokenOrderNotOwnedError),
 
-    // The token marketplace (protocol version 15).
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenOrderSelfFillError(TokenOrderSelfFillError),
 
-    // The token marketplace (protocol version 15).
+    // The token marketplace (protocol version 16).
     #[error(transparent)]
     TokenOrderDecimalsMismatchError(TokenOrderDecimalsMismatchError),
 }
@@ -834,6 +869,7 @@ mod tests {
     };
     use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use crate::tokens::token_order_side::TokenOrderSide;
+    use crate::voting::emergency_switch::EmergencySwitch;
     use crate::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use crate::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStatus;
     use crate::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
@@ -1797,35 +1833,63 @@ mod tests {
             )),
             181
         );
-        // The token marketplace (protocol version 15).
+        // A document write past its type's total of the summed property (protocol version 15).
+        assert_eq!(
+            discriminant_of(StateError::DocumentSumOverflowError(
+                DocumentSumOverflowError::new(
+                    identity_id,
+                    "tip".to_string(),
+                    "amount".to_string(),
+                    i64::MAX,
+                )
+            )),
+            182
+        );
+        // The emergency switches (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::StateTransitionRefusedByEmergencySwitchError(
+                StateTransitionRefusedByEmergencySwitchError::new(
+                    EmergencySwitch::StopTransfersToCore,
+                    None,
+                )
+            )),
+            183
+        );
+        assert_eq!(
+            discriminant_of(StateError::EmergencySwitchAlreadyOffError(
+                EmergencySwitchAlreadyOffError::new(EmergencySwitch::StopTransfersToCore)
+            )),
+            189
+        );
+        // The token marketplace (protocol version 16): the tail of the enum.
         assert_eq!(
             discriminant_of(StateError::TokenNotTradeableError(
                 TokenNotTradeableError::new(Identifier::from([1; 32]))
             )),
-            182
+            190
         );
-        // The token marketplace (protocol version 15).
+        // The token marketplace (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::TokenOrderNotFoundError(
                 TokenOrderNotFoundError::new(Identifier::from([1; 32]), TokenOrderSide::Ask)
             )),
-            183
+            191
         );
-        // The token marketplace (protocol version 15).
+        // The token marketplace (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::TokenOrderFillAmountError(
                 TokenOrderFillAmountError::new(Identifier::from([1; 32]), 1, 2, 3, 4)
             )),
-            184
+            192
         );
-        // The token marketplace (protocol version 15).
+        // The token marketplace (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::TokenOrderPriceLimitError(
                 TokenOrderPriceLimitError::new(Identifier::from([1; 32]), 2, 1)
             )),
-            185
+            193
         );
-        // The token marketplace (protocol version 15).
+        // The token marketplace (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::TokenOrderNotOwnedError(
                 TokenOrderNotOwnedError::new(
@@ -1834,21 +1898,21 @@ mod tests {
                     Identifier::from([1; 32])
                 )
             )),
-            186
+            194
         );
-        // The token marketplace (protocol version 15).
+        // The token marketplace (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::TokenOrderSelfFillError(
                 TokenOrderSelfFillError::new(Identifier::from([1; 32]), Identifier::from([1; 32]))
             )),
-            187
+            195
         );
-        // The token marketplace (protocol version 15).
+        // The token marketplace (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::TokenOrderDecimalsMismatchError(
                 TokenOrderDecimalsMismatchError::new(Identifier::from([1; 32]), 8, 2)
             )),
-            188
+            196
         );
     }
 }
