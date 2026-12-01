@@ -1170,8 +1170,10 @@ public enum PlatformWalletError: LocalizedError {
     /// `reservationWalletMismatch`, which this code used to conflate.
     case staleReservationToken(String, payment: PlatformPaymentClass? = nil)
     /// A deferred reservation token is unknown, already broadcast, or already
-    /// released — the double-broadcast guard. Nothing was broadcast. NOT
-    /// retryable; rebuild the payment.
+    /// released — the double-broadcast guard. This call broadcast nothing, but
+    /// an earlier broadcast of the token may have sent the payment
+    /// (`.maybeSent`): let sync settle it before building the payment again.
+    /// NOT retryable.
     case reservationTokenConsumed(String, payment: PlatformPaymentClass? = nil)
     /// A deferred reservation token was minted against a different wallet
     /// generation than the one broadcasting it (e.g. a wallet re-created under

@@ -153,7 +153,7 @@ struct ShieldedFundFromAssetLockProgressSection: View {
                 Text(
                     Self.footerText(
                         step: step,
-                        isFailed: isFailed,
+                        failure: failure,
                         finalityKindUnknown: finalityKindUnknown,
                         isResumingExistingLock: isResume
                     )
@@ -292,9 +292,11 @@ struct ShieldedFundFromAssetLockProgressSection: View {
         }
     }
 
-    private var isFailed: Bool {
-        if case .failed = controller.phase { return true }
-        return false
+    private var isFailed: Bool { failure != nil }
+
+    private var failure: PaymentFailure? {
+        if case .failed(let failure) = controller.phase { return failure }
+        return nil
     }
 
     private var failureMessage: String? {
@@ -445,13 +447,13 @@ struct ShieldedFundFromAssetLockProgressSection: View {
     /// A resume never uses the "from wallet funds" text: it builds nothing.
     nonisolated static func footerText(
         step: Int,
-        isFailed: Bool,
+        failure: PaymentFailure?,
         finalityKindUnknown: Bool,
         isResumingExistingLock: Bool
     ) -> String {
         let stepText: String
-        if isFailed {
-            stepText = "Tap Dismiss to clear this entry."
+        if let failure {
+            stepText = failure.progressFooter(dismissText: "Tap Dismiss to clear this entry.")
         } else {
             switch step {
             case 1 where isResumingExistingLock:

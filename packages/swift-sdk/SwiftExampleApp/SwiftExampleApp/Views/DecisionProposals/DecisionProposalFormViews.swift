@@ -267,7 +267,8 @@ struct CreateDecisionProposalView: View {
                 let proposalIdBase58 = proposalId.toBase58String()
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail, _) {
+            } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+                let detail = error.localizedDescription
                 // The create may have landed; the wallet does not retry it.
                 // Hold the form so the fund is not paid a second time.
                 unconfirmedMessage = detail

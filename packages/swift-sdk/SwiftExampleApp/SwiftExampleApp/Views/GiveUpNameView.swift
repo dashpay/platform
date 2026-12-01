@@ -415,9 +415,10 @@ enum GiveUpNameUI {
     }
 
     static func submitFailure(_ error: Error) -> SubmitFailure {
+        if let error = error as? PlatformWalletError, error.isUnconfirmedSubmission {
+            return .unconfirmed(error.localizedDescription)
+        }
         switch error as? PlatformWalletError {
-        case .transactionBroadcastUnconfirmed(let message, _)?:
-            return .unconfirmed(message)
         case .protocolVersionNotActive?:
             return .failed("Not available on this network yet. " + notAvailableExplanation)
         case .sdkPinnedBelowProtocolVersion?:

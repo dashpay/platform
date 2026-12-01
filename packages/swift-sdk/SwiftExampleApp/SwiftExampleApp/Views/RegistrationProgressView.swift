@@ -137,7 +137,7 @@ struct RegistrationProgressSection: View {
             } header: {
                 Text("Registration Progress")
             } footer: {
-                Text(footerText(step: step, isFailed: isFailed, isUnconfirmed: isUnconfirmed))
+                Text(footerText(step: step, isUnconfirmed: isUnconfirmed))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -502,15 +502,17 @@ struct RegistrationProgressSection: View {
         }
     }
 
-    private func footerText(step: Int, isFailed: Bool, isUnconfirmed: Bool) -> String {
+    private func footerText(step: Int, isUnconfirmed: Bool) -> String {
         if isUnconfirmed {
             return "The transition was broadcast, but confirmation of its "
                 + "result proof failed. The identity may already exist on "
                 + "chain and will appear after the next sync — do not "
                 + "re-submit."
         }
-        if isFailed {
-            return "Tap Dismiss in Pending Registrations to clear this entry."
+        if case .failed(let failure) = controller.phase {
+            return failure.progressFooter(
+                dismissText: "Tap Dismiss in Pending Registrations to clear this entry."
+            )
         }
         if controller.fundingKind == .shieldedPool {
             switch step {

@@ -492,7 +492,8 @@ struct MasternodeDetailView: View {
             showClaimSheet = false
             // Reflect the new (reduced) balance.
             await fetchClaimableBalance()
-        } catch PlatformWalletError.masternodeWithdrawalUnconfirmed(let detail, _) {
+        } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+            let detail = error.localizedDescription
             // Ambiguous: the claim may have executed and its nonce may have
             // been taken, so never re-submit blindly. Confirm stays disabled
             // until the balance is refreshed.

@@ -24,6 +24,34 @@ final class PaymentHoldSitesTests: XCTestCase {
         PlatformWalletError.walletOperation("refused", payment: payment)
     }
 
+    /// A paid submission is unconfirmed by Rust's class, whatever the case.
+    func testUnconfirmedSubmissionIsReadFromTheClass() {
+        let unconfirmed: [PlatformWalletError] = [
+            .walletOperation("x", payment: .maybeSent),
+            .deserialization("x", payment: .maybeSent),
+            .transactionBroadcastUnconfirmed("x"),
+            .masternodeWithdrawalUnconfirmed("x"),
+        ]
+        for error in unconfirmed {
+            XCTAssertTrue(error.isUnconfirmedSubmission, "\(error)")
+        }
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        XCTAssertFalse(PlatformWalletError.walletOperation("x", payment: notSent).isUnconfirmedSubmission)
+        XCTAssertFalse(PlatformWalletError.walletOperation("x").isUnconfirmedSubmission)
+    }
+
+    /// A progress footer names Dismiss only where the failure releases its slot.
+    func testProgressFooterNamesDismissOnlyForAReleasedSlot() {
+        for (payment, permits) in Self.table {
+            let failure = PaymentFailure(payment: payment, detail: "x")
+            XCTAssertEqual(
+                failure.progressFooter(dismissText: "Tap Dismiss") == "Tap Dismiss",
+                permits,
+                "\(String(describing: payment))"
+            )
+        }
+    }
+
     func testCreateInvitationHoldsAfterAFailureThatKeepsItsSlot() {
         for (payment, permits) in Self.table {
             let kept = CreateInvitationSheet.failureAfterCreate(nil, error: Self.error(payment))

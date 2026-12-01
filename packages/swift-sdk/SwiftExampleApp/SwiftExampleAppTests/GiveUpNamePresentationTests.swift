@@ -34,6 +34,13 @@ final class GiveUpNamePresentationTests: XCTestCase {
             ),
             .unconfirmed("no result in time")
         )
+        // Any failure Rust classed as maybe sent, whatever its case
+        XCTAssertEqual(
+            GiveUpNameUI.submitFailure(
+                PlatformWalletError.walletOperation("no confirmed state", payment: .maybeSent)
+            ),
+            .unconfirmed("no confirmed state")
+        )
         // Reopened while the earlier give-up is unresolved: Rust refuses the read the same way
         XCTAssertEqual(
             GiveUpNameUI.loadFailure(

@@ -192,7 +192,8 @@ struct TokenUpdateTradeModeActionView: View {
                         self.dismiss()
                     }
                 }
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail, _) {
+            } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+                let detail = error.localizedDescription
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false

@@ -233,6 +233,28 @@ struct PaymentFailure: Equatable {
     /// they confirmed the original payment in the history. Never released
     /// automatically: only the history shows whether the payment went through.
     var releasableAfterReconciliation: Bool { holdsSlot && heldLock == nil }
+
+    /// A failed progress screen's footer: `dismissText` only where Dismiss is
+    /// offered (a failure that releases its slot), else the action that is.
+    func progressFooter(dismissText: String) -> String {
+        guard holdsSlot else { return dismissText }
+        return heldLock != nil
+            ? "Resume the held asset lock to finish this payment."
+            : "Check the payment in the history before releasing this entry."
+    }
+}
+
+extension PlatformWalletError {
+    /// Whether a paid submission ended unconfirmed, so the screen must not
+    /// offer it again: Rust classed the failure `.maybeSent`, whatever its
+    /// case (a success whose output could not be read, a node's refusal), or
+    /// it is one of the two cases that always mean unconfirmed.
+    var isUnconfirmedSubmission: Bool {
+        if delivery == .maybeSent { return true }
+        if case .transactionBroadcastUnconfirmed = self { return true }
+        if case .masternodeWithdrawalUnconfirmed = self { return true }
+        return false
+    }
 }
 
 extension AssetLockBuiltOutPoint {

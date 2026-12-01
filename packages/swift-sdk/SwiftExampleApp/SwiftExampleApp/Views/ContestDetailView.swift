@@ -597,7 +597,8 @@ extension ContestDetailView {
             voteResultIsError = false
             showWalletMasternodeVoteSheet = false
             await refreshVoteState()
-        } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail, _) {
+        } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+            let detail = error.localizedDescription
             // The vote may be recorded: say so instead of "rejected", and
             // refresh so the tallies can be checked before voting again.
             voteResultMessage = "Vote outcome unconfirmed. It may have been recorded; check the tallies before voting again. \(detail)"

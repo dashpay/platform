@@ -587,7 +587,8 @@ struct UpdateContractView: View {
                     identifier: "updateContract.success"
                 )
             }
-        } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail, _) {
+        } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+            let detail = error.localizedDescription
             // The update may have executed, or may still. It is not retried,
             // and no other update is offered from this screen. The review
             // proved the contract was at least at its current version, so
