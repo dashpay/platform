@@ -29,7 +29,8 @@ keywords! {
     pub struct ModeratorAbilities {
         /// Whether they may delete a document.
         "delete" => delete: bool,
-        /// For how many seconds after a document is created they may delete it.
+        /// For how many seconds after a document's last change they may delete it: measured
+        /// from `$updatedAt`, or from `$createdAt` when the document has none.
         "deleteWithin" => delete_within: u32,
         /// Whether a deletion leaves a record.
         "deleteKeepsRecord" => delete_keeps_record: bool,
@@ -117,10 +118,16 @@ keywords! {
         "contractId" => contract_id: Vec<u8>,
         /// What becomes of the tokens: 0, transferred to the contract owner; 1, burned.
         "effect" => effect: u8,
-        /// Who pays the network's fees: 0, the document's owner; 1, the contract owner; 2,
-        /// the contract owner when their balance covers them, the document's owner otherwise.
+        /// Who the contract owner offers to have pay the network's fees: 0, the document's
+        /// owner; 1, the contract owner; 2, the contract owner when their balance covers
+        /// them, the document's owner otherwise. It is an offer: a transition asks with the
+        /// same values, and
+        /// [`GasFeesPaidBy::resolve`](crate::tokens::gas_fees_paid_by::GasFeesPaidBy::resolve)
+        /// names the payer from the two.
         "gasFeesPaidBy" => gas_fees_paid_by: u8,
-        /// Whether the action goes through when the payer cannot pay.
+        /// Whether a transition may leave its token payment out, its signer then paying the
+        /// fees in credits with no sponsorship. A transition that gives one is charged the
+        /// tokens as for a cost that is not optional.
         "optional" => optional: bool,
     }
 }

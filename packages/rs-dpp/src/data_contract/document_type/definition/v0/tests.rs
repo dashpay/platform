@@ -680,6 +680,48 @@ fn should_hold_every_nesting_of_objects_a_schema_registers() {
     });
 }
 
+/// A value holds bytes as one value, where the JSON a definition is read from, and the schema
+/// it is written as, hold a list of them, one level deeper. A schema at the depth limit as a
+/// value and past it as JSON is refused when it is read: read, its definition would not write.
+#[test]
+fn should_hold_a_schema_to_the_depth_limit_as_the_json_it_is_read_from() {
+    on_a_large_stack(|| {
+        let platform_version = PlatformVersion::latest();
+        let deepest = |allowed: Value| {
+            nested_objects(
+                125,
+                platform_value!({
+                    "type": "array",
+                    "byteArray": true,
+                    "enum": [allowed],
+                    "position": 0
+                }),
+            )
+        };
+        // The innermost property is 253 values deep, its `enum` 254, and the member of it
+        // two lists more: 256 values deep either way, so it reads, and writes back
+        let of_lists = deepest(platform_value!([[1, 2]]));
+        assert_eq!(of_lists.first_depth_exceeding(256), None);
+        assert!(of_lists.first_depth_exceeding(255).is_some());
+        let definition = DocumentTypeDefinition::try_from_schema(&of_lists, platform_version)
+            .expect("expected the schema at the limit to read");
+        definition
+            .to_schema(platform_version)
+            .expect("expected what was read to write");
+
+        // The same with the innermost list held as bytes, which JSON writes as a list one
+        // level deeper: 256 values deep as a value, 257 as JSON
+        let of_bytes = deepest(Value::Array(vec![Value::Array(vec![Value::Bytes(vec![
+            1, 2,
+        ])])]));
+        assert_eq!(of_bytes.first_depth_exceeding(256), None);
+        let error = DocumentTypeDefinition::try_from_schema(&of_bytes, platform_version)
+            .expect_err("expected the schema past the limit as JSON to be refused")
+            .to_string();
+        assert!(error.contains("past the maximum of 256"), "{error}");
+    });
+}
+
 /// A literal nests one value a level, so a schema registration admits can hold one a
 /// definition does not: it is refused when read, not written to bytes that do not decode.
 #[test]
@@ -904,19 +946,22 @@ fn should_keep_a_whole_number_a_rule_writes_as_a_float() {
         sorted_keywords(&schema)
     );
 
-    // A number with a fraction is no integer, there as elsewhere
-    let mut fraction = with_property(platform_value!({ "type": "integer", "position": 0 }));
-    fraction
-        .set_value(
-            "propertyConstraints",
-            platform_value!({ "cheap": { "lessThan": ["a", 3.5] } }),
-        )
-        .expect("sets");
-    let error = refusal(fraction);
-    assert!(
-        error.contains("does not read as a typed definition"),
-        "{error}"
-    );
+    // A number with a fraction is no integer, there as elsewhere, and neither is a whole number
+    // past the 128 bits a rule reads an integer in
+    for operand in [3.5, 1e300] {
+        let mut schema = with_property(platform_value!({ "type": "integer", "position": 0 }));
+        schema
+            .set_value(
+                "propertyConstraints",
+                platform_value!({ "cheap": { "lessThan": ["a", operand] } }),
+            )
+            .expect("sets");
+        let error = refusal(schema);
+        assert!(
+            error.contains("does not read as a typed definition"),
+            "{operand}: {error}"
+        );
+    }
 }
 
 /// `0.0` and `-0.0` are two numbers to a schema and to the bytes, so they are to a definition.

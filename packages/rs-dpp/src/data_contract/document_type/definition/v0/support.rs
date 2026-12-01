@@ -347,16 +347,20 @@ impl<'de> Deserialize<'de> for Finite {
 
 /// A whole number written with a fraction of zero or an exponent (`3.0`, `1e3`), which the
 /// rule language reads as the integer it equals. Kept as written, so the schema written back
-/// says what the author wrote.
+/// says what the author wrote. It is within the range of a 128-bit signed integer, the range
+/// the rule language reads an integer in (`whole_integer`): past it, a whole number is no
+/// integer to a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Encode, Serialize)]
 #[serde(transparent)]
 pub struct Whole(Finite);
 
 impl Whole {
-    /// `number`, when it is finite and has no fraction.
+    /// `number`, when it has no fraction and is within the range of a 128-bit signed integer.
     pub fn new(number: f64) -> Option<Self> {
         Finite::new(number)
-            .filter(|_| number.fract() == 0.0)
+            .filter(|_| {
+                number.fract() == 0.0 && number >= i128::MIN as f64 && number < i128::MAX as f64
+            })
             .map(Whole)
     }
 
@@ -368,7 +372,11 @@ impl Whole {
 
 /// The whole number decoded `number` is.
 fn decoded_whole(number: f64) -> Result<Whole, DecodeError> {
-    Whole::new(number).ok_or_else(|| other_form(format!("{number} is not a whole number")))
+    Whole::new(number).ok_or_else(|| {
+        other_form(format!(
+            "{number} is not a whole number in the range of a 128-bit signed integer"
+        ))
+    })
 }
 
 checked_decoders!(Whole, f64, decoded_whole);
@@ -409,9 +417,11 @@ impl<'de> Deserialize<'de> for Integer {
             }
 
             fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<Integer, E> {
-                Whole::new(number)
-                    .map(Integer::Whole)
-                    .ok_or_else(|| E::custom(format!("{number} is not a whole number")))
+                Whole::new(number).map(Integer::Whole).ok_or_else(|| {
+                    E::custom(format!(
+                        "{number} is not a whole number in the range of a 128-bit signed integer"
+                    ))
+                })
             }
         }
 
@@ -733,6 +743,13 @@ mod tests {
         );
         assert!(serde_json::from_value::<Integer>(json!(3.5)).is_err());
         assert_eq!(Whole::new(3.5), None);
+        // Past a 128-bit signed integer, a whole number is no integer to a rule
+        assert!(Whole::new(-170141183460469231731687303715884105728.0).is_some());
+        for number in [1e300, -1e300, 170141183460469231731687303715884105728.0] {
+            assert_eq!(Whole::new(number), None, "{number}");
+            assert!(serde_json::from_value::<Integer>(json!(number)).is_err());
+            assert!(decoded::<Whole>(&encoded(number)).is_err());
+        }
         let error = decoded::<Whole>(&encoded(3.5f64)).expect_err("expected 3.5 to be refused");
         assert!(error.to_string().contains("not a whole number"), "{error}");
 

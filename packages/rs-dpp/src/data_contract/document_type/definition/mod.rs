@@ -21,6 +21,12 @@
 //!   bytes a definition encodes to and no others: the platform bincode configuration also reads
 //!   a small integer from a longer form, which decoding here refuses.
 //!
+//!   That last check belongs to the decoders of [`PlatformDeserializableUntrusted`], which see
+//!   the bytes whole. The `bincode` decoders the types also have (`DecodeUntrusted` and the
+//!   rest) hold a definition to everything else, and read a longer form of an integer as any
+//!   `bincode` decoder does: a format that holds a definition inside its own bytes decodes it
+//!   through those, and holds its own bytes to one form at its own boundary.
+//!
 //! Read a schema through [`DocumentTypeDefinition::try_from_schema`], which bounds how deep it
 //! nests before reading it. The types also read from any `serde` source, as their keywords say;
 //! that reading visits a value as deep as it nests, so it is for values of a known depth.
@@ -143,48 +149,95 @@ fn shape_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
     )))
 }
 
-/// `schema` as the JSON a definition is read from. Refused when it nests deeper than a schema
-/// `platform_version` registers may (`max_depth`), checked first and without recursion, so that
-/// nothing after it recurses deeper than that; and when an object of it names a key twice,
-/// which JSON would read as its last entry alone.
+/// Holds `schema` to what is checked before anything recurses into it: it nests no deeper than
+/// a schema `platform_version` registers may (`max_depth`), and no object of it names a key
+/// twice, which JSON would read as its last entry alone. Neither walk recurses.
+#[cfg(feature = "json-conversion")]
+fn preflight(
+    what: &str,
+    schema: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let max_depth = max_schema_depth(platform_version);
+    if let Some(depth) = schema.first_depth_exceeding(max_depth) {
+        return Err(shape_error(what, deeper_than_registered(depth, max_depth)));
+    }
+    match schema.first_repeated_text_key() {
+        Some(repeated) => Err(shape_error(
+            what,
+            format!("it declares `{repeated}` more than once in one object"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `schema`, which passed [`preflight`], as the JSON a definition is read from. That JSON can
+/// nest a level deeper than the value it comes from, which holds bytes as one value where JSON
+/// writes a list of them: it is held to the depth a schema registers too, the depth a schema
+/// is held to when it is written, so what reads also writes.
 #[cfg(feature = "json-conversion")]
 fn definition_json(
     what: &str,
     schema: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<serde_json::Value, ProtocolError> {
-    if let Some(deeper) = deeper_than_a_schema_registers(schema, platform_version) {
-        return Err(shape_error(what, deeper));
-    }
-    if let Some(repeated) = schema.first_repeated_text_key() {
-        return Err(shape_error(
-            what,
-            format!("it declares `{repeated}` more than once in one object"),
-        ));
-    }
-    schema
+    let json = schema
         .try_to_validating_json()
-        .map_err(|error| shape_error(what, error))
+        .map_err(|error| shape_error(what, error))?;
+    match deeper_than_a_schema_registers(&json, platform_version) {
+        Some(deeper) => Err(shape_error(what, deeper)),
+        None => Ok(json),
+    }
 }
 
-/// How `schema` nests deeper than a schema `platform_version` registers may (`max_depth`), if it
-/// does. Found without recursion.
+/// The deepest a schema `platform_version` registers nests.
 #[cfg(feature = "json-conversion")]
-fn deeper_than_a_schema_registers(
-    schema: &Value,
-    platform_version: &PlatformVersion,
-) -> Option<String> {
-    let max_depth = usize::from(
+fn max_schema_depth(platform_version: &PlatformVersion) -> usize {
+    usize::from(
         platform_version
             .dpp
             .contract_versions
             .document_type_versions
             .schema
             .max_depth,
-    );
-    schema
-        .first_depth_exceeding(max_depth)
-        .map(|depth| format!("it nests {depth} values deep, past the maximum of {max_depth}"))
+    )
+}
+
+/// What a schema nested `depth` values deep is refused with.
+#[cfg(feature = "json-conversion")]
+fn deeper_than_registered(depth: usize, max_depth: usize) -> String {
+    format!("it nests {depth} values deep, past the maximum of {max_depth}")
+}
+
+/// How the JSON of a schema nests deeper than a schema `platform_version` registers may
+/// (`max_depth`), if it does: a list and an object each add a level, one at the root included,
+/// as `Value::first_depth_exceeding` counts them. Found without recursion.
+#[cfg(feature = "json-conversion")]
+fn deeper_than_a_schema_registers(
+    schema: &serde_json::Value,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let max_depth = max_schema_depth(platform_version);
+    let mut pending = vec![(schema, 0usize)];
+    while let Some((value, parent_depth)) = pending.pop() {
+        let depth = match value {
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => parent_depth + 1,
+            _ => continue,
+        };
+        if depth > max_depth {
+            return Some(deeper_than_registered(depth, max_depth));
+        }
+        match value {
+            serde_json::Value::Array(values) => {
+                pending.extend(values.iter().map(|value| (value, depth)))
+            }
+            serde_json::Value::Object(entries) => {
+                pending.extend(entries.values().map(|value| (value, depth)))
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The error of a definition that does not write as a schema.
@@ -204,12 +257,10 @@ fn definition_schema<T: Serialize>(
     definition: &T,
     platform_version: &PlatformVersion,
 ) -> Result<Value, ProtocolError> {
-    let schema = serde_json::to_value(definition)
-        .map(Value::from)
-        .map_err(|error| write_error(what, error))?;
-    match deeper_than_a_schema_registers(&schema, platform_version) {
+    let json = serde_json::to_value(definition).map_err(|error| write_error(what, error))?;
+    match deeper_than_a_schema_registers(&json, platform_version) {
         Some(deeper) => Err(write_error(what, deeper)),
-        None => Ok(schema),
+        None => Ok(Value::from(json)),
     }
 }
 
@@ -293,9 +344,12 @@ impl DocumentTypeDefinition {
     ) -> Result<Self, ProtocolError> {
         let what = "the document schema";
         // Before the shorthands are expanded, which keeps the last of a repeated key
-        definition_json(what, schema, platform_version)?;
+        preflight(what, schema, platform_version)?;
         let expanded =
             DocumentType::expand_property_type_shorthands(schema, false, platform_version)?;
+        if let Some(expanded) = &expanded {
+            preflight(what, expanded, platform_version)?;
+        }
         let json = definition_json(what, expanded.as_ref().unwrap_or(schema), platform_version)?;
         let definition = DocumentTypeDefinitionV0::deserialize(&json)
             .map_err(|error| shape_error(what, error))?;
@@ -324,7 +378,7 @@ impl SchemaDefinitions {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         for (name, schema) in schema_defs {
-            definition_json(
+            preflight(
                 &format!("the definition `{name}`"),
                 schema,
                 platform_version,
@@ -335,6 +389,13 @@ impl SchemaDefinitions {
             false,
             platform_version,
         )?;
+        for (name, schema) in expanded.iter().flatten() {
+            preflight(
+                &format!("the definition `{name}`"),
+                schema,
+                platform_version,
+            )?;
+        }
         expanded
             .as_ref()
             .unwrap_or(schema_defs)
