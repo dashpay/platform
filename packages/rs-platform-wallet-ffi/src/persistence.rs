@@ -4430,13 +4430,14 @@ impl PlatformWalletPersistence for FFIPersister {
                     &mut wallet_state.unused_asset_locks,
                 )?;
             }
+            // Read whenever the slot is wired, whatever the host may write now:
+            // unlike the identity sidecar, whose missing recipient refuses a
+            // resume, a record not read here would leave the row recording
+            // none, and an owned resume would consume someone else's payment.
+            // A failing loader therefore fails the load.
             if let Some(cb) = self
                 .tracked_masternodes_callbacks
                 .load_asset_lock_platform_address_recipients
-                .filter(|_| {
-                    self.persistence_capabilities()
-                        .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
-                })
             {
                 load_asset_lock_platform_address_recipients(
                     cb,
@@ -12649,32 +12650,48 @@ mod tests {
         ));
     }
 
-    /// The recipients loader runs only for a host that attests the contract:
-    /// a failing loader that is merely wired must not abort the wallet load,
-    /// one the host attests must.
+    /// Reading saved payees does not depend on being able to write new ones: a
+    /// host that wires the loader but not the writer, or declares no atomic
+    /// round, still loads them, and a failing loader fails the load. Skipped,
+    /// the row would record no payees and an owned resume could consume it.
     #[test]
-    fn should_call_the_platform_address_recipients_loader_only_when_attested() {
+    fn should_load_saved_platform_address_recipients_without_the_write_capability() {
+        use dpp::address_funds::PlatformAddress;
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::changeset::PlatformAddressRecipients;
+
+        struct Host {
+            wallet: WalletRestoreEntryFFI,
+            record: Vec<u8>,
+            fail: bool,
+        }
 
         unsafe extern "C" fn load_wallet(
             context: *mut c_void,
             entries: *mut *const WalletRestoreEntryFFI,
             count: *mut usize,
         ) -> i32 {
-            *entries = context.cast();
+            *entries = &(*(context as *const Host)).wallet;
             *count = 1;
             0
         }
-        unsafe extern "C" fn failing_loader(
-            _: *mut c_void,
+        unsafe extern "C" fn load_recipients(
+            context: *mut c_void,
             _: *const u8,
             _: *const u8,
-            _: *mut bool,
-            _: *mut u8,
+            found: *mut bool,
+            output: *mut u8,
             _: usize,
-            _: *mut usize,
+            len: *mut usize,
         ) -> i32 {
-            -1
+            let host = &*(context as *const Host);
+            if host.fail {
+                return -1;
+            }
+            *found = true;
+            std::ptr::copy_nonoverlapping(host.record.as_ptr(), output, host.record.len());
+            *len = host.record.len();
+            0
         }
         unsafe extern "C" fn persist_recipients(
             _: *mut c_void,
@@ -12706,38 +12723,72 @@ mod tests {
             platform_address_recipients: None,
         };
         let (entries, _storage) = build_asset_lock_entries(&[&entry]);
-        let wallet = WalletRestoreEntryFFI {
-            wallet_id: [42; 32],
-            tracked_asset_locks: entries.as_ptr(),
-            tracked_asset_locks_count: entries.len(),
-            ..Default::default()
+        let recipients = PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([0x44; 20]), Some(1_000_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let mut host = Host {
+            wallet: WalletRestoreEntryFFI {
+                wallet_id: [42; 32],
+                tracked_asset_locks: entries.as_ptr(),
+                tracked_asset_locks_count: entries.len(),
+                ..Default::default()
+            },
+            record: recipients.to_bytes(),
+            fail: false,
         };
-        for attested in [false, true] {
-            let declared = if attested {
-                PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
-                    .union(PersistenceCapabilities::ATOMIC_CHANGESETS)
-            } else {
-                PersistenceCapabilities::ATOMIC_CHANGESETS
-            };
-            let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
-                PersistenceCallbacks {
-                    context: std::ptr::addr_of!(wallet).cast_mut().cast(),
-                    on_changeset_begin_fn: Some(noop_begin),
-                    on_changeset_end_fn: Some(noop_end),
-                    on_persist_asset_locks_fn: Some(noop_asset_locks),
-                    on_load_wallet_list_fn: Some(load_wallet),
-                    on_load_wallet_list_free_fn: Some(noop_free_wallets),
-                    ..Default::default()
-                },
-                declared,
-                PersistenceExtensionCallbacks {
-                    persist_asset_lock_platform_address_recipients: Some(persist_recipients),
-                    load_asset_lock_platform_address_recipients: Some(failing_loader),
-                    ..Default::default()
-                },
-            );
-            let loaded = persister.load();
-            assert_eq!(loaded.is_err(), attested, "attested={attested}");
+        let recipients_bit = PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS;
+        let atomic = PersistenceCapabilities::ATOMIC_CHANGESETS;
+        // (the writer is wired, the round brackets are wired, declared)
+        for (writer, brackets, declared) in [
+            (true, true, recipients_bit.union(atomic)),
+            (false, true, recipients_bit.union(atomic)),
+            (true, false, recipients_bit.union(atomic)),
+            (true, true, recipients_bit),
+            (true, true, atomic),
+            (false, false, PersistenceCapabilities::NONE),
+        ] {
+            for fail in [false, true] {
+                host.fail = fail;
+                let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                    PersistenceCallbacks {
+                        context: std::ptr::addr_of!(host).cast_mut().cast(),
+                        on_changeset_begin_fn: if brackets { Some(noop_begin) } else { None },
+                        on_changeset_end_fn: if brackets { Some(noop_end) } else { None },
+                        on_persist_asset_locks_fn: Some(noop_asset_locks),
+                        on_load_wallet_list_fn: Some(load_wallet),
+                        on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                        ..Default::default()
+                    },
+                    declared,
+                    PersistenceExtensionCallbacks {
+                        persist_asset_lock_platform_address_recipients: if writer {
+                            Some(persist_recipients)
+                        } else {
+                            None
+                        },
+                        load_asset_lock_platform_address_recipients: Some(load_recipients),
+                        ..Default::default()
+                    },
+                );
+                let label = format!("writer={writer} brackets={brackets} fail={fail}");
+                let loaded = persister.load();
+                if fail {
+                    assert!(loaded.is_err(), "{label}");
+                    continue;
+                }
+                let loaded = loaded.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    loaded.wallets[&[42; 32]].unused_asset_locks[&0][&entry.out_point]
+                        .platform_address_recipients,
+                    Some(recipients.clone()),
+                    "{label}"
+                );
+            }
         }
     }
 

@@ -479,7 +479,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         // The row now carries the proof, so this resume takes the
         // already-final arm rather than waiting for one.
-        let (_, path) = self.resume_asset_lock(out_point, cl_wait).await?;
+        let (_, path) = self
+            .resume_asset_lock(out_point, cl_wait)
+            .await
+            .map_err(|error| self.after_acceptance(out_point, "its proof was used", error))?;
         Ok((chain_proof, path))
     }
 
@@ -504,7 +507,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
         let (_, path) = self
             .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
-            .await?;
+            .await
+            .map_err(|error| self.after_acceptance(out_point, "its proof was used", error))?;
         Ok((chain_proof, path))
     }
 
@@ -528,8 +532,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         let chain_proof = self
             .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
-            .await
-            .map_err(|error| self.after_acceptance(out_point, "its proof was recorded", error))?;
+            .await?;
         let authorize = |current: &TrackedResumeMetadata| {
             if current.status.is_consumed() {
                 return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));

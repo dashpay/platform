@@ -738,8 +738,9 @@ fn catch_address_funding_panic(
         operation,
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
         "The asset lock may or may not have been broadcast and the funding may or may not have \
-         been submitted — do NOT build a new lock to retry; resume the tracked lock to its \
-         recorded recipients (the outpoint this call reported or resumed; if it reported none, \
+         been submitted — do NOT build a new lock to retry; resume the tracked lock: to its \
+         recorded recipients if it records them, otherwise with the external resume and the \
+         payees saved with the payment (the outpoint this call reported or resumed; if it reported none, \
          check the wallet's tracked asset locks for one before funding another), or the \
          recipients may be paid twice.",
         body,
