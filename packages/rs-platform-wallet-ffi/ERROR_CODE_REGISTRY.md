@@ -68,13 +68,13 @@ branch's diff.
    `PlatformWalletError::payment_delivery` (the match has no wildcard arm, so
    the crate does not compile until you do). A variant is `NotSent` only when
    every failure it reports was raised before anything was dispatched or
-   proves nothing was sent; any doubt is `MaybeSent`; a variant that holds a
+   proves the payment can never execute; any doubt is `MaybeSent`; a variant that holds a
    tracked asset lock the payment resumes is `LockHeld(out_point)`. Codes have
    no class: an export that reports a payment's failure under a code of its
    own choosing routes it through the wallet error
    (`PlatformWalletFFIResult::err_from_wallet_error`, or the error's `From`).
    When the new variant can be `MaybeSent` or `LockHeld`, its Swift case must
-   carry `payment: PlatformPaymentClass?`.
+   carry `payment: PlatformPaymentClass?` (from #6380 on).
 
 ## Payment delivery: retry, wait or resume
 
@@ -85,7 +85,7 @@ Every `PlatformWalletFFIResult` carries `payment_delivery`
 | `payment_delivery` | Meaning | Host action |
 |---|---|---|
 | `None` (0) | success | — |
-| `NotSent` (1) | the failed payment never left the wallet | a retry may be offered |
+| `NotSent` (1) | nothing was dispatched, or the wallet proved the payment can never execute (`ShieldedSpendNotExecuted`) | nothing of this attempt to wait for; an earlier payment it was refused for (`ShieldedTipPending`, for one) may still have to settle. Whether the same call may be run again is `retryable` |
 | `MaybeSent` (2) | the payment may have left the wallet | wait for sync, never offer a second payment |
 | `LockHeld` (3) | the payment holds the tracked asset lock in `held_asset_lock` | resume that lock, never fund a new one |
 | `Unknown` (4) | no wallet error classified the failure (an FFI-boundary refusal, or an export with no wallet error) | unclassified: never retry automatically |
@@ -112,14 +112,17 @@ refused before sending, a drain out of budget, an unfinished private-contact
 store read, a transient persister). `false` on success and under `Unknown`.
 
 **Hosts read these fields; they never derive them from lists of codes or from
-each other.** Kotlin exposes them as `DashSdkError.delivery`,
+each other.** The fields are the C contract; the host APIs that read them come
+after it (Swift in #6380, Kotlin in #6381). A host must keep the class and
+`retryable` of every result it reports, a retryable `NotSent` (code 88, for
+one) included. Kotlin is to expose them as `DashSdkError.delivery`,
 `DashSdkError.heldAssetLock` and `isRetryable` (the result's `retryable`
-alone, for platform-wallet errors). Swift exposes `PlatformWalletError.delivery`
+alone, for platform-wallet errors). Swift is to expose `PlatformWalletError.delivery`
 (`PlatformPaymentDelivery.lockHeld(AssetLockBuiltOutPoint)` for a held lock):
 every case a `MaybeSent` or `LockHeld` wallet error can reach carries the
 result's own class and retry (`payment: PlatformPaymentClass?`, read through
-`delivery` and `isRetryable`); every other case is `nil`, unclassified, which a
-host never retries automatically.
+`delivery` and `isRetryable`), and so must every case a retryable `NotSent` can
+reach. A result with no class is never retried automatically.
 
 The held-lock errors are `FinalityTimeout` (folded into code 6 or 99),
 `AssetLockInputContested` (48) and `AssetLockRecipientMismatch` (61, resumed

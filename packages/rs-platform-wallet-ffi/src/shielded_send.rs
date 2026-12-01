@@ -63,7 +63,7 @@ use platform_wallet::wallet::shielded::{
     CachedOrchardProver, ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome,
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{panicked_payment_class, PlatformWalletError};
+use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
@@ -76,7 +76,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::runtime::{block_on_worker, runtime};
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
     ShieldedIdentityDebitRecoveryRecordFFI, ShieldedShieldPreflightFFI, ShieldedSpendPlanFFI,
@@ -952,7 +952,7 @@ pub(crate) fn poke_sync_on_unconfirmed<T>(result: &Result<T, PlatformWalletError
 
 /// Map a shielded operation outcome (shield / unshield / transfer /
 /// withdraw) to a typed FFI result, mirroring the identity-create sibling's
-/// code split so hosts can tell "definitively failed, safe to retry" from
+/// code split so hosts can tell "definitively failed" from
 /// "may have executed, do NOT retry".
 ///
 /// Every failure carries its error's own payment-delivery class, so the
@@ -962,17 +962,18 @@ pub(crate) fn map_spend_result(
     result: Result<(), PlatformWalletError>,
     operation: &str,
 ) -> PlatformWalletFFIResult {
-    let class = result.as_ref().err().map(payment_class);
-    let mapped = spend_result_code(result, operation);
-    match class {
-        Some(class) => mapped.with_payment_class(class),
-        None => mapped,
+    match result.as_ref().err().map(payment_class) {
+        Some(class) => spend_result_code(result, class.0, operation).with_payment_class(class),
+        None => PlatformWalletFFIResult::ok(),
     }
 }
 
-/// The code and message [`map_spend_result`] reports for `result`.
+/// The code and message [`map_spend_result`] reports for `result`. The source
+/// of a payment-class wrapper picks the code and the detail; `delivery`, the
+/// class the result carries, picks the outcome wording.
 fn spend_result_code(
     result: Result<(), PlatformWalletError>,
+    delivery: PaymentDelivery,
     operation: &str,
 ) -> PlatformWalletFFIResult {
     match result {
@@ -983,14 +984,14 @@ fn spend_result_code(
         // is the wrapper's, stamped by `map_spend_result`.
         Err(PlatformWalletError::RefusedBeforeDispatch { source })
         | Err(PlatformWalletError::PaymentAlreadyDispatched { source, .. }) => {
-            spend_result_code(Err(*source), operation)
+            spend_result_code(Err(*source), delivery, operation)
         }
         // Outcome not known: a dispatch may have reached a node and the
         // execution result couldn't be confirmed, so the host must NOT
         // re-submit. For the spend-based operations the notes stay reserved
         // wallet-side, with the recovery record saved before the broadcast;
-        // a shield from Platform addresses reserves nothing. Either way the
-        // next sync reconciles a transition that landed; the typed Display
+        // a shield from Platform addresses reserves nothing. Either way a
+        // sync can confirm a transition that landed, never rule it out by its absence; the typed Display
         // already carries the operation name and guidance.
         // A broadcast that may have been delivered reads the same: it may
         // still execute, so its notes and recovery record stay, and a host
@@ -1086,17 +1087,18 @@ fn spend_result_code(
         // host may retry.
         Err(e @ PlatformWalletError::ShieldedBroadcastFailed(_)) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorShieldedBroadcastFailed,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
-        // An address-nonce race keeps its own code, so the host can recognize
-        // the self-healing nonce mismatch: a plain retry re-fetches the nonce.
+        // An address-nonce mismatch keeps its own code. It proves nothing about
+        // an earlier dispatch, and a fresh nonce could sign a second payment:
+        // the host reconciles the original operation first.
         // No operation mapped here reports it today: a shield from Platform
         // addresses reads an endpoint's nonce verdict on a dispatched shield
         // as unconfirmed, above. The arm keeps the code from regressing to the
         // generic `ErrorWalletOperation` below if one does.
         Err(e @ PlatformWalletError::AddressNonceMismatch { .. }) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorAddressNonceMismatch,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
         // The cached Platform Payment-account set no longer covers the
         // requested claim plus input-0's fee reserve. Keep this distinct from
@@ -1105,7 +1107,7 @@ fn spend_result_code(
         Err(e @ PlatformWalletError::PlatformShieldCapacityExceeded { .. }) => {
             PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorShieldedInsufficientBalance,
-                outcome_message(operation, &e),
+                outcome_message_of(delivery, operation, &e),
             )
         }
         // A structured key-unavailable signer completion that the wallet layer
@@ -1128,11 +1130,11 @@ fn spend_result_code(
         }
         Err(e) if is_preserved_signer_key_unavailable(&e) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
         Err(e) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
     }
 }
@@ -1151,15 +1153,17 @@ fn is_preserved_signer_key_unavailable(error: &PlatformWalletError) -> bool {
 /// Post-panic guidance for the note-spending exports. Paired with
 /// `ErrorShieldedSpendUnconfirmed` in [`catch_spend_panic`].
 const SPEND_PANIC_GUIDANCE: &str = "The spend may or may not have been broadcast — do NOT \
-     retry; the next shielded sync reconciles the outcome.";
+     retry until the original operation is reconciled: a shielded sync can confirm it, but \
+     not seeing it yet does not prove it failed.";
 
 /// [`catch_panic_to_code`] specialized for the note-spending exports.
 ///
 /// The panic is mapped to [`PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed`], NOT to
 /// a definitive failure code: a panic can strike after the notes were reserved and even after the
 /// transition was broadcast, so the outcome is genuinely ambiguous. That code's contract is
-/// exactly the conservative one this needs — the host must not auto-retry, the reservation stays
-/// in place, and the next nullifier sync reconciles whether the spend landed. The result's
+/// exactly the conservative one this needs — the host must not auto-retry, a reservation
+/// already taken stays in place. A sync can confirm an operation that landed, but one that does not
+/// see it proves nothing (a shield from Platform addresses keeps no record at all). The result's
 /// payment class is the wallet's [`panicked_payment_class`]; this guard only marshals it.
 pub(crate) fn catch_spend_panic(
     operation: &str,
@@ -1361,107 +1365,115 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
     signer_identity_handle: *mut SignerHandle,
     out_identity_id: *mut [u8; 32],
 ) -> PlatformWalletFFIResult {
-    check_ptr!(wallet_id_bytes);
-    check_ptr!(mnemonic_resolver_handle);
-    check_ptr!(identity_pubkeys);
-    check_ptr!(send_to_address_on_creation_failure_bytes);
-    check_ptr!(signer_identity_handle);
-    check_ptr!(out_identity_id);
-    if identity_pubkeys_count == 0 {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            "`identity_pubkeys_count` must be >= 1",
-        );
-    }
+    catch_spend_panic(IDENTITY_CREATE_FROM_POOL_OPERATION, || unsafe {
+        check_ptr!(wallet_id_bytes);
+        check_ptr!(mnemonic_resolver_handle);
+        check_ptr!(identity_pubkeys);
+        check_ptr!(send_to_address_on_creation_failure_bytes);
+        check_ptr!(signer_identity_handle);
+        check_ptr!(out_identity_id);
 
-    // Decode the REQUIRED fallback failure address (raw `PlatformAddress` bytes: 1-byte variant tag +
-    // 20-byte hash). The fallback is mandatory for Type 20, so a null / malformed address is a hard
-    // error. No companion length arg crosses the C ABI — the helper enforces the 21-byte contract.
-    let send_to_address_on_creation_failure = match parse_required_platform_address(
-        send_to_address_on_creation_failure_bytes,
-        "send_to_address_on_creation_failure_bytes",
-    ) {
-        Ok(addr) => addr,
-        Err(result) => return result,
-    };
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime(IDENTITY_CREATE_FROM_POOL_OPERATION) {
+            return result;
+        }
+        if identity_pubkeys_count == 0 {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                "`identity_pubkeys_count` must be >= 1",
+            );
+        }
 
-    let mut wallet_id = [0u8; 32];
-    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+        // Decode the REQUIRED fallback failure address (raw `PlatformAddress` bytes: 1-byte variant tag +
+        // 20-byte hash). The fallback is mandatory for Type 20, so a null / malformed address is a hard
+        // error. No companion length arg crosses the C ABI — the helper enforces the 21-byte contract.
+        let send_to_address_on_creation_failure = match parse_required_platform_address(
+            send_to_address_on_creation_failure_bytes,
+            "send_to_address_on_creation_failure_bytes",
+        ) {
+            Ok(addr) => addr,
+            Err(result) => return result,
+        };
 
-    // Decode the host-supplied identity keys into the
-    // `Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>` shape the wallet builder consumes.
-    // Reuses the shared registration decoder (key_type / purpose / security_level / contract-bounds
-    // validation) so this path can't drift from the address-funded registration path.
-    let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
-        Ok(m) => m,
-        Err(result) => return result,
-    };
-    let public_keys: Vec<(
-        dpp::identity::IdentityPublicKey,
-        IdentityPublicKeyInCreation,
-    )> = keys_map
-        .into_values()
-        .map(|k| {
-            let in_creation: IdentityPublicKeyInCreation = (&k).into();
-            (k, in_creation)
-        })
-        .collect();
+        let mut wallet_id = [0u8; 32];
+        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
 
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(p) => p,
-        Err(result) => return result,
-    };
+        // Decode the host-supplied identity keys into the
+        // `Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>` shape the wallet builder consumes.
+        // Reuses the shared registration decoder (key_type / purpose / security_level / contract-bounds
+        // validation) so this path can't drift from the address-funded registration path.
+        let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
+            Ok(m) => m,
+            Err(result) => return result,
+        };
+        let public_keys: Vec<(
+            dpp::identity::IdentityPublicKey,
+            IdentityPublicKeyInCreation,
+        )> = keys_map
+            .into_values()
+            .map(|k| {
+                let in_creation: IdentityPublicKeyInCreation = (&k).into();
+                (k, in_creation)
+            })
+            .collect();
 
-    // Resolve the per-operation Orchard spend authority before entering the worker; the seed
-    // rides into the task in its `Zeroizing` buffer and is scrubbed when the task drops it.
-    let seed = match crate::identity_keys_from_mnemonic::resolve_seed_from_resolver(
-        mnemonic_resolver_handle,
-        &wallet_id,
-    ) {
-        Ok(seed) => seed,
-        Err(result) => return result,
-    };
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(p) => p,
+            Err(result) => return result,
+        };
 
-    // Round-trip the signer pointer through `usize` so the worker future captures only plain
-    // `Send + 'static` data and re-materializes the borrow INSIDE the task — never a fabricated
-    // `&'static` borrow of a host-owned vtable across the FFI boundary. The caller's contract is
-    // that the handle outlives this call, and `block_on_worker` blocks the calling frame until the
-    // task completes, so the borrow is valid for the task's whole lifetime.
-    let signer_identity_addr = signer_identity_handle as usize;
+        // Resolve the per-operation Orchard spend authority before entering the worker; the seed
+        // rides into the task in its `Zeroizing` buffer and is scrubbed when the task drops it.
+        let seed = match crate::identity_keys_from_mnemonic::resolve_seed_from_resolver(
+            mnemonic_resolver_handle,
+            &wallet_id,
+        ) {
+            Ok(seed) => seed,
+            Err(result) => return result,
+        };
 
-    // Run the proof on a worker thread (8 MB stack). Halo 2 circuit synthesis recurses past the
-    // ~512 KB iOS dispatch-thread stack and crashes with EXC_BAD_ACCESS when polled on the calling
-    // thread.
-    let result = block_on_worker(async move {
-        // SAFETY: re-materialize the borrow under the caller's documented lifetime contract; valid
-        // for the duration of this synchronously-awaited task. `VTableSigner` impls
-        // `Signer<IdentityPublicKey>`.
-        let identity_signer: &VTableSigner = &*(signer_identity_addr as *const VTableSigner);
-        let prover = CachedOrchardProver::new();
-        let r = wallet
-            .shielded_identity_create_from_pool(
-                &coordinator,
-                seed.as_ref(),
-                account,
-                identity_index,
-                public_keys,
-                denomination,
-                send_to_address_on_creation_failure,
-                identity_signer,
-                &prover,
-            )
-            .await;
-        poke_sync_on_unconfirmed(&r, handle);
-        r
-    });
+        // Round-trip the signer pointer through `usize` so the worker future captures only plain
+        // `Send + 'static` data and re-materializes the borrow INSIDE the task — never a fabricated
+        // `&'static` borrow of a host-owned vtable across the FFI boundary. The caller's contract is
+        // that the handle outlives this call, and `block_on_worker` blocks the calling frame until the
+        // task completes, so the borrow is valid for the task's whole lifetime.
+        let signer_identity_addr = signer_identity_handle as usize;
 
-    let (mapped, identity_id) = map_identity_create_result(result);
-    // The caller's buffer may be uninitialized, so it is only ever written through the raw
-    // pointer, never borrowed as `&mut [u8; 32]`, and only when there is an id to write.
-    if let Some(identity_id) = identity_id {
-        out_identity_id.write(identity_id);
-    }
-    mapped
+        // Run the proof on a worker thread (8 MB stack). Halo 2 circuit synthesis recurses past the
+        // ~512 KB iOS dispatch-thread stack and crashes with EXC_BAD_ACCESS when polled on the calling
+        // thread.
+        let result = block_on_worker(async move {
+            // SAFETY: re-materialize the borrow under the caller's documented lifetime contract; valid
+            // for the duration of this synchronously-awaited task. `VTableSigner` impls
+            // `Signer<IdentityPublicKey>`.
+            let identity_signer: &VTableSigner = &*(signer_identity_addr as *const VTableSigner);
+            let prover = CachedOrchardProver::new();
+            let r = wallet
+                .shielded_identity_create_from_pool(
+                    &coordinator,
+                    seed.as_ref(),
+                    account,
+                    identity_index,
+                    public_keys,
+                    denomination,
+                    send_to_address_on_creation_failure,
+                    identity_signer,
+                    &prover,
+                )
+                .await;
+            poke_sync_on_unconfirmed(&r, handle);
+            r
+        });
+
+        let (mapped, identity_id) = map_identity_create_result(result);
+        // The caller's buffer may be uninitialized, so it is only ever written through the raw
+        // pointer, never borrowed as `&mut [u8; 32]`, and only when there is an id to write.
+        if let Some(identity_id) = identity_id {
+            out_identity_id.write(identity_id);
+        }
+        mapped
+    })
 }
 
 /// Operation name the identity-create-from-pool export reports in the
@@ -1600,55 +1612,63 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
     amount: u64,
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(wallet_id_bytes);
-    check_ptr!(signer_address_handle);
+    catch_spend_panic("shielded shield", || unsafe {
+        check_ptr!(wallet_id_bytes);
+        check_ptr!(signer_address_handle);
 
-    let mut wallet_id = [0u8; 32];
-    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime("shielded shield") {
+            return result;
+        }
 
-    // Shield writes its live activity entry to the coordinator's shared
-    // in-memory store, so resolve the coordinator alongside the wallet
-    // (same resolver the transfer / unshield / withdraw spends use).
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(p) => p,
-        Err(result) => return result,
-    };
+        let mut wallet_id = [0u8; 32];
+        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
 
-    // Round-trip the signer pointer through `usize` so the worker
-    // future captures only plain `Send + 'static` data and
-    // re-materializes the borrow INSIDE the task — never a
-    // fabricated `&'static` borrow of a host-owned vtable across
-    // the FFI boundary. The caller's documented contract is that
-    // the handle outlives this call, and `block_on_worker` blocks
-    // the calling frame until the task completes, so the borrow is
-    // valid for the task's whole lifetime. Avoids the latent UAF /
-    // signing-oracle hazard if `block_on_worker` ever stops being
-    // synchronous (cancellation, timeout, alternate executor).
-    let signer_addr = signer_address_handle as usize;
+        // Shield writes its live activity entry to the coordinator's shared
+        // in-memory store, so resolve the coordinator alongside the wallet
+        // (same resolver the transfer / unshield / withdraw spends use).
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(p) => p,
+            Err(result) => return result,
+        };
 
-    // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
-    // synthesis recurses past the ~512 KB iOS dispatch-thread stack
-    // and crashes with EXC_BAD_ACCESS at the first
-    // `synthesize(... measure(pass))` call when polled on the
-    // calling thread.
-    let result = block_on_worker(async move {
-        // SAFETY: re-materialize the borrow under the caller's
-        // documented lifetime contract; valid for the duration of
-        // this synchronously-awaited task.
-        let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-        let prover = CachedOrchardProver::new();
-        wallet
-            .shielded_shield_from_account(
-                &coordinator,
-                shielded_account,
-                payment_account,
-                amount,
-                address_signer,
-                &prover,
-            )
-            .await
-    });
-    map_spend_result(result, "shielded shield")
+        // Round-trip the signer pointer through `usize` so the worker
+        // future captures only plain `Send + 'static` data and
+        // re-materializes the borrow INSIDE the task — never a
+        // fabricated `&'static` borrow of a host-owned vtable across
+        // the FFI boundary. The caller's documented contract is that
+        // the handle outlives this call, and `block_on_worker` blocks
+        // the calling frame until the task completes, so the borrow is
+        // valid for the task's whole lifetime. Avoids the latent UAF /
+        // signing-oracle hazard if `block_on_worker` ever stops being
+        // synchronous (cancellation, timeout, alternate executor).
+        let signer_addr = signer_address_handle as usize;
+
+        // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
+        // synthesis recurses past the ~512 KB iOS dispatch-thread stack
+        // and crashes with EXC_BAD_ACCESS at the first
+        // `synthesize(... measure(pass))` call when polled on the
+        // calling thread.
+        let result = block_on_worker(async move {
+            // SAFETY: re-materialize the borrow under the caller's
+            // documented lifetime contract; valid for the duration of
+            // this synchronously-awaited task.
+            let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let prover = CachedOrchardProver::new();
+            wallet
+                .shielded_shield_from_account(
+                    &coordinator,
+                    shielded_account,
+                    payment_account,
+                    amount,
+                    address_signer,
+                    &prover,
+                )
+                .await
+        });
+        map_spend_result(result, "shielded shield")
+    })
 }
 
 /// Shield credits from one of the wallet's Platform identities straight into
@@ -1667,7 +1687,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
 /// shielded scan observes the note on-chain. A result proof that is not this
 /// identity's balance proof, or a failure verdict the proven identity nonce
 /// cannot rule out, is reported as `ErrorShieldedSpendUnconfirmed` (the
-/// transition may have executed; do not resubmit, the next sync reconciles).
+/// transition may have executed; do not resubmit. A sync that does not show it
+/// yet does not prove it failed).
 ///
 /// A signer that reports the TRANSFER key unavailable surfaces as code 31
 /// (`ErrorSigningKeyUnavailable`), the same key-repair signal the other
@@ -1690,48 +1711,56 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
     signer_identity_handle: *const SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(wallet_id_bytes);
-    check_ptr!(identity_id);
-    check_ptr!(signer_identity_handle);
+    catch_spend_panic("shielded shield from identity", || unsafe {
+        check_ptr!(wallet_id_bytes);
+        check_ptr!(identity_id);
+        check_ptr!(signer_identity_handle);
 
-    let mut wallet_id = [0u8; 32];
-    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
-
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(p) => p,
-        Err(result) => return result,
-    };
-
-    // Same pointer round-trip as `platform_wallet_manager_shielded_shield`: the
-    // borrow is re-materialized inside the synchronously-awaited worker task.
-    let signer_addr = signer_identity_handle as usize;
-
-    let result = block_on_worker(async move {
-        // SAFETY: valid for the duration of this synchronously-awaited task per
-        // the caller's documented lifetime contract.
-        let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-        let prover = CachedOrchardProver::new();
-        wallet
-            .shielded_shield_from_identity(
-                &coordinator,
-                shielded_account,
-                &identity_id,
-                amount,
-                identity_signer,
-                &prover,
-            )
-            .await
-    });
-    match result {
-        Ok(new_balance) => {
-            if !out_new_balance.is_null() {
-                *out_new_balance = new_balance;
-            }
-            PlatformWalletFFIResult::ok()
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime("shielded shield from identity") {
+            return result;
         }
-        Err(e) => map_spend_result(Err(e), "shielded shield from identity"),
-    }
+
+        let mut wallet_id = [0u8; 32];
+        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(p) => p,
+            Err(result) => return result,
+        };
+
+        // Same pointer round-trip as `platform_wallet_manager_shielded_shield`: the
+        // borrow is re-materialized inside the synchronously-awaited worker task.
+        let signer_addr = signer_identity_handle as usize;
+
+        let result = block_on_worker(async move {
+            // SAFETY: valid for the duration of this synchronously-awaited task per
+            // the caller's documented lifetime contract.
+            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let prover = CachedOrchardProver::new();
+            wallet
+                .shielded_shield_from_identity(
+                    &coordinator,
+                    shielded_account,
+                    &identity_id,
+                    amount,
+                    identity_signer,
+                    &prover,
+                )
+                .await
+        });
+        match result {
+            Ok(new_balance) => {
+                if !out_new_balance.is_null() {
+                    *out_new_balance = new_balance;
+                }
+                PlatformWalletFFIResult::ok()
+            }
+            Err(e) => map_spend_result(Err(e), "shielded shield from identity"),
+        }
+    })
 }
 
 /// Shield credits from one of the wallet's Platform identities to an arbitrary
@@ -1760,7 +1789,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
 /// post-debit balance, written only on success. A result proof that is not this
 /// identity's balance proof, or a failure verdict the proven identity nonce
 /// cannot rule out, is reported as `ErrorShieldedSpendUnconfirmed` (the
-/// transition may have executed; do not resubmit, the next sync reconciles).
+/// transition may have executed; do not resubmit. A sync that does not show it
+/// yet does not prove it failed).
 ///
 /// An identity whose proved balance is below `amount` plus the shielded
 /// identity-debit fee floor (`platform_wallet_shielded_estimate_fee` kind 3, two
@@ -2698,8 +2728,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
     // would abort the process instead of surfacing to the host as a typed error. A shield
     // reserves no notes, but the transition may already have been broadcast when the panic
     // struck, so the same ambiguous spend-unconfirmed contract applies (matching
-    // `map_spend_result`'s mapping for this operation); a later manual retry self-heals through
-    // the address-nonce check.
+    // `map_spend_result`'s mapping for this operation): the host reconciles the original attempt
+    // before it submits another shield, since a fresh nonce could authorize a second one.
     catch_spend_panic("shielded shield to recipient", || {
         shielded_shield_to_recipient_inner(
             handle,
@@ -4972,6 +5002,30 @@ mod tests {
             message.contains("do NOT retry"),
             "the message must carry the do-not-retry guidance: {message}"
         );
+        assert!(
+            !message.contains("next") && message.contains("does not prove it failed"),
+            "the message must not promise that one sync settles the outcome: {message}"
+        );
+    }
+
+    /// Neither unconfirmed shielded error promises that one sync settles it.
+    #[test]
+    fn unconfirmed_shielded_errors_promise_no_sync_verdict() {
+        let unconfirmed = [
+            PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: "shield",
+                reason: "timeout".to_string(),
+            },
+            PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                identity_id: Identifier::from([1; 32]),
+                reason: "timeout".to_string(),
+            },
+        ];
+        for error in unconfirmed {
+            let message = error.to_string();
+            assert!(message.contains("do not re-submit"), "{message}");
+            assert!(!message.contains("next sync"), "{message}");
+        }
     }
 
     /// A panic inside the CoinJoin-drain funding export must NOT unwind into the `extern "C"`
@@ -5740,6 +5794,114 @@ mod tests {
         fixture.assert_nothing_armed_or_recorded();
     }
 
+    /// A panic inside each of these exports comes back as code 18, `MaybeSent`
+    /// and not retryable, instead of crossing the C ABI. A call from a runtime
+    /// thread, which would panic, is refused first and unclassified. Neither
+    /// writes an output.
+    #[test]
+    fn should_catch_a_panic_and_refuse_a_runtime_thread_in_every_shield_and_identity_create_export()
+    {
+        use crate::runtime::PANIC_ON_NEXT_USE;
+
+        let fixture = IdentityShieldFixture::new(u64::MAX / 2);
+        let pubkey = [0x11u8; 20];
+        let key = IdentityPubkeyFFI {
+            key_id: 0,
+            key_type: 2,
+            purpose: 0,
+            security_level: 0,
+            pubkey_bytes: pubkey.as_ptr(),
+            pubkey_len: pubkey.len(),
+            read_only: false,
+            contract_bounds_kind: 0,
+            contract_bounds_id: std::ptr::null(),
+            contract_bounds_document_type: std::ptr::null(),
+            has_total_budget: false,
+            total_budget: 0,
+            has_expires_at: false,
+            expires_at: 0,
+        };
+        let fallback = [0u8; 21];
+        let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        let mut balance = 7u64;
+        let mut identity_id = [9u8; 32];
+        let mut call = |export: usize| unsafe {
+            match export {
+                0 => platform_wallet_manager_shielded_shield(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    0,
+                    0,
+                    1,
+                    fixture.signer,
+                ),
+                1 => platform_wallet_manager_shielded_shield_from_identity(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    0,
+                    fixture.identity_id.as_ptr(),
+                    1,
+                    fixture.signer,
+                    &mut balance,
+                ),
+                _ => platform_wallet_manager_shielded_identity_create_from_pool(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    resolver,
+                    0,
+                    0,
+                    &key,
+                    1,
+                    1,
+                    fallback.as_ptr(),
+                    fixture.signer,
+                    &mut identity_id,
+                ),
+            }
+        };
+        let results = [0, 1, 2].map(|export| {
+            PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
+            call(export)
+        });
+        let refused = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(async { [0, 1, 2].map(&mut call) });
+        for result in &refused {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::Unknown
+            );
+            assert!(message_of(result).contains("outside any Tokio runtime"));
+        }
+        for (result, operation) in results.iter().zip([
+            "shielded shield",
+            "shielded shield from identity",
+            IDENTITY_CREATE_FROM_POOL_OPERATION,
+        ]) {
+            let message = message_of(result);
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
+                "{message}"
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            );
+            assert!(!result.retryable);
+            assert!(
+                message.starts_with(&format!("{operation} panicked")),
+                "{message}"
+            );
+        }
+        assert_eq!(balance, 7);
+        assert_eq!(identity_id, [9; 32]);
+    }
+
     /// A panic in the new export's body must become code 18 (never abort the host), under the
     /// export's own operation label.
     #[test]
@@ -5964,7 +6126,7 @@ mod tests {
         );
     }
 
-    /// A shield (Type 15) definitively rejected on an address-nonce race must
+    /// A shield (Type 15) answered with an address-nonce mismatch must
     /// map to the dedicated `ErrorAddressNonceMismatch` — NOT regress to the
     /// generic `ErrorWalletOperation` — so hosts keep its dedicated code.
     /// The submitted/expected nonce values must survive in the message.
@@ -6336,6 +6498,50 @@ mod tests {
         }
         let (ok, _) = map_identity_create_result(Ok(dpp::prelude::Identifier::from([6; 32])));
         assert_eq!(ok.payment_delivery, PlatformWalletFFIPaymentDelivery::None);
+    }
+
+    /// The outcome wording follows the class the result carries, not the
+    /// wrapped source's own: "failed" only for `NotSent`.
+    #[test]
+    fn should_word_a_spend_outcome_by_the_class_the_result_carries() {
+        // A source that alone may have been sent, proved refused before it.
+        let maybe = || PlatformWalletError::ShieldedBuildError("after".into());
+        assert_eq!(maybe().payment_delivery(), PaymentDelivery::MaybeSent);
+        // A source that alone was never sent, after a dispatch.
+        let not_sent = || PlatformWalletError::ShieldedNoUnspentNotes;
+        assert_eq!(not_sent().payment_delivery(), PaymentDelivery::NotSent);
+        for (error, delivery, wording) in [
+            (
+                PlatformWalletError::RefusedBeforeDispatch {
+                    source: Box::new(maybe()),
+                },
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                " failed: ",
+            ),
+            (
+                PlatformWalletError::PaymentAlreadyDispatched {
+                    source: Box::new(not_sent()),
+                    held_lock: None,
+                },
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+                " did not complete: ",
+            ),
+            (
+                maybe(),
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+                " did not complete: ",
+            ),
+            (
+                not_sent(),
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                " failed: ",
+            ),
+        ] {
+            let result = map_spend_result(Err(error), "shielded transfer");
+            let message = message_of(&result);
+            assert_eq!(result.payment_delivery, delivery, "{message}");
+            assert!(message.contains(wording), "{message}");
+        }
     }
 
     /// The identity id goes to the caller's buffer only on success and on the

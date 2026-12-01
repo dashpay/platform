@@ -7026,8 +7026,8 @@ impl From<PlatformWalletError> for SpendFailure {
 ///
 /// A spend leaves no artifact as cheaply queryable as the identity row
 /// [`broadcast_identity_create`] falls back to, so an unknown outcome is
-/// surfaced directly and resolved by the next nullifier sync and the redrive
-/// pass.
+/// surfaced directly. The scan, the redrive pass or the pruned-anchor check
+/// resolves it later; no single sync is sure to.
 async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,

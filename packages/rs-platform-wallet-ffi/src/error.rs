@@ -176,8 +176,7 @@ pub enum PlatformWalletFFIResultCode {
     /// have executed on chain, or may still execute. For a spend that consumes
     /// notes the wallet intentionally KEEPS the notes reserved and its
     /// recovery record, saved before the broadcast and restored after a
-    /// restart: the next nullifier sync promotes them to spent if the spend
-    /// landed, and the redrive and anchor-prune passes release them once it
+    /// restart: a nullifier sync that sees the spend promotes them to spent, and the redrive and anchor-prune passes release them once it
     /// provably never can. A shield from Platform addresses reserves nothing
     /// and keeps no record: its activity row stays pending until the scan
     /// sees its note. The host must NOT auto-retry: a retry would select
@@ -661,8 +660,10 @@ pub enum PlatformWalletFFIResultCode {
     /// platform-address funding) held only in many small coins. A fresh build
     /// submitted nothing; a resumed lock over the cap may have been sent by an
     /// earlier attempt, so the result's `payment_delivery` says which. A drain
-    /// host must not silently substitute a partial drain; consolidating the
-    /// coins lets either lock fit.
+    /// host must not silently substitute a partial drain. Consolidating the
+    /// coins can let a fresh build fit; it changes nothing about a lock already
+    /// built, which a resume does not send again: reconcile its earlier send
+    /// before considering a replacement.
     ErrorAssetLockTooManyInputs = 60,
 
     /// A shielded funding is being resumed to a different Orchard recipient
@@ -982,7 +983,9 @@ pub enum PlatformWalletFFIResultCode {
 /// derives one from a result code.
 ///
 /// Hosts decide "retry", "wait" or "resume" from this, never from lists of
-/// result codes: `NotSent` may offer a retry, `MaybeSent` waits for sync and
+/// result codes: `NotSent` is about this attempt alone (an earlier payment it
+/// was refused for may still have to settle; `retryable` says whether the call
+/// may be run again), `MaybeSent` waits for sync and
 /// never offers a second payment, `LockHeld` resumes the held asset lock and
 /// never pays again.
 #[repr(C)]
@@ -990,7 +993,9 @@ pub enum PlatformWalletFFIResultCode {
 pub enum PlatformWalletFFIPaymentDelivery {
     /// The result is a success.
     None = 0,
-    /// The payment never left the wallet and can never execute.
+    /// Nothing was dispatched, or the wallet proved the payment can never
+    /// execute. An earlier payment this one was refused for may still have to
+    /// settle. Whether the same call may be run again is `retryable`.
     NotSent = 1,
     /// The payment may have left the wallet, and may execute or already has.
     MaybeSent = 2,
@@ -1370,12 +1375,22 @@ pub(crate) fn payment_class(error: &PlatformWalletError) -> (PaymentDelivery, bo
 }
 
 /// The text a result reports for `operation` ending in `error`, worded by the
-/// error's payment class: "failed" only when nothing was sent
-/// ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
+/// error's payment class: "failed" only when the payment was never sent or
+/// can never execute ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
 /// holds its asset lock, "did not complete": a host shows this text, and
 /// "failed" would tell the user nothing happened.
 pub(crate) fn outcome_message(operation: &str, error: &PlatformWalletError) -> String {
-    match error.payment_delivery() {
+    outcome_message_of(error.payment_delivery(), operation, error)
+}
+
+/// [`outcome_message`] for an error read out of its payment-class wrapper:
+/// `delivery` is the wrapper's, the one the result carries.
+pub(crate) fn outcome_message_of(
+    delivery: PaymentDelivery,
+    operation: &str,
+    error: &PlatformWalletError,
+) -> String {
+    match delivery {
         PaymentDelivery::NotSent => format!("{operation} failed: {error}"),
         PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => {
             format!("{operation} did not complete: {error}")
@@ -1572,13 +1587,14 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::InputMidBroadcast { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
-            // A definitively-failed address-nonce race (reaches the blanket impl
+            // An address-nonce mismatch, which proves nothing about an earlier
+            // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;
-            // an identity top-up from addresses never does). Exposing
+            // an identity top-up from addresses never does.) Exposing
             // provided/expected nonce as structured out-fields is INTENTIONALLY
             // out of scope: `PlatformWalletFFIResult` is by-value and has no
             // per-error value fields, so the values travel in the message
-            // string and an FFI retry re-fetches the nonce.
+            // string.
             PlatformWalletError::AddressNonceMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorAddressNonceMismatch
             }
@@ -1790,6 +1806,11 @@ impl PlatformWalletFFIResult {
             // was read and is absent.
             PlatformWalletError::DocumentNotFound { .. } => PlatformWalletFFIResultCode::NotFound,
             PlatformWalletError::AccountNotFound(..) => PlatformWalletFFIResultCode::NotFound,
+            // The same "does not exist" case: the wallet has no voting key
+            // with the hash the masternode registered.
+            PlatformWalletError::MasternodeVotingKeyNotInWallet { .. } => {
+                PlatformWalletFFIResultCode::NotFound
+            }
             // The persister trio, split by the store's own retry
             // classification — flattened to ErrorUnknown a host could not tell
             // a busy database from a corrupt one. `PersisterRestore` carries
@@ -2118,8 +2139,9 @@ pub(crate) fn catch_panic_to_code(
 /// Post-panic guidance for the asset-lock funding exports. Paired with
 /// `ErrorTransactionBroadcastUnconfirmed` in [`catch_funding_panic`].
 const FUNDING_PANIC_GUIDANCE: &str = "The asset lock may or may not have been broadcast — do \
-     NOT retry; the funding UTXOs stay reserved, and the reservation TTL or the next sync \
-     reconciles the outcome (a tracked lock resumes via the resume entry point).";
+     NOT retry. Reconcile the original transaction, and resume a tracked lock via the resume \
+     entry point, before submitting a replacement; a reservation that has expired proves nothing \
+     about the outcome.";
 
 /// [`catch_panic_to_code`] specialized for the asset-lock funding exports: every export that
 /// builds, broadcasts, resumes or consumes an asset lock (identity registration and top-up,
@@ -2133,9 +2155,9 @@ const FUNDING_PANIC_GUIDANCE: &str = "The asset lock may or may not have been br
 /// is genuinely ambiguous. That code's contract is exactly the conservative one this needs — the
 /// host must not auto-retry, the funding UTXOs' reservation is still held (`ReservationToken` is
 /// a plain id, not a drop-release guard, so the unwind does not free it and an immediate retry
-/// fails at input selection instead of double-spending), and the reservation TTL or a sync
-/// observing the transaction reconciles the outcome; a tracked lock is resumable through the
-/// flow's resume entry point. The result's payment class is the wallet's
+/// fails at input selection instead of double-spending). That reservation expires without
+/// telling the outcome, so the host reconciles the original transaction before a replacement;
+/// a tracked lock is resumable through the flow's resume entry point. The result's payment class is the wallet's
 /// [`panicked_payment_class`]; this guard only marshals it.
 pub(crate) fn catch_funding_panic(
     operation: &str,

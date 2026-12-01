@@ -105,7 +105,7 @@ final class ContractFeeClaimDecodingTests: XCTestCase {
         }
     }
 
-    /// The claim and every signed moderation decode their output through
+    /// The claim, every signed moderation and the token config update decode their output through
     /// `readingPaidOutput` once Rust reported the write as done: an output
     /// that does not decode reads as "may have gone through", never as a
     /// refusal before any payment.
@@ -117,6 +117,7 @@ final class ContractFeeClaimDecodingTests: XCTestCase {
             ("document restore", { try ContractDocumentRestore.decode(fromJSON: "[]") }),
             ("team action", { try ContractTeamActionSignature.decode(fromJSON: "[]") }),
             ("field change", { try ContractDocumentFieldsChange.decode(fromJSON: "[]") }),
+            ("token config update", { try TokenConfigUpdateOutcome.decode(fromJSON: "[]") }),
         ]
         for (what, read) in reads {
             XCTAssertThrowsError(try PlatformWalletError.readingPaidOutput(read), what) { error in
