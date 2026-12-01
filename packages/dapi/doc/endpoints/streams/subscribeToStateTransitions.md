@@ -137,8 +137,11 @@ The Rust SDK verifies every proof when it verifies proofs (the default), fetchin
 quorum its context provider has not cached as every other proved read does, and bans a node
 that sends a proof that does not hold, or none where one is due. A transition the quorum signed that the
 SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
-upgraded. It streams from two nodes at once by default (`SubscriptionConfig::sources`, 1 to
-4), each resumed on its own, and merges them as above.
+upgraded. It reads two streams at once by default (`SubscriptionConfig::sources`, 1 to 4),
+each resumed on its own and opened on a node no other stream reads from, as far as the network
+has live nodes for, and merges them as above. What it delivers is complete as long as one of
+the distinct nodes it reads from is honest; with fewer live nodes than streams, streams share a
+node.
 
 ## Internal Implementation
 

@@ -150,9 +150,10 @@ pub struct SubscriptionConfig {
     pub idle_timeout: Duration,
     /// Longest wait between reconnects. Default: 30 seconds.
     pub max_backoff: Duration,
-    /// Streams read at once, each from another node, 1 to [`MAX_SOURCES`]. A node can leave a
-    /// match out, which no proof shows; it is delivered as long as one of the nodes read
-    /// from sends it. Default: 2.
+    /// Streams read at once, 1 to [`MAX_SOURCES`]. Each opens on a node no other stream reads
+    /// from, as far as the network has live nodes for: with fewer, streams share one. A node
+    /// can leave a match out, which no proof shows; it is delivered as long as one of the
+    /// distinct nodes the subscription reads from sends it. Default: 2.
     pub sources: usize,
 }
 
@@ -303,6 +304,19 @@ type Opening = Pin<
 >;
 /// Opens a stream for a request, for every source of a subscription.
 type Opener = Arc<dyn Fn(SubscribeToStateTransitionsRequest) -> Opening + Send + Sync>;
+/// A message being verified, which gives the message back with the outcome, and whether its
+/// proofs were verified.
+type Verifying = Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    SubscribeToStateTransitionsResponse,
+                    Result<(), Refusal>,
+                    bool,
+                ),
+            > + Send,
+    >,
+>;
 /// The node each source of a subscription reads from, if it reads from one, by source.
 type NodesInUse = Arc<Mutex<Vec<Option<Address>>>>;
 /// A pending wait, kept across calls so cancelling `next()` does not restart it.
@@ -363,10 +377,11 @@ struct Source {
     stream: Option<OpenStream>,
     /// Where the next stream starts; `None` until the first checkpoint of a live start.
     resume_from: Option<u64>,
-    /// A message read from the stream and not yet taken or refused. Verifying it can wait
-    /// for the key of a quorum to be fetched, and a call to `next()` cancelled meanwhile must
-    /// not lose it: the next call verifies it again.
-    unverified: Option<SubscribeToStateTransitionsResponse>,
+    /// The verification of a message read from the stream and not yet taken or refused,
+    /// which owns the message. It can wait for the key of a quorum to be fetched, and reading
+    /// the subscription's other sources cancels the call that waits for it: it is kept here,
+    /// fetch and all, and the next call goes on where it was.
+    verifying: Option<Verifying>,
     /// Nodes in a row that lacked the heights asked for, since the place to resume from moved.
     lacking_heights_in_a_row: u32,
     /// The wait before the next reconnect, and the one after it.
@@ -641,7 +656,7 @@ impl Source {
             ban_failed_address,
             stream: None,
             resume_from,
-            unverified: None,
+            verifying: None,
             lacking_heights_in_a_row: 0,
             retry: None,
             retry_delay: FIRST_RETRY_DELAY,
@@ -715,10 +730,9 @@ impl Source {
             self.reopen().await?;
             return Ok(None);
         };
-        let message = match self.unverified.take() {
-            // A cancelled call left it unverified.
-            Some(response) => Some(Some(Ok(response))),
-            None => {
+        // A message read earlier may still be being verified.
+        if self.verifying.is_none() {
+            let message = {
                 let message = stream.messages.next();
                 let silent = self.idle.silent(self.config.idle_timeout);
                 futures::pin_mut!(silent);
@@ -726,46 +740,59 @@ impl Source {
                     futures::future::Either::Left((message, _)) => Some(message),
                     futures::future::Either::Right(_) => None,
                 }
-            }
-        };
-        let (cause, ban, evict) = match message {
-            Some(Some(Ok(response))) => {
-                self.idle.heard();
-                // Verified where it is held, so a call cancelled meanwhile leaves it for the
-                // next.
-                self.unverified = Some(response);
-                match self.accept_unverified().await {
-                    Ok(event) => return Ok(event),
-                    Err(Refusal::NodeFault(fault)) => (fault, true, false),
-                    Err(Refusal::AskAnotherNode(cause)) => (cause, false, true),
-                    Err(Refusal::Ends(error)) => return Err(error),
+            };
+            let broken = match message {
+                Some(Some(Ok(response))) => {
+                    self.idle.heard();
+                    self.start_verifying(response);
+                    None
                 }
-            }
-            Some(Some(Err(status))) if is_transient(&status) => {
-                if lacks_heights(&status) && self.gives_up_on_the_heights() {
-                    return Err(status_error(status));
+                Some(Some(Err(status))) if is_transient(&status) => {
+                    if lacks_heights(&status) && self.gives_up_on_the_heights() {
+                        return Err(status_error(status));
+                    }
+                    // A node lacking the heights serves everything else: it is passed over for
+                    // the next stream, as one that failed this stream is, and not banned.
+                    let evict = is_server_failure(&status) || lacks_heights(&status);
+                    Some((status_error(status), false, evict))
                 }
-                // A node lacking the heights serves everything else: it is passed over for
-                // the next stream, as one that failed this stream is, and not banned.
-                let evict = is_server_failure(&status) || lacks_heights(&status);
-                (status_error(status), false, evict)
+                Some(Some(Err(status))) => return Err(status_error(status)),
+                Some(None) => Some((
+                    Error::Cancelled("the node ended the stream".to_string()),
+                    false,
+                    false,
+                )),
+                // Never a ban nor an eviction: a client that is offline would blame every node.
+                None => Some((
+                    Error::TimeoutReached(
+                        self.config.idle_timeout,
+                        "no message on the state transition stream".to_string(),
+                    ),
+                    false,
+                    false,
+                )),
+            };
+            if let Some((cause, ban, evict)) = broken {
+                return self.broken(cause, ban, evict);
             }
-            Some(Some(Err(status))) => return Err(status_error(status)),
-            Some(None) => (
-                Error::Cancelled("the node ended the stream".to_string()),
-                false,
-                false,
-            ),
-            // Never a ban nor an eviction: a client that is offline would blame every node.
-            None => (
-                Error::TimeoutReached(
-                    self.config.idle_timeout,
-                    "no message on the state transition stream".to_string(),
-                ),
-                false,
-                false,
-            ),
+        }
+        let (cause, ban, evict) = match self.take_verified().await {
+            Ok(event) => return Ok(event),
+            Err(Refusal::NodeFault(fault)) => (fault, true, false),
+            Err(Refusal::AskAnotherNode(cause)) => (cause, false, true),
+            Err(Refusal::Ends(error)) => return Err(error),
         };
+        self.broken(cause, ban, evict)
+    }
+
+    /// Drop the stream that broke for `cause`, ban its node or move the next stream off it,
+    /// and schedule the reopen.
+    fn broken(
+        &mut self,
+        cause: Error,
+        ban: bool,
+        evict: bool,
+    ) -> Result<Option<SubscriptionEvent>, Error> {
         let Some(stream) = self.close_stream() else {
             return Ok(None);
         };
@@ -872,30 +899,36 @@ impl Source {
         }
     }
 
-    /// Verify the message `unverified` holds, where it is, then take it: the event it carries,
-    /// none for a checkpoint below the place to resume from. Verifying can wait for the key
-    /// of a quorum to be fetched. A call cancelled meanwhile leaves the message for the next
-    /// call, which verifies it again, as the first message of its stream if it was one:
-    /// nothing changes until it is taken.
-    async fn accept_unverified(&mut self) -> Result<Option<SubscriptionEvent>, Refusal> {
+    /// Start verifying `response`. The verification owns what it needs, the message and the
+    /// context provider included, so a call cancelled while it waits leaves it to go on.
+    fn start_verifying(&mut self, response: SubscribeToStateTransitionsResponse) {
         let first_message = self
             .stream
             .as_ref()
             .map_or(FirstMessage::Sent, |stream| stream.first_message);
         let provider = self.sdk.prove().then(|| self.sdk.context_provider_arc());
         let filters = self.filters.len();
-        let verified = match &self.unverified {
-            Some(response) => {
-                verify_message(response, first_message, filters, provider.as_deref()).await
-            }
-            None => return Ok(None),
+        self.verifying = Some(Box::pin(async move {
+            let verified =
+                verify_message(&response, first_message, filters, provider.as_deref()).await;
+            (response, verified, provider.is_some())
+        }));
+    }
+
+    /// Wait for the message being verified, then take it: the event it carries, none for a
+    /// checkpoint below the place to resume from. Nothing changes until it is taken, and a
+    /// call cancelled while it waits leaves the verification where it was.
+    async fn take_verified(&mut self) -> Result<Option<SubscriptionEvent>, Refusal> {
+        let Some(verifying) = self.verifying.as_mut() else {
+            return Ok(None);
         };
-        let response = self.unverified.take();
+        let (response, verified, proved) = verifying.await;
+        self.verifying = None;
         verified?;
         if let Some(stream) = self.stream.as_mut() {
             stream.first_message = FirstMessage::Sent;
         }
-        let responses = match response.and_then(|response| response.version) {
+        let responses = match response.version {
             Some(Version::V0(response)) => response.responses,
             None => None,
         };
@@ -903,9 +936,7 @@ impl Source {
             Some(Responses::Checkpoint(checkpoint)) => {
                 self.accept_checkpoint(checkpoint.block_height)
             }
-            Some(Responses::StateTransition(matched)) => {
-                take_transition(matched, provider.is_some()).map(Some)
-            }
+            Some(Responses::StateTransition(matched)) => take_transition(matched, proved).map(Some),
             None => Err(node_fault("unknown response kind").into()),
         }
     }
@@ -1185,10 +1216,10 @@ mod tests {
     use dpp::data_contract::TokenConfiguration;
     use dpp::prelude::{CoreBlockHeight, DataContract};
     use drive_proof_verifier::block_proof::fixtures::{
-        header_of, quorum_public_key, subscription_checkpoint, subscription_match, TestQuorum,
-        TestTransaction,
+        header_of, quorum_public_key, signed_proof_by, subscription_checkpoint,
+        subscription_match, TestQuorum, TestTransaction, QUORUM_HASH,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use dpp::address_funds::PlatformAddress;
     use dpp::platform_value::Value;
     use dpp::prelude::Identifier;
@@ -1520,8 +1551,8 @@ mod tests {
         subscription: &mut Source,
         message: SubscribeToStateTransitionsResponse,
     ) -> Result<Option<SubscriptionEvent>, Refusal> {
-        subscription.unverified = Some(message);
-        futures::executor::block_on(subscription.accept_unverified())
+        subscription.start_verifying(message);
+        futures::executor::block_on(subscription.take_verified())
     }
 
     /// What `accept` makes of a message.
@@ -1823,6 +1854,106 @@ mod tests {
         );
         assert_eq!(subscription.resume_height(), Some(46));
         assert!(quiet(&mut subscription).await);
+    }
+
+    /// A context provider that knows the test quorum's key, and fetches any other quorum's once
+    /// `release` lets it, counting its fetches.
+    struct FetchesOtherQuorumsOnRelease {
+        fetched: Arc<Mutex<Vec<[u8; 32]>>>,
+        release: Arc<tokio::sync::Notify>,
+        fetches: Arc<AtomicUsize>,
+    }
+
+    impl ContextProvider for FetchesOtherQuorumsOnRelease {
+        fn get_data_contract(
+            &self,
+            _: &Identifier,
+            _: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _: u32,
+            quorum_hash: [u8; 32],
+            _: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            if quorum_hash == QUORUM_HASH || self.fetched.lock().unwrap().contains(&quorum_hash) {
+                return Ok(quorum_public_key(quorum_hash));
+            }
+            Err(ContextProviderError::InvalidQuorum(
+                "not cached".to_string(),
+            ))
+        }
+
+        fn fetch_quorum_public_key(
+            &self,
+            _: u32,
+            quorum_hash: [u8; 32],
+            _: u32,
+        ) -> Option<QuorumKeyFuture> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let (fetched, release) = (Arc::clone(&self.fetched), Arc::clone(&self.release));
+            Some(Box::pin(async move {
+                release.notified().await;
+                fetched.lock().unwrap().push(quorum_hash);
+                Ok(Some(quorum_public_key(quorum_hash)))
+            }))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// A source whose message waits for the key of a quorum to be fetched goes on fetching
+    /// while the other source is read: reading the other source does not cancel the fetch and
+    /// start it again, which a source with a message ready every time could do forever.
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_a_sources_key_fetch_while_another_source_is_read() {
+        let transactions: Vec<TestTransaction> = vec![(transfer(), 0, vec![], 0)];
+        let header = header_of(45, &transactions);
+        let signed_by_another_quorum = StateTransitionMatch {
+            matched_filters: vec![1],
+            block_proof: Some(signed_proof_by([5; 32], header.clone())),
+            ..subscription_match(header, &transactions, 0)
+        };
+        let fetching = silent(vec![
+            checkpoint(41),
+            Ok(Responses::StateTransition(signed_by_another_quorum)),
+        ]);
+        let busy = silent((41..=60).map(checkpoint).collect());
+        let (mut subscription, _) = merged(
+            2,
+            Some(42),
+            vec![(fetching, node_at(1)), (busy, node_at(2))],
+        );
+        let release = Arc::new(tokio::sync::Notify::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        subscription
+            .starter
+            .sdk
+            .set_context_provider(FetchesOtherQuorumsOnRelease {
+                fetched: Arc::default(),
+                release: Arc::clone(&release),
+                fetches: Arc::clone(&fetches),
+            })
+            .expect("the test provider states no requirements");
+
+        assert_eq!(events(&mut subscription, 1).await, ["checkpoint 41"]);
+        // The busy source is read to its end while the key is being fetched.
+        assert!(quiet(&mut subscription).await);
+        release.notify_one();
+        assert_eq!(events(&mut subscription, 1).await, ["transition 45"]);
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
     }
 
     /// A source replaying history has a message ready almost every time it is polled. The
