@@ -80,6 +80,13 @@ class ManagedPlatformWallet internal constructor(
         get() = org.dashfoundation.dashsdk.tokens.Dashpay(handle, gate)
 
     /**
+     * Reading private document types' entries (protocol version 15) bound to this wallet's
+     * handle — the Kotlin analog of Swift's `ManagedPlatformWallet.readPrivateDocumentEntries`.
+     */
+    val privateDocuments: PrivateDocuments
+        get() = PrivateDocuments(handle, gate)
+
+    /**
      * Data-contract create surface bound to this wallet's handle — the
      * Kotlin analog of Swift's `ManagedPlatformWallet.createDataContract`.
      */
@@ -714,6 +721,12 @@ class ManagedPlatformWallet internal constructor(
             require(credits == null || credits > 0) {
                 "FundRecipient.credits must be positive (or null for the remainder recipient), got $credits"
             }
+            // The row carries the type as one byte; a wider value would be truncated to another
+            // type (256 → 0, P2PKH) and the funding routed to an address the caller did not
+            // name. Which byte values are supported stays Rust's decision.
+            require(addressType in 0..255) {
+                "FundRecipient.addressType must fit in a u8, got $addressType"
+            }
         }
 
         override fun equals(other: Any?): Boolean =
@@ -1009,6 +1022,11 @@ class ManagedPlatformWallet internal constructor(
         init {
             require(hash.size == 20) { "CreditOutput.hash must be 20 bytes, got ${hash.size}" }
             require(credits > 0) { "CreditOutput.credits must be positive" }
+            // One byte on the wire, as for FundRecipient: a wider value would send the
+            // credits to another type's address. Which byte values are supported stays Rust's.
+            require(addressType in 0..255) {
+                "CreditOutput.addressType must fit in a u8, got $addressType"
+            }
         }
 
         override fun equals(other: Any?): Boolean =
@@ -1398,18 +1416,6 @@ class ManagedPlatformWallet internal constructor(
         cleanable.clean()
     }
 
-    /** Split a flat `byte[]` of concatenated 32-byte ids into per-id rows. */
-    private fun splitIds(flat: ByteArray): List<ByteArray> {
-        if (flat.size < 32) return emptyList()
-        val out = ArrayList<ByteArray>(flat.size / 32)
-        var offset = 0
-        while (offset + 32 <= flat.size) {
-            out.add(flat.copyOfRange(offset, offset + 32))
-            offset += 32
-        }
-        return out
-    }
-
     /**
      * Encode [outputs] to the credit-outputs blob the transfer FFI reads:
      * `u32 rowCount` then per row `u8 addressType, u8[20] hash, u64 credits`.
@@ -1533,4 +1539,17 @@ internal fun encodeWithdrawalInputs(inputs: List<ManagedPlatformWallet.Withdrawa
         dos.writeLong(input.credits)
     }
     return out.toByteArray()
+}
+
+/** Split a flat `byte[]` of concatenated 32-byte ids into per-id rows; a
+ *  ragged tail shorter than one id is dropped. */
+internal fun splitIds(flat: ByteArray): List<ByteArray> {
+    if (flat.size < 32) return emptyList()
+    val out = ArrayList<ByteArray>(flat.size / 32)
+    var offset = 0
+    while (offset + 32 <= flat.size) {
+        out.add(flat.copyOfRange(offset, offset + 32))
+        offset += 32
+    }
+    return out
 }

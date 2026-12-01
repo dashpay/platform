@@ -569,6 +569,40 @@ struct DashpayContactProfileStorageListView: View {
     }
 }
 
+// MARK: - PersistentDashpayPaymentAddresses
+
+struct DashpayPaymentAddressesStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentDashpayPaymentAddresses]
+
+    private var filtered: [PersistentDashpayPaymentAddresses] {
+        records.filter { $0.networkRaw == network.rawValue }
+    }
+
+    var body: some View {
+        let visible = filtered
+        List(visible) { record in
+            NavigationLink(destination: DashpayPaymentAddressesStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.profileIdentityId.toHexString())
+                        .font(.body).lineLimit(1).truncationMode(.middle)
+                    Text("Owner: \(record.ownerIdentityId.toHexString())")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Payment Addresses (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "qrcode")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentDashpayContactRequest
 
 /// Storage-explorer list of every DashPay contact-request row.
@@ -1559,7 +1593,6 @@ struct CoreAddressStorageListView: View {
                 Text(record.poolTypeName)
                 Text("• #\(record.addressIndex)")
                 if record.isUsed { Text("• used") }
-                if record.balance > 0 { Text("• \(record.balance)") }
             }
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -2369,7 +2402,7 @@ struct ShieldedActivityStorageListView: View {
                             }
                             Spacer()
                         }
-                        Text("\(record.amount) credits")
+                        Text(ShieldedActivityKindDisplay.rawAmountText(record.amount, tag: record.kindTag))
                             .font(.caption)
                         Text(record.entryId.prefix(8).map { String(format: "%02x", $0) }.joined())
                             .font(.system(.caption2, design: .monospaced))

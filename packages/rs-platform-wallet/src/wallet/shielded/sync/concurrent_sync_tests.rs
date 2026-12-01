@@ -8,7 +8,7 @@ use drive_proof_verifier::types::{
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use super::{sync_notes_across, MAX_CONCURRENT_CHUNK_FETCHES};
+use super::{sync_notes_across, NoteSyncOutcome, StoreEpoch, MAX_CONCURRENT_CHUNK_FETCHES};
 use crate::error::PlatformWalletError;
 use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
 use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
@@ -79,28 +79,62 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
         .collect();
     let sequential = seeded_store(initial_size, subwallets[0].0);
     let concurrent = seeded_store(initial_size, subwallets[0].0);
+    let epoch = StoreEpoch::default();
     let never = CancellationToken::new();
     let baseline_sdk = pool_sdk(4).await;
-    sync_notes_across(&baseline_sdk, &sequential, &subwallets, None, None, &never)
-        .await
-        .unwrap();
+    let baseline = sync_notes_across(
+        &baseline_sdk,
+        &sequential,
+        &epoch.watch(),
+        &subwallets,
+        None,
+        None,
+        &never,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(baseline, NoteSyncOutcome::Completed(_)));
 
     let first_sdk = pool_sdk(4).await;
     let second_sdk = pool_sdk(4).await;
-    let first = sync_notes_across(&first_sdk, &concurrent, &subwallets, None, None, &never);
-    let second = sync_notes_across(&second_sdk, &concurrent, &subwallets, None, None, &never);
+    let (first_watch, second_watch) = (epoch.watch(), epoch.watch());
+    let first = sync_notes_across(
+        &first_sdk,
+        &concurrent,
+        &first_watch,
+        &subwallets,
+        None,
+        None,
+        &never,
+    );
+    let second = sync_notes_across(
+        &second_sdk,
+        &concurrent,
+        &second_watch,
+        &subwallets,
+        None,
+        None,
+        &never,
+    );
     futures::pin_mut!(first, second);
 
     // Queue both at their first store lock, without sleeps or scheduler races.
-    // Were that lock a shared read, releasing the writer would let both passes
-    // snapshot before either appends; the write-locked snapshot serializes them.
+    // Releasing the writer lets both passes snapshot the same tree size before
+    // either appends. Each append re-checks that size under the write lock, so
+    // whichever pass appends second finds the tree moved and is superseded
+    // instead of appending the same positions again.
     let guard = concurrent.write().await;
     assert!(futures::poll!(first.as_mut()).is_pending());
     assert!(futures::poll!(second.as_mut()).is_pending());
     drop(guard);
     let (first, second) = tokio::join!(first, second);
-    first.expect("first concurrent sync");
-    second.expect("second concurrent sync");
+    let first = first.expect("first concurrent sync");
+    let second = second.expect("second concurrent sync");
+    assert!(
+        matches!(first, NoteSyncOutcome::Completed(_))
+            || matches!(second, NoteSyncOutcome::Completed(_)),
+        "one of the overlapping passes must commit"
+    );
 
     {
         let expected = sequential.read().await;
@@ -122,9 +156,18 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
 
     // A later real position must remain appendable after the overlapping scans.
     let next_sdk = pool_sdk(5).await;
-    sync_notes_across(&next_sdk, &concurrent, &subwallets, None, None, &never)
-        .await
-        .unwrap();
+    let next = sync_notes_across(
+        &next_sdk,
+        &concurrent,
+        &epoch.watch(),
+        &subwallets,
+        None,
+        None,
+        &never,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(next, NoteSyncOutcome::Completed(_)));
     let actual = concurrent.read().await;
     assert_eq!(actual.tree_size().unwrap(), 5);
     for (id, _) in &subwallets {
@@ -155,6 +198,7 @@ async fn should_reject_duplicated_commitments_after_sync() {
     sync_notes_across(
         &pool_sdk(4).await,
         &store,
+        &StoreEpoch::default().watch(),
         &subwallets,
         None,
         None,
@@ -171,6 +215,7 @@ async fn should_reject_duplicated_commitments_after_sync() {
     let result = sync_notes_across(
         &pool_sdk(4).await,
         &store,
+        &StoreEpoch::default().watch(),
         &subwallets,
         None,
         None,
@@ -207,6 +252,7 @@ async fn should_accept_healthy_and_behind_trees() {
         sync_notes_across(
             &pool_sdk(4).await,
             &store,
+            &StoreEpoch::default().watch(),
             &subwallets,
             None,
             None,
@@ -228,6 +274,7 @@ async fn should_accept_tree_behind_streams_maximum_count() {
     sync_notes_across(
         &pool_sdk_with_total(4, 6).await,
         &store,
+        &StoreEpoch::default().watch(),
         &[(id, keys.viewing_keys())],
         None,
         None,
@@ -248,6 +295,7 @@ async fn should_skip_lower_count_for_legacy_tree_with_unknown_height() {
     sync_notes_across(
         &pool_sdk(4).await,
         &store,
+        &StoreEpoch::default().watch(),
         &[(id, keys.viewing_keys())],
         None,
         None,
@@ -268,6 +316,7 @@ async fn should_not_infer_tree_height_from_speculative_total() {
     sync_notes_across(
         &pool_sdk_with_total(4, 6).await,
         &store,
+        &StoreEpoch::default().watch(),
         &subwallets,
         None,
         None,
@@ -279,6 +328,7 @@ async fn should_not_infer_tree_height_from_speculative_total() {
     sync_notes_across(
         &pool_sdk(4).await,
         &store,
+        &StoreEpoch::default().watch(),
         &subwallets,
         None,
         None,

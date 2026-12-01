@@ -85,6 +85,7 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
         callbacks.version = UInt32(PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION)
         callbacks.reserved = 0
         callbacks.on_dpns_marketplace_sync_completed_fn = dpnsMarketplaceSyncCompletedCallback
+        callbacks.on_shielded_balance_changed_fn = shieldedBalanceChangedCallback
         callbacks.on_shielded_sync_outcomes_fn = shieldedSyncCompletedCallback
         return callbacks
     }

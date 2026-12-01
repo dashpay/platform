@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use super::{serialize_note, sync_notes_across, MAX_CONCURRENT_CHUNK_FETCHES};
+use super::{serialize_note, sync_notes_across, StoreEpoch, MAX_CONCURRENT_CHUNK_FETCHES};
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
 use crate::manager::shielded_sync::{ShieldedSyncManager, WalletShieldedOutcome};
@@ -177,6 +177,14 @@ async fn should_rebuild_tree_preserving_notes_and_spends_then_match_recorded_anc
         "background sync must report a typed inconsistency, got {:?}",
         summary.wallet_results.get(&id.wallet_id)
     );
+    let operation = coordinator.operation_guard().await;
+    assert!(matches!(
+        coordinator.rebuild_shielded_tree().await,
+        Err(PlatformWalletError::ShieldedOperationInProgress)
+    ));
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 3);
+    drop(operation);
+
     coordinator.rebuild_shielded_tree().await.unwrap();
     {
         let store = coordinator.store().read().await;
@@ -250,6 +258,7 @@ async fn should_rescan_empty_tree_despite_restored_watermark() {
     sync_notes_across(
         &sdk_with_notes(vec![wire]).await,
         &store,
+        &StoreEpoch::default().watch(),
         &[(id, keys.viewing_keys())],
         None,
         None,
@@ -284,6 +293,7 @@ async fn should_preserve_tree_height_across_reopen_and_ignore_one_block_behind_s
     sync_notes_across(
         &sdk_with_notes(vec![wire]).await,
         &store,
+        &StoreEpoch::default().watch(),
         &[(id, keys.viewing_keys())],
         None,
         None,
@@ -335,7 +345,7 @@ fn should_lookup_only_the_discovered_nullifier_spent_status() {
     let (note, _) = owned_note(&keys, 0);
     let spent_status = |store: &FileBackedShieldedStore| {
         store
-            .find_note(id, &note.nullifier)
+            .get_note(id, &note.nullifier)
             .unwrap()
             .map(|n| n.is_spent)
     };
@@ -365,6 +375,7 @@ async fn should_record_height_before_appending_commitments() {
     let result = sync_notes_across(
         &sdk_with_notes(vec![wire]).await,
         &store,
+        &StoreEpoch::default().watch(),
         &[(id, keys.viewing_keys())],
         None,
         None,
@@ -541,13 +552,15 @@ async fn should_keep_known_receipt_discovery_height_when_rescanning() {
     let result = sync_notes_across(
         &sdk_with_notes(vec![known_wire, fresh_wire]).await,
         &store,
+        &StoreEpoch::default().watch(),
         &[(id, keys.viewing_keys())],
         None,
         None,
         &CancellationToken::new(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .finished();
 
     let heights = |notes: &[ShieldedNote]| -> BTreeMap<[u8; 32], u64> {
         notes.iter().map(|n| (n.cmx, n.block_height)).collect()
@@ -601,6 +614,7 @@ async fn should_checkpoint_leaves_kept_from_a_pass_whose_checkpoint_failed() {
     let failed = sync_notes_across(
         &sdk,
         &store,
+        &StoreEpoch::default().watch(),
         &subwallets,
         None,
         None,
@@ -625,6 +639,7 @@ async fn should_checkpoint_leaves_kept_from_a_pass_whose_checkpoint_failed() {
     sync_notes_across(
         &sdk,
         &store,
+        &StoreEpoch::default().watch(),
         &subwallets,
         None,
         None,
