@@ -2361,7 +2361,8 @@ pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
 
 /// The class of an SDK failure that ended a payment: `NotSent` only for the
 /// refusals that precede any dispatch (the signer had no key, the SDK refused
-/// a protocol version the network does not serve), `MaybeSent` for the rest.
+/// a protocol version the network does not serve, or a contact request naming
+/// an identity or key Platform does not hold valid), `MaybeSent` for the rest.
 ///
 /// Sound for a single-dispatch SDK call only: the error alone cannot say
 /// whether an earlier step of the same operation was already dispatched. A
@@ -2372,6 +2373,10 @@ pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
 pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
     match error {
         dash_sdk::Error::ProtocolVersionNotActive { .. } => PaymentDelivery::NotSent,
+        // A contact request whose identity or named key Platform does not hold
+        // as valid is refused before it is signed.
+        dash_sdk::Error::ContactRequestIdentityNotFound(_)
+        | dash_sdk::Error::ContactRequestKeyNotValid { .. } => PaymentDelivery::NotSent,
         dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(s))
             if s.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX) =>
         {
@@ -3740,6 +3745,18 @@ mod payment_delivery_tests {
                     network: 14,
                     pinned: false,
                     cause: None,
+                }),
+                NotSent,
+            ),
+            (
+                E::Sdk(dash_sdk::Error::ContactRequestIdentityNotFound(id())),
+                NotSent,
+            ),
+            (
+                E::Sdk(dash_sdk::Error::ContactRequestKeyNotValid {
+                    identity_id: id(),
+                    key_id: 1,
+                    disabled_at: Some(2),
                 }),
                 NotSent,
             ),
