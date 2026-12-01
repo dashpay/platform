@@ -4,7 +4,9 @@ mod contract_corpus;
 use contract_corpus::{contracts, CorpusContract, Network};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
+use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use dpp::data_contract::document_type::DocumentType;
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -12,9 +14,10 @@ use dpp::data_contract::DataContract;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::Value;
 use dpp::serialization::{
+    PlatformDeserializableUntrusted,
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
-    PlatformSerializableWithPlatformVersion,
+    PlatformSerializable, PlatformSerializableWithPlatformVersion,
 };
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -401,5 +404,152 @@ fn should_build_a_validation_schema_holding_every_validation_keyword_of_every_co
     assert!(
         with_references > 0,
         "expected some corpus document type to use a $ref"
+    );
+}
+
+/// Every document type of the corpus, and every contract's `$defs`, reads as a typed definition
+/// that says what its schema says: the definition writes back the schema it was read from,
+/// keyword for keyword, the schema it writes parses to the same document type, compiled, and
+/// the definition's bytes read back as the definition. Together the definitions take less than
+/// half the bytes of their schemas.
+#[test]
+fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_schema_back() {
+    let platform_version = PlatformVersion::latest();
+    let mut document_types = 0;
+    let (mut schema_bytes, mut definition_bytes) = (0usize, 0usize);
+    let mut refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let loaded = load(&contract, platform_version);
+        let (mut format, _) =
+            dpp::bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+                &contract.bytes,
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .unwrap_or_else(|error| panic!("{origin} does not decode: {error}"));
+
+        let mut written_schemas = BTreeMap::new();
+        for (name, schema) in format.document_schemas() {
+            document_types += 1;
+            let definition = match DocumentTypeDefinition::try_from_schema(schema, platform_version)
+            {
+                Ok(definition) => definition,
+                Err(error) => {
+                    refusals
+                        .entry(error.to_string())
+                        .or_default()
+                        .push(format!("{origin} {name}"));
+                    continue;
+                }
+            };
+
+            // The schema written back holds the keywords of the one read, shorthands expanded
+            let written = definition
+                .to_schema(platform_version)
+                .unwrap_or_else(|error| panic!("{origin} {name} does not write: {error}"));
+            let expanded =
+                DocumentType::expand_property_type_shorthands(schema, false, platform_version)
+                    .expect("expected the shorthands to expand");
+            assert_eq!(
+                validating_json(&written),
+                validating_json(expanded.as_ref().unwrap_or(schema)),
+                "{origin} {name} is written back as another schema"
+            );
+
+            // The bytes read back, and take less room than the schema's
+            let bytes = definition
+                .serialize_to_bytes()
+                .unwrap_or_else(|error| panic!("{origin} {name} does not serialize: {error}"));
+            assert_eq!(
+                DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes)
+                    .unwrap_or_else(|error| panic!("{origin} {name} does not read back: {error}")),
+                definition,
+                "{origin} {name} changed through its bytes"
+            );
+            definition_bytes += bytes.len();
+            schema_bytes += dpp::bincode::encode_to_vec(schema, PLATFORM_BINCODE_CONFIG)
+                .expect("expected the schema to encode")
+                .len();
+            written_schemas.insert(name.clone(), written);
+        }
+
+        let written_defs = match format.schema_defs() {
+            None => None,
+            Some(schema_defs) => {
+                match SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version) {
+                    Ok(definitions) => {
+                        let bytes = definitions.serialize_to_bytes().expect("serializes");
+                        assert_eq!(
+                            SchemaDefinitions::deserialize_from_bytes_untrusted_exact(&bytes)
+                                .expect("deserializes"),
+                            definitions,
+                            "{origin} `$defs` changed through their bytes"
+                        );
+                        Some(
+                            definitions
+                                .to_schema_defs(platform_version)
+                                .expect("writes"),
+                        )
+                    }
+                    Err(error) => {
+                        refusals
+                            .entry(error.to_string())
+                            .or_default()
+                            .push(format!("{origin} $defs"));
+                        continue;
+                    }
+                }
+            }
+        };
+        if written_schemas.len() != format.document_schemas().len() {
+            continue;
+        }
+
+        // The contract of the schemas written back parses to the same document types
+        *format
+            .document_schemas_mut()
+            .expect("expected a carried format") = written_schemas;
+        match &mut format {
+            DataContractInSerializationFormat::V0(v0) => v0.schema_defs = written_defs,
+            DataContractInSerializationFormat::V1(v1) => v1.schema_defs = written_defs,
+            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+        }
+        let rewritten =
+            DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+                .unwrap_or_else(|error| panic!("{origin} written back does not parse: {error}"));
+        for (name, document_type) in loaded.document_types() {
+            let rewritten_type = rewritten
+                .document_types()
+                .get(name)
+                .unwrap_or_else(|| panic!("{origin} written back lost document type {name}"));
+            let compiled = |contract: &DataContract, document_type: &DocumentType| {
+                DocumentTypeInSerializationFormat::try_from_document_type(
+                    document_type.as_ref(),
+                    contract.schema_defs(),
+                    platform_version,
+                )
+                .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
+            };
+            assert_eq!(
+                compiled(&rewritten, rewritten_type),
+                compiled(&loaded, document_type),
+                "{origin} {name} written back is another document type"
+            );
+        }
+    }
+    assert_eq!(document_types, 106 + 1397);
+    assert!(
+        refusals.is_empty(),
+        "{} kinds of refusal:\n{}",
+        refusals.len(),
+        refusals
+            .iter()
+            .map(|(error, types)| format!("{} x {error}\n    first: {}", types.len(), types[0]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        definition_bytes * 2 < schema_bytes,
+        "the definitions take {definition_bytes} bytes, their schemas {schema_bytes}"
     );
 }
