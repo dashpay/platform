@@ -3,9 +3,9 @@
 //! The bytes of a definition name a keyword, a name, a code or a variant by its position: the
 //! bit a keyword has in the mask of its group, the place a name has among those of its type.
 //! [`PINNED`] lists every one of them at its position, and the tests here hold the declarations
-//! to the list. A keyword, and a variant read from one shape of JSON, is listed with the type of
-//! the value it holds. One that moves, goes, or holds another type is then a changed line of the
-//! list, whatever the change to the declarations looks like.
+//! to the list. A keyword and a variant are listed with the types of the values they hold. One
+//! that moves, goes, or holds another type is then a changed line of the list, whatever the
+//! change to the declarations looks like.
 //!
 //! Until a protocol version that carries definitions has shipped (released as stable, or
 //! activated on testnet or mainnet, whichever comes first), a line changes with the grammar. From
@@ -13,9 +13,14 @@
 //! a code or a variant put anywhere else moves the ones behind it, and a line changed or removed
 //! leaves bytes already written saying something else.
 //!
-//! The list does not see inside a type declared without the grammar's macros: what a variant of
-//! `Rule` or `Operation` holds, how a number or a map of names is written (`support`). Tests of
-//! their bytes hold those (`tests.rs`, `support`).
+//! Two things the tests here do not do. The list names the type a value has and does not see
+//! how that type is written when it is not a declaration of the grammar: a map of names, a
+//! number, an id (`support`, whose tests hold their bytes). And a test compares the declarations
+//! with the list of the same revision, so it does not stop a change that moves a keyword and
+//! edits the list to match: what it does is make that change a changed or renumbered line, where
+//! an added keyword is one added line. Once the grammar no longer changes in place, the list is
+//! marked `@append_only`, and the CI check of that marker refuses a pull request that changes or
+//! removes a line of it.
 
 use super::abilities::{
     ActionFee, ActionFeePricing, ActionFees, CanBeDeleted, DeletionMode, GasFeesPaidBy, Immutable,
@@ -26,6 +31,7 @@ use super::index::{
     ContestResolution, Contested, Countable, CountableMode, FieldMatch, Index, IntegerRange,
     Ranked, RankedAt, SkipIfAbsent, SortOrder, TimeRange,
 };
+use super::nested::Nested;
 use super::property::{
     EncryptedFor, EncryptionScheme, Format, GeneratedFrom, Literal, Property, SystemFunction,
     ValueType, ValueTypes,
@@ -39,10 +45,13 @@ use super::reference::{
     TypeCondition, WhereComparison, WhereCondition,
 };
 use super::rule::{
-    AggregateBinding, CountOf, ElementsOf, Expression, Operation, ReferencedRead, Rule, RulePath,
-    SumOf,
+    AggregateBinding, AggregateFilter, CountOf, ElementsOf, Expression, Operation, ReferencedRead,
+    Rule, RulePath, SumOf,
 };
-use super::support::{Integer, IntegerOrText, NameOrConstant, Number, OneOrMany, Scalar};
+use super::support::{
+    Constant, Finite, Integer, IntegerOrText, NameOrConstant, Negative, Number, OneOrMany,
+    OrderedMap, Scalar, SortedMap, Whole,
+};
 use super::{
     BoundedKeys, CreationRestriction, DocumentTypeDefinitionV0, SecurityLevelRequirement,
     TradeMode, Transferable,
@@ -102,27 +111,54 @@ macro_rules! declared {
     };
 }
 
-/// Adds the lines of the enums whose encoding is derived: a variant at its position.
+/// Adds the lines of the enums whose encoding is derived: a variant at its position, with the
+/// types of what it holds. The variants are written out here, and held to the enum two ways:
+/// their names are the ones the enum has, in its order, and a variant that holds values is taken
+/// as the function of them it is, so a type written here that it does not hold does not compile.
+/// A generic enum is listed as it is with names.
 macro_rules! derived {
-    ($lines:ident: $( $name:ident = $derived:ty ),+ $(,)?) => {
+    ($lines:ident: $(
+        $name:ident = $derived:ty {
+            $( $variant:ident $( ( $( $held:ty ),+ $(,)? ) )? ),+ $(,)?
+        }
+    )+) => {
         $(
-            let variants: Vec<String> = <$derived as VariantNames>::VARIANTS
-                .iter()
-                .map(|variant| variant.to_string())
-                .collect();
-            for line in in_order(&variants) {
+            assert_eq!(
+                [$( stringify!($variant) ),+],
+                <$derived as VariantNames>::VARIANTS,
+                "the variants of {} listed here are not the ones it has, in its order",
+                stringify!($name)
+            );
+            let entries = [$( derived!(@entry $derived, $variant $( ( $( $held ),+ ) )?) ),+];
+            for line in in_order(&entries) {
                 $lines.push(format!("{} {line}", stringify!($name)));
             }
         )+
     };
+    (@entry $derived:ty, $variant:ident) => {{
+        let _: $derived = <$derived>::$variant;
+        stringify!($variant).to_string()
+    }};
+    (@entry $derived:ty, $variant:ident ( $( $held:ty ),+ )) => {{
+        let _: fn($( $held ),+) -> $derived = <$derived>::$variant;
+        format!(
+            "{}({})",
+            stringify!($variant),
+            [$( written(stringify!($held)) ),+].join(", ")
+        )
+    }};
 }
 
 /// Every position of the grammar as it is declared, one line each.
 fn declared_order() -> Vec<String> {
     let mut lines = Vec::new();
     derived!(lines:
-        DocumentTypeDefinition = DocumentTypeDefinition,
-        SchemaDefinitions = SchemaDefinitions,
+        DocumentTypeDefinition = DocumentTypeDefinition {
+            V0(DocumentTypeDefinitionV0),
+        }
+        SchemaDefinitions = SchemaDefinitions {
+            V0(SortedMap<Property>),
+        }
     );
     declared!(lines:
         DocumentTypeDefinitionV0,
@@ -140,7 +176,18 @@ fn declared_order() -> Vec<String> {
         EncryptedFor,
         EncryptionScheme,
     );
-    derived!(lines: Literal = Literal);
+    derived!(lines:
+        Literal = Literal {
+            Null,
+            Boolean(bool),
+            Unsigned(u64),
+            Signed(Negative),
+            Float(Finite),
+            Text(String),
+            List(Vec<Nested<Literal>>),
+            Map(OrderedMap<Nested<Literal>>),
+        }
+    );
     declared!(lines:
         Index,
         SortOrder,
@@ -181,14 +228,94 @@ fn declared_order() -> Vec<String> {
         ConditionSetting,
     );
     derived!(lines:
-        WhereComparison = WhereComparison,
-        RequiredCombination = RequiredCombination,
-        TypeCondition = TypeCondition,
-        Rule = Rule,
-        Operation = Operation,
-        CountOf = CountOf,
-        SumOf = SumOf,
-        AggregateBinding = AggregateBinding,
+        WhereComparison = WhereComparison {
+            Const(Scalar),
+            NotEqual(NameOrConstant<Scalar>),
+            In(Vec<Scalar>),
+            GreaterThan(NameOrConstant<Integer>),
+            GreaterThanOrEqual(NameOrConstant<Integer>),
+            LessThan(NameOrConstant<Integer>),
+            LessThanOrEqual(NameOrConstant<Integer>),
+            Contains(String),
+            ContainsAll(String),
+        }
+        RequiredCombination = RequiredCombination {
+            AnyOf(Vec<RequiredTerm>),
+            AllOf(Vec<RequiredTerm>),
+        }
+        TypeCondition = TypeCondition {
+            Equal(ConditionValue, ConditionValue),
+            NotEqual(ConditionValue, ConditionValue),
+            In(ConditionSubject, Vec<String>),
+            NotIn(ConditionSubject, Vec<String>),
+            Contains(ConditionList, ConditionValue),
+            Present(ConditionSetting),
+            Absent(ConditionSetting),
+            Not(Box<Nested<TypeCondition>>),
+            AnyOf(Vec<Nested<TypeCondition>>),
+            AllOf(Vec<Nested<TypeCondition>>),
+            IfThen(Box<Nested<TypeCondition>>, Box<Nested<TypeCondition>>),
+            IfThenElse(
+                Box<Nested<TypeCondition>>,
+                Box<Nested<TypeCondition>>,
+                Box<Nested<TypeCondition>>,
+            ),
+        }
+        Rule = Rule {
+            Equal(Expression, Expression),
+            NotEqual(Expression, Expression),
+            LessThan(Expression, Expression),
+            LessThanOrEqual(Expression, Expression),
+            GreaterThan(Expression, Expression),
+            GreaterThanOrEqual(Expression, Expression),
+            In(Expression, Vec<IntegerOrText>),
+            NotIn(Expression, Vec<IntegerOrText>),
+            StartsWith(Expression, Expression),
+            EndsWith(Expression, Expression),
+            Contains(RulePath, Expression),
+            Present(RulePath),
+            Absent(RulePath),
+            AnyOf(Vec<Nested<Rule>>),
+            AllOf(Vec<Nested<Rule>>),
+            Not(Box<Nested<Rule>>),
+            IfThen(Box<Nested<Rule>>, Box<Nested<Rule>>),
+            IfThenElse(Box<Nested<Rule>>, Box<Nested<Rule>>, Box<Nested<Rule>>),
+        }
+        Operation = Operation {
+            Referenced(String, String),
+            IfAbsent(RulePath, IntegerOrText),
+            Add(Vec<Nested<Expression>>),
+            Multiply(Vec<Nested<Expression>>),
+            Subtract(Box<Nested<Expression>>, Box<Nested<Expression>>),
+            Divide(Box<Nested<Expression>>, Box<Nested<Expression>>),
+            Modulo(Box<Nested<Expression>>, Box<Nested<Expression>>),
+            Power(Box<Nested<Expression>>, Box<Nested<Expression>>),
+            Min(Vec<Nested<Expression>>),
+            Max(Vec<Nested<Expression>>),
+            Abs(Box<Nested<Expression>>),
+            Length(RulePath),
+            ByteLength(RulePath),
+            Count(RulePath),
+            CountPresent(Vec<RulePath>),
+            ByteAt(RulePath, Integer),
+            CountOf(CountOf),
+            SumOf(SumOf),
+            Const(String),
+        }
+        CountOf = CountOf {
+            Every((String,)),
+            Filtered(String, AggregateFilter),
+        }
+        SumOf = SumOf {
+            Every(String, String),
+            Filtered(String, String, AggregateFilter),
+        }
+        AggregateBinding = AggregateBinding {
+            Integer(Integer),
+            Property(String),
+            Elements(ElementsOf),
+            Constant(Constant<String>),
+        }
     );
     declared!(lines:
         Expression,
@@ -213,10 +340,24 @@ fn declared_order() -> Vec<String> {
         IntegerOrText,
     );
     derived!(lines:
-        OneOrMany = OneOrMany<String>,
-        NameOrConstant = NameOrConstant<String>,
-        Integer = Integer,
-        Number = Number,
+        OneOrMany = OneOrMany<String> {
+            One(String),
+            Many(Vec<String>),
+        }
+        NameOrConstant = NameOrConstant<String> {
+            Name(String),
+            Constant(Constant<String>),
+        }
+        Integer = Integer {
+            Unsigned(u64),
+            Signed(Negative),
+            Whole(Whole),
+        }
+        Number = Number {
+            Unsigned(u64),
+            Signed(Negative),
+            Float(Finite),
+        }
     );
     lines
 }
@@ -306,8 +447,8 @@ fn should_pin_every_declaration_of_the_grammar() {
 
 /// Every position of the grammar. See the module documentation for what may change here.
 const PINNED: &str = r#"
-DocumentTypeDefinition at 0 V0
-SchemaDefinitions at 0 V0
+DocumentTypeDefinition at 0 V0(DocumentTypeDefinitionV0)
+SchemaDefinitions at 0 V0(SortedMap<Property>)
 DocumentTypeDefinitionV0 always 0 "type": ObjectType
 DocumentTypeDefinitionV0 always 1 "properties": OrderedMap<Property>
 DocumentTypeDefinitionV0 always 2 "additionalProperties": Never
@@ -435,13 +576,13 @@ EncryptedFor always 2 "senderKey": String
 EncryptedFor always 3 "scheme": EncryptionScheme
 EncryptionScheme at 0 "ecdh-secp256k1-aes256-cbc"
 Literal at 0 Null
-Literal at 1 Boolean
-Literal at 2 Unsigned
-Literal at 3 Signed
-Literal at 4 Float
-Literal at 5 Text
-Literal at 6 List
-Literal at 7 Map
+Literal at 1 Boolean(bool)
+Literal at 2 Unsigned(u64)
+Literal at 3 Signed(Negative)
+Literal at 4 Float(Finite)
+Literal at 5 Text(String)
+Literal at 6 List(Vec<Nested<Literal>>)
+Literal at 7 Map(OrderedMap<Nested<Literal>>)
 Index always 0 "name": String
 Index bit 0 "properties": Vec<Single<SortOrder>>
 Index bit 1 "unique": bool
@@ -578,74 +719,74 @@ ConditionList at 2 "$electedAbilities"
 ConditionSetting at 0 "$moderatorAbilities.deleteWithin"
 ConditionSetting at 1 "$moderatorAbilities.deleteSettled"
 ConditionSetting at 2 "$moderatorAbilities.deleteSettled.approversPredateDocument"
-WhereComparison at 0 Const
-WhereComparison at 1 NotEqual
-WhereComparison at 2 In
-WhereComparison at 3 GreaterThan
-WhereComparison at 4 GreaterThanOrEqual
-WhereComparison at 5 LessThan
-WhereComparison at 6 LessThanOrEqual
-WhereComparison at 7 Contains
-WhereComparison at 8 ContainsAll
-RequiredCombination at 0 AnyOf
-RequiredCombination at 1 AllOf
-TypeCondition at 0 Equal
-TypeCondition at 1 NotEqual
-TypeCondition at 2 In
-TypeCondition at 3 NotIn
-TypeCondition at 4 Contains
-TypeCondition at 5 Present
-TypeCondition at 6 Absent
-TypeCondition at 7 Not
-TypeCondition at 8 AnyOf
-TypeCondition at 9 AllOf
-TypeCondition at 10 IfThen
-TypeCondition at 11 IfThenElse
-Rule at 0 Equal
-Rule at 1 NotEqual
-Rule at 2 LessThan
-Rule at 3 LessThanOrEqual
-Rule at 4 GreaterThan
-Rule at 5 GreaterThanOrEqual
-Rule at 6 In
-Rule at 7 NotIn
-Rule at 8 StartsWith
-Rule at 9 EndsWith
-Rule at 10 Contains
-Rule at 11 Present
-Rule at 12 Absent
-Rule at 13 AnyOf
-Rule at 14 AllOf
-Rule at 15 Not
-Rule at 16 IfThen
-Rule at 17 IfThenElse
-Operation at 0 Referenced
-Operation at 1 IfAbsent
-Operation at 2 Add
-Operation at 3 Multiply
-Operation at 4 Subtract
-Operation at 5 Divide
-Operation at 6 Modulo
-Operation at 7 Power
-Operation at 8 Min
-Operation at 9 Max
-Operation at 10 Abs
-Operation at 11 Length
-Operation at 12 ByteLength
-Operation at 13 Count
-Operation at 14 CountPresent
-Operation at 15 ByteAt
-Operation at 16 CountOf
-Operation at 17 SumOf
-Operation at 18 Const
-CountOf at 0 Every
-CountOf at 1 Filtered
-SumOf at 0 Every
-SumOf at 1 Filtered
-AggregateBinding at 0 Integer
-AggregateBinding at 1 Property
-AggregateBinding at 2 Elements
-AggregateBinding at 3 Constant
+WhereComparison at 0 Const(Scalar)
+WhereComparison at 1 NotEqual(NameOrConstant<Scalar>)
+WhereComparison at 2 In(Vec<Scalar>)
+WhereComparison at 3 GreaterThan(NameOrConstant<Integer>)
+WhereComparison at 4 GreaterThanOrEqual(NameOrConstant<Integer>)
+WhereComparison at 5 LessThan(NameOrConstant<Integer>)
+WhereComparison at 6 LessThanOrEqual(NameOrConstant<Integer>)
+WhereComparison at 7 Contains(String)
+WhereComparison at 8 ContainsAll(String)
+RequiredCombination at 0 AnyOf(Vec<RequiredTerm>)
+RequiredCombination at 1 AllOf(Vec<RequiredTerm>)
+TypeCondition at 0 Equal(ConditionValue, ConditionValue)
+TypeCondition at 1 NotEqual(ConditionValue, ConditionValue)
+TypeCondition at 2 In(ConditionSubject, Vec<String>)
+TypeCondition at 3 NotIn(ConditionSubject, Vec<String>)
+TypeCondition at 4 Contains(ConditionList, ConditionValue)
+TypeCondition at 5 Present(ConditionSetting)
+TypeCondition at 6 Absent(ConditionSetting)
+TypeCondition at 7 Not(Box<Nested<TypeCondition>>)
+TypeCondition at 8 AnyOf(Vec<Nested<TypeCondition>>)
+TypeCondition at 9 AllOf(Vec<Nested<TypeCondition>>)
+TypeCondition at 10 IfThen(Box<Nested<TypeCondition>>, Box<Nested<TypeCondition>>)
+TypeCondition at 11 IfThenElse(Box<Nested<TypeCondition>>, Box<Nested<TypeCondition>>, Box<Nested<TypeCondition>>)
+Rule at 0 Equal(Expression, Expression)
+Rule at 1 NotEqual(Expression, Expression)
+Rule at 2 LessThan(Expression, Expression)
+Rule at 3 LessThanOrEqual(Expression, Expression)
+Rule at 4 GreaterThan(Expression, Expression)
+Rule at 5 GreaterThanOrEqual(Expression, Expression)
+Rule at 6 In(Expression, Vec<IntegerOrText>)
+Rule at 7 NotIn(Expression, Vec<IntegerOrText>)
+Rule at 8 StartsWith(Expression, Expression)
+Rule at 9 EndsWith(Expression, Expression)
+Rule at 10 Contains(RulePath, Expression)
+Rule at 11 Present(RulePath)
+Rule at 12 Absent(RulePath)
+Rule at 13 AnyOf(Vec<Nested<Rule>>)
+Rule at 14 AllOf(Vec<Nested<Rule>>)
+Rule at 15 Not(Box<Nested<Rule>>)
+Rule at 16 IfThen(Box<Nested<Rule>>, Box<Nested<Rule>>)
+Rule at 17 IfThenElse(Box<Nested<Rule>>, Box<Nested<Rule>>, Box<Nested<Rule>>)
+Operation at 0 Referenced(String, String)
+Operation at 1 IfAbsent(RulePath, IntegerOrText)
+Operation at 2 Add(Vec<Nested<Expression>>)
+Operation at 3 Multiply(Vec<Nested<Expression>>)
+Operation at 4 Subtract(Box<Nested<Expression>>, Box<Nested<Expression>>)
+Operation at 5 Divide(Box<Nested<Expression>>, Box<Nested<Expression>>)
+Operation at 6 Modulo(Box<Nested<Expression>>, Box<Nested<Expression>>)
+Operation at 7 Power(Box<Nested<Expression>>, Box<Nested<Expression>>)
+Operation at 8 Min(Vec<Nested<Expression>>)
+Operation at 9 Max(Vec<Nested<Expression>>)
+Operation at 10 Abs(Box<Nested<Expression>>)
+Operation at 11 Length(RulePath)
+Operation at 12 ByteLength(RulePath)
+Operation at 13 Count(RulePath)
+Operation at 14 CountPresent(Vec<RulePath>)
+Operation at 15 ByteAt(RulePath, Integer)
+Operation at 16 CountOf(CountOf)
+Operation at 17 SumOf(SumOf)
+Operation at 18 Const(String)
+CountOf at 0 Every((String,))
+CountOf at 1 Filtered(String, AggregateFilter)
+SumOf at 0 Every(String, String)
+SumOf at 1 Filtered(String, String, AggregateFilter)
+AggregateBinding at 0 Integer(Integer)
+AggregateBinding at 1 Property(String)
+AggregateBinding at 2 Elements(ElementsOf)
+AggregateBinding at 3 Constant(Constant<String>)
 Expression at 0 number Integer(Integer)
 Expression at 1 str Property(String)
 Expression at 2 map Operation(Operation)
@@ -704,14 +845,14 @@ Scalar at 1 number Integer(Integer)
 Scalar at 2 str Text(String)
 IntegerOrText at 0 number Integer(Integer)
 IntegerOrText at 1 str Text(String)
-OneOrMany at 0 One
-OneOrMany at 1 Many
-NameOrConstant at 0 Name
-NameOrConstant at 1 Constant
-Integer at 0 Unsigned
-Integer at 1 Signed
-Integer at 2 Whole
-Number at 0 Unsigned
-Number at 1 Signed
-Number at 2 Float
+OneOrMany at 0 One(String)
+OneOrMany at 1 Many(Vec<String>)
+NameOrConstant at 0 Name(String)
+NameOrConstant at 1 Constant(Constant<String>)
+Integer at 0 Unsigned(u64)
+Integer at 1 Signed(Negative)
+Integer at 2 Whole(Whole)
+Number at 0 Unsigned(u64)
+Number at 1 Signed(Negative)
+Number at 2 Float(Finite)
 "#;
