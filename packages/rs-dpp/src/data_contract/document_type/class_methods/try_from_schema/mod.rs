@@ -6,9 +6,6 @@ use crate::data_contract::document_type::class_methods::apply_required_since::ap
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use crate::data_contract::document_type::permissions::{
-    DocumentAction, DocumentTypePermissionsGetters, PERMISSIONS,
-};
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
 };
@@ -5329,11 +5326,13 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
             document_types,
             schema_defs,
             &AGGREGATE_KEY_GRAMMAR_V0,
+            &own_aggregate_rules,
         ),
         Some(1) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
             &AGGREGATE_KEY_GRAMMAR_V1,
+            &own_aggregate_rules,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_property_constraints version {version} is not supported"
@@ -5344,7 +5343,7 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
 /// The keys a `countOf` or `sumOf` filter may name, and the values it may bind them to, under
 /// one version of `parse_property_constraints`: `kind_of` says how a property compares as
 /// either, and `keys` and `values` say in a refusal what they may be.
-struct AggregateKeyGrammar {
+pub(super) struct AggregateKeyGrammar {
     kind_of: fn(&DocumentPropertyType) -> Option<AggregateKeyKind>,
     keys: &'static str,
     values: &'static str,
@@ -5356,7 +5355,7 @@ const AGGREGATE_ELEMENTS: &str = "an \"in\" names a typed array of the document 
                                   are integers, strings or identifiers";
 
 /// `parse_property_constraints` 0: integer, string and identifier keys.
-const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
+pub(super) const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
     kind_of: AggregateKeyKind::of,
     keys: "a key is an integer, string or identifier property, or $ownerId",
     values: "a value matched is an integer, string or identifier property, $ownerId, $id, an \
@@ -5365,51 +5364,48 @@ const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
 
 /// `parse_property_constraints` 1 (protocol version 15): byte array keys too, each bound to a
 /// byte array property of the document.
-const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
+pub(super) const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
     kind_of: AggregateKeyKind::of_admitting_byte_arrays,
     keys: "a key is an integer, string, identifier or byte array property, or $ownerId",
     values: "a value matched is an integer, string, identifier or byte array property, \
              $ownerId, $id, an integer or a { \"const\": ... }",
 };
 
-/// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits.
-fn validate_property_constraint_aggregates_with(
+/// The rules of a document type an aggregate check reads: each with the keyword declaring it,
+/// whether it judges writes, and its name and condition.
+pub(super) type AggregateRules<'d> =
+    Vec<(&'static str, bool, (&'d String, &'d PropertyConstraint))>;
+
+/// The rules a document type declares itself: its `propertyConstraints`, which judge writes,
+/// and its `deleteConstraints`.
+fn own_aggregate_rules(declaring: &DocumentType) -> AggregateRules<'_> {
+    // A delete rule judges a total as it stands at the delete, which a document
+    // a contest awarded is in like any other, so it may total a contested type's
+    // own documents
+    declaring
+        .property_constraints()
+        .iter()
+        .map(|rule| (property_names::PROPERTY_CONSTRAINTS, true, rule))
+        .chain(
+            declaring
+                .delete_constraints()
+                .iter()
+                .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
+        )
+        .collect()
+}
+
+/// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits, over
+/// the rules `rules_of` reads of each document type.
+pub(super) fn validate_property_constraint_aggregates_with(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     grammar: &AggregateKeyGrammar,
+    rules_of: &dyn for<'d> Fn(&'d DocumentType) -> AggregateRules<'d>,
 ) -> Result<(), DataContractError> {
     for (type_name, document_type) in document_types {
         let declaring = document_type.as_ref();
-        // A delete rule judges a total as it stands at the delete, which a document
-        // a contest awarded is in like any other, so it may total a contested type's
-        // own documents
-        // The `when` of a permission rule reads its totals as a rule of the type does, a rule
-        // granting a create judging that write. Only parser generation 5 sets permissions, so
-        // on every type an earlier generation parsed this adds nothing to the walk
-        let permission_rules = declaring
-            .permissions()
-            .into_iter()
-            .flat_map(|permissions| permissions.rules.iter())
-            .filter_map(|(name, rule)| {
-                let when = rule.when.as_ref()?;
-                Some((
-                    PERMISSIONS,
-                    rule.grants(DocumentAction::Create),
-                    (name, when),
-                ))
-            });
-        let rules = declaring
-            .property_constraints()
-            .iter()
-            .map(|rule| (property_names::PROPERTY_CONSTRAINTS, true, rule))
-            .chain(
-                declaring
-                    .delete_constraints()
-                    .iter()
-                    .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
-            )
-            .chain(permission_rules);
-        for (keyword, judges_writes, (rule, constraint)) in rules {
+        for (keyword, judges_writes, (rule, constraint)) in rules_of(document_type) {
             let error = |message: String| {
                 DataContractError::InvalidContractStructure(format!(
                     "document type \"{type_name}\" {keyword} rule \"{rule}\" {message}"

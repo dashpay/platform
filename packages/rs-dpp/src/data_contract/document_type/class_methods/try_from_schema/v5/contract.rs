@@ -24,7 +24,10 @@
 //!   commitment of the contract whose documents never change hands, so that only the type of
 //!   the commitment answers who may commit.
 
-use super::super::where_condition_literal_error;
+use super::super::{
+    validate_property_constraint_aggregates_with, where_condition_literal_error, AggregateRules,
+    AGGREGATE_KEY_GRAMMAR_V0, AGGREGATE_KEY_GRAMMAR_V1,
+};
 use super::roles::{is_role_name, role_target_refusal};
 use super::{
     carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
@@ -37,8 +40,8 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::permissions::{
-    DocumentAction, DocumentPermissions, PermissionSubject, RoleDocumentKind, RoleLeaf, RoleTarget,
-    ACTOR_ID,
+    DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionSubject,
+    RoleDocumentKind, RoleLeaf, RoleTarget, ACTOR_ID, PERMISSIONS,
 };
 use crate::data_contract::document_type::property::{
     is_referenced_system_agreement_property, is_transient, typed_array_property,
@@ -99,6 +102,7 @@ fn validate_contract_permissions_v0(
     schema_defs: Option<&BTreeMap<String, Value>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
+    validate_permission_condition_aggregates(document_types, schema_defs, platform_version)?;
     let limits = &platform_version.system_limits;
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
     let mut budget = StepBudget::new(limits.max_role_classification_steps);
@@ -275,6 +279,56 @@ fn role_expression_error(
         }
     }
     None
+}
+
+/// The `countOf` and `sumOf` reads of the `when` of every permission rule of `document_types`,
+/// checked as those of a type's own rules are, with the keys and values of the
+/// `parse_property_constraints` version that parsed them: a `when` reads its totals as a rule
+/// of the type does, one granting a create judging that write.
+fn validate_permission_condition_aggregates(
+    document_types: &BTreeMap<String, DocumentType>,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    platform_version: &PlatformVersion,
+) -> Result<(), DataContractError> {
+    let grammar = match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_property_constraints
+    {
+        None | Some(0) => &AGGREGATE_KEY_GRAMMAR_V0,
+        Some(1) => &AGGREGATE_KEY_GRAMMAR_V1,
+        Some(version) => {
+            return Err(DataContractError::Unsupported(format!(
+                "parse_property_constraints version {version} is not supported"
+            )))
+        }
+    };
+    validate_property_constraint_aggregates_with(
+        document_types,
+        schema_defs,
+        grammar,
+        &permission_aggregate_rules,
+    )
+}
+
+/// The `when` of each permission rule of `declaring`, as a rule an aggregate check reads: a
+/// rule granting a create judges that write.
+fn permission_aggregate_rules(declaring: &DocumentType) -> AggregateRules<'_> {
+    declaring
+        .permissions()
+        .into_iter()
+        .flat_map(|permissions| permissions.rules.iter())
+        .filter_map(|(name, rule)| {
+            let when = rule.when.as_ref()?;
+            Some((
+                PERMISSIONS,
+                rule.grants(DocumentAction::Create),
+                (name, when),
+            ))
+        })
+        .collect()
 }
 
 /// Each leaf of the role `role`, `target`, that finds its document in the contract
