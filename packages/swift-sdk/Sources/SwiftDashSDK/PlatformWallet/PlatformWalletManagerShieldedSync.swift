@@ -1554,7 +1554,7 @@ extension PlatformWalletManager {
     /// node's refusal or consensus verdict included): it may already be on
     /// chain or may still execute, so the caller must
     /// NOT retry (a retry signs a second transition;
-    /// the next sync reconciles the outcome). Like every shield it spends
+    /// a sync that does not show it yet does not prove it failed). Like every shield it spends
     /// no notes. An unresolved debit blocks a fresh shield from that identity
     /// with `.shieldedIdentityDebitPending`. Inspect durable records with
     /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; explicit abandonment
