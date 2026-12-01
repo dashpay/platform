@@ -33,11 +33,11 @@ use crate::version::drive_versions::{
 ///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
-/// * **Frozen listings** (protocol v16 note 6): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
+/// * **Frozen listings** (protocol v16 note 7): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
 ///   identity's open listings (`order_escrow.fetch_frozen_listings`), and
 ///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` has `TokenDestroyFrozenFunds` destroy what they
 ///   hold with its balance (`token_destroy_frozen_funds_transition` 1).
-/// * **Document operations built against their batch** (protocol v16 note 6):
+/// * **Document operations built against their batch** (protocol v16 note 7):
 ///   `lower_document_operation` 1 builds every document insert, update and delete of a batch
 ///   against the batch's operations built before it, so the listings one destroy deletes, which
 ///   share their owner's index trees, empty and remove those trees together, and an insert into

@@ -1017,7 +1017,7 @@ where
     /// When transitioning to version 16 we add the token marketplace (v16 note 1): its escrow
     /// trees and the token market contract, and the emergency switches branch of the votes
     /// tree (v16 note 2), and upgrade the token history contract to v3, which records the
-    /// marketplace's events, keeping its storage ownership (v16 note 5).
+    /// marketplace's events, keeping its storage ownership (v16 note 6).
     fn transition_to_version_16(
         &self,
         block_info: &BlockInfo,

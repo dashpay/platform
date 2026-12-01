@@ -743,7 +743,24 @@ impl Drive {
                                     // executed, which the platform wrote and the transition does
                                     // not name: the client holds the token's current ones, which
                                     // may have changed since
-                                    TokenTransition::PlaceAsk(_) | TokenTransition::PlaceBid(_) => {
+                                    TokenTransition::PlaceAsk(_) => Some(vec!["decimals"]),
+                                    // The record's decimals priced the escrow the offer took,
+                                    // which the buyer's signed limit bounds: a record of an
+                                    // offer that took more proves a placement signed with a
+                                    // higher limit, not this one
+                                    TokenTransition::PlaceBid(place_bid) => {
+                                        let decimals: u8 =
+                                            document.properties().get_integer("decimals")?;
+                                        let placed_escrow = TokenOrder::order_value(
+                                            place_bid.amount(),
+                                            place_bid.price(),
+                                            decimals,
+                                        );
+                                        if placed_escrow.is_none_or(|placed_escrow| {
+                                            placed_escrow > place_bid.max_total_price()
+                                        }) {
+                                            return Err(Error::Proof(ProofError::UnexpectedResultProof(format!("proof of state transition execution showed an offer whose escrow at {} decimals passes its signed limit of {} credits, state transition is [{}]", decimals, place_bid.max_total_price(), token_transition))));
+                                        }
                                         Some(vec!["decimals"])
                                     }
                                     TokenTransition::Claim(_) => Some(vec!["amount"]),
@@ -1527,7 +1544,17 @@ impl Drive {
                                         )?;
                                         // The decimals are the token's when the offer was
                                         // placed, which the platform recorded and the proof
-                                        // holds; the escrow is checked at them.
+                                        // holds; the escrow is checked at them, and so is the
+                                        // buyer's signed limit: the escrow the offer took at
+                                        // placement is at most `max_total_price`, or the node
+                                        // refused the placement, and a proof of an otherwise
+                                        // identical offer signed with a higher limit does not
+                                        // prove this one.
+                                        let placed_escrow = TokenOrder::order_value(
+                                            order.amount,
+                                            order.price,
+                                            order.decimals,
+                                        );
                                         if order.token_id != token_id
                                             || order.maker_id != owner_id
                                             || order.price != token_place_bid_transition.price()
@@ -1535,6 +1562,10 @@ impl Drive {
                                             || order.remaining == 0
                                             || order.remaining > order.amount
                                             || Some(order.escrow) != order.escrow_after_fills()
+                                            || placed_escrow.is_none_or(|placed_escrow| {
+                                                placed_escrow
+                                                    > token_place_bid_transition.max_total_price()
+                                            })
                                         {
                                             return Err(Error::Proof(ProofError::UnexpectedResultProof(format!(
                                                 "proof of the offer {} does not hold the terms of state transition (token place bid)",

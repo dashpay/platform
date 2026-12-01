@@ -1,3 +1,4 @@
+use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -84,7 +85,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The proofs of the statuses and of the flips are verified by
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
 ///
-/// 3. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
+/// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
+///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
+///    typed form of its schema, to the document type its schema builds. Nothing carries a
+///    definition yet: contract create and update still carry schemas and register through
+///    `try_from_schema` 4, so no state transition is validated differently.
+///
+/// 4. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
 ///    of a tradeable token at a price in credits per whole token and moves it into escrow),
 ///    `TokenFillAsk` (buys part or all of a listing, paying the seller the change in the
 ///    listing's rounded-up running total) and `TokenCancelOrder` (returns what an order holds to
@@ -116,12 +123,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
 ///
-/// 4. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+/// 5. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
 ///    tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
 ///    the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
 ///    the change in the offer's running total rounded down out of the escrow); a
 ///    `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
-///    same `is_allowed` gate as the listings (note 3).
+///    same `is_allowed` gate as the listings (note 4).
 ///    - An offer's terms are checked as a listing's are, and like a listing it names no
 ///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
 ///      worked out at them (an offer worth more than an order holds bumps the nonce with
@@ -133,14 +140,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 ///
-/// 5. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+/// 6. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
 ///    history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
 ///    types. A chain born at this version stores it at genesis, and `transition_to_version_16`
 ///    applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
 ///    did for v2. The marketplace transitions of a token that keeps transfer history write the
 ///    matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
 ///
-/// 6. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
+/// 7. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
 ///    also destroys what the frozen identity's open listings of the token hold in escrow, which
 ///    its balance no longer holds.
 ///    - The transformer reads up to `max_frozen_listings_destroyed_per_transition` (16,
@@ -160,17 +167,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      keeps history against the batch.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 6); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 7); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         ..PLATFORM_V15.dpp
     },
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 6)
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 5)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 7)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 6)
     ..PLATFORM_V15
 };

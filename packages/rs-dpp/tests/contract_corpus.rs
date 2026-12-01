@@ -3,6 +3,7 @@ mod contract_corpus;
 
 use contract_corpus::{contracts, CorpusContract, Network};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
@@ -551,5 +552,114 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
     assert!(
         definition_bytes * 2 < schema_bytes,
         "the definitions take {definition_bytes} bytes, their schemas {schema_bytes}"
+    );
+}
+
+/// Every document type of the corpus is built from its typed definition to the document type
+/// its schema builds: loaded as a contract holds it, and under the rules of registration at
+/// the latest protocol version, where a schema that is refused is refused as a definition with
+/// the same error.
+#[test]
+fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schema() {
+    let platform_version = PlatformVersion::latest();
+    let (mut built, mut registered, mut refused) = (0, 0, 0);
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let loaded = load(&contract, platform_version);
+        let (format, _) = dpp::bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+            &contract.bytes,
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .unwrap_or_else(|error| panic!("{origin} does not decode: {error}"));
+        let system_version = match &format {
+            DataContractInSerializationFormat::V0(_) => 0,
+            DataContractInSerializationFormat::V1(_) => 1,
+            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+        };
+        let definitions = format.schema_defs().map(|schema_defs| {
+            SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
+                .unwrap_or_else(|error| panic!("{origin} `$defs` do not read: {error}"))
+        });
+
+        for (name, schema) in format.document_schemas() {
+            let definition = DocumentTypeDefinition::try_from_schema(schema, platform_version)
+                .unwrap_or_else(|error| panic!("{origin} {name} does not read: {error}"));
+            for full_validation in [false, true] {
+                let from_schema = DocumentType::try_from_schema(
+                    loaded.id(),
+                    system_version,
+                    loaded.config().version(),
+                    name,
+                    schema.clone(),
+                    format.schema_defs(),
+                    loaded.tokens(),
+                    loaded.config(),
+                    full_validation,
+                    &mut vec![],
+                    platform_version,
+                );
+                let from_definition = DocumentType::try_from_definition(
+                    loaded.id(),
+                    system_version,
+                    loaded.config().version(),
+                    name,
+                    &definition,
+                    definitions.as_ref(),
+                    loaded.tokens(),
+                    loaded.config(),
+                    full_validation,
+                    &mut vec![],
+                    platform_version,
+                );
+                let compiled = |document_type: &DocumentType| {
+                    DocumentTypeInSerializationFormat::try_from_document_type(
+                        document_type.as_ref(),
+                        loaded.schema_defs(),
+                        platform_version,
+                    )
+                    .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
+                };
+                match (from_schema, from_definition) {
+                    (Ok(from_schema), Ok(from_definition)) => {
+                        assert_eq!(
+                            compiled(&from_definition),
+                            compiled(&from_schema),
+                            "{origin} {name} is another document type from its definition \
+                             (full validation: {full_validation})"
+                        );
+                        if full_validation {
+                            registered += 1;
+                        } else {
+                            built += 1;
+                        }
+                    }
+                    (Err(from_schema), Err(from_definition)) => {
+                        assert_eq!(
+                            from_definition.to_string(),
+                            from_schema.to_string(),
+                            "{origin} {name} is refused otherwise from its definition \
+                             (full validation: {full_validation})"
+                        );
+                        refused += 1;
+                    }
+                    (from_schema, from_definition) => {
+                        panic!(
+                        "{origin} {name} (full validation: {full_validation}): from its schema \
+                         {:?}, from its definition {:?}",
+                        from_schema.map(|_| "built").map_err(|error| error.to_string()),
+                        from_definition.map(|_| "built").map_err(|error| error.to_string()),
+                    )
+                    }
+                }
+            }
+        }
+    }
+    // Every type builds as a contract holds it; under the rules of registration today, some
+    // register and some are refused, and each kind is seen
+    assert_eq!(built, 106 + 1397);
+    assert_eq!(registered + refused, 106 + 1397);
+    assert!(
+        registered > 0 && refused > 0,
+        "{registered} register, {refused} are refused"
     );
 }

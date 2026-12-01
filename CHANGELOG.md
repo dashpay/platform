@@ -9,6 +9,43 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
+- **dpp (Rust API migration):** `TokenEvent` gains the token marketplace's events
+  (protocol version 16): `OrderPlaced(order_id, side, amount, price, decimals)`,
+  `OrderFilled(order_id, side, maker, amount, credits, decimals)` and
+  `OrderCancelled(order_id, side)`. `TokenEvent` is not `#[non_exhaustive]`, so exhaustive
+  matches need the new arms. `decimals` is the token's decimals when the order was placed,
+  which price every fill of the order; code constructing an `OrderPlaced` or `OrderFilled`
+  must pass it. Their JSON and platform value forms carry it as a `decimals` field
+  (`{ $type: "orderPlaced", orderId, side, amount, price, decimals }`,
+  `{ $type: "orderFilled", orderId, side, maker, amount, credits, decimals }`), and
+  deserializing one without it fails with a missing field error. See
+  [#5529](https://github.com/dashpay/platform/pull/5529),
+  [#5530](https://github.com/dashpay/platform/pull/5530) and
+  [#5531](https://github.com/dashpay/platform/pull/5531).
+- **drive (breaking, protocol version 16):** the token history system contract is
+  upgraded to v3, which adds the `orderPlaced`, `orderFilled` and `orderCancelled`
+  document types (the v2 types are unchanged). The upgrade to protocol version 16 applies
+  it keeping the stored contract's storage ownership, and a chain born at 16 stores v3 at
+  genesis. A marketplace transition of a token that keeps transfer history writes one of
+  these documents, owned by its signer, and pays for it. See
+  [#5531](https://github.com/dashpay/platform/pull/5531).
+- **drive (Rust API migration):** destroying a frozen identity's funds also destroys
+  its escrowed token listings from protocol version 16.
+  `TokenTransitionAction::associated_token_event` returns `Result<TokenEvent, Error>`,
+  failing only for a destroy whose total overflows. `TokenDestroyFrozenFundsTransitionActionV0`
+  gains `frozen_listings: Option<FrozenListings>` (the listings and the token market
+  contract); struct literals set it to `None` before protocol version 16.
+  `TokenOperationType` gains `TokenDestroyFrozenHolding`; it is not `#[non_exhaustive]`, so
+  exhaustive matches need a new arm. See
+  [#5532](https://github.com/dashpay/platform/pull/5532).
+- **platform-version (Rust API migration):** `DriveTokenOrderEscrowMethodVersions` gains
+  `fetch_frozen_listings` (`None` before protocol version 16, `Some(0)` from 16),
+  `DriveBatchOperationsMethodVersion` gains `lower_document_operation` (0 before protocol
+  version 16, 1 from 16) and `SystemLimits` gains
+  `max_frozen_listings_destroyed_per_transition: Option<u16>` (`None` before protocol
+  version 16, `Some(16)` in `SYSTEM_LIMITS_V6`). Struct literals of any of them,
+  such as a custom or test `PlatformVersion`, need the new field. See
+  [#5532](https://github.com/dashpay/platform/pull/5532).
 
 ## [5.1.0](https://github.com/dashpay/platform/compare/v5.1.0-rc.2...v5.1.0) (2026-11-26)
 
@@ -949,42 +986,6 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
   gains `DataContractCompiledMaxSizeExceededError` and `ProtocolValidationOperation`
   gains `ContractCompiledSizeValidation`, so struct literals and exhaustive matches
   need them. See [#5579](https://github.com/dashpay/platform/pull/5579).
-- **dpp (Rust API migration):** `TokenEvent` gains the token marketplace's events
-  (protocol version 16): `OrderPlaced(order_id, side, amount, price, decimals)`,
-  `OrderFilled(order_id, side, maker, amount, credits, decimals)` and
-  `OrderCancelled(order_id, side)`. `TokenEvent` is not `#[non_exhaustive]`, so exhaustive
-  matches need the new arms. `decimals` is the token's decimals when the order was placed,
-  which price every fill of the order; code constructing an `OrderPlaced` or `OrderFilled`
-  must pass it. Their JSON and platform value forms carry it as a `decimals` field
-  (`{ $type: "orderPlaced", orderId, side, amount, price, decimals }`,
-  `{ $type: "orderFilled", orderId, side, maker, amount, credits, decimals }`), and
-  deserializing one without it fails with a missing field error. See
-  [#5529](https://github.com/dashpay/platform/pull/5529),
-  [#5530](https://github.com/dashpay/platform/pull/5530) and
-  [#5531](https://github.com/dashpay/platform/pull/5531).
-- **drive (breaking, protocol version 16):** the token history system contract is
-  upgraded to v3, which adds the `orderPlaced`, `orderFilled` and `orderCancelled`
-  document types (the v2 types are unchanged). The upgrade to protocol version 16 applies
-  it keeping the stored contract's storage ownership, and a chain born at 16 stores v3 at
-  genesis. A marketplace transition of a token that keeps transfer history writes one of
-  these documents, owned by its signer, and pays for it. See
-  [#5531](https://github.com/dashpay/platform/pull/5531).
-- **drive (Rust API migration):** destroying a frozen identity's funds also destroys
-  its escrowed token listings from protocol version 15.
-  `TokenTransitionAction::associated_token_event` returns `Result<TokenEvent, Error>`,
-  failing only for a destroy whose total overflows. `TokenDestroyFrozenFundsTransitionActionV0`
-  gains `frozen_listings: Option<FrozenListings>` (the listings and the token market
-  contract); struct literals set it to `None` before protocol version 15.
-  `TokenOperationType` gains `TokenDestroyFrozenHolding`; it is not `#[non_exhaustive]`, so
-  exhaustive matches need a new arm. `convert_drive_operations_to_grove_operations` merges
-  repeated balance writes from protocol version 15, as `apply_drive_operations` does. See
-  [#5532](https://github.com/dashpay/platform/pull/5532).
-- **platform-version (Rust API migration):** `DriveTokenOrderEscrowMethodVersions` gains
-  `fetch_frozen_listings` (`None` before protocol version 15, `Some(0)` from 15) and
-  `SystemLimits` gains `max_frozen_listings_destroyed_per_transition: Option<u16>` (`None`
-  before protocol version 15, `Some(16)` in `SYSTEM_LIMITS_V5`). Struct literals of either,
-  such as a custom or test `PlatformVersion`, need the new field. See
-  [#5532](https://github.com/dashpay/platform/pull/5532).
 
 ### [5.0.3](https://github.com/dashpay/platform/compare/v5.0.2...v5.0.3) (2026-11-03)
 
