@@ -50,6 +50,8 @@ run time: which switches exist at a protocol version is
 | `KeyTypeEcdsaHash160` | The same for `ECDSA_HASH160` identity keys. |
 | `KeyTypeBip13ScriptHash` | Adding a key of that type (it signs nothing). |
 | `KeyTypeEddsa25519Hash160` | Adding a key of that type (it signs nothing). |
+| `ShieldedPools` | Every state transition that carries a shielded bundle, for the credit pool or for a token's pool, whichever way the value moves: shielding, shielded transfers, unshielding, shielded withdrawals, identities created or topped up from the pool, and in a batch the token actions on a token's pool and documents paid for from one. |
+| `AssetLockFunding` | Every state transition funded by an asset lock: creating an identity from one, topping an identity up from one, funding platform addresses from one and shielding one. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.
@@ -58,7 +60,8 @@ Things worth knowing before anyone flips one:
 
 - **"ECDSA is broken" is three switches**: both ECDSA key types and
   `PlatformAddressSpends`, because platform addresses are spent with ECDSA
-  signatures that are not identity keys.
+  signatures that are not identity keys. A fourth, `AssetLockFunding`, stops
+  the ECDSA signature of the one-time key that claims an asset lock.
 - **A key type that goes off freezes every identity whose keys are all of that
   type.** Such an identity cannot sign the update that would add a key of
   another type. Bringing it back takes a protocol version with a recovery path.
@@ -67,6 +70,29 @@ Things worth knowing before anyone flips one:
 - **`StopTransfersToCore` cannot recall a transaction Core already holds.**
 - **A switch never gates what the system writes.** Block execution keeps writing
   masternode identity keys of every type.
+- **`ShieldedPools` is one switch for every pool**, the credit pool and the pool
+  of each token. It refuses value going in as well as value coming out: a
+  deposit into a pool whose proofs cannot be trusted is not safe either.
+- **Nothing inside a pool is touched.** Notes stay where they are, reads stay
+  open so wallets keep syncing, and each pool keeps its latest anchor while
+  nothing moves, so a note is spendable again when the pause ends. If the
+  switch goes off, what is in the pools stays there until a later protocol
+  version turns them back on or gives a way out.
+- **A refused shielded transition costs nothing**: the switch is checked before
+  the bundle's proof, and an asset lock that was to be shielded stays unspent.
+- **`AssetLockFunding` closes the way in from Dash Core**, as
+  `StopTransfersToCore` closes the way out. It is for a flaw in how an asset
+  lock is checked, which would make credits no Dash was locked for. Credits
+  already on Platform keep moving: identities are still created and topped up
+  from platform addresses and from the shielded pool.
+- **A refused asset lock is not used.** The refusal comes before the lock is
+  verified against Core and before it is recorded as used, so the same lock
+  funds a transition once the pause ends. Dash that was
+  locked on Core during a pause waits until then. If the switch goes off, it
+  waits for the protocol version that turns funding back on, and until then no
+  new credits enter Platform.
+- **What Core pays Platform in a block is not gated.** It is consensus, like
+  everything a block does by itself.
 
 ## Flipping a switch
 
@@ -133,6 +159,20 @@ A gated state transition is refused with
 `StateTransitionRefusedByEmergencySwitchError` (41400), which names the switch
 and, for a pause, the block time it ends at. The refusal is not charged: check
 tx gives it, and a block never contains the transition.
+
+When a transition is first sent, check tx reads the switches after it has
+checked the transition's structure, nonces and address inputs, and the
+signature of the identity key when one signs it. A gated transition that fails
+one of those gets that error, not 41400. What is verified later is not reached
+while a switch refuses: the proof of a shielded bundle, and an asset lock's
+proof with the signature of its one-time key. So a top up with a bad one-time
+signature gets 41400 during a pause, and its own error after it. No refusal
+here is charged, and none uses an asset lock.
+
+A block reads the switches earlier: before structure, nonces and address
+inputs, and after only the signature of the identity key when one signs the
+transition. A transition no identity key signs, such as a top up or a spend
+from platform addresses, reaches the switches with no signature verified.
 
 Two queries read the switches, both with proofs:
 
