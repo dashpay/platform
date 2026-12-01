@@ -325,8 +325,10 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
             let _ = sync.wake.notified().now_or_never();
             // When the interval's own pass is next due.
             let mut next_poll = Instant::now();
-            // Whether the pass about to run answers a wake.
+            // Whether the pass about to run comes ahead of the interval's own.
             let mut woken = false;
+            // A wake no pass has started after yet.
+            let mut wake_pending = false;
             loop {
                 if cancel.is_cancelled() {
                     break;
@@ -334,7 +336,9 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
 
                 let admitted_before = sync.admitted_passes();
                 this.background_pass().await;
-                let pass_started = sync.admitted_passes() != admitted_before;
+                if sync.admitted_passes() != admitted_before {
+                    wake_pending = false;
+                }
 
                 // The pass clears a drained latch itself before its slot CAS.
                 // Sample the latch AFTER the pass, so a latch raised or cleared
@@ -358,8 +362,9 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                     now + interval
                 };
                 // No pass started after the wake: the slot was held by one that
-                // began before it. Try again soon.
-                let retry_at = (woken && !pass_started).then(|| now + WOKEN_PASS_RETRY_INTERVAL);
+                // began before it. Try again soon, and keep trying after the
+                // interval's own attempt found the slot held too.
+                let retry_at = wake_pending.then(|| now + WOKEN_PASS_RETRY_INTERVAL);
                 let timer_at = retry_at.map_or(next_poll, |retry_at| retry_at.min(next_poll));
                 let timer_is_retry = retry_at.is_some_and(|retry_at| retry_at < next_poll);
 
@@ -372,7 +377,10 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                     _ = async {
                         tokio::time::sleep_until(now + WOKEN_PASS_SPACING).await;
                         sync.wake.notified().await;
-                    } => woken = true,
+                    } => {
+                        woken = true;
+                        wake_pending = true;
+                    }
                 }
             }
         });
@@ -661,6 +669,33 @@ mod tests {
         assert!(
             coordinator.reaches(2, WOKEN_PASS_RETRY_INTERVAL * 3).await,
             "the woken loop gave up instead of trying again"
+        );
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_keep_retrying_a_wake_after_the_interval_pass_found_the_slot_held() {
+        let interval = Duration::from_secs(3);
+        let coordinator = CountingCoordinator::idle();
+        coordinator.sync.set_interval(interval);
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+        let first_pass = Instant::now();
+        // A pass started outside the loop, before the wake.
+        assert!(coordinator.sync.wedge_slot_for_test());
+
+        coordinator.sync.wake();
+        // The retries and then the interval's own attempt all find the slot
+        // held.
+        tokio::time::sleep_until(first_pass + interval + SETTLE).await;
+        assert_eq!(coordinator.passes(), 1, "the slot is held");
+
+        coordinator.sync.release_slot_for_test();
+        assert!(
+            coordinator
+                .reaches(2, WOKEN_PASS_RETRY_INTERVAL + SETTLE * 2)
+                .await,
+            "the wake was dropped when the interval's attempt found the slot held"
         );
         coordinator.stop().await;
     }
