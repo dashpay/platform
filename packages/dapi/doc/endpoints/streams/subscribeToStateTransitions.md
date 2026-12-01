@@ -38,8 +38,13 @@ filters, block by block, from a chosen height onward.
 **Response Parameters**: a stream of one of
 - `stateTransition`: `blockHeight`, `blockTimeMs`, `protocolVersion`,
   `stateTransitionHash` (SHA-256 of the bytes, the Tenderdash hash), `stateTransition` (bytes),
-  `matchedFilters` (indexes into the request), `matchedBatchPositions` (for batches)
-- `checkpoint`: `blockHeight`
+  `matchedFilters` (indexes into the request), `matchedBatchPositions` (for batches),
+  `resultData` and `gasUsed` (its execution result), `blockProof` (the block, signed by the
+  quorum that committed it) and `transactionProof` (the Merkle paths of the transaction and of
+  its result to the block's header)
+- `checkpoint`: `blockHeight`, `blockProof` (the block at that height, signed by the quorum
+  that committed it; unset at height 0, and on the first checkpoint of a stream when the node
+  holds no block at its height)
 
 The first message is a checkpoint at the height before the first scanned block: at
 `fromBlockHeight - 1`, or lower when the node starts at its tip. A checkpoint
@@ -96,17 +101,33 @@ Filters are evaluated against what a transition itself names, so:
 
 ## Trust
 
-The stream is the node's assertion. A client can check that a delivered transition's hash
-matches its bytes, but not that the transition was committed or that nothing was left out, and
-block heights and times are the node's word. A checkpoint is too. One that names a height the
-chain had not reached hides blocks until a stream reaches that height: each stream opened
-meanwhile starts at its node's tip, so what is committed between two streams is scanned by
-neither, and nothing below the tip of the first of them is. How many blocks that is depends on
-how far above the chain the checkpoint was; the 1,000 blocks a node lets a start be above its
-tip limit which starts it admits, not this. No honest node sends such a checkpoint; it is one
-way a node leaves matches out. Delivery is at least once. Act on a transition by
-reading the state it changed with a proved query; catch up after being offline from a proved
-read's `metadata.height + 1`.
+Every block the stream names comes with the quorum's signature of it, in the form `getBlocks`
+returns when asked to prove (`TenderdashBlockProof`). To check one, recompute the block hash
+and the state id from its header, compare them with its block id, and verify the signature
+over the precommit vote for that block id with the key of the quorum it names.
+
+- A match proves that its transition executed in that block: the SHA-256 of
+  `stateTransition` leads along `transactionProof.transactionPath` to the header's
+  `dataHash`, and its result (code 0, `resultData`, `gasUsed`) along `resultPath` to its
+  `resultsHash`. Its `blockHeight`, `blockTimeMs` and `protocolVersion` must be the header's
+  height, time and `appVersion`.
+- A checkpoint proves that the chain reached its height, so a client never moves the height it
+  resumes from past blocks that do not exist. A checkpoint at height 0, before every block,
+  comes without a proof, and so can the first checkpoint of a stream when the node holds no
+  block at its height (below its store's base). Take an unproved one only at height 0, or as
+  the start of a stream opened at a height, where it can never move the height to resume from
+  up.
+
+What no proof shows is that nothing was left out: a node can still skip a match below a
+checkpoint. A client that must not miss one streams from more than one node, or reads what it
+acts on with a proved query. Delivery is at least once. A transition shows what executed, not
+the state now: act on it after reading the state it changed with a proved query, and catch up
+after being offline from a proved read's `metadata.height + 1`.
+
+The Rust SDK verifies every proof when it verifies proofs (the default), and bans a node that
+sends one that does not hold, or none where one is due. A transition the quorum signed that the
+SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
+upgraded.
 
 ## Internal Implementation
 
@@ -118,6 +139,13 @@ lose a block. A height is never skipped: a transaction the node cannot decode, a
 it does not know or a pruned height ends the stream there (resume on an upgraded or archival
 node). Filters are resolved once, against the data contracts Drive holds when the subscription
 starts, by `dash_platform_queries::subscriptions`.
+
+The proof of a block is read with Tenderdash's `commit` call, only for a block with a match or
+a checkpoint, and is shared by every subscription. Before a message leaves, the node checks it
+the way a client does, except for the signature: a match's paths against the signed header's
+roots, and the header's height, time and protocol version against the block it read. When
+Tenderdash's answers disagree the stream ends with `UNAVAILABLE` rather than send a proof
+clients would refuse.
 
 Reads and matching are bounded work. A Tenderdash call keeps its place among the 8 in flight
 until Tenderdash has answered it, whether or not a stream still waits for it; a stream waits

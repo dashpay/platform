@@ -5,16 +5,19 @@ use super::block_source::{BlockSource, CommittedBlock, HeightMeta, within_read_d
 use crate::DapiError;
 use crate::error::DAPIResult;
 use crate::services::platform_service::shielded_proof_failure_budget::SourceKey;
-use dapi_grpc::platform::v0::SubscribeToStateTransitionsResponse;
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
     Checkpoint, Responses, StateTransitionMatch,
 };
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::{
     SubscribeToStateTransitionsResponseV0, Version,
 };
+use dapi_grpc::platform::v0::{SubscribeToStateTransitionsResponse, TenderdashBlockProof};
 use dapi_grpc::tonic::Status;
 use dash_platform_queries::subscriptions::{FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters};
 use dpp::version::PlatformVersion;
+use drive_proof_verifier::block_proof::{
+    BlockProofError, check_checkpoint, check_state_transition_match, proof_parts,
+};
 use futures::Stream;
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -407,7 +410,7 @@ impl Scan {
     }
 
     async fn scan(&mut self) -> Result<(), Stop> {
-        self.checkpoint().await?;
+        self.opening_checkpoint().await?;
         let mut last_checkpoint = Instant::now();
         loop {
             let Tip {
@@ -469,8 +472,8 @@ impl Scan {
         }
     }
 
-    /// Send the matches of the block at `height`, then a checkpoint at it. Returns whether
-    /// anything matched.
+    /// Send the matches of the block at `height`, each with the proof of the block and its
+    /// paths, then a checkpoint at it. Returns whether anything matched.
     async fn scan_block(&mut self, height: u64) -> Result<bool, Stop> {
         // The turn is taken before the block is read, so a scan that waits for its turn
         // holds no block. One deadline covers both waits: a scan that queued behind others
@@ -489,12 +492,13 @@ impl Scan {
         if matches.is_empty() {
             return Ok(false);
         }
-        // Build the responses first, so a stalled client pins no decoded block.
+        // Build the responses first, so a stalled client, or a slow read of the proof, pins
+        // no decoded block and holds no turn to match.
         let responses: Vec<_> = matches
             .into_iter()
             .map(|(position, filter_match)| {
                 let tx = &block.txs[position];
-                Responses::StateTransition(StateTransitionMatch {
+                StateTransitionMatch {
                     block_height: height,
                     block_time_ms: block.time_ms,
                     protocol_version: block.protocol_version,
@@ -502,15 +506,30 @@ impl Scan {
                     state_transition: tx.bytes.clone(),
                     matched_filters: filter_match.matched_filters,
                     matched_batch_positions: filter_match.matched_batch_positions,
-                })
+                    result_data: tx.result_data.clone(),
+                    gas_used: tx.gas_used,
+                    block_proof: None,
+                    transaction_proof: Some(tx.proof.clone()),
+                }
             })
             .collect();
         drop(block);
         drop(turn);
-        for response in responses {
-            self.send(response).await?;
+
+        let proof = self.signed(height).await?;
+        let header = proof_parts(&proof)
+            .map(|(header, _)| header)
+            .map_err(|error| unsound(height, error))?;
+        // The block and its proof are two Tenderdash answers: the header's roots tie them.
+        for response in &responses {
+            check_state_transition_match(header, response)
+                .map_err(|error| unsound(height, error))?;
         }
-        self.checkpoint_at(height).await?;
+        for mut response in responses {
+            response.block_proof = Some(TenderdashBlockProof::clone(&proof));
+            self.send(Responses::StateTransition(response)).await?;
+        }
+        self.checkpoint_at(height, Some(proof)).await?;
         Ok(true)
     }
 
@@ -529,16 +548,58 @@ impl Scan {
             })?
     }
 
-    /// A checkpoint at the highest fully scanned height.
+    /// A checkpoint at the highest fully scanned height, with the proof of its block. Height 0
+    /// has no block: a checkpoint there, on a chain without one yet, moves no client past one.
     async fn checkpoint(&mut self) -> Result<(), Stop> {
-        self.checkpoint_at(self.next_height - 1).await
+        let height = self.next_height - 1;
+        let proof = match height {
+            0 => None,
+            _ => Some(self.signed(height).await?),
+        };
+        self.checkpoint_at(height, proof).await
     }
 
-    async fn checkpoint_at(&mut self, height: u64) -> Result<(), Stop> {
+    /// The first checkpoint of the stream, at the height before its first scanned block. It
+    /// says where the stream starts. A client takes it without a proof only as the start of
+    /// a stream it asked to open at a height, where it can never move the height to resume
+    /// from, or at height 0, so a height this node holds no block at (0, or below its store's
+    /// base) is sent without one.
+    async fn opening_checkpoint(&mut self) -> Result<(), Stop> {
+        let height = self.next_height - 1;
+        let proof = if height == 0 {
+            None
+        } else {
+            match unless_closed(&self.sender, self.blocks.block_proof(height)).await? {
+                Ok(proof) => Some(proof),
+                Err(DapiError::FailedPrecondition(_)) => None,
+                Err(error) => return Err(Stop::Fail(read_failure(height, error))),
+            }
+        };
+        self.checkpoint_at(height, proof).await
+    }
+
+    async fn checkpoint_at(
+        &mut self,
+        height: u64,
+        proof: Option<Arc<TenderdashBlockProof>>,
+    ) -> Result<(), Stop> {
+        if let Some(proof) = &proof {
+            proof_parts(proof)
+                .and_then(|(header, _)| check_checkpoint(header, height))
+                .map_err(|error| unsound(height, error))?;
+        }
         self.send(Responses::Checkpoint(Checkpoint {
             block_height: height,
+            block_proof: proof.map(|proof| TenderdashBlockProof::clone(&proof)),
         }))
         .await
+    }
+
+    /// The proof of the block at `height`, or the status that ends the stream.
+    async fn signed(&self, height: u64) -> Result<Arc<TenderdashBlockProof>, Stop> {
+        unless_closed(&self.sender, self.blocks.block_proof(height))
+            .await?
+            .map_err(|error| Stop::Fail(read_failure(height, error)))
     }
 
     async fn send(&mut self, message: Responses) -> Result<(), Stop> {
@@ -567,6 +628,16 @@ fn read_failure(height: u64, error: DapiError) -> Status {
         DapiError::FailedPrecondition(lacking) => Status::failed_precondition(lacking),
         error => Status::unavailable(format!("cannot read block {height}: {error}")),
     }
+}
+
+/// The status that ends a stream when this node's Tenderdash answers for block `height`
+/// disagree, so that the proof it would send does not hold: clients would refuse it. Another
+/// node may serve the block.
+fn unsound(height: u64, error: BlockProofError) -> Stop {
+    Stop::Fail(read_failure(
+        height,
+        DapiError::Internal(format!("its proof does not hold: {error}")),
+    ))
 }
 
 /// The positions, in `block.txs`, of the transitions of `block` that match `filters`, in block

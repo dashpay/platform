@@ -1,8 +1,9 @@
 use super::*;
 use crate::clients::tenderdash_client::{
     Block, BlockData, BlockHeader, BlockMeta, BlockTxResult, ConsensusVersion, ResultBlock,
-    ResultBlockResults, ResultBlockchainInfo,
+    ResultBlockResults, ResultBlockchainInfo, ResultCommit,
 };
+use crate::services::platform_service::block_proof::tenderdash_commit_json_at;
 use crate::services::platform_service::subscribe_to_state_transitions::TenderdashBlocks;
 use crate::services::platform_service::subscribe_to_state_transitions::block_source::{
     BLOCK_READ_TIMEOUT, MAX_CONCURRENT_FETCHES,
@@ -16,11 +17,15 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+use drive_proof_verifier::block_proof::transaction_hash;
 use futures::FutureExt;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio_stream::StreamExt;
+
+/// The time of every block of the fake chain.
+const BLOCK_TIME: &str = "2026-10-05T12:00:00Z";
 
 /// A chain held in memory: height → successful transactions.
 #[derive(Default)]
@@ -28,6 +33,11 @@ struct FakeChain {
     blocks: Mutex<BTreeMap<u64, Vec<Vec<u8>>>>,
     /// A height whose execution results are not saved yet.
     results_withheld: Mutex<Option<u64>>,
+    /// The lowest height the store keeps; 0 keeps all.
+    base: AtomicU64,
+    /// Whether the commits Tenderdash returns sign blocks without the transactions it serves,
+    /// as when its answers disagree.
+    commits_of_other_blocks: AtomicBool,
     /// Whether Tenderdash refuses to say how high its chain is, as when it is down.
     unreachable: AtomicBool,
     /// Held by a test to keep Tenderdash from saying how high its chain is.
@@ -73,7 +83,7 @@ impl TenderdashBlocks for FakeChain {
     }
 
     async fn earliest_height(&self) -> DAPIResult<u64> {
-        Ok(1)
+        Ok(self.base.load(Ordering::SeqCst).max(1))
     }
 
     async fn block(&self, height: u64) -> DAPIResult<ResultBlock> {
@@ -88,7 +98,7 @@ impl TenderdashBlocks for FakeChain {
                         ..Default::default()
                     },
                     height,
-                    time: "2026-10-05T12:00:00Z".to_string(),
+                    time: BLOCK_TIME.to_string(),
                     ..Default::default()
                 },
                 data: BlockData {
@@ -132,6 +142,33 @@ impl TenderdashBlocks for FakeChain {
                 })
                 .collect(),
         })
+    }
+
+    async fn commit(&self, height: u64) -> DAPIResult<ResultCommit> {
+        self.in_flight().await;
+        if height < self.base.load(Ordering::SeqCst) {
+            return Err(DapiError::Client(format!("height {height} is pruned")));
+        }
+        let mut txs = self
+            .txs(height)
+            .ok_or_else(|| DapiError::Client(format!("no block at height {height}")))?;
+        if self.commits_of_other_blocks.load(Ordering::SeqCst) {
+            txs.push(vec![0xee]);
+        }
+        let hashes: Vec<Vec<u8>> = txs.iter().map(|tx| transaction_hash(tx).to_vec()).collect();
+        let results = vec![BlockTxResult::default(); txs.len()];
+        let commit = tenderdash_commit_json_at(
+            height,
+            &hashes,
+            &results,
+            PlatformVersion::latest().protocol_version,
+            BLOCK_TIME,
+        );
+        serde_json::from_value(commit).map_err(|e| DapiError::Internal(e.to_string()))
+    }
+
+    async fn validator_quorum_type(&self) -> DAPIResult<u32> {
+        Ok(6)
     }
 }
 
@@ -223,9 +260,11 @@ impl Harness {
 
 enum Message {
     Match { height: u64, tx: Vec<u8> },
-    Checkpoint(u64),
+    Checkpoint { height: u64, proved: bool },
 }
 
+/// The next message. A match must carry the proof of its block and its paths, and every proof
+/// a message carries must hold as a client checks it, against the header it signs.
 async fn next(stream: &mut SubscriptionStream) -> Message {
     // Longer than a checkpoint interval, so tests on paused time reach the next checkpoint.
     let response = timeout(CHECKPOINT_INTERVAL * 3, stream.next())
@@ -236,18 +275,48 @@ async fn next(stream: &mut SubscriptionStream) -> Message {
     let Some(Version::V0(v0)) = response.version else {
         panic!("expected a v0 response");
     };
+    let header = |proof: Option<&TenderdashBlockProof>| {
+        let proof = proof.expect("the proof of the block").clone();
+        let (header, _) = proof_parts(&proof).expect("a header");
+        header.clone()
+    };
     match v0.responses.unwrap() {
-        Responses::StateTransition(matched) => Message::Match {
-            height: matched.block_height,
-            tx: matched.state_transition.to_vec(),
-        },
-        Responses::Checkpoint(checkpoint) => Message::Checkpoint(checkpoint.block_height),
+        Responses::StateTransition(matched) => {
+            let header = header(matched.block_proof.as_ref());
+            check_state_transition_match(&header, &matched).expect("a match in its block");
+            Message::Match {
+                height: matched.block_height,
+                tx: matched.state_transition.to_vec(),
+            }
+        }
+        Responses::Checkpoint(checkpoint) => {
+            let proved = checkpoint.block_proof.is_some();
+            if proved {
+                let header = header(checkpoint.block_proof.as_ref());
+                check_checkpoint(&header, checkpoint.block_height).expect("its block's proof");
+            }
+            Message::Checkpoint {
+                height: checkpoint.block_height,
+                proved,
+            }
+        }
     }
 }
 
+/// A checkpoint at `height`, with the proof of its block: every height but 0 has one.
 async fn expect_checkpoint(stream: &mut SubscriptionStream, height: u64) {
+    expect_checkpoint_proved(stream, height, height > 0).await;
+}
+
+async fn expect_checkpoint_proved(stream: &mut SubscriptionStream, height: u64, proof: bool) {
     match next(stream).await {
-        Message::Checkpoint(at) => assert_eq!(at, height, "checkpoint height"),
+        Message::Checkpoint { height: at, proved } => {
+            assert_eq!(at, height, "checkpoint height");
+            assert_eq!(
+                proved, proof,
+                "whether the checkpoint at {height} is proved"
+            );
+        }
         Message::Match { height: at, .. } => panic!("expected a checkpoint, got a match at {at}"),
     }
 }
@@ -258,7 +327,9 @@ async fn expect_match(stream: &mut SubscriptionStream, height: u64, expected: &[
             assert_eq!(at, height, "match height");
             assert_eq!(tx, expected, "matched transition");
         }
-        Message::Checkpoint(at) => panic!("expected a match, got a checkpoint at {at}"),
+        Message::Checkpoint { height: at, .. } => {
+            panic!("expected a match, got a checkpoint at {at}")
+        }
     }
 }
 
@@ -437,6 +508,62 @@ async fn should_name_the_block_that_ends_a_stream_and_no_height_to_resume_from()
     assert_eq!(status.code(), tonic::Code::FailedPrecondition);
     assert!(status.message().contains("block 2"), "{status}");
     assert!(!status.message().contains("resume from"), "{status}");
+}
+
+/// The first checkpoint of a stream says where it starts. The node proves it when it holds
+/// the block there, and sends it without a proof when it does not, below its store's base.
+/// Every checkpoint after it is proved.
+#[tokio::test]
+async fn should_prove_the_opening_checkpoint_where_the_node_holds_its_block() {
+    let harness = harness(SubscriptionLimits::default());
+    for _ in 0..4 {
+        harness.commit(vec![]);
+    }
+    harness.chain.base.store(3, Ordering::SeqCst);
+
+    let mut stream = harness.subscribe(7, Some(4)).await;
+    expect_checkpoint_proved(&mut stream, 3, true).await;
+
+    let mut stream = harness.subscribe(7, Some(3)).await;
+    expect_checkpoint_proved(&mut stream, 2, false).await;
+    let height = harness.commit(vec![transfer_to(7)]);
+    expect_match(&mut stream, height, &transfer_to(7)).await;
+    expect_checkpoint_proved(&mut stream, height, true).await;
+}
+
+/// A chain without a block has nothing to prove: a stream on it checkpoints at 0 without a
+/// proof, and goes on doing so while the chain is quiet.
+#[tokio::test(start_paused = true)]
+async fn should_checkpoint_a_chain_without_blocks_at_0_without_a_proof() {
+    let harness = harness(SubscriptionLimits::default());
+    let mut stream = harness.subscribe(7, Some(1)).await;
+    expect_checkpoint(&mut stream, 0).await;
+    expect_checkpoint(&mut stream, 0).await;
+}
+
+/// A match goes out with the proof of its block only if the block's signed header commits to
+/// the transaction read. When this node's Tenderdash answers disagree, it sends nothing a
+/// client would refuse: the stream ends, and the client resumes on another node.
+#[tokio::test]
+async fn should_end_the_stream_rather_than_send_a_proof_that_does_not_hold() {
+    let harness = harness(SubscriptionLimits::default());
+    let height = harness.commit(vec![transfer_to(7)]);
+    harness
+        .chain
+        .commits_of_other_blocks
+        .store(true, Ordering::SeqCst);
+    let mut stream = harness.subscribe(7, Some(height)).await;
+    expect_checkpoint(&mut stream, height - 1).await;
+    let status = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+    assert!(
+        status.message().contains(&format!("block {height}")),
+        "{status}"
+    );
 }
 
 fn buffered(stream: &SubscriptionStream) -> usize {

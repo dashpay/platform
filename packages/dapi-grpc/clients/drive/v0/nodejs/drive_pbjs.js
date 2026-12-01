@@ -144793,6 +144793,10 @@ $root.org = (function() {
                                  * @property {Uint8Array|null} [stateTransition] StateTransitionMatch stateTransition
                                  * @property {Array.<number>|null} [matchedFilters] StateTransitionMatch matchedFilters
                                  * @property {Array.<number>|null} [matchedBatchPositions] StateTransitionMatch matchedBatchPositions
+                                 * @property {Uint8Array|null} [resultData] StateTransitionMatch resultData
+                                 * @property {number|Long|null} [gasUsed] StateTransitionMatch gasUsed
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashBlockProof|null} [blockProof] StateTransitionMatch blockProof
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null} [transactionProof] StateTransitionMatch transactionProof
                                  */
 
                                 /**
@@ -144869,6 +144873,38 @@ $root.org = (function() {
                                 StateTransitionMatch.prototype.matchedBatchPositions = $util.emptyArray;
 
                                 /**
+                                 * StateTransitionMatch resultData.
+                                 * @member {Uint8Array} resultData
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @instance
+                                 */
+                                StateTransitionMatch.prototype.resultData = $util.newBuffer([]);
+
+                                /**
+                                 * StateTransitionMatch gasUsed.
+                                 * @member {number|Long} gasUsed
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @instance
+                                 */
+                                StateTransitionMatch.prototype.gasUsed = $util.Long ? $util.Long.fromBits(0,0,false) : 0;
+
+                                /**
+                                 * StateTransitionMatch blockProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashBlockProof|null|undefined} blockProof
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @instance
+                                 */
+                                StateTransitionMatch.prototype.blockProof = null;
+
+                                /**
+                                 * StateTransitionMatch transactionProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null|undefined} transactionProof
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @instance
+                                 */
+                                StateTransitionMatch.prototype.transactionProof = null;
+
+                                /**
                                  * Creates a new StateTransitionMatch instance using the specified properties.
                                  * @function create
                                  * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
@@ -144914,6 +144950,14 @@ $root.org = (function() {
                                             writer.uint32(message.matchedBatchPositions[i]);
                                         writer.ldelim();
                                     }
+                                    if (message.resultData != null && Object.hasOwnProperty.call(message, "resultData"))
+                                        writer.uint32(/* id 8, wireType 2 =*/66).bytes(message.resultData);
+                                    if (message.gasUsed != null && Object.hasOwnProperty.call(message, "gasUsed"))
+                                        writer.uint32(/* id 9, wireType 0 =*/72).int64(message.gasUsed);
+                                    if (message.blockProof != null && Object.hasOwnProperty.call(message, "blockProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashBlockProof.encode(message.blockProof, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+                                    if (message.transactionProof != null && Object.hasOwnProperty.call(message, "transactionProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.encode(message.transactionProof, writer.uint32(/* id 11, wireType 2 =*/90).fork()).ldelim();
                                     return writer;
                                 };
 
@@ -144983,6 +145027,18 @@ $root.org = (function() {
                                             } else
                                                 message.matchedBatchPositions.push(reader.uint32());
                                             break;
+                                        case 8:
+                                            message.resultData = reader.bytes();
+                                            break;
+                                        case 9:
+                                            message.gasUsed = reader.int64();
+                                            break;
+                                        case 10:
+                                            message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.decode(reader, reader.uint32());
+                                            break;
+                                        case 11:
+                                            message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.decode(reader, reader.uint32());
+                                            break;
                                         default:
                                             reader.skipType(tag & 7);
                                             break;
@@ -145047,6 +145103,22 @@ $root.org = (function() {
                                             if (!$util.isInteger(message.matchedBatchPositions[i]))
                                                 return "matchedBatchPositions: integer[] expected";
                                     }
+                                    if (message.resultData != null && message.hasOwnProperty("resultData"))
+                                        if (!(message.resultData && typeof message.resultData.length === "number" || $util.isString(message.resultData)))
+                                            return "resultData: buffer expected";
+                                    if (message.gasUsed != null && message.hasOwnProperty("gasUsed"))
+                                        if (!$util.isInteger(message.gasUsed) && !(message.gasUsed && $util.isInteger(message.gasUsed.low) && $util.isInteger(message.gasUsed.high)))
+                                            return "gasUsed: integer|Long expected";
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.verify(message.blockProof);
+                                        if (error)
+                                            return "blockProof." + error;
+                                    }
+                                    if (message.transactionProof != null && message.hasOwnProperty("transactionProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.verify(message.transactionProof);
+                                        if (error)
+                                            return "transactionProof." + error;
+                                    }
                                     return null;
                                 };
 
@@ -145106,6 +145178,30 @@ $root.org = (function() {
                                         for (var i = 0; i < object.matchedBatchPositions.length; ++i)
                                             message.matchedBatchPositions[i] = object.matchedBatchPositions[i] >>> 0;
                                     }
+                                    if (object.resultData != null)
+                                        if (typeof object.resultData === "string")
+                                            $util.base64.decode(object.resultData, message.resultData = $util.newBuffer($util.base64.length(object.resultData)), 0);
+                                        else if (object.resultData.length >= 0)
+                                            message.resultData = object.resultData;
+                                    if (object.gasUsed != null)
+                                        if ($util.Long)
+                                            (message.gasUsed = $util.Long.fromValue(object.gasUsed)).unsigned = false;
+                                        else if (typeof object.gasUsed === "string")
+                                            message.gasUsed = parseInt(object.gasUsed, 10);
+                                        else if (typeof object.gasUsed === "number")
+                                            message.gasUsed = object.gasUsed;
+                                        else if (typeof object.gasUsed === "object")
+                                            message.gasUsed = new $util.LongBits(object.gasUsed.low >>> 0, object.gasUsed.high >>> 0).toNumber();
+                                    if (object.blockProof != null) {
+                                        if (typeof object.blockProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.blockProof: object expected");
+                                        message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.fromObject(object.blockProof);
+                                    }
+                                    if (object.transactionProof != null) {
+                                        if (typeof object.transactionProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.transactionProof: object expected");
+                                        message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.fromObject(object.transactionProof);
+                                    }
                                     return message;
                                 };
 
@@ -145152,6 +145248,20 @@ $root.org = (function() {
                                             if (options.bytes !== Array)
                                                 object.stateTransition = $util.newBuffer(object.stateTransition);
                                         }
+                                        if (options.bytes === String)
+                                            object.resultData = "";
+                                        else {
+                                            object.resultData = [];
+                                            if (options.bytes !== Array)
+                                                object.resultData = $util.newBuffer(object.resultData);
+                                        }
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, false);
+                                            object.gasUsed = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.gasUsed = options.longs === String ? "0" : 0;
+                                        object.blockProof = null;
+                                        object.transactionProof = null;
                                     }
                                     if (message.blockHeight != null && message.hasOwnProperty("blockHeight"))
                                         if (typeof message.blockHeight === "number")
@@ -145179,6 +145289,17 @@ $root.org = (function() {
                                         for (var j = 0; j < message.matchedBatchPositions.length; ++j)
                                             object.matchedBatchPositions[j] = message.matchedBatchPositions[j];
                                     }
+                                    if (message.resultData != null && message.hasOwnProperty("resultData"))
+                                        object.resultData = options.bytes === String ? $util.base64.encode(message.resultData, 0, message.resultData.length) : options.bytes === Array ? Array.prototype.slice.call(message.resultData) : message.resultData;
+                                    if (message.gasUsed != null && message.hasOwnProperty("gasUsed"))
+                                        if (typeof message.gasUsed === "number")
+                                            object.gasUsed = options.longs === String ? String(message.gasUsed) : message.gasUsed;
+                                        else
+                                            object.gasUsed = options.longs === String ? $util.Long.prototype.toString.call(message.gasUsed) : options.longs === Number ? new $util.LongBits(message.gasUsed.low >>> 0, message.gasUsed.high >>> 0).toNumber() : message.gasUsed;
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof"))
+                                        object.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(message.blockProof, options);
+                                    if (message.transactionProof != null && message.hasOwnProperty("transactionProof"))
+                                        object.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.toObject(message.transactionProof, options);
                                     return object;
                                 };
 
@@ -145203,6 +145324,7 @@ $root.org = (function() {
                                  * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
                                  * @interface ICheckpoint
                                  * @property {number|Long|null} [blockHeight] Checkpoint blockHeight
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashBlockProof|null} [blockProof] Checkpoint blockProof
                                  */
 
                                 /**
@@ -145227,6 +145349,14 @@ $root.org = (function() {
                                  * @instance
                                  */
                                 Checkpoint.prototype.blockHeight = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * Checkpoint blockProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashBlockProof|null|undefined} blockProof
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @instance
+                                 */
+                                Checkpoint.prototype.blockProof = null;
 
                                 /**
                                  * Creates a new Checkpoint instance using the specified properties.
@@ -145254,6 +145384,8 @@ $root.org = (function() {
                                         writer = $Writer.create();
                                     if (message.blockHeight != null && Object.hasOwnProperty.call(message, "blockHeight"))
                                         writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.blockHeight);
+                                    if (message.blockProof != null && Object.hasOwnProperty.call(message, "blockProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashBlockProof.encode(message.blockProof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                                     return writer;
                                 };
 
@@ -145290,6 +145422,9 @@ $root.org = (function() {
                                         switch (tag >>> 3) {
                                         case 1:
                                             message.blockHeight = reader.uint64();
+                                            break;
+                                        case 2:
+                                            message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.decode(reader, reader.uint32());
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -145329,6 +145464,11 @@ $root.org = (function() {
                                     if (message.blockHeight != null && message.hasOwnProperty("blockHeight"))
                                         if (!$util.isInteger(message.blockHeight) && !(message.blockHeight && $util.isInteger(message.blockHeight.low) && $util.isInteger(message.blockHeight.high)))
                                             return "blockHeight: integer|Long expected";
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.verify(message.blockProof);
+                                        if (error)
+                                            return "blockProof." + error;
+                                    }
                                     return null;
                                 };
 
@@ -145353,6 +145493,11 @@ $root.org = (function() {
                                             message.blockHeight = object.blockHeight;
                                         else if (typeof object.blockHeight === "object")
                                             message.blockHeight = new $util.LongBits(object.blockHeight.low >>> 0, object.blockHeight.high >>> 0).toNumber(true);
+                                    if (object.blockProof != null) {
+                                        if (typeof object.blockProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.blockProof: object expected");
+                                        message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.fromObject(object.blockProof);
+                                    }
                                     return message;
                                 };
 
@@ -145369,17 +145514,21 @@ $root.org = (function() {
                                     if (!options)
                                         options = {};
                                     var object = {};
-                                    if (options.defaults)
+                                    if (options.defaults) {
                                         if ($util.Long) {
                                             var long = new $util.Long(0, 0, true);
                                             object.blockHeight = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
                                         } else
                                             object.blockHeight = options.longs === String ? "0" : 0;
+                                        object.blockProof = null;
+                                    }
                                     if (message.blockHeight != null && message.hasOwnProperty("blockHeight"))
                                         if (typeof message.blockHeight === "number")
                                             object.blockHeight = options.longs === String ? String(message.blockHeight) : message.blockHeight;
                                         else
                                             object.blockHeight = options.longs === String ? $util.Long.prototype.toString.call(message.blockHeight) : options.longs === Number ? new $util.LongBits(message.blockHeight.low >>> 0, message.blockHeight.high >>> 0).toNumber(true) : message.blockHeight;
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof"))
+                                        object.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(message.blockProof, options);
                                     return object;
                                 };
 

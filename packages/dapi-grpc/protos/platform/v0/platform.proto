@@ -4956,12 +4956,27 @@ message SubscribeToStateTransitionsRequest {
 // from is the greater of the one held and the checkpoint plus one, and never
 // moves down.
 //
-// The server asserts these; it does not prove them. A client can check a
-// delivered transition (its hash, and that it matches the filters) but not
-// that nothing was left out.
+// Every block the stream names comes with the quorum's signature of it
+// (`TenderdashBlockProof`, as getBlocks returns it when asked to prove). A
+// match proves that its transition is in a block the quorum committed and
+// that it executed: its Merkle paths lead to the header's `data_hash` and,
+// with result code 0, to its `results_hash`. A checkpoint proves that the
+// chain reached its height, so a client never moves the height it resumes
+// from past blocks that do not exist. A checkpoint at height 0, before every
+// block, comes without a proof, and so can the first checkpoint of a stream
+// when the node holds no block at its height (below its store's base). A
+// client takes an unproved one only at height 0, or as the start of a stream
+// it asked to open at a height, where it can never move the height to resume
+// from.
+//
+// What is not proved is that nothing was left out: a node can still skip a
+// match below a checkpoint. A client checks that by streaming from more than
+// one node, or by reading what it acts on with a proved query.
 message SubscribeToStateTransitionsResponse {
   message SubscribeToStateTransitionsResponseV0 {
     message StateTransitionMatch {
+      // The height, time and protocol version repeat `block_proof.header`'s
+      // `height`, time and `app_version`.
       uint64 block_height = 1 [jstype = JS_STRING];
       // Block time, in milliseconds since the Unix epoch.
       uint64 block_time_ms = 2 [jstype = JS_STRING];
@@ -4976,10 +4991,22 @@ message SubscribeToStateTransitionsResponse {
       // For a batch transition: positions, in its transitions, of the
       // document transitions that matched.
       repeated uint32 matched_batch_positions = 7;
+      // The data and gas of the transition's execution result. With code 0
+      // they are its leaf in the block's results tree.
+      bytes result_data = 8;
+      int64 gas_used = 9 [jstype = JS_STRING];
+      // The block, signed by the quorum that committed it.
+      TenderdashBlockProof block_proof = 10;
+      // The paths of the transition and of its result to `block_proof.header`.
+      TenderdashTransactionProof transaction_proof = 11;
     }
 
     message Checkpoint {
       uint64 block_height = 1 [jstype = JS_STRING];
+      // The block at `block_height`, signed by the quorum that committed it.
+      // Unset at height 0, and on the first checkpoint of a stream when the node
+      // holds no block at its height.
+      TenderdashBlockProof block_proof = 2;
     }
 
     oneof responses {
