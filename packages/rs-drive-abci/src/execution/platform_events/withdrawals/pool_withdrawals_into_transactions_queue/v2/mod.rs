@@ -200,6 +200,7 @@ mod tests {
             .pool_withdrawals_into_transactions_queue(
                 &block_info,
                 &platform_state,
+                &platform_state,
                 Some(&transaction),
                 platform_version,
             )

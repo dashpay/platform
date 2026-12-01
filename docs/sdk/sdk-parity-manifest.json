@@ -39,6 +39,7 @@
     "dash_sdk_contract_moderation_get_team_actions": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_create_adaptive": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_decision_proposal_cast_vote_with_signer": "packages/rs-sdk-ffi/src/decision_proposal/transitions.rs",
+    "dash_sdk_dpns_get_contest_fund_to_join": "packages/rs-sdk-ffi/src/dpns/queries/contest_fund.rs",
     "dash_sdk_get_context_provider_source": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_masternode_voting_address_from_private_key": "packages/rs-sdk-ffi/src/voting/masternode_vote.rs",
     "dash_sdk_masternode_check_voting_key": "packages/rs-sdk-ffi/src/voting/voting_key_check.rs",
@@ -164,7 +165,12 @@
     "platform_wallet_manager_send_shielded_tip": "packages/rs-platform-wallet-ffi/src/shielded_tip.rs",
     "platform_wallet_manager_shielded_identity_balance": "packages/rs-platform-wallet-ffi/src/shielded_tip.rs",
     "platform_wallet_manager_identity_sync_register_identity": "packages/rs-platform-wallet-ffi/src/identity_sync.rs",
-    "platform_wallet_manager_identity_sync_sync_now": "packages/rs-platform-wallet-ffi/src/identity_sync.rs"
+    "platform_wallet_manager_identity_sync_sync_now": "packages/rs-platform-wallet-ffi/src/identity_sync.rs",
+    "platform_wallet_manager_masternode_cast_contested_resource_vote": "packages/rs-platform-wallet-ffi/src/masternode_vote.rs",
+    "dash_sdk_emergency_switches_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
+    "dash_sdk_emergency_switch_flips_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
+    "dash_sdk_emergency_switch_vote": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
+    "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs"
   },
   "capabilities": [
     {
@@ -1347,6 +1353,94 @@
       ]
     },
     {
+      "id": "dpns.contest_fund_to_join",
+      "title": "Read the fund a registration pays to join a DPNS name's contest",
+      "area": "shared_policy",
+      "shared_apis": [
+        "dash_sdk_dpns_get_contest_fund_to_join"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI does not bridge dash_sdk_dpns_get_contest_fund_to_join: Android can state a maxContestFund on a registration but cannot read the fund to join beforehand. Bridge it when an Android caller shows the cost of a contested name."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk/src/platform/dpns_usernames/contested_queries.rs",
+          "id": "should_read_the_fund_to_join_a_contested_dpns_name",
+          "command": "cargo test -p dash-sdk --features mocks --lib fund_to_join",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk/src/platform/dpns_usernames/contested_queries.rs",
+          "id": "should_read_the_doubled_fund_to_join_a_dpns_contest_of_250_contenders",
+          "command": "cargo test -p dash-sdk --features mocks --lib fund_to_join",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk/src/platform/dpns_usernames/contested_queries.rs",
+          "id": "should_read_no_fund_to_join_for_a_dpns_name_that_joins_no_contest",
+          "command": "cargo test -p dash-sdk --features mocks --lib fund_to_join",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/dpns/queries/contest_fund.rs",
+          "id": "should_refuse_a_null_sdk_handle_or_name_before_any_request",
+          "command": "cargo test -p rs-sdk-ffi --lib contest_fund",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/dpns/queries/contest_fund.rs",
+          "id": "should_return_a_null_fund_for_a_name_that_joins_no_contest",
+          "command": "cargo test -p rs-sdk-ffi --lib contest_fund",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DPNSContestDecoderTests.swift",
+          "id": "testShouldDecodeTheContestFundToJoinInCredits",
+          "command": "swift test --package-path packages/swift-sdk --filter DPNSContestDecoderTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DPNSContestDecoderTests.swift",
+          "id": "testShouldRefuseAContestFundPayloadThatIsNotTheExpectedObject",
+          "command": "swift test --package-path packages/swift-sdk --filter DPNSContestDecoderTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DPNS-14",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "dpns.contested_names_by_identity",
       "title": "Complete contested-name discovery by identity",
       "area": "recovery",
@@ -2425,6 +2519,68 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "TOK-21",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "tokens.config_update_simple_values",
+      "title": "Change a token's mint destination, mint recipient choice, main control group and minimum pool notes",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_update_config_and_refresh"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "TokenConfigChange.newTokensDestinationIdentity, .mintingAllowChoosingDestination, .mainControlGroup and .minimumPoolNotesForOutgoing render change item tags 2 to 5 and their payloads for ManagedPlatformWallet.tokenUpdateConfig. The Update Mint Destination, Update Mint Recipient Choice and Update Main Control Group forms (built on TokenConfigChangeForm) submit the first three and store the contract the update produced. The minimum pool notes change has no form: PersistentToken does not store the token's shielded pool settings. Platform alone decides whether the signing identity may make a change and whether the identity or group it names exists; its refusal reaches the form as a consensus rejection. The forms' rows are not gated on the stored rules, and the forms are single-signer only: they send no group information, so a change that needs more signatures cannot be made from the app yet. Not yet run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge already passes any change item tag and payload to platform_wallet_token_update_config_and_refresh, but TokenConfigChange has only MaxSupply and KotlinExampleApp has no controls. Port the four TokenConfigChange cases (tags 2 to 5) from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenActions.swift and the SwiftExampleApp forms built on TokenConfigChangeForm, reusing their tokenMintDestination.*, tokenMintRecipientChoice.* and tokenMainControlGroup.* accessibility identifiers as testTags."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
+          "id": "should_decode_a_main_control_group_and_its_removal",
+          "command": "cargo test -p platform-wallet-ffi --lib update_config",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenConfigUpdateDecodingTests.swift",
+          "id": "testShouldRenderTheMainControlGroupPayload",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenConfigUpdateDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-22",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-23",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-24",
           "covers_restart": false
         }
       ]
@@ -3610,6 +3766,46 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "VOTE-21",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "voting.masternode_vote_wallet_key",
+      "title": "Cast a masternode vote signed inside the wallet with its own HD voting key",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_masternode_cast_contested_resource_vote"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote names the wallet, the masternode, the poll and the choice; Rust finds which ProviderVotingKeys key the masternode registered, derives it through the mnemonic resolver, signs and broadcasts, so no voting private key reaches Swift. The wrapper's input guards are unit-tested, and the key lookup, the signature and the locked-wallet refusal are unit-tested in platform-wallet. ContestDetailView offers it as Vote with a Wallet Masternode (WalletMasternodeVoteSheet.swift, TEST_PLAN VOTE-12). No gate recorded here casts such a vote against a network holding a masternode whose voting key is in the wallet. The vote is one call and nothing is stored for it, so there is nothing to resume."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for a vote signed with the wallet's own HD voting key; Kotlin votes with a stored key through MasternodeVotingSigner (voting.masternode_vote_stored_key). Port from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerMasternodeVote.swift and the SwiftExampleApp WalletMasternodeVoteSheet, reusing its walletMasternodeVote.* identifiers."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MasternodeWalletVoteTests.swift",
+          "id": "testProTxHashNot32BytesThrowsInvalidParameter",
+          "command": "swift test --package-path packages/swift-sdk --filter MasternodeWalletVoteTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "VOTE-12",
           "covers_restart": false
         }
       ]
@@ -5614,6 +5810,106 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "CORE-25",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "voting.emergency_switches",
+      "title": "Read where each emergency switch stands and which evonodes flipped one, and cast an evonode's vote on a switch (protocol version 16)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_emergency_switches_get",
+        "dash_sdk_emergency_switch_flips_get",
+        "dash_sdk_emergency_switch_vote",
+        "dash_sdk_emergency_switch_vote_with_signer"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. The wrappers and their decoding tests were written with this capability and have not been built or run yet: no xcodebuild or swift test run stands behind them. SwiftExampleApp has no screen for the switches. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "Sdk.emergencySwitches (EmergencySwitches.kt) wraps the reads and the vote through rs-unified-sdk-jni's EmergencySwitchesNative, one JNI export per FFI function, and decodes the FFI's JSON one to one. The SDK compiles with them and their JVM decoding tests pass, but the native library was not rebuilt with the new exports and no device test checks the symbols or casts a vote, so the JNI path itself is unexercised. KotlinExampleApp has no screen for the switches. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk/src/platform/emergency_switches.rs",
+          "id": "should_always_state_a_limit_so_the_proof_can_be_verified",
+          "command": "cargo test -p dash-sdk --lib emergency_switches",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/emergency_switch/json.rs",
+          "id": "should_write_a_default_status_with_null_times",
+          "command": "cargo test -p rs-sdk-ffi --lib emergency_switch",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/emergency_switch/json.rs",
+          "id": "should_write_a_flip_with_the_pro_tx_hash_in_wire_order",
+          "command": "cargo test -p rs-sdk-ffi --lib emergency_switch",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
+          "id": "should_refuse_missing_or_malformed_arguments_before_any_request",
+          "command": "cargo test -p rs-sdk-ffi --lib emergency_switch",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
+          "id": "should_refuse_a_vote_with_unreadable_arguments",
+          "command": "cargo test -p rs-sdk-ffi --lib emergency_switch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/EmergencySwitchDecodingTests.swift",
+          "id": "testShouldDecodeADefaultStatusWithNullTimes",
+          "command": "swift test --package-path packages/swift-sdk --filter EmergencySwitchDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/EmergencySwitchDecodingTests.swift",
+          "id": "testShouldDecodeAFlipAndItsWireOrderBytes",
+          "command": "swift test --package-path packages/swift-sdk --filter EmergencySwitchDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/voting/EmergencySwitchModelsTest.kt",
+          "id": "shouldDecodeADefaultStatusWithNullTimes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EmergencySwitchModelsTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/voting/EmergencySwitchModelsTest.kt",
+          "id": "shouldDecodeAFlipAndItsWireOrderBytes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EmergencySwitchModelsTest'",
           "covers_restart": false
         }
       ]
