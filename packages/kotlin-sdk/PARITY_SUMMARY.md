@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **65**
+Capabilities tracked: **66**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 44 | 19 | 1 | 1 |
-| Swift | Example app | 8 | 42 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 10 | 1 |
-| Kotlin | Example app | 7 | 35 | 12 | 11 |
+| Swift | SDK | 45 | 19 | 1 | 1 |
+| Swift | Example app | 8 | 43 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 11 | 1 |
+| Kotlin | Example app | 7 | 35 | 13 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 43 |
-| Kotlin | 9 | 18 | 38 |
+| Swift | 2 | 20 | 44 |
+| Kotlin | 9 | 18 | 39 |
 
 ## Capability status
 
