@@ -768,10 +768,17 @@ mod tests {
         use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
         use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
         use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
+        use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
         use crate::version::protocol_version::PLATFORM_TEST_VERSIONS;
 
-        let versions = PLATFORM_TEST_VERSIONS
-            .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]);
+        let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
+            vec![
+                TEST_PLATFORM_V2,
+                TEST_PLATFORM_V3,
+                TEST_PLATFORM_V4,
+                TEST_PLATFORM_V5,
+            ]
+        });
         assert!(
             !versions.is_empty(),
             "the mock version registry is empty; this test would assert nothing"
