@@ -478,9 +478,10 @@ mod json_convertible_tests {
         assert_eq!(ContractRole::from_object(value).expect("from_object"), role);
     }
 
-    /// An integer JSON cannot write, past `u64::MAX` or below `i64::MIN`, is refused as the role
-    /// is read: every role read writes back through JSON. A whole float is an integer to the
-    /// grammar, and JSON spells an integer past 64 bits as one.
+    /// A whole float past the integers JSON writes is refused as the role is read, as a float
+    /// past 2^53, which may not be the integer written; an integer past 64 bits is refused as one
+    /// JSON cannot write (`role_declaration`'s tests, from a platform value's 128-bit integers):
+    /// every role read writes back through JSON.
     #[test]
     fn should_refuse_a_role_bounded_by_an_integer_json_cannot_write() {
         for (rank, tiers, refused) in [
@@ -499,7 +500,7 @@ mod json_convertible_tests {
             assert!(
                 read.as_ref().is_err_and(|error| error
                     .to_string()
-                    .contains(&format!("{refused}, outside the integers JSON writes"))),
+                    .contains(&format!("{refused}, read as a float past 2^53"))),
                 "{read:?}"
             );
         }
@@ -514,9 +515,64 @@ mod json_convertible_tests {
         assert!(
             read.as_ref().is_err_and(|error| error
                 .to_string()
-                .contains("18446744073709551616, outside the integers JSON writes")),
+                .contains("18446744073709552000, read as a float past 2^53")),
             "{read:?}"
         );
+    }
+
+    /// A role written in JSON text whose `rank` is bounded by `constant`, spelled as written.
+    fn rank_bounded_text(constant: &str) -> String {
+        format!(
+            r#"{{"$formatVersion":"0","type":"deletableDocument","documentType":"member","findBy":{{"identityId":"."}},"where":{{"rank":{{"greaterThan":{{"const":{constant}}}}},"tier":{{"in":[1,2]}}}}}}"#
+        )
+    }
+
+    /// JSON reads an integer past 64 bits as a float, rounded: `i64::MIN - 1` becomes
+    /// `i64::MIN`. A float past 2^53 may not be the integer written, so a role refuses one; the
+    /// same integer written within 64 bits reads exactly.
+    #[test]
+    fn should_refuse_a_role_integer_json_read_as_a_rounded_float() {
+        for written in ["-9223372036854775809", "18446744073709551617", "1e19"] {
+            let text = rank_bounded_text(written);
+            let read = serde_json::from_str::<ContractRole>(&text);
+            assert!(
+                read.as_ref()
+                    .is_err_and(|error| error.to_string().contains("read as a float past 2^53")),
+                "{written}: {read:?}"
+            );
+            let json: serde_json::Value = serde_json::from_str(&text).expect("the text is JSON");
+            let read = ContractRole::from_json(json);
+            assert!(
+                read.as_ref()
+                    .is_err_and(|error| error.to_string().contains("read as a float past 2^53")),
+                "{written}: {read:?}"
+            );
+        }
+        for (written, exact) in [
+            ("-9223372036854775808", i128::from(i64::MIN)),
+            ("18446744073709551615", i128::from(u64::MAX)),
+            ("9007199254740992.0", 9_007_199_254_740_992),
+        ] {
+            let role = serde_json::from_str::<ContractRole>(&rank_bounded_text(written))
+                .unwrap_or_else(|error| panic!("{written}: {error}"));
+            let RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+                where_conditions,
+                ..
+            }) = role.target()
+            else {
+                panic!("the role is a lookup: {role:?}");
+            };
+            assert_eq!(
+                where_conditions.get("rank"),
+                Some(&WhereCondition::Ordering {
+                    ordering: WhereOrdering::GreaterThan,
+                    bound: WhereOrderingBound::Constant(exact),
+                }),
+                "{written}"
+            );
+            let json = role.to_json().expect("to_json");
+            assert_eq!(ContractRole::from_json(json).expect("from_json"), role);
+        }
     }
 
     /// A role read back must say which format it is in, and be in one this version knows.

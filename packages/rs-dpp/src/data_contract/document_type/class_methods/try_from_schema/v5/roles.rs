@@ -111,7 +111,8 @@ fn is_creation_time(property: SystemProperty) -> bool {
 /// form a role's JSON and platform value take, read back ([`RoleTarget`]'s `Deserialize`). It
 /// refuses what has no place in the grammar (see the module documentation): a declaration of
 /// another shape, a leaf of a kind no role takes, the document's owner as a value, a lookup
-/// that consumes or constrains, an integer literal JSON cannot write ([`wide_integer_refusal`]),
+/// that consumes or constrains, an integer literal JSON cannot write ([`wide_integer_refusal`])
+/// or one read as a float past 2^53 ([`rounded_number_refusal`]),
 /// an `anyOf` or `allOf` of fewer than two operands or directly
 /// inside the same combinator, and one nested deeper than
 /// [`MAX_ROLE_EXPRESSION_DECODE_DEPTH`], the bound a role read back from bytes is held to. What
@@ -298,6 +299,9 @@ fn read_role_leaf(
             .to_string()
     })?;
     refuse_owner_values(map).map_err(|reason| format!("{at} {reason}").trim_start().to_string())?;
+    if let Some(reason) = rounded_number_refusal(map) {
+        return Err(format!("{at} {reason}").trim_start().to_string());
+    }
     let with_actor = with_actor_as_writer(value);
     let find_by = map
         .get(property_names::FIND_BY)
@@ -316,6 +320,44 @@ fn read_role_leaf(
         None => Ok(leaf),
     });
     leaf.map_err(|reason| format!("{at} {reason}").trim_start().to_string())
+}
+
+/// The magnitude up to which a float holds every integer exactly, 2^53.
+const EXACT_FLOAT_INTEGERS: f64 = 9_007_199_254_740_992.0;
+
+/// Why the `where` of the leaf `map` compares with a number read as a float past 2^53, `None`
+/// when it does not. JSON reads an integer past 64 bits as a float, rounded (`i64::MIN - 1`
+/// reads as `i64::MIN`), and past 2^53 a float may not be the integer written, so a role takes
+/// none: an integer is written as one, within 64 bits. A float a literal is read from sits in a
+/// condition's bound, an element of its `in` or its `const`.
+fn rounded_number_refusal(map: &BTreeMap<String, &Value>) -> Option<String> {
+    let Some(Value::Map(entries)) = map.get(property_names::WHERE) else {
+        return None;
+    };
+    let rounded = |value: &Value| match value {
+        Value::Float(float) if float.abs() > EXACT_FLOAT_INTEGERS => Some(*float),
+        _ => None,
+    };
+    for (key, entry) in entries {
+        let Value::Map(condition) = entry else {
+            continue;
+        };
+        for (_, bound) in condition {
+            let read_from: Vec<&Value> = match bound {
+                Value::Array(items) => items.iter().collect(),
+                Value::Map(inner) => inner.iter().map(|(_, value)| value).collect(),
+                value => vec![value],
+            };
+            if let Some(float) = read_from.into_iter().find_map(rounded) {
+                return Some(format!(
+                    "compares where \"{}\" with {float}, read as a float past 2^53, which may \
+                     not be the integer written: write an integer as one, within 64 bits",
+                    key.as_text().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Why `target`, a role, compares with an integer JSON cannot write, outside
