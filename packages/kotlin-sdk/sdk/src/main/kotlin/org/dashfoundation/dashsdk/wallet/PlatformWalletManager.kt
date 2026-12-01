@@ -313,7 +313,14 @@ class PlatformWalletManager(
         extraBufferCapacity = 256,
     )
 
-    /** Hot stream of Rust-owned sync events for the services to reduce. */
+    /**
+     * Hot stream of Rust-owned sync events for the services to reduce.
+     *
+     * A collector that runs inline on emission (for example on
+     * `Dispatchers.Unconfined`) runs on the native callback thread, so it
+     * must close this manager with [closeSuspending], never the blocking
+     * [close]; see [syncPlatformAddressNow].
+     */
     val syncEvents: SharedFlow<WalletSyncEvent> = _syncEvents.asSharedFlow()
 
     private val _shieldedBalances =
@@ -1678,6 +1685,14 @@ class PlatformWalletManager(
      *
      * Cancelling the caller does not interrupt a pass already started in
      * native code; it finishes in the background.
+     *
+     * Do not call the blocking [close] from a [syncEvents] collector that
+     * runs inline on the event (for example one on `Dispatchers.Unconfined`).
+     * The pass's events are delivered while this call still holds the
+     * native manager registry, and [close] blocks that delivery until
+     * native teardown can take the registry, so neither returns. Use
+     * [closeSuspending] there instead: it suspends before the native
+     * teardown, so the event delivery returns and the pass can finish.
      *
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure
      *   (for example after [close]).
