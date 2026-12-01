@@ -1888,6 +1888,7 @@ impl PlatformWalletError {
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
+            | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
@@ -2271,6 +2272,7 @@ impl PlatformWalletError {
                 | Self::ShieldedPlanChanged { .. }
                 | Self::ShieldedSpendTooManyNotes { .. }
                 | Self::ShieldedWithdrawalAmountOutOfRange { .. }
+                | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
@@ -3360,7 +3362,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 130;
+    const VARIANT_COUNT: usize = 131;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3499,6 +3501,7 @@ mod payment_delivery_tests {
             E::ShieldedSpendTooManyNotes { .. } => 127,
             E::ShieldedWithdrawalAmountOutOfRange { .. } => 128,
             E::NetworkProtocolVersionUnsupported { .. } => 129,
+            E::WithdrawalAmountOutOfRange { .. } => 130,
         }
     }
 
@@ -3881,6 +3884,14 @@ mod payment_delivery_tests {
             (
                 E::ShieldedWithdrawalAmountOutOfRange {
                     amount: 1,
+                    min: 2,
+                    max: 3,
+                },
+                NotSent,
+            ),
+            (
+                E::WithdrawalAmountOutOfRange {
+                    requested: 1,
                     min: 2,
                     max: 3,
                 },
