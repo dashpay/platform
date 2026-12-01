@@ -89,15 +89,19 @@ const SHIELDED_ADDRESS_LEN: usize = 43;
 /// (`platform_wallet_read_private_document_entries`) check that the
 /// resolver's seed is the wallet's before reading anything. A
 /// mismatch takes the code every DashPay export gives it, and the seed
-/// check reports (`ErrorInvalidParameter`); any other error is handed back.
+/// check reports (`ErrorInvalidParameter`), with the error's own payment
+/// class; any other error is handed back.
 pub(crate) fn seed_mismatch_result(
     error: PlatformWalletError,
 ) -> Result<PlatformWalletFFIResult, PlatformWalletError> {
     match error {
-        error @ PlatformWalletError::SeedMismatch { .. } => Ok(PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            error.to_string(),
-        )),
+        error @ PlatformWalletError::SeedMismatch { .. } => {
+            Ok(PlatformWalletFFIResult::err_from_wallet_error(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                error.to_string(),
+                &error,
+            ))
+        }
         error => Err(error),
     }
 }
@@ -830,6 +834,16 @@ fn record_payment_failure(
     error
 }
 
+/// The failure [`record_payment_failure`] kept, as the export returns it. It
+/// is the FFI's own refusal, and the wallet only saw a stand-in error for it,
+/// so it carries no payment class ([`PlatformWalletFFIPaymentDelivery::Unknown`]).
+fn recorded_payment_failure(
+    slot: &Mutex<Option<PaymentFailure>>,
+) -> Option<PlatformWalletFFIResult> {
+    let (code, message) = slot.lock().ok()?.take()?;
+    Some(PlatformWalletFFIResult::err(code, message))
+}
+
 /// The wallet of `wallet_id` under the manager `handle`, without the
 /// shielded coordinator, which only a private reply needs. Wait-free (the
 /// manager's wallet map is read without a lock or the runtime), with the
@@ -995,12 +1009,8 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
             PlatformWalletFFIResult::ok()
         }
         Err(error) => {
-            if let Some((code, message)) = payment_failure_slot
-                .lock()
-                .ok()
-                .and_then(|mut slot| slot.take())
-            {
-                return PlatformWalletFFIResult::err(code, message);
+            if let Some(result) = recorded_payment_failure(&payment_failure_slot) {
+                return result;
             }
             let error = match seed_mismatch_result(error) {
                 Ok(result) => return result,
@@ -1020,20 +1030,58 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CStr;
+
+    /// A private reply the FFI itself could not pay for comes back unclassified:
+    /// the stand-in error it hands the wallet must not become a class.
+    #[test]
+    fn should_leave_a_recorded_private_reply_failure_unclassified() {
+        let slot = Mutex::new(None);
+        assert!(recorded_payment_failure(&slot).is_none());
+        record_payment_failure(
+            &slot,
+            (
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                "no shielded coordinator".to_string(),
+            ),
+        );
+        let result = recorded_payment_failure(&slot).expect("recorded");
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!result.retryable);
+    }
 
     /// A wrong seed refused by the private sync, or by the store read a send
-    /// or accept makes first, takes the code every DashPay export gives it;
-    /// any other error is left to the export's own mapping.
+    /// or accept makes first, takes the code every DashPay export gives it,
+    /// with Rust's class (NotSent, not retryable), never the unclassified
+    /// `Unknown` a host holds as unconfirmed; any other error is left to the
+    /// export's own mapping.
     #[test]
     fn should_report_a_seed_mismatch_from_the_private_store_by_its_dashpay_code() {
-        let result = seed_mismatch_result(PlatformWalletError::SeedMismatch {
+        let error = PlatformWalletError::SeedMismatch {
             wallet_id: "ab".to_string(),
-        })
-        .expect("a seed mismatch is mapped here");
+        };
+        let message = error.to_string();
+        let result = seed_mismatch_result(error).expect("a seed mismatch is mapped here");
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
+        assert_eq!(
+            unsafe { CStr::from_ptr(result.message) }.to_str().unwrap(),
+            message
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
         assert!(matches!(
             seed_mismatch_result(PlatformWalletError::PrivateContactPaymentsNotRestored),
             Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
