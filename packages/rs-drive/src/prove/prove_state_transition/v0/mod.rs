@@ -2,6 +2,7 @@ use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
 };
 use crate::drive::identity::key::fetch::IdentityKeysRequest;
+use crate::drive::votes::emergency_switch::paths::emergency_switch_flip_path_query;
 use crate::drive::{Drive, RootTree};
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
@@ -72,6 +73,19 @@ fn contract_ids_to_historical_path_query(contract_ids: &[Identifier]) -> PathQue
 }
 
 impl Drive {
+    /// The kinds whose proof this version makes of a fixed set of keys: a credit transfer's
+    /// two balances, a top-up's balance and revision, and a credit withdrawal's balance.
+    pub(super) fn state_transition_proof_has_fixed_keys_v0(
+        state_transition: &StateTransition,
+    ) -> bool {
+        matches!(
+            state_transition,
+            StateTransition::IdentityCreditTransfer(_)
+                | StateTransition::IdentityTopUp(_)
+                | StateTransition::IdentityCreditWithdrawal(_)
+        )
+    }
+
     pub(super) fn prove_state_transition_v0(
         &self,
         state_transition: &StateTransition,
@@ -525,6 +539,14 @@ impl Drive {
                         vote_poll_id: yes_no_vote.vote_poll_id(),
                     }
                     .construct_path_query(),
+                    // A vote on an emergency switch, which decodes only from protocol version
+                    // 16: the evonode's stored flip of the switch.
+                    Vote::EmergencySwitchVote(emergency_switch_vote) => {
+                        emergency_switch_flip_path_query(
+                            emergency_switch_vote.switch(),
+                            &pro_tx_hash.to_buffer(),
+                        )
+                    }
                 };
                 path_query.query.limit = None;
                 path_query
@@ -607,6 +629,23 @@ impl Drive {
             StateTransition::ShieldedTransfer(st) => {
                 use crate::drive::shielded::paths::shielded_credit_pool_nullifiers_path_vec;
                 use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
+
+                let nullifier_keys: Vec<Vec<u8>> = st.nullifiers();
+                let count = nullifier_keys.len() as u16;
+
+                let mut query = grovedb::Query::new();
+                query.insert_keys(nullifier_keys);
+
+                PathQuery::new(
+                    shielded_credit_pool_nullifiers_path_vec(),
+                    grovedb::SizedQuery::new(query, Some(count), None),
+                )
+            }
+            // The bundle's spent nullifiers, as a shielded transfer's. The entries are found by
+            // scanning the store: the sender knows them.
+            StateTransition::PrivateDocumentCreateFromShieldedPool(st) => {
+                use crate::drive::shielded::paths::shielded_credit_pool_nullifiers_path_vec;
+                use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 
                 let nullifier_keys: Vec<Vec<u8>> = st.nullifiers();
                 let count = nullifier_keys.len() as u16;

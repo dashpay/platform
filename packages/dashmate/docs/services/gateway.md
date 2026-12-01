@@ -70,7 +70,7 @@ The Gateway routes requests to different backend services based on URL path:
 
 - Core streaming endpoints (`/org.dash.platform.dapi.v0.Core/subscribeTo*`): routed to `rs_dapi`
 - Other Core endpoints (`/org.dash.platform.dapi.v0.Core*`): routed to `rs_dapi`
-- Platform streaming endpoints (`/org.dash.platform.dapi.v0.Platform/subscribePlatformEvents`): routed to `rs_dapi` with extended timeout
+- Platform streaming endpoints (`/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions`): routed to `rs_dapi` with extended timeout
 - Platform waitForStateTransitionResult (`/org.dash.platform.dapi.v0.Platform/waitForStateTransitionResult`): routed to `rs_dapi` with extended timeout
 - Other Platform endpoints (`/org.dash.platform.dapi.v0.Platform*`): routed to `rs_dapi`
 - JSON-RPC endpoints (`/`): routed to `rs_dapi_json_rpc`
@@ -174,6 +174,8 @@ http_filters:
 - Time unit: `platform.gateway.rateLimiter.unit` (default: minute, options: second, minute, hour, day)
 - IP whitelist: `platform.gateway.rateLimiter.whitelist`
 - IP blacklist: `platform.gateway.rateLimiter.blacklist`
+
+`Platform/getBlocks` has its own fixed limit of 30 requests per hour for each IP, instead of the limit above, because DAPI is for looking blocks up and not for syncing a chain. The blacklist and whitelist apply to it as well.
 
 ## TLS/SSL Configuration
 

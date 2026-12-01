@@ -62,6 +62,12 @@ GPBObjCClassDeclaration(GetAddressesTrunkStateRequest);
 GPBObjCClassDeclaration(GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0);
 GPBObjCClassDeclaration(GetAddressesTrunkStateResponse);
 GPBObjCClassDeclaration(GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0);
+GPBObjCClassDeclaration(GetBlocksRequest);
+GPBObjCClassDeclaration(GetBlocksRequest_GetBlocksRequestV0);
+GPBObjCClassDeclaration(GetBlocksResponse);
+GPBObjCClassDeclaration(GetBlocksResponse_GetBlocksResponseV0);
+GPBObjCClassDeclaration(GetBlocksResponse_GetBlocksResponseV0_Block);
+GPBObjCClassDeclaration(GetBlocksResponse_GetBlocksResponseV0_Transaction);
 GPBObjCClassDeclaration(GetConsensusParamsRequest);
 GPBObjCClassDeclaration(GetConsensusParamsRequest_GetConsensusParamsRequestV0);
 GPBObjCClassDeclaration(GetConsensusParamsResponse);
@@ -196,10 +202,16 @@ GPBObjCClassDeclaration(GetDataContractsResponse_DataContracts);
 GPBObjCClassDeclaration(GetDataContractsResponse_GetDataContractsResponseV0);
 GPBObjCClassDeclaration(GetDocumentHistoryRequest);
 GPBObjCClassDeclaration(GetDocumentHistoryRequest_GetDocumentHistoryRequestV0);
+GPBObjCClassDeclaration(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1);
+GPBObjCClassDeclaration(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor);
 GPBObjCClassDeclaration(GetDocumentHistoryResponse);
 GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV0);
 GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_DocumentHistory);
 GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_DocumentHistoryEntry);
+GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1);
+GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry);
+GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History);
+GPBObjCClassDeclaration(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle);
 GPBObjCClassDeclaration(GetDocumentsRequest);
 GPBObjCClassDeclaration(GetDocumentsRequest_DocumentFieldValue);
 GPBObjCClassDeclaration(GetDocumentsRequest_DocumentFieldValue_ValueList);
@@ -238,6 +250,18 @@ GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_ResultData);
 GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_SumEntries);
 GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_SumEntry);
 GPBObjCClassDeclaration(GetDocumentsResponse_GetDocumentsResponseV1_SumResults);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsRequest);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip);
+GPBObjCClassDeclaration(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips);
+GPBObjCClassDeclaration(GetEmergencySwitchesRequest);
+GPBObjCClassDeclaration(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus);
+GPBObjCClassDeclaration(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses);
 GPBObjCClassDeclaration(GetEpochsInfoRequest);
 GPBObjCClassDeclaration(GetEpochsInfoRequest_GetEpochsInfoRequestV0);
 GPBObjCClassDeclaration(GetEpochsInfoResponse);
@@ -399,6 +423,11 @@ GPBObjCClassDeclaration(GetMostRecentShieldedAnchorRequest);
 GPBObjCClassDeclaration(GetMostRecentShieldedAnchorRequest_GetMostRecentShieldedAnchorRequestV0);
 GPBObjCClassDeclaration(GetMostRecentShieldedAnchorResponse);
 GPBObjCClassDeclaration(GetMostRecentShieldedAnchorResponse_GetMostRecentShieldedAnchorResponseV0);
+GPBObjCClassDeclaration(GetOwnerTransactionsInBlockRequest);
+GPBObjCClassDeclaration(GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0);
+GPBObjCClassDeclaration(GetOwnerTransactionsInBlockResponse);
+GPBObjCClassDeclaration(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0);
+GPBObjCClassDeclaration(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction);
 GPBObjCClassDeclaration(GetPathElementsRequest);
 GPBObjCClassDeclaration(GetPathElementsRequest_GetPathElementsRequestV0);
 GPBObjCClassDeclaration(GetPathElementsResponse);
@@ -408,6 +437,12 @@ GPBObjCClassDeclaration(GetPrefundedSpecializedBalanceRequest);
 GPBObjCClassDeclaration(GetPrefundedSpecializedBalanceRequest_GetPrefundedSpecializedBalanceRequestV0);
 GPBObjCClassDeclaration(GetPrefundedSpecializedBalanceResponse);
 GPBObjCClassDeclaration(GetPrefundedSpecializedBalanceResponse_GetPrefundedSpecializedBalanceResponseV0);
+GPBObjCClassDeclaration(GetPrivateDocumentEntriesRequest);
+GPBObjCClassDeclaration(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0);
+GPBObjCClassDeclaration(GetPrivateDocumentEntriesResponse);
+GPBObjCClassDeclaration(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0);
+GPBObjCClassDeclaration(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries);
+GPBObjCClassDeclaration(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry);
 GPBObjCClassDeclaration(GetProtocolVersionUpgradeStateRequest);
 GPBObjCClassDeclaration(GetProtocolVersionUpgradeStateRequest_GetProtocolVersionUpgradeStateRequestV0);
 GPBObjCClassDeclaration(GetProtocolVersionUpgradeStateResponse);
@@ -428,6 +463,13 @@ GPBObjCClassDeclaration(GetRecentCompactedAddressBalanceChangesRequest);
 GPBObjCClassDeclaration(GetRecentCompactedAddressBalanceChangesRequest_GetRecentCompactedAddressBalanceChangesRequestV0);
 GPBObjCClassDeclaration(GetRecentCompactedAddressBalanceChangesResponse);
 GPBObjCClassDeclaration(GetRecentCompactedAddressBalanceChangesResponse_GetRecentCompactedAddressBalanceChangesResponseV0);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusRequest);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusResponse);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending);
+GPBObjCClassDeclaration(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown);
 GPBObjCClassDeclaration(GetShieldedAnchorsRequest);
 GPBObjCClassDeclaration(GetShieldedAnchorsRequest_GetShieldedAnchorsRequestV0);
 GPBObjCClassDeclaration(GetShieldedAnchorsResponse);
@@ -534,9 +576,25 @@ GPBObjCClassDeclaration(SearchKey);
 GPBObjCClassDeclaration(SecurityLevelMap);
 GPBObjCClassDeclaration(SpecificKeys);
 GPBObjCClassDeclaration(StateTransitionBroadcastError);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_AddressFilter);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_DocumentFilter);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_StateTransitionFilter);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsResponse);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch);
+GPBObjCClassDeclaration(TenderdashBlockProof);
+GPBObjCClassDeclaration(TenderdashBlockProof_BlockId);
+GPBObjCClassDeclaration(TenderdashBlockProof_Header);
+GPBObjCClassDeclaration(TenderdashTransactionProof);
 GPBObjCClassDeclaration(WaitForStateTransitionResultRequest);
 GPBObjCClassDeclaration(WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse);
+GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_StateBeforeBlock);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_SuccessWithOwnerBalance);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0);
 
@@ -14231,10 +14289,12 @@ void GetDocumentsResponse_GetDocumentsResponseV1_CompositeDocuments_SubQueryResu
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetDocumentHistoryRequest__storage_ {
   uint32_t _has_storage_[2];
   GetDocumentHistoryRequest_GetDocumentHistoryRequestV0 *v0;
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 *v1;
 } GetDocumentHistoryRequest__storage_;
 
 // This method is threadsafe because it is initially called
@@ -14249,6 +14309,15 @@ typedef struct GetDocumentHistoryRequest__storage_ {
         .number = GetDocumentHistoryRequest_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetDocumentHistoryRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1),
+        .number = GetDocumentHistoryRequest_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -14393,16 +14462,220 @@ typedef struct GetDocumentHistoryRequest_GetDocumentHistoryRequestV0__storage_ {
 
 @end
 
+#pragma mark - GetDocumentHistoryRequest_GetDocumentHistoryRequestV1
+
+@implementation GetDocumentHistoryRequest_GetDocumentHistoryRequestV1
+
+@dynamic filterOneOfCase;
+@dynamic dataContractId;
+@dynamic documentTypeName;
+@dynamic documentId;
+@dynamic hasLimit, limit;
+@dynamic prove;
+@dynamic startAtMs;
+@dynamic startAfter;
+@dynamic startAtRevision;
+@dynamic revision;
+
+typedef struct GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_ {
+  uint32_t _has_storage_[2];
+  NSData *dataContractId;
+  NSString *documentTypeName;
+  NSData *documentId;
+  GPBUInt32Value *limit;
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor *startAfter;
+  uint64_t startAtMs;
+  uint64_t startAtRevision;
+  uint64_t revision;
+} GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "dataContractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_DataContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, dataContractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "documentTypeName",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_DocumentTypeName,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, documentTypeName),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "documentId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_DocumentId,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, documentId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = GPBObjCClass(GPBUInt32Value),
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_Limit,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_Prove,
+        .hasIndex = 4,
+        .offset = 5,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "startAtMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_StartAtMs,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, startAtMs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor),
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_StartAfter,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "startAtRevision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_StartAtRevision,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, startAtRevision),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "revision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_Revision,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_, revision),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "filter",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_ClearFilterOneOfCase(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 *message) {
+  GPBDescriptor *descriptor = [GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor
+
+@implementation GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor
+
+@dynamic timeMs;
+@dynamic revision;
+
+typedef struct GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor__storage_ {
+  uint32_t _has_storage_[1];
+  uint64_t timeMs;
+  uint64_t revision;
+} GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "timeMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor_FieldNumber_TimeMs,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor__storage_, timeMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "revision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor_FieldNumber_Revision,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor__storage_, revision),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetDocumentHistoryResponse
 
 @implementation GetDocumentHistoryResponse
 
 @dynamic versionOneOfCase;
 @dynamic v0;
+@dynamic v1;
 
 typedef struct GetDocumentHistoryResponse__storage_ {
   uint32_t _has_storage_[2];
   GetDocumentHistoryResponse_GetDocumentHistoryResponseV0 *v0;
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 *v1;
 } GetDocumentHistoryResponse__storage_;
 
 // This method is threadsafe because it is initially called
@@ -14417,6 +14690,15 @@ typedef struct GetDocumentHistoryResponse__storage_ {
         .number = GetDocumentHistoryResponse_FieldNumber_V0,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(GetDocumentHistoryResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "v1",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1),
+        .number = GetDocumentHistoryResponse_FieldNumber_V1,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse__storage_, v1),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -14623,6 +14905,363 @@ typedef struct GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_DocumentH
                                    storageSize:sizeof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_DocumentHistory__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1
+
+@implementation GetDocumentHistoryResponse_GetDocumentHistoryResponseV1
+
+@dynamic resultOneOfCase;
+@dynamic history;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetDocumentHistoryResponse_GetDocumentHistoryResponseV1__storage_ {
+  uint32_t _has_storage_[2];
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History *history;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetDocumentHistoryResponse_GetDocumentHistoryResponseV1__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "history",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History),
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber_History,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1__storage_, history),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_ClearResultOneOfCase(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 *message) {
+  GPBDescriptor *descriptor = [GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry
+
+@implementation GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry
+
+@dynamic timeMs;
+@dynamic revision;
+@dynamic document;
+
+typedef struct GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *document;
+  uint64_t timeMs;
+  uint64_t revision;
+} GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "timeMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber_TimeMs,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry__storage_, timeMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "revision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber_Revision,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry__storage_, revision),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "document",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber_Document,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry__storage_, document),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle
+
+@implementation GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle
+
+@dynamic state;
+@dynamic remainingRevisions;
+@dynamic deletedAtMs;
+@dynamic erasingStartedAtMs;
+@dynamic erasingFromTimeMs;
+@dynamic erasingFromRevision;
+
+typedef struct GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_ {
+  uint32_t _has_storage_[1];
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State state;
+  uint64_t remainingRevisions;
+  uint64_t deletedAtMs;
+  uint64_t erasingStartedAtMs;
+  uint64_t erasingFromTimeMs;
+  uint64_t erasingFromRevision;
+} GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "state",
+        .dataTypeSpecific.enumDescFunc = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_EnumDescriptor,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_State,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_, state),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+      {
+        .name = "remainingRevisions",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_RemainingRevisions,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_, remainingRevisions),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "deletedAtMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_DeletedAtMs,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_, deletedAtMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "erasingStartedAtMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_ErasingStartedAtMs,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_, erasingStartedAtMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "erasingFromTimeMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_ErasingFromTimeMs,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_, erasingFromTimeMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "erasingFromRevision",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_ErasingFromRevision,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_, erasingFromRevision),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_RawValue(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle *message) {
+  GPBDescriptor *descriptor = [GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_State];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetGetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_RawValue(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle *message, int32_t value) {
+  GPBDescriptor *descriptor = [GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_State];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - Enum GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State
+
+GPBEnumDescriptor *GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_EnumDescriptor(void) {
+  static _Atomic(GPBEnumDescriptor*) descriptor = nil;
+  if (!descriptor) {
+    static const char *valueNames =
+        "Active\000Absent\000Deleted\000Erasing\000";
+    static const int32_t values[] = {
+        GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Active,
+        GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Absent,
+        GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Deleted,
+        GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Erasing,
+    };
+    GPBEnumDescriptor *worker =
+        [GPBEnumDescriptor allocDescriptorForName:GPBNSStringifySymbol(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State)
+                                       valueNames:valueNames
+                                           values:values
+                                            count:(uint32_t)(sizeof(values) / sizeof(int32_t))
+                                     enumVerifier:GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_IsValidValue];
+    GPBEnumDescriptor *expected = nil;
+    if (!atomic_compare_exchange_strong(&descriptor, &expected, worker)) {
+      [worker release];
+    }
+  }
+  return descriptor;
+}
+
+BOOL GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_IsValidValue(int32_t value__) {
+  switch (value__) {
+    case GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Active:
+    case GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Absent:
+    case GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Deleted:
+    case GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Erasing:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History
+
+@implementation GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History
+
+@dynamic entriesArray, entriesArray_Count;
+@dynamic hasLifecycle, lifecycle;
+
+typedef struct GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *entriesArray;
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle *lifecycle;
+} GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "entriesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry),
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History_FieldNumber_EntriesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History__storage_, entriesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "lifecycle",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle),
+        .number = GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History_FieldNumber_Lifecycle,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History__storage_, lifecycle),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG
@@ -15526,6 +16165,7 @@ void WaitForStateTransitionResultRequest_ClearVersionOneOfCase(WaitForStateTrans
 @dynamic stateTransitionHash;
 @dynamic prove;
 @dynamic requestUserBalance;
+@dynamic proveStateBeforeBlock;
 
 typedef struct WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0__storage_ {
   uint32_t _has_storage_[1];
@@ -15562,6 +16202,15 @@ typedef struct WaitForStateTransitionResultRequest_WaitForStateTransitionResultR
         .number = WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_RequestUserBalance,
         .hasIndex = 3,
         .offset = 4,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "proveStateBeforeBlock",
+        .dataTypeSpecific.clazz = Nil,
+        .number = WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_ProveStateBeforeBlock,
+        .hasIndex = 5,
+        .offset = 6,  // Stored in _has_storage_ to save space.
         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
         .dataType = GPBDataTypeBool,
       },
@@ -15697,6 +16346,7 @@ typedef struct WaitForStateTransitionResultResponse_SuccessWithOwnerBalance__sto
 @dynamic proof;
 @dynamic successWithOwnerBalance;
 @dynamic hasMetadata, metadata;
+@dynamic hasStateBeforeBlock, stateBeforeBlock;
 
 typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_ {
   uint32_t _has_storage_[2];
@@ -15704,6 +16354,7 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
   Proof *proof;
   ResponseMetadata *metadata;
   WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
+  WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 } WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_;
 
 // This method is threadsafe because it is initially called
@@ -15748,6 +16399,15 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
+      {
+        .name = "stateBeforeBlock",
+        .dataTypeSpecific.clazz = GPBObjCClass(WaitForStateTransitionResultResponse_StateBeforeBlock),
+        .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_StateBeforeBlock,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_, stateBeforeBlock),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
     };
     GPBDescriptor *localDescriptor =
         [GPBDescriptor allocDescriptorForClass:[WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0 class]
@@ -15779,6 +16439,437 @@ void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0
   GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
   GPBClearOneof(message, oneof);
 }
+#pragma mark - WaitForStateTransitionResultResponse_StateBeforeBlock
+
+@implementation WaitForStateTransitionResultResponse_StateBeforeBlock
+
+@dynamic hasProof, proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct WaitForStateTransitionResultResponse_StateBeforeBlock__storage_ {
+  uint32_t _has_storage_[1];
+  Proof *proof;
+  ResponseMetadata *metadata;
+} WaitForStateTransitionResultResponse_StateBeforeBlock__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber_Proof,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_StateBeforeBlock__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber_Metadata,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_StateBeforeBlock__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[WaitForStateTransitionResultResponse_StateBeforeBlock class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(WaitForStateTransitionResultResponse_StateBeforeBlock__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(WaitForStateTransitionResultResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusRequest
+
+@implementation GetRecentStateTransitionStatusRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetRecentStateTransitionStatusRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0 *v0;
+} GetRecentStateTransitionStatusRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0),
+        .number = GetRecentStateTransitionStatusRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetRecentStateTransitionStatusRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetRecentStateTransitionStatusRequest_ClearVersionOneOfCase(GetRecentStateTransitionStatusRequest *message) {
+  GPBDescriptor *descriptor = [GetRecentStateTransitionStatusRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0
+
+@implementation GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0
+
+@dynamic stateTransitionHash;
+
+typedef struct GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *stateTransitionHash;
+} GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "stateTransitionHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0_FieldNumber_StateTransitionHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0__storage_, stateTransitionHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetRecentStateTransitionStatusRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusResponse
+
+@implementation GetRecentStateTransitionStatusResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetRecentStateTransitionStatusResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 *v0;
+} GetRecentStateTransitionStatusResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0),
+        .number = GetRecentStateTransitionStatusResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetRecentStateTransitionStatusResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetRecentStateTransitionStatusResponse_ClearVersionOneOfCase(GetRecentStateTransitionStatusResponse *message) {
+  GPBDescriptor *descriptor = [GetRecentStateTransitionStatusResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0
+
+@implementation GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0
+
+@dynamic statusOneOfCase;
+@dynamic committed;
+@dynamic pending;
+@dynamic unknown;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed *committed;
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending *pending;
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown *unknown;
+  ResponseMetadata *metadata;
+} GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "committed",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed),
+        .number = GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Committed,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_, committed),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "pending",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending),
+        .number = GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Pending,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_, pending),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "unknown",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown),
+        .number = GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Unknown,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_, unknown),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "status",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetRecentStateTransitionStatusResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_ClearStatusOneOfCase(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed
+
+@implementation GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed
+
+@dynamic height;
+@dynamic hasError, error;
+
+typedef struct GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed__storage_ {
+  uint32_t _has_storage_[1];
+  StateTransitionBroadcastError *error;
+  uint64_t height;
+} GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "height",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed_FieldNumber_Height,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed__storage_, height),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "error",
+        .dataTypeSpecific.clazz = GPBObjCClass(StateTransitionBroadcastError),
+        .number = GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed_FieldNumber_Error,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed__storage_, error),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending
+
+@implementation GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending
+
+
+typedef struct GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending__storage_ {
+  uint32_t _has_storage_[1];
+} GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:NULL
+                                    fieldCount:0
+                                   storageSize:sizeof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown
+
+@implementation GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown
+
+
+typedef struct GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown__storage_ {
+  uint32_t _has_storage_[1];
+} GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:NULL
+                                    fieldCount:0
+                                   storageSize:sizeof(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetConsensusParamsRequest
 
 @implementation GetConsensusParamsRequest
@@ -20004,6 +21095,787 @@ typedef struct GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_M
                                    storageSize:sizeof(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchesRequest
+
+@implementation GetEmergencySwitchesRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchesRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 *v0;
+} GetEmergencySwitchesRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0),
+        .number = GetEmergencySwitchesRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchesRequest_ClearVersionOneOfCase(GetEmergencySwitchesRequest *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchesRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0
+
+@implementation GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0
+
+@dynamic prove;
+
+typedef struct GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+} GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0_FieldNumber_Prove,
+        .hasIndex = 0,
+        .offset = 1,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchesResponse
+
+@implementation GetEmergencySwitchesResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchesResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *v0;
+} GetEmergencySwitchesResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0),
+        .number = GetEmergencySwitchesResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchesResponse_ClearVersionOneOfCase(GetEmergencySwitchesResponse *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchesResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0
+
+@implementation GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic statuses;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses *statuses;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "statuses",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Statuses,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_, statuses),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_ClearResultOneOfCase(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus
+
+@implementation GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus
+
+@dynamic switchId;
+@dynamic flippedEvonodes;
+@dynamic totalEvonodes;
+@dynamic pauseTiersFired;
+@dynamic hasPausedUntilMs, pausedUntilMs;
+@dynamic hasOffSinceMs, offSinceMs;
+
+typedef struct GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t switchId;
+  uint32_t flippedEvonodes;
+  uint32_t totalEvonodes;
+  uint32_t pauseTiersFired;
+  uint64_t pausedUntilMs;
+  uint64_t offSinceMs;
+} GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "switchId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_SwitchId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, switchId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "flippedEvonodes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_FlippedEvonodes,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, flippedEvonodes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "totalEvonodes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_TotalEvonodes,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, totalEvonodes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pauseTiersFired",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PauseTiersFired,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, pauseTiersFired),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pausedUntilMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PausedUntilMs,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, pausedUntilMs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "offSinceMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_OffSinceMs,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_, offSinceMs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses
+
+@implementation GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses
+
+@dynamic statusesArray, statusesArray_Count;
+
+typedef struct GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *statusesArray;
+} GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "statusesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus),
+        .number = GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses_FieldNumber_StatusesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_, statusesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsRequest
+
+@implementation GetEmergencySwitchFlipsRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchFlipsRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 *v0;
+} GetEmergencySwitchFlipsRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0),
+        .number = GetEmergencySwitchFlipsRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchFlipsRequest_ClearVersionOneOfCase(GetEmergencySwitchFlipsRequest *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchFlipsRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0
+
+@implementation GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0
+
+@dynamic switchId;
+@dynamic hasStartAtProTxHash, startAtProTxHash;
+@dynamic startAtIncluded;
+@dynamic hasLimit, limit;
+@dynamic prove;
+
+typedef struct GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t switchId;
+  uint32_t limit;
+  NSData *startAtProTxHash;
+} GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "switchId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_SwitchId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_, switchId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "startAtProTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtProTxHash,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_, startAtProTxHash),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAtIncluded",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtIncluded,
+        .hasIndex = 2,
+        .offset = 3,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Limit,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Prove,
+        .hasIndex = 5,
+        .offset = 6,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse
+
+@implementation GetEmergencySwitchFlipsResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetEmergencySwitchFlipsResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *v0;
+} GetEmergencySwitchFlipsResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0),
+        .number = GetEmergencySwitchFlipsResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchFlipsResponse_ClearVersionOneOfCase(GetEmergencySwitchFlipsResponse *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchFlipsResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
+
+@implementation GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic flips;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips *flips;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "flips",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Flips,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_, flips),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_ClearResultOneOfCase(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip
+
+@implementation GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip
+
+@dynamic proTxHash;
+@dynamic flipped;
+@dynamic changes;
+
+typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t changes;
+  NSData *proTxHash;
+} GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "proTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_ProTxHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_, proTxHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "flipped",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Flipped,
+        .hasIndex = 1,
+        .offset = 2,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "changes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Changes,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_, changes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips
+
+@implementation GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips
+
+@dynamic flipsArray, flipsArray_Count;
+
+typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *flipsArray;
+} GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "flipsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip),
+        .number = GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips_FieldNumber_FlipsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_, flipsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG
@@ -34989,6 +36861,2616 @@ typedef struct GetShieldedNullifiersResponse_GetShieldedNullifiersResponseV0_Nul
                                    storageSize:sizeof(GetShieldedNullifiersResponse_GetShieldedNullifiersResponseV0_NullifierStatuses__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetShieldedNullifiersResponse_GetShieldedNullifiersResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesRequest
+
+@implementation GetPrivateDocumentEntriesRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetPrivateDocumentEntriesRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0 *v0;
+} GetPrivateDocumentEntriesRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0),
+        .number = GetPrivateDocumentEntriesRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetPrivateDocumentEntriesRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetPrivateDocumentEntriesRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetPrivateDocumentEntriesRequest_ClearVersionOneOfCase(GetPrivateDocumentEntriesRequest *message) {
+  GPBDescriptor *descriptor = [GetPrivateDocumentEntriesRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0
+
+@implementation GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0
+
+@dynamic dataContractId;
+@dynamic documentTypeName;
+@dynamic startPosition;
+@dynamic prove;
+
+typedef struct GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *dataContractId;
+  NSString *documentTypeName;
+  uint64_t startPosition;
+} GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "dataContractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_DataContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0__storage_, dataContractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "documentTypeName",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_DocumentTypeName,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0__storage_, documentTypeName),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "startPosition",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_StartPosition,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0__storage_, startPosition),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_Prove,
+        .hasIndex = 3,
+        .offset = 4,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetPrivateDocumentEntriesRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesResponse
+
+@implementation GetPrivateDocumentEntriesResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetPrivateDocumentEntriesResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 *v0;
+} GetPrivateDocumentEntriesResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0),
+        .number = GetPrivateDocumentEntriesResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetPrivateDocumentEntriesResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetPrivateDocumentEntriesResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetPrivateDocumentEntriesResponse_ClearVersionOneOfCase(GetPrivateDocumentEntriesResponse *message) {
+  GPBDescriptor *descriptor = [GetPrivateDocumentEntriesResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0
+
+@implementation GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic entries;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries *entries;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "entries",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries),
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber_Entries,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0__storage_, entries),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetPrivateDocumentEntriesResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_ClearResultOneOfCase(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry
+
+@implementation GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry
+
+@dynamic position;
+@dynamic blockHeight;
+@dynamic blockTimeMs;
+@dynamic data_p;
+
+typedef struct GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *data_p;
+  uint64_t position;
+  uint64_t blockHeight;
+  uint64_t blockTimeMs;
+} GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "position",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_Position,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_, position),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "blockHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_BlockHeight,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_, blockHeight),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "blockTimeMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_BlockTimeMs,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_, blockTimeMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "data_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_Data_p,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_, data_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries
+
+@implementation GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries
+
+@dynamic entriesArray, entriesArray_Count;
+@dynamic totalCount;
+
+typedef struct GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *entriesArray;
+  uint64_t totalCount;
+} GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "entriesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry),
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries_FieldNumber_EntriesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries__storage_, entriesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "totalCount",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries_FieldNumber_TotalCount,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries__storage_, totalCount),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - TenderdashBlockProof
+
+@implementation TenderdashBlockProof
+
+@dynamic hasHeader, header;
+@dynamic hasBlockId, blockId;
+@dynamic round;
+@dynamic quorumHash;
+@dynamic quorumType;
+@dynamic signature;
+
+typedef struct TenderdashBlockProof__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t round;
+  uint32_t quorumType;
+  TenderdashBlockProof_Header *header;
+  TenderdashBlockProof_BlockId *blockId;
+  NSData *quorumHash;
+  NSData *signature;
+} TenderdashBlockProof__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "header",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof_Header),
+        .number = TenderdashBlockProof_FieldNumber_Header,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof__storage_, header),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "blockId",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof_BlockId),
+        .number = TenderdashBlockProof_FieldNumber_BlockId,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof__storage_, blockId),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "round",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_FieldNumber_Round,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof__storage_, round),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "quorumHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_FieldNumber_QuorumHash,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof__storage_, quorumHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "quorumType",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_FieldNumber_QuorumType,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof__storage_, quorumType),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "signature",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_FieldNumber_Signature,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof__storage_, signature),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[TenderdashBlockProof class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(TenderdashBlockProof__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - TenderdashBlockProof_BlockId
+
+@implementation TenderdashBlockProof_BlockId
+
+@dynamic hash_p;
+@dynamic partSetTotal;
+@dynamic partSetHash;
+@dynamic stateId;
+
+typedef struct TenderdashBlockProof_BlockId__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t partSetTotal;
+  NSData *hash_p;
+  NSData *partSetHash;
+  NSData *stateId;
+} TenderdashBlockProof_BlockId__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "hash_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_BlockId_FieldNumber_Hash_p,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_BlockId__storage_, hash_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "partSetTotal",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_BlockId_FieldNumber_PartSetTotal,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_BlockId__storage_, partSetTotal),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "partSetHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_BlockId_FieldNumber_PartSetHash,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_BlockId__storage_, partSetHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "stateId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_BlockId_FieldNumber_StateId,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_BlockId__storage_, stateId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[TenderdashBlockProof_BlockId class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(TenderdashBlockProof_BlockId__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(TenderdashBlockProof)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - TenderdashBlockProof_Header
+
+@implementation TenderdashBlockProof_Header
+
+@dynamic blockVersion;
+@dynamic appVersion;
+@dynamic chainId;
+@dynamic height;
+@dynamic coreChainLockedHeight;
+@dynamic timeSeconds;
+@dynamic timeNanos;
+@dynamic hasLastBlockId, lastBlockId;
+@dynamic lastCommitHash;
+@dynamic dataHash;
+@dynamic validatorsHash;
+@dynamic nextValidatorsHash;
+@dynamic consensusHash;
+@dynamic nextConsensusHash;
+@dynamic appHash;
+@dynamic resultsHash;
+@dynamic evidenceHash;
+@dynamic proposerProTxHash;
+@dynamic proposedAppVersion;
+
+typedef struct TenderdashBlockProof_Header__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t coreChainLockedHeight;
+  int32_t timeNanos;
+  NSString *chainId;
+  TenderdashBlockProof_BlockId *lastBlockId;
+  NSData *lastCommitHash;
+  NSData *dataHash;
+  NSData *validatorsHash;
+  NSData *nextValidatorsHash;
+  NSData *consensusHash;
+  NSData *nextConsensusHash;
+  NSData *appHash;
+  NSData *resultsHash;
+  NSData *evidenceHash;
+  NSData *proposerProTxHash;
+  uint64_t blockVersion;
+  uint64_t appVersion;
+  uint64_t height;
+  int64_t timeSeconds;
+  uint64_t proposedAppVersion;
+} TenderdashBlockProof_Header__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "blockVersion",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_BlockVersion,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, blockVersion),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "appVersion",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_AppVersion,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, appVersion),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "chainId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_ChainId,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, chainId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "height",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_Height,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, height),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "coreChainLockedHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_CoreChainLockedHeight,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, coreChainLockedHeight),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "timeSeconds",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_TimeSeconds,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, timeSeconds),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeInt64,
+      },
+      {
+        .name = "timeNanos",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_TimeNanos,
+        .hasIndex = 6,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, timeNanos),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeInt32,
+      },
+      {
+        .name = "lastBlockId",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof_BlockId),
+        .number = TenderdashBlockProof_Header_FieldNumber_LastBlockId,
+        .hasIndex = 7,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, lastBlockId),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "lastCommitHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_LastCommitHash,
+        .hasIndex = 8,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, lastCommitHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "dataHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_DataHash,
+        .hasIndex = 9,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, dataHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "validatorsHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_ValidatorsHash,
+        .hasIndex = 10,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, validatorsHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "nextValidatorsHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_NextValidatorsHash,
+        .hasIndex = 11,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, nextValidatorsHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "consensusHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_ConsensusHash,
+        .hasIndex = 12,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, consensusHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "nextConsensusHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_NextConsensusHash,
+        .hasIndex = 13,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, nextConsensusHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "appHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_AppHash,
+        .hasIndex = 14,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, appHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "resultsHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_ResultsHash,
+        .hasIndex = 15,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, resultsHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "evidenceHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_EvidenceHash,
+        .hasIndex = 16,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, evidenceHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "proposerProTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_ProposerProTxHash,
+        .hasIndex = 17,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, proposerProTxHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "proposedAppVersion",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashBlockProof_Header_FieldNumber_ProposedAppVersion,
+        .hasIndex = 18,
+        .offset = (uint32_t)offsetof(TenderdashBlockProof_Header__storage_, proposedAppVersion),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[TenderdashBlockProof_Header class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(TenderdashBlockProof_Header__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(TenderdashBlockProof)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - TenderdashTransactionProof
+
+@implementation TenderdashTransactionProof
+
+@dynamic index;
+@dynamic total;
+@dynamic transactionPathArray, transactionPathArray_Count;
+@dynamic resultPathArray, resultPathArray_Count;
+
+typedef struct TenderdashTransactionProof__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t index;
+  uint32_t total;
+  NSMutableArray *transactionPathArray;
+  NSMutableArray *resultPathArray;
+} TenderdashTransactionProof__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "index",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashTransactionProof_FieldNumber_Index,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(TenderdashTransactionProof__storage_, index),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "total",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashTransactionProof_FieldNumber_Total,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(TenderdashTransactionProof__storage_, total),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "transactionPathArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashTransactionProof_FieldNumber_TransactionPathArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(TenderdashTransactionProof__storage_, transactionPathArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "resultPathArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = TenderdashTransactionProof_FieldNumber_ResultPathArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(TenderdashTransactionProof__storage_, resultPathArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[TenderdashTransactionProof class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(TenderdashTransactionProof__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetOwnerTransactionsInBlockRequest
+
+@implementation GetOwnerTransactionsInBlockRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetOwnerTransactionsInBlockRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0 *v0;
+} GetOwnerTransactionsInBlockRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0),
+        .number = GetOwnerTransactionsInBlockRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetOwnerTransactionsInBlockRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetOwnerTransactionsInBlockRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetOwnerTransactionsInBlockRequest_ClearVersionOneOfCase(GetOwnerTransactionsInBlockRequest *message) {
+  GPBDescriptor *descriptor = [GetOwnerTransactionsInBlockRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0
+
+@implementation GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0
+
+@dynamic height;
+@dynamic ownerId;
+@dynamic prove;
+
+typedef struct GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *ownerId;
+  uint64_t height;
+} GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "height",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber_Height,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0__storage_, height),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "ownerId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber_OwnerId,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0__storage_, ownerId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber_Prove,
+        .hasIndex = 2,
+        .offset = 3,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetOwnerTransactionsInBlockRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetOwnerTransactionsInBlockResponse
+
+@implementation GetOwnerTransactionsInBlockResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetOwnerTransactionsInBlockResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0 *v0;
+} GetOwnerTransactionsInBlockResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0),
+        .number = GetOwnerTransactionsInBlockResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetOwnerTransactionsInBlockResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetOwnerTransactionsInBlockResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetOwnerTransactionsInBlockResponse_ClearVersionOneOfCase(GetOwnerTransactionsInBlockResponse *message) {
+  GPBDescriptor *descriptor = [GetOwnerTransactionsInBlockResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0
+
+@implementation GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0
+
+@dynamic transactionsArray, transactionsArray_Count;
+@dynamic hasProof, proof;
+
+typedef struct GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *transactionsArray;
+  TenderdashBlockProof *proof;
+} GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "transactionsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction),
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_FieldNumber_TransactionsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0__storage_, transactionsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof),
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_FieldNumber_Proof,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetOwnerTransactionsInBlockResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction
+
+@implementation GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction
+
+@dynamic stateTransition;
+@dynamic hash_p;
+@dynamic code;
+@dynamic resultData;
+@dynamic gasUsed;
+@dynamic hasProof, proof;
+
+typedef struct GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t code;
+  NSData *stateTransition;
+  NSData *hash_p;
+  NSData *resultData;
+  TenderdashTransactionProof *proof;
+  int64_t gasUsed;
+} GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "stateTransition",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_StateTransition,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_, stateTransition),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "hash_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_Hash_p,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_, hash_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "code",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_Code,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_, code),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "resultData",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_ResultData,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_, resultData),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "gasUsed",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_GasUsed,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_, gasUsed),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeInt64,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashTransactionProof),
+        .number = GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_Proof,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetBlocksRequest
+
+@implementation GetBlocksRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetBlocksRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetBlocksRequest_GetBlocksRequestV0 *v0;
+} GetBlocksRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetBlocksRequest_GetBlocksRequestV0),
+        .number = GetBlocksRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetBlocksRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlocksRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlocksRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetBlocksRequest_ClearVersionOneOfCase(GetBlocksRequest *message) {
+  GPBDescriptor *descriptor = [GetBlocksRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetBlocksRequest_GetBlocksRequestV0
+
+@implementation GetBlocksRequest_GetBlocksRequestV0
+
+@dynamic startHeight;
+@dynamic count;
+@dynamic prove;
+
+typedef struct GetBlocksRequest_GetBlocksRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t count;
+  uint64_t startHeight;
+} GetBlocksRequest_GetBlocksRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "startHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksRequest_GetBlocksRequestV0_FieldNumber_StartHeight,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetBlocksRequest_GetBlocksRequestV0__storage_, startHeight),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "count",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksRequest_GetBlocksRequestV0_FieldNumber_Count,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetBlocksRequest_GetBlocksRequestV0__storage_, count),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksRequest_GetBlocksRequestV0_FieldNumber_Prove,
+        .hasIndex = 2,
+        .offset = 3,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlocksRequest_GetBlocksRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlocksRequest_GetBlocksRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetBlocksRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetBlocksResponse
+
+@implementation GetBlocksResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetBlocksResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetBlocksResponse_GetBlocksResponseV0 *v0;
+} GetBlocksResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetBlocksResponse_GetBlocksResponseV0),
+        .number = GetBlocksResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetBlocksResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlocksResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlocksResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetBlocksResponse_ClearVersionOneOfCase(GetBlocksResponse *message) {
+  GPBDescriptor *descriptor = [GetBlocksResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetBlocksResponse_GetBlocksResponseV0
+
+@implementation GetBlocksResponse_GetBlocksResponseV0
+
+@dynamic blocksArray, blocksArray_Count;
+
+typedef struct GetBlocksResponse_GetBlocksResponseV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *blocksArray;
+} GetBlocksResponse_GetBlocksResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "blocksArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetBlocksResponse_GetBlocksResponseV0_Block),
+        .number = GetBlocksResponse_GetBlocksResponseV0_FieldNumber_BlocksArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0__storage_, blocksArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlocksResponse_GetBlocksResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlocksResponse_GetBlocksResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetBlocksResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetBlocksResponse_GetBlocksResponseV0_Transaction
+
+@implementation GetBlocksResponse_GetBlocksResponseV0_Transaction
+
+@dynamic stateTransition;
+@dynamic hash_p;
+@dynamic code;
+@dynamic resultData;
+@dynamic gasUsed;
+
+typedef struct GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t code;
+  NSData *stateTransition;
+  NSData *hash_p;
+  NSData *resultData;
+  int64_t gasUsed;
+} GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "stateTransition",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_StateTransition,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_, stateTransition),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "hash_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_Hash_p,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_, hash_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "code",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_Code,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_, code),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "resultData",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_ResultData,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_, resultData),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "gasUsed",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_GasUsed,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_, gasUsed),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlocksResponse_GetBlocksResponseV0_Transaction class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlocksResponse_GetBlocksResponseV0_Transaction__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetBlocksResponse_GetBlocksResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetBlocksResponse_GetBlocksResponseV0_Block
+
+@implementation GetBlocksResponse_GetBlocksResponseV0_Block
+
+@dynamic height;
+@dynamic hash_p;
+@dynamic timeMs;
+@dynamic coreChainLockedHeight;
+@dynamic appHash;
+@dynamic proposerProTxHash;
+@dynamic transactionsArray, transactionsArray_Count;
+@dynamic hasProof, proof;
+
+typedef struct GetBlocksResponse_GetBlocksResponseV0_Block__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t coreChainLockedHeight;
+  NSData *hash_p;
+  NSData *appHash;
+  NSData *proposerProTxHash;
+  NSMutableArray *transactionsArray;
+  TenderdashBlockProof *proof;
+  uint64_t height;
+  uint64_t timeMs;
+} GetBlocksResponse_GetBlocksResponseV0_Block__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "height",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_Height,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, height),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "hash_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_Hash_p,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, hash_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "timeMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_TimeMs,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, timeMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "coreChainLockedHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_CoreChainLockedHeight,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, coreChainLockedHeight),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "appHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_AppHash,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, appHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "proposerProTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_ProposerProTxHash,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, proposerProTxHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "transactionsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetBlocksResponse_GetBlocksResponseV0_Transaction),
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_TransactionsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, transactionsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof),
+        .number = GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_Proof,
+        .hasIndex = 6,
+        .offset = (uint32_t)offsetof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlocksResponse_GetBlocksResponseV0_Block class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlocksResponse_GetBlocksResponseV0_Block__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetBlocksResponse_GetBlocksResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - SubscribeToStateTransitionsRequest
+
+@implementation SubscribeToStateTransitionsRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct SubscribeToStateTransitionsRequest__storage_ {
+  uint32_t _has_storage_[2];
+  SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0 *v0;
+} SubscribeToStateTransitionsRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0),
+        .number = SubscribeToStateTransitionsRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void SubscribeToStateTransitionsRequest_ClearVersionOneOfCase(SubscribeToStateTransitionsRequest *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - Enum SubscribeToStateTransitionsRequest_Role
+
+GPBEnumDescriptor *SubscribeToStateTransitionsRequest_Role_EnumDescriptor(void) {
+  static _Atomic(GPBEnumDescriptor*) descriptor = nil;
+  if (!descriptor) {
+    static const char *valueNames =
+        "Any\000Sender\000Recipient\000";
+    static const int32_t values[] = {
+        SubscribeToStateTransitionsRequest_Role_Any,
+        SubscribeToStateTransitionsRequest_Role_Sender,
+        SubscribeToStateTransitionsRequest_Role_Recipient,
+    };
+    GPBEnumDescriptor *worker =
+        [GPBEnumDescriptor allocDescriptorForName:GPBNSStringifySymbol(SubscribeToStateTransitionsRequest_Role)
+                                       valueNames:valueNames
+                                           values:values
+                                            count:(uint32_t)(sizeof(values) / sizeof(int32_t))
+                                     enumVerifier:SubscribeToStateTransitionsRequest_Role_IsValidValue];
+    GPBEnumDescriptor *expected = nil;
+    if (!atomic_compare_exchange_strong(&descriptor, &expected, worker)) {
+      [worker release];
+    }
+  }
+  return descriptor;
+}
+
+BOOL SubscribeToStateTransitionsRequest_Role_IsValidValue(int32_t value__) {
+  switch (value__) {
+    case SubscribeToStateTransitionsRequest_Role_Any:
+    case SubscribeToStateTransitionsRequest_Role_Sender:
+    case SubscribeToStateTransitionsRequest_Role_Recipient:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+#pragma mark - SubscribeToStateTransitionsRequest_DocumentFilter
+
+@implementation SubscribeToStateTransitionsRequest_DocumentFilter
+
+@dynamic dataContractId;
+@dynamic hasDocumentTypeName, documentTypeName;
+@dynamic actionsArray, actionsArray_Count;
+@dynamic hasBatchOwnerId, batchOwnerId;
+
+typedef struct SubscribeToStateTransitionsRequest_DocumentFilter__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *dataContractId;
+  NSString *documentTypeName;
+  NSMutableArray *actionsArray;
+  NSData *batchOwnerId;
+} SubscribeToStateTransitionsRequest_DocumentFilter__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "dataContractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_FieldNumber_DataContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter__storage_, dataContractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "documentTypeName",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_FieldNumber_DocumentTypeName,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter__storage_, documentTypeName),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "actionsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch),
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_FieldNumber_ActionsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter__storage_, actionsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "batchOwnerId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_FieldNumber_BatchOwnerId,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter__storage_, batchOwnerId),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_DocumentFilter class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_DocumentFilter__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - Enum SubscribeToStateTransitionsRequest_DocumentFilter_Action
+
+GPBEnumDescriptor *SubscribeToStateTransitionsRequest_DocumentFilter_Action_EnumDescriptor(void) {
+  static _Atomic(GPBEnumDescriptor*) descriptor = nil;
+  if (!descriptor) {
+    static const char *valueNames =
+        "Create\000Replace\000Delete\000Transfer\000UpdatePri"
+        "ce\000Purchase\000";
+    static const int32_t values[] = {
+        SubscribeToStateTransitionsRequest_DocumentFilter_Action_Create,
+        SubscribeToStateTransitionsRequest_DocumentFilter_Action_Replace,
+        SubscribeToStateTransitionsRequest_DocumentFilter_Action_Delete,
+        SubscribeToStateTransitionsRequest_DocumentFilter_Action_Transfer,
+        SubscribeToStateTransitionsRequest_DocumentFilter_Action_UpdatePrice,
+        SubscribeToStateTransitionsRequest_DocumentFilter_Action_Purchase,
+    };
+    GPBEnumDescriptor *worker =
+        [GPBEnumDescriptor allocDescriptorForName:GPBNSStringifySymbol(SubscribeToStateTransitionsRequest_DocumentFilter_Action)
+                                       valueNames:valueNames
+                                           values:values
+                                            count:(uint32_t)(sizeof(values) / sizeof(int32_t))
+                                     enumVerifier:SubscribeToStateTransitionsRequest_DocumentFilter_Action_IsValidValue];
+    GPBEnumDescriptor *expected = nil;
+    if (!atomic_compare_exchange_strong(&descriptor, &expected, worker)) {
+      [worker release];
+    }
+  }
+  return descriptor;
+}
+
+BOOL SubscribeToStateTransitionsRequest_DocumentFilter_Action_IsValidValue(int32_t value__) {
+  switch (value__) {
+    case SubscribeToStateTransitionsRequest_DocumentFilter_Action_Create:
+    case SubscribeToStateTransitionsRequest_DocumentFilter_Action_Replace:
+    case SubscribeToStateTransitionsRequest_DocumentFilter_Action_Delete:
+    case SubscribeToStateTransitionsRequest_DocumentFilter_Action_Transfer:
+    case SubscribeToStateTransitionsRequest_DocumentFilter_Action_UpdatePrice:
+    case SubscribeToStateTransitionsRequest_DocumentFilter_Action_Purchase:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+#pragma mark - SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause
+
+@implementation SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause
+
+@dynamic operator_p;
+@dynamic hasValue, value;
+
+typedef struct SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause__storage_ {
+  uint32_t _has_storage_[1];
+  GetDocumentsRequest_WhereOperator operator_p;
+  GetDocumentsRequest_DocumentFieldValue *value;
+} SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "operator_p",
+        .dataTypeSpecific.enumDescFunc = GetDocumentsRequest_WhereOperator_EnumDescriptor,
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause_FieldNumber_Operator_p,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause__storage_, operator_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+      {
+        .name = "value",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentsRequest_DocumentFieldValue),
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause_FieldNumber_Value,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause__storage_, value),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest_DocumentFilter)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause_Operator_p_RawValue(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause_FieldNumber_Operator_p];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetSubscribeToStateTransitionsRequest_DocumentFilter_PriceClause_Operator_p_RawValue(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause *message, int32_t value) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause_FieldNumber_Operator_p];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch
+
+@implementation SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch
+
+@dynamic hasAction, action;
+@dynamic newDocumentWhereArray, newDocumentWhereArray_Count;
+@dynamic originalDocumentWhereArray, originalDocumentWhereArray_Count;
+@dynamic ownerIdsArray, ownerIdsArray_Count;
+@dynamic hasPrice, price;
+
+typedef struct SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_ {
+  uint32_t _has_storage_[1];
+  SubscribeToStateTransitionsRequest_DocumentFilter_Action action;
+  NSMutableArray *newDocumentWhereArray;
+  NSMutableArray *originalDocumentWhereArray;
+  NSMutableArray *ownerIdsArray;
+  SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause *price;
+} SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "action",
+        .dataTypeSpecific.enumDescFunc = SubscribeToStateTransitionsRequest_DocumentFilter_Action_EnumDescriptor,
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_Action,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_, action),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor),
+        .dataType = GPBDataTypeEnum,
+      },
+      {
+        .name = "newDocumentWhereArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentsRequest_WhereClause),
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_NewDocumentWhereArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_, newDocumentWhereArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "originalDocumentWhereArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetDocumentsRequest_WhereClause),
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_OriginalDocumentWhereArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_, originalDocumentWhereArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "ownerIdsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_OwnerIdsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_, ownerIdsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "price",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause),
+        .number = SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_Price,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_, price),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest_DocumentFilter)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_Action_RawValue(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_Action];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetSubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_Action_RawValue(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch *message, int32_t value) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch_FieldNumber_Action];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - SubscribeToStateTransitionsRequest_AddressFilter
+
+@implementation SubscribeToStateTransitionsRequest_AddressFilter
+
+@dynamic addressesArray, addressesArray_Count;
+@dynamic role;
+
+typedef struct SubscribeToStateTransitionsRequest_AddressFilter__storage_ {
+  uint32_t _has_storage_[1];
+  SubscribeToStateTransitionsRequest_Role role;
+  NSMutableArray *addressesArray;
+} SubscribeToStateTransitionsRequest_AddressFilter__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "addressesArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_AddressFilter_FieldNumber_AddressesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_AddressFilter__storage_, addressesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "role",
+        .dataTypeSpecific.enumDescFunc = SubscribeToStateTransitionsRequest_Role_EnumDescriptor,
+        .number = SubscribeToStateTransitionsRequest_AddressFilter_FieldNumber_Role,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_AddressFilter__storage_, role),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_AddressFilter class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_AddressFilter__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t SubscribeToStateTransitionsRequest_AddressFilter_Role_RawValue(SubscribeToStateTransitionsRequest_AddressFilter *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_AddressFilter descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_AddressFilter_FieldNumber_Role];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetSubscribeToStateTransitionsRequest_AddressFilter_Role_RawValue(SubscribeToStateTransitionsRequest_AddressFilter *message, int32_t value) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_AddressFilter descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_AddressFilter_FieldNumber_Role];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - SubscribeToStateTransitionsRequest_StateTransitionFilter
+
+@implementation SubscribeToStateTransitionsRequest_StateTransitionFilter
+
+@dynamic filterOneOfCase;
+@dynamic documents;
+@dynamic addresses;
+
+typedef struct SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_ {
+  uint32_t _has_storage_[2];
+  SubscribeToStateTransitionsRequest_DocumentFilter *documents;
+  SubscribeToStateTransitionsRequest_AddressFilter *addresses;
+} SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "documents",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_DocumentFilter),
+        .number = SubscribeToStateTransitionsRequest_StateTransitionFilter_FieldNumber_Documents,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_, documents),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "addresses",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_AddressFilter),
+        .number = SubscribeToStateTransitionsRequest_StateTransitionFilter_FieldNumber_Addresses,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_, addresses),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_StateTransitionFilter class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "filter",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void SubscribeToStateTransitionsRequest_StateTransitionFilter_ClearFilterOneOfCase(SubscribeToStateTransitionsRequest_StateTransitionFilter *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_StateTransitionFilter descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0
+
+@implementation SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0
+
+@dynamic filtersArray, filtersArray_Count;
+@dynamic hasFromBlockHeight, fromBlockHeight;
+
+typedef struct SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *filtersArray;
+  uint64_t fromBlockHeight;
+} SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "filtersArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_StateTransitionFilter),
+        .number = SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0_FieldNumber_FiltersArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0__storage_, filtersArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "fromBlockHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0_FieldNumber_FromBlockHeight,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0__storage_, fromBlockHeight),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - SubscribeToStateTransitionsResponse
+
+@implementation SubscribeToStateTransitionsResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct SubscribeToStateTransitionsResponse__storage_ {
+  uint32_t _has_storage_[2];
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0 *v0;
+} SubscribeToStateTransitionsResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0),
+        .number = SubscribeToStateTransitionsResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void SubscribeToStateTransitionsResponse_ClearVersionOneOfCase(SubscribeToStateTransitionsResponse *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0
+
+@implementation SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0
+
+@dynamic responsesOneOfCase;
+@dynamic stateTransition;
+@dynamic checkpoint;
+
+typedef struct SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch *stateTransition;
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint *checkpoint;
+} SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "stateTransition",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch),
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_FieldNumber_StateTransition,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0__storage_, stateTransition),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "checkpoint",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint),
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_FieldNumber_Checkpoint,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0__storage_, checkpoint),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "responses",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_ClearResponsesOneOfCase(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0 *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch
+
+@implementation SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch
+
+@dynamic blockHeight;
+@dynamic blockTimeMs;
+@dynamic protocolVersion;
+@dynamic stateTransitionHash;
+@dynamic stateTransition;
+@dynamic matchedFiltersArray, matchedFiltersArray_Count;
+@dynamic matchedBatchPositionsArray, matchedBatchPositionsArray_Count;
+@dynamic resultData;
+@dynamic gasUsed;
+@dynamic hasBlockProof, blockProof;
+@dynamic hasTransactionProof, transactionProof;
+
+typedef struct SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t protocolVersion;
+  NSData *stateTransitionHash;
+  NSData *stateTransition;
+  GPBUInt32Array *matchedFiltersArray;
+  GPBUInt32Array *matchedBatchPositionsArray;
+  NSData *resultData;
+  TenderdashBlockProof *blockProof;
+  TenderdashTransactionProof *transactionProof;
+  uint64_t blockHeight;
+  uint64_t blockTimeMs;
+  int64_t gasUsed;
+} SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "blockHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_BlockHeight,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, blockHeight),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "blockTimeMs",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_BlockTimeMs,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, blockTimeMs),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "protocolVersion",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_ProtocolVersion,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, protocolVersion),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "stateTransitionHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_StateTransitionHash,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, stateTransitionHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "stateTransition",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_StateTransition,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, stateTransition),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "matchedFiltersArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_MatchedFiltersArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, matchedFiltersArray),
+        .flags = (GPBFieldFlags)(GPBFieldRepeated | GPBFieldPacked),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "matchedBatchPositionsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_MatchedBatchPositionsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, matchedBatchPositionsArray),
+        .flags = (GPBFieldFlags)(GPBFieldRepeated | GPBFieldPacked),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "resultData",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_ResultData,
+        .hasIndex = 5,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, resultData),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "gasUsed",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_GasUsed,
+        .hasIndex = 6,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, gasUsed),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeInt64,
+      },
+      {
+        .name = "blockProof",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof),
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_BlockProof,
+        .hasIndex = 7,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, blockProof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "transactionProof",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashTransactionProof),
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_TransactionProof,
+        .hasIndex = 8,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_, transactionProof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint
+
+@implementation SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint
+
+@dynamic blockHeight;
+@dynamic hasBlockProof, blockProof;
+
+typedef struct SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint__storage_ {
+  uint32_t _has_storage_[1];
+  TenderdashBlockProof *blockProof;
+  uint64_t blockHeight;
+} SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "blockHeight",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint_FieldNumber_BlockHeight,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint__storage_, blockHeight),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "blockProof",
+        .dataTypeSpecific.clazz = GPBObjCClass(TenderdashBlockProof),
+        .number = SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint_FieldNumber_BlockProof,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint__storage_, blockProof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG

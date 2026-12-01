@@ -5,7 +5,7 @@ use crate::drive::document::ranked_index_tree_type::property_name_tree_type_and_
 use crate::drive::{contract_documents_path, Drive};
 use crate::error::drive::DriveError;
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation;
+use crate::fees::op::{LowLevelDriveOperation, LowLevelDriveOperationTreeTypeConverter};
 use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::grove_operations::BatchInsertTreeApplyType;
 use crate::util::object_size_info::DriveKeyInfo::KeyRef;
@@ -18,7 +18,6 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::DataContract;
 use dpp::fee::fee_result::FeeResult;
 
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::version::PlatformVersion;
 use grovedb::{Element, TransactionArg, TreeType};
 
@@ -54,7 +53,6 @@ impl Drive {
         apply: bool,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
         if !apply {
             return self.insert_contract(
@@ -131,13 +129,11 @@ impl Drive {
             .data_contracts
             .insert_rewritten(updated_contract_fetch_info, transaction.is_some());
 
-        Drive::calculate_fee(
+        self.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            previous_fee_versions,
         )
     }
 
@@ -464,6 +460,18 @@ impl Drive {
                                 &mut batch_operations,
                                 drive_version,
                             )?,
+                        // A type that keeps its sums in 128 bits. No type does before protocol version
+                        // 15 (`tree_type_for_sum_width`), so no earlier version reaches this arm.
+                        tree_type @ (TreeType::BigSumTree
+                        | TreeType::CountBigSumTree
+                        | TreeType::ProvableBigSumTree
+                        | TreeType::ProvableCountProvableBigSumTree) => batch_operations.push(
+                            tree_type.empty_tree_operation_for_known_path_key(
+                                type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                vec![0],
+                                storage_flags.as_ref().map(|flags| flags.as_ref()),
+                            )?,
+                        ),
                         _ => self.batch_insert_empty_tree(
                             type_path,
                             key_info,
@@ -545,6 +553,28 @@ impl Drive {
                                     &mut batch_operations,
                                     drive_version,
                                 )?,
+                            // The trees of a type that keeps its sums in 128 bits. No type does before
+                            // protocol version 15 (`tree_type_for_sum_width`), so no earlier version
+                            // reaches these arms.
+                            tree_type @ (TreeType::ProvableBigSumTree
+                            | TreeType::ProvableCountProvableBigSumTree) => batch_operations.push(
+                                tree_type.empty_tree_operation_for_known_path_key(
+                                    type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                    index_bytes.to_vec(),
+                                    storage_flags.as_ref().map(|flags| flags.as_ref()),
+                                )?,
+                            ),
+                            tree_type @ (TreeType::ProvableBigSumIndexedTree
+                            | TreeType::ProvableCountProvableBigSumIndexedTree) => batch_operations
+                                .push(
+                                    LowLevelDriveOperation::for_known_path_key_empty_indexed_tree(
+                                        type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                        index_bytes.to_vec(),
+                                        tree_type,
+                                        &ranked_axes,
+                                        storage_flags.as_ref().map(|flags| flags.as_ref()),
+                                    )?,
+                                ),
                             _ => self.batch_insert_empty_tree(
                                 type_path,
                                 KeyRef(index_bytes),
@@ -808,7 +838,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update with new doc type should succeed");
 
@@ -884,7 +913,6 @@ mod tests {
             true,
             None,
             platform_version,
-            None,
         );
 
         assert!(
@@ -1023,7 +1051,6 @@ mod tests {
                 false,
                 None,
                 platform_version,
-                None,
             )
             .expect("apply=false on existing should succeed via insert delegation");
 
@@ -1353,7 +1380,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update existing doctype with new index");
 

@@ -372,7 +372,8 @@ fn carries_signature(transition: &StateTransition) -> bool {
         | StateTransition::ContractFeeClaim(_)
         | StateTransition::TokenShieldedTransferWithShieldedFee(_)
         | StateTransition::TokenUnshieldWithShieldedFee(_)
-        | StateTransition::TokenPurchaseFromShieldedPool(_) => false,
+        | StateTransition::TokenPurchaseFromShieldedPool(_)
+        | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => false,
     };
     has_witness || transition.signature().is_some_and(|sig| !sig.is_empty())
 }
@@ -497,6 +498,8 @@ fn summarize_document_transition(
         DocumentTransition::Transfer(t) => (None, Some(t.recipient_owner_id())),
         DocumentTransition::Purchase(t) => (Some(t.price()), None),
         DocumentTransition::UpdatePrice(t) => (Some(t.price()), None),
+        // Protocols through 14 cannot admit an erase. It carries no transfer amount or recipient.
+        DocumentTransition::Erase(_) => (None, None),
         DocumentTransition::Create(_)
         | DocumentTransition::Replace(_)
         | DocumentTransition::Delete(_)
@@ -619,14 +622,16 @@ fn summarize_token_transition(
         }
         // An offer wants `amount` tokens and moves what they are worth, at its price per whole
         // token and the token's decimals when it is placed, from the buyer's credits into escrow.
-        // The decimals are the token's, not the transition's, so the credits it commits are not
-        // known from the transition alone.
+        // The decimals are the token's, not the transition's, so the escrow itself is not known
+        // from the transition alone; Platform refuses the offer when it would be more than the
+        // signed `max_total_price`, which is the most the offer can take from the buyer.
         TokenTransition::PlaceBid(t) => {
             lines.push(budget.write(format_args!("price: {} credits per whole token", t.price()))?);
             lines.push(budget.write(format_args!(
-                "escrow: the price of the tokens at the token's decimals"
+                "escrow: the price of the tokens at the token's decimals, at most {} credits",
+                t.max_total_price()
             ))?);
-            (None, None, Some(t.amount()), None)
+            (Some(t.max_total_price()), None, Some(t.amount()), None)
         }
         // A sale moves at most `max_amount` tokens for at least `min_total_received` credits.
         TokenTransition::FillBid(t) => {
@@ -706,6 +711,8 @@ mod tests {
     use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
     use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
     use dpp::state_transition::batch_transition::document_create_transition::v0::DocumentCreateTransitionV0;
+    use dpp::state_transition::batch_transition::document_erase_transition::v0::DocumentEraseTransitionV0;
+    use dpp::state_transition::batch_transition::DocumentEraseTransition;
     use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
     use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
     use dpp::state_transition::batch_transition::token_claim_transition::v0::TokenClaimTransitionV0;
@@ -789,6 +796,37 @@ mod tests {
 
     fn summarize_bytes(transition: &StateTransition) -> StateTransitionSummary {
         summarize_state_transition(&transition.serialize_to_bytes().unwrap()).expect("summarizes")
+    }
+
+    #[test]
+    fn should_identify_an_erase_and_its_document_without_a_transfer() {
+        let transition = batch(vec![BatchedTransition::Document(
+            DocumentTransition::Erase(DocumentEraseTransition::V0(DocumentEraseTransitionV0 {
+                base: document_base("post"),
+            })),
+        )]);
+        let summary = summarize_bytes(&transition);
+        assert_eq!(summary.kind_name, "DocumentsBatch([Erase])");
+        assert_eq!(summary.serialized, transition.serialize_to_bytes().unwrap());
+        let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
+            panic!("expected a batch");
+        };
+        let [erase] = transitions.as_slice() else {
+            panic!("expected one document operation");
+        };
+        assert_eq!(erase.action, "Erase");
+        assert_eq!(erase.data_contract_id, Identifier::from(CONTRACT));
+        assert_eq!(
+            erase.target,
+            BatchedTransitionTarget::Document {
+                document_type: "post".to_string(),
+                document_id: Identifier::from([0x0D; 32]),
+            }
+        );
+        assert_eq!(erase.amount, None);
+        assert_eq!(erase.recipient_id, None);
+        assert_eq!(erase.token_count, None);
+        assert_eq!(erase.details, None);
     }
 
     #[test]
@@ -1039,15 +1077,17 @@ mod tests {
     /// Two config updates granting manual minting to different takers must not
     /// summarize the same; neither is complete from the typed fields alone.
     /// An offer names no decimals: what it commits to escrow is its price at the token's
-    /// decimals when it is placed, which the transition alone does not tell, so its row shows the
-    /// tokens it wants and its price per whole token, and no credit amount.
+    /// decimals when it is placed, which the transition alone does not tell. Platform refuses it
+    /// past its signed `max_total_price`, so its row shows the tokens it wants, its price per
+    /// whole token, and that limit as the credits it can take.
     #[test]
-    fn offer_rows_show_the_tokens_wanted_and_the_price() {
+    fn offer_rows_show_the_tokens_wanted_the_price_and_the_credit_limit() {
         let offer = BatchedTransition::Token(TokenTransition::PlaceBid(
             TokenPlaceBidTransition::V0(TokenPlaceBidTransitionV0 {
                 base: token_base(),
                 amount: 1_000,
                 price: 1_000_000_000,
+                max_total_price: 10_000,
             }),
         ));
         let summary = summarize_bytes(&batch(vec![offer]));
@@ -1055,12 +1095,13 @@ mod tests {
             panic!("expected a batch");
         };
         assert_eq!(transitions[0].token_count, Some(1_000));
-        assert_eq!(transitions[0].amount, None);
+        assert_eq!(transitions[0].amount, Some(10_000));
         let details = transitions[0].details.clone().expect("details");
         assert!(
             details.contains("1000000000 credits per whole token"),
             "{details}"
         );
+        assert!(details.contains("at most 10000 credits"), "{details}");
     }
 
     #[test]

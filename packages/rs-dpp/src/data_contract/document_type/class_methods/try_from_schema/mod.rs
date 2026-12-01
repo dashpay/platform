@@ -48,21 +48,26 @@ use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
 use indexmap::IndexMap;
 use platform_value::btreemap_extensions::BTreeValueMapHelper;
-use platform_value::string_encoding::Encoding;
 use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod common;
+mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;
 mod v0;
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use native_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
+#[cfg(feature = "validation")]
+pub(in crate::data_contract) use native_schema::{
+    first_repeated_key_of_definitions, first_repeated_key_of_schema,
+};
 pub(in crate::data_contract) use v3::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
@@ -157,9 +162,22 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            4 => DocumentType::try_from_schema_v4(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                schema,
+                schema_defs,
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "try_from_schema".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             }),
         }
@@ -353,16 +371,15 @@ fn insert_values_nested(
                             "properties must be a map".to_string(),
                         ))?;
 
-                // Nested properties are emitted below in source-map order (the
-                // `properties.iter()` loop), and that `IndexMap` insertion order is
-                // consensus-observable: historical contracts were committed in source-map
-                // order, so re-sorting nested properties by `position` would soft-fork any
-                // contract whose source order differs from its position order. A previous
-                // `position`-based `sort_by` here was dead code (its sorted result was never
-                // read) and read `position` with `.expect()`, which could panic on adversarial
-                // schema input during block execution. Removed (ordering unchanged). Do NOT
-                // reintroduce a nested-property sort — even a correct one — nor a panicking
-                // `position` read here.
+                // The members are inserted below in the schema's map order (the
+                // `properties.iter()` loop), and that `IndexMap` order is consensus-observable:
+                // the encoder writes an object's members in it, at every protocol version, and
+                // every stored document was written in it. Sorting them by `position` would read
+                // any stored document whose object lists its members out of position order
+                // differently, so no generation sorts them, and none reads `position` here. From
+                // protocol version 15 the objects a contract gains list their members at
+                // consecutive positions in map order (`MemberPositionOrder`, run at registration
+                // and on update), so for them the two orders agree.
 
                 // Create a new set with the prefix removed from the keys: an entry for
                 // a member of this object is the object's name, one separator byte, then
@@ -756,10 +773,52 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_property_ref
     {
         None => Ok(property_type),
         Some(0) => apply_property_reference_v0(inner_properties, property_type),
+        Some(1) => apply_property_reference_v1(inner_properties, property_type, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 (protocol version 15): also reads a reference whose target the referring
+/// document names (`contractId` and `documentType` written `"$self.<property>"`,
+/// `documentTypeRequirements`), on an identifier property. Every other declaration is
+/// version 0's, except that an operand of a reference expression naming its target that way
+/// is refused, which version 0 cannot read either (see
+/// [`dynamic_reference::declares_dynamic_target`]).
+fn apply_property_reference_v1(
+    inner_properties: &BTreeMap<String, &Value>,
+    property_type: DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
+    let Some(refers_to_value) = inner_properties
+        .get(property_names::REFERS_TO)
+        .filter(|refers_to_value| dynamic_reference::declares_dynamic_target(refers_to_value))
+    else {
+        dynamic_reference::refuse_dynamic_target(
+            inner_properties.get(property_names::REFERS_TO).copied(),
+            "in a reference expression",
+        )?;
+        return apply_property_reference_v0(inner_properties, property_type);
+    };
+    if !matches!(
+        property_type,
+        DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_)
+    ) {
+        return Err(DataContractError::InvalidContractStructure(
+            "a refersTo reading its contractId and documentType from the referring document \
+             is only allowed on identifier properties: its value is the referenced document's id"
+                .to_string(),
+        ));
+    }
+    Ok(DocumentPropertyType::IdentifierWithReference(
+        DocumentPropertyReferenceTarget::DynamicDocument(
+            dynamic_reference::parse_dynamic_document_reference(
+                &refers_to_value.to_btree_ref_string_map()?,
+                platform_version,
+            )?,
+        ),
+    ))
 }
 
 fn apply_property_reference_v0(
@@ -874,6 +933,19 @@ fn apply_revealed_reference(
     {
         None => Ok(None),
         Some(0) => apply_revealed_reference_v0(inner_properties, property_type),
+        // Version 1 reads a dynamic target on an identifier property alone
+        Some(1) => {
+            dynamic_reference::refuse_dynamic_target(
+                inner_properties
+                    .get(property_names::REFERS_TO)
+                    .copied()
+                    .filter(|refers_to_value| {
+                        is_revealed_declaration(property_type, refers_to_value)
+                    }),
+                "on a string or byte array property",
+            )?;
+            apply_revealed_reference_v0(inner_properties, property_type)
+        }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
@@ -2004,6 +2076,14 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_element_refe
     {
         None => Ok(element_type),
         Some(0) => apply_element_reference_v0(items, element_type),
+        // Version 1 reads a dynamic target on an identifier property alone
+        Some(1) => {
+            dynamic_reference::refuse_dynamic_target(
+                items.get(property_names::REFERS_TO).copied(),
+                "on the elements of a typed array",
+            )?;
+            apply_element_reference_v0(items, element_type)
+        }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_element_reference version {version} is not supported"
         ))),
@@ -2079,6 +2159,18 @@ pub(super) fn parse_doctype_reference(
     let Some(declaration) = schema_map.get_optional_key(keyword) else {
         return Ok(None);
     };
+    // Version 1 (protocol version 15) reads a dynamic target on an identifier property
+    // alone; version 0 cannot read one at all
+    if platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .apply_property_reference
+        == Some(1)
+    {
+        dynamic_reference::refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
+    }
 
     let reference_type = declaration
         .to_btree_ref_string_map()?
@@ -3107,8 +3199,9 @@ fn apply_generated_from_v0(
 /// generated with a `sys.tokens` function, which reads the configuration of the
 /// token its parameter names. Such a property is an integer one: `sys.tokens.decimals`
 /// generates the token's decimals, so the property's `minimum` and `maximum`, when it
-/// declares them, admit 0 to 255, and it declares no `enum`. A string transformation
-/// still generates a string property only.
+/// declares them, admit 0 to 255, and it declares none of the keywords that can refuse some of
+/// those values (`enum`, `const`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`). A
+/// string transformation still generates a string property only.
 fn apply_generated_from_v1(
     inner_properties: &BTreeMap<String, &Value>,
     property_type: &DocumentPropertyType,
@@ -3196,24 +3289,13 @@ fn apply_generated_from_v1(
                 | DocumentPropertyType::I16
                 | DocumentPropertyType::I32
                 | DocumentPropertyType::I64
-                | DocumentPropertyType::I128 => {
-                    let minimum = inner_properties
-                        .get_optional_integer::<i64>(property_names::MINIMUM)?
-                        .unwrap_or(i64::MIN);
-                    let maximum = inner_properties
-                        .get_optional_integer::<i64>(property_names::MAXIMUM)?
-                        .unwrap_or(i64::MAX);
-                    minimum <= 0
-                        && maximum >= u8::MAX as i64
-                        && !inner_properties.contains_key(property_names::ENUM)
-                }
+                | DocumentPropertyType::I128 => admits_every_decimals(inner_properties)?,
                 _ => false,
             };
             if !admits_every_decimals {
                 return Err(DataContractError::InvalidContractStructure(format!(
-                    "generatedFrom function {function} generates a token's decimals, so it is \
-                     only allowed on an integer property that admits every value from 0 to 255 \
-                     (no minimum above 0, no maximum below 255, no enum)"
+                    "generatedFrom {}",
+                    decimals_admission_refusal(function)
                 )));
             }
         }
@@ -3266,6 +3348,92 @@ fn apply_generated_from_v1(
     Ok(Some(GeneratedFrom { function, params }))
 }
 
+/// Whether the property schema `map` admits every token's decimals, 0 to 255: its `minimum`
+/// and `maximum`, when declared, admit them, and it declares none of the keywords that can
+/// refuse some of them (`enum`, `const`, `exclusiveMinimum`, `exclusiveMaximum`,
+/// `multipleOf`). The bounds are read at the widest width: a contract that does not size its
+/// integers makes the property an i64 whatever its bounds, so a `maximum` past i64::MAX
+/// still admits every decimals.
+fn admits_every_decimals(map: &BTreeMap<String, &Value>) -> Result<bool, DataContractError> {
+    let minimum = map
+        .get_optional_integer::<i128>(property_names::MINIMUM)?
+        .unwrap_or(i128::MIN);
+    let maximum = map
+        .get_optional_integer::<i128>(property_names::MAXIMUM)?
+        .unwrap_or(i128::MAX);
+    Ok(minimum <= 0
+        && maximum >= i128::from(u8::MAX)
+        && [
+            property_names::ENUM,
+            property_names::CONST,
+            property_names::EXCLUSIVE_MINIMUM,
+            property_names::EXCLUSIVE_MAXIMUM,
+            property_names::MULTIPLE_OF,
+        ]
+        .iter()
+        .all(|keyword| !map.contains_key(*keyword)))
+}
+
+/// Why a property generated by `function`, a token's decimals, is refused when one of the
+/// schemas applying to it does not admit them all ([`admits_every_decimals`]).
+fn decimals_admission_refusal(function: SystemFunction) -> String {
+    format!(
+        "function {function} generates a token's decimals, so it is only allowed on an \
+         integer property that admits every value from 0 to 255 (no minimum above 0, no \
+         maximum below 255, no enum, const, exclusiveMinimum, exclusiveMaximum or multipleOf)"
+    )
+}
+
+/// Walks the dotted `path` of `schema`, a document type's, as written: from the root, through
+/// each object holding the property, to the property. Refuses, as the end of a sentence
+/// beginning "the property", a schema on the way declared with a `$ref`, and an object on the
+/// way (the root included) declaring `const` or `enum`. `Ok` when the walk reaches the
+/// property; a path the walk cannot follow is the parse's to report, which found it.
+fn refuse_state_generated_schema_path(schema: &Value, path: &str) -> Result<(), String> {
+    let mut declared = schema
+        .to_btree_ref_string_map()
+        .map_err(|error| format!("could not be read from the schema ({error})"))?;
+    let mut walked: Option<&str> = None;
+    let mut segments = path
+        .match_indices('.')
+        .map(|(index, _)| index)
+        .chain([path.len()]);
+    loop {
+        let name = walked.map_or("the document type".to_string(), |walked| {
+            format!("\"{walked}\"")
+        });
+        if declared.contains_key(property_names::REF) {
+            return Err(format!(
+                "the property and every object holding it must be declared in place, and \
+                 {name} is declared with a $ref"
+            ));
+        }
+        let Some(end) = segments.next() else {
+            return Ok(());
+        };
+        if let Some(keyword) = [property_names::CONST, property_names::ENUM]
+            .into_iter()
+            .find(|keyword| declared.contains_key(*keyword))
+        {
+            return Err(format!(
+                "the property may not sit inside an object declaring {keyword}, as {name} \
+                 does (to allow some tokens only, declare enum on the token property)"
+            ));
+        }
+        let segment = &path[walked.map_or(0, |walked| walked.len() + 1)..end];
+        let Some(next) = declared
+            .get(property_names::PROPERTIES)
+            .and_then(|properties| properties.to_btree_ref_string_map().ok())
+            .and_then(|properties| properties.get(segment).copied())
+            .and_then(|next| next.to_btree_ref_string_map().ok())
+        else {
+            return Ok(());
+        };
+        declared = next;
+        walked = Some(&path[..end]);
+    }
+}
+
 /// Checks every `generatedFrom` declaration of a document type against the
 /// properties its parameters name, once all of them are parsed. Each
 /// parameter:
@@ -3289,7 +3457,14 @@ fn apply_generated_from_v1(
 /// indexOnly delete supplies its values again, which the platform could not
 /// check against a kept value), and the property may not be in a contested index
 /// (a client, which holds no state, leaves the property out and could not tell
-/// whether the document joins a contest).
+/// whether the document joins a contest). A client also leaves the value out of
+/// the document it checks, whose schema check reads a stand-in the property's own
+/// schema admits, so no other schema may judge the value: the property and every
+/// object holding it are declared in place, without a `$ref` (a definition, the
+/// keywords beside the `$ref` and the definition's own references all apply to a
+/// document), and no object holding it, the root included, declares `const` or
+/// `enum`, which compare the whole object, the value included
+/// ([`refuse_state_generated_schema_path`]).
 ///
 /// Owned by parser generation 3: the only generation that admits the keyword.
 pub(super) fn validate_generated_from_declarations(
@@ -3339,21 +3514,42 @@ pub(super) fn validate_generated_from_declarations(
                     generated_from.function, index.name
                 )));
             }
+            // A client leaves the value out, and its schema check reads a stand-in that the
+            // property's own schema admits (`apply_generated_from` 1). Every other schema
+            // applying to the value must then be one this check reads: the property and every
+            // object holding it are declared in place, without a `$ref` (whose definitions,
+            // keywords beside them and further references a document is checked against
+            // too), and no such object, the document type's root included, declares `const`
+            // or `enum`, which compare the whole object, the value included
+            refuse_state_generated_schema_path(&document_type.schema, path).map_err(|message| {
+                structure_error(format!(
+                    "function {} reads state, which a client cannot, so {message}: the \
+                         client could not tell whether its document matches",
+                    generated_from.function
+                ))
+            })?;
         }
 
+        // The kind of property a param names: the messages of the string functions are
+        // those protocol version 14 gives
+        let (param_kind, a_param_kind) = match generated_from.function {
+            SystemFunction::Token(_) => ("identifier", "an identifier"),
+            SystemFunction::StringTransformation(_) | SystemFunction::Hash(_) => {
+                ("string", "a string")
+            }
+        };
         for param in generated_from.property_params() {
             if param == path {
-                return Err(structure_error(
-                    "reads the property itself: name other string properties of the document \
-                     type"
-                        .to_string(),
-                ));
+                return Err(structure_error(format!(
+                    "reads the property itself: name other {param_kind} properties of the \
+                     document type"
+                )));
             }
             let Some(param_property) = flattened_properties.get(param) else {
                 if names_an_object(flattened_properties, param) {
                     return Err(structure_error(format!(
-                        "param \"{param}\" is an object, not a string property: name one of its \
-                         string members"
+                        "param \"{param}\" is an object, not {a_param_kind} property: name \
+                         one of its {param_kind} members"
                     )));
                 }
                 return Err(structure_error(format!(
@@ -3460,7 +3656,9 @@ pub(super) fn apply_property_constraints(
         // Version 1 (protocol version 15) differs in the rule parse alone, which dispatches
         // on the same version: a byte array binds a countOf or sumOf filter key
         // (`aggregate_binding_kind`), and `validate_property_constraint_aggregates` admits a
-        // byte array key bound to one
+        // byte array key bound to one; and a filter may match a key by the elements of an
+        // array (`aggregate_elements_parsed`), which `validate_rule_limits` counts as the
+        // state reads it makes
         Some(0) | Some(1) => apply_property_constraints_v0(
             document_type,
             schema_defs,
@@ -3508,7 +3706,12 @@ fn apply_property_constraints_v0(
     }
 
     if full_validation {
-        validate_rule_limits(&constraints, &structure_error, platform_version)?;
+        validate_rule_limits(
+            &constraints,
+            &document_type.flattened_properties,
+            &structure_error,
+            platform_version,
+        )?;
     }
 
     document_type.property_constraints = constraints;
@@ -3528,8 +3731,15 @@ fn apply_property_constraints_v0(
 /// each rule of at most `max_property_constraint_nodes` nodes, and no `anyOf`
 /// or `allOf` listing the same condition twice. `propertyConstraints` and
 /// `deleteConstraints` are each held to them on their own.
+///
+/// A total matching a key by the elements of an array of the type
+/// ([`AggregateBinding::Elements`], parsed from protocol version 15 only) reads
+/// one total from state per element, so it counts as the `maxItems` of that
+/// array, read from `flattened_properties`; every other total counts as one,
+/// as before.
 fn validate_rule_limits(
     constraints: &BTreeMap<String, PropertyConstraint>,
+    flattened_properties: &IndexMap<String, DocumentProperty>,
     structure_error: &dyn Fn(String) -> DataContractError,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
@@ -3546,7 +3756,9 @@ fn validate_rule_limits(
         .values()
         .flat_map(PropertyConstraint::aggregate_reads)
         .collect::<BTreeSet<_>>()
-        .len();
+        .into_iter()
+        .map(|read| aggregate_state_reads(read, flattened_properties))
+        .fold(0usize, usize::saturating_add);
     if aggregates > usize::from(max_aggregates) {
         return Err(structure_error(format!(
             "reads {aggregates} distinct countOf and sumOf totals, above the maximum of \
@@ -3568,6 +3780,24 @@ fn validate_rule_limits(
         }
     }
     Ok(())
+}
+
+/// How many totals `read` takes from state for one document: one, or, when it
+/// matches a key by the elements of an array of the type
+/// ([`AggregateRead::elements_path`]), one per element the array may hold, its
+/// `maxItems`. A path naming no typed array counts as one here and is refused
+/// where the rule's reads are checked.
+fn aggregate_state_reads(
+    read: &AggregateRead,
+    flattened_properties: &IndexMap<String, DocumentProperty>,
+) -> usize {
+    read.elements_path()
+        .and_then(|path| flattened_properties.get(path))
+        .and_then(|property| match &property.property_type {
+            DocumentPropertyType::TypedArray(array) => Some(usize::from(array.max_items)),
+            _ => None,
+        })
+        .unwrap_or(1)
 }
 
 /// Reads the `deleteConstraints` keyword onto the document type: the rules the
@@ -3650,7 +3880,12 @@ fn apply_delete_constraints_v0(
     }
 
     if full_validation {
-        validate_rule_limits(&constraints, &structure_error, platform_version)?;
+        validate_rule_limits(
+            &constraints,
+            &document_type.flattened_properties,
+            &structure_error,
+            platform_version,
+        )?;
     }
 
     document_type.delete_constraints = constraints;
@@ -4155,6 +4390,8 @@ pub(super) fn validate_property_constraint_reads(
         // The value a key is matched by is always there, so that every write reads
         // the total of the documents matching it: a property the document could leave
         // out, or whose enclosing object it could, would match nothing
+        // A list matched by its elements (`AggregateBinding::Elements`) may be left
+        // out: it then holds no element, and the total is 0
         for binding in read.filter.values() {
             let AggregateBinding::Property { path, .. } = binding else {
                 continue;
@@ -4387,6 +4624,14 @@ fn referencing_property_error(document_type: DocumentTypeRef, reference: &str) -
                 .to_string(),
         );
     }
+    if target.as_dynamic_document_reference().is_some() {
+        return Some(
+            "whose refersTo names its target through the referring document: the document type \
+             a rule reads through is one the schema names, known when the contract is \
+             registered"
+                .to_string(),
+        );
+    }
     let Some(declaration) = target.as_any_document_reference() else {
         return Some(
             "whose refersTo names an identity, a contract, a token or a key, not a document"
@@ -4604,9 +4849,7 @@ fn referenced_textual_read(
             continue;
         }
         let spells = match kind {
-            WhereLiteralKind::Identifier => {
-                Identifier::from_string(constant, Encoding::Base58).is_ok()
-            }
+            WhereLiteralKind::Identifier => Identifier::from_base58_text(constant).is_some(),
             WhereLiteralKind::Bytes => hex::decode(constant).is_ok_and(|bytes| {
                 let DocumentPropertyType::ByteArray(sizes) = element_type else {
                     return true;
@@ -5041,7 +5284,9 @@ impl AggregateKeyKind {
 ///
 /// Versioned on `parse_property_constraints`, the version that parsed the rules:
 /// 1 (protocol version 15) also admits a byte array key bound to a byte array
-/// property ([`AggregateKeyKind::of_admitting_byte_arrays`]). Before 14 (`None`)
+/// property ([`AggregateKeyKind::of_admitting_byte_arrays`]), and a key matched
+/// by the elements of a typed array of the declaring type
+/// ([`AggregateBinding::Elements`]), which only its parse produces. Before 14 (`None`)
 /// no rule parses, so version 0 finds nothing to check.
 pub(in crate::data_contract::document_type::class_methods) fn validate_property_constraint_aggregates(
     document_types: &BTreeMap<String, DocumentType>,
@@ -5079,6 +5324,11 @@ struct AggregateKeyGrammar {
     keys: &'static str,
     values: &'static str,
 }
+
+/// What a key may be matched by the elements of ([`AggregateBinding::Elements`]), in a
+/// refusal. Only `parse_property_constraints` 1 parses one.
+const AGGREGATE_ELEMENTS: &str = "an \"in\" names a typed array of the document whose elements \
+                                  are integers, strings or identifiers";
 
 /// `parse_property_constraints` 0: integer, string and identifier keys.
 const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
@@ -5229,8 +5479,7 @@ fn validate_property_constraint_aggregates_with(
                                     )));
                                 }
                                 AggregateKeyKind::Identifier => {
-                                    if Identifier::from_string(constant, Encoding::Base58).is_err()
-                                    {
+                                    if Identifier::from_base58_text(constant).is_none() {
                                         return Err(error(format!(
                                             "{totals} with \"{key}\" at \"{constant}\", which is \
                                              not a base58 identifier"
@@ -5254,6 +5503,40 @@ fn validate_property_constraint_aggregates_with(
                                 }
                             };
                             (format!("the constant \"{constant}\""), kind)
+                        }
+                        // Parsed only under `parse_property_constraints` 1 (protocol
+                        // version 15): no rule holds one under the grammar of 0
+                        AggregateBinding::Elements { path, .. } => {
+                            // What a document adds to a total of its own type is
+                            // matched key by key against one value each
+                            // (`AggregateRead::contribution`), which a list is not
+                            if read.of_own_type {
+                                return Err(error(format!(
+                                    "{totals}, its own type, with \"{key}\" at any element of \
+                                     \"{path}\": a total of the rule's own type matches every \
+                                     key by a single value"
+                                )));
+                            }
+                            let property_type = declaring
+                                .flattened_properties()
+                                .get(path)
+                                .map(|property| &property.property_type);
+                            let kind = match property_type {
+                                Some(DocumentPropertyType::TypedArray(array)) => {
+                                    AggregateKeyKind::of(&array.item_type)
+                                }
+                                _ => None,
+                            };
+                            let Some(kind) = kind else {
+                                return Err(error(format!(
+                                    "{totals} with \"{key}\" at any element of \"{path}\", \
+                                     which has type {}: {AGGREGATE_ELEMENTS}",
+                                    property_type.map_or("none".to_string(), |property_type| {
+                                        property_type.name()
+                                    }),
+                                )));
+                            };
+                            (format!("an element of \"{path}\""), kind)
                         }
                         AggregateBinding::Property { path, .. } => {
                             let property_type = declaring
@@ -8884,9 +9167,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn should_reject_required_since_on_nested_property() {
-        let result = try_document_type_from_schema(json!({
+    /// An object whose member `inner` carries `requiredSince` 2, listed in the object's
+    /// `required` when `listed`.
+    fn nested_required_since_schema(listed: bool) -> serde_json::Value {
+        json!({
             "type": "object",
             "properties": {
                 "outer": {
@@ -8895,17 +9179,104 @@ mod tests {
                     "properties": {
                         "inner": {"type": "string", "position": 0, "maxLength": 60, "requiredSince": 2},
                     },
-                    "required": ["inner"],
+                    "required": if listed { json!(["inner"]) } else { json!([]) },
                     "additionalProperties": false
                 },
             },
             "required": [],
             "additionalProperties": false
-        }));
+        })
+    }
+
+    #[test]
+    fn should_reject_required_since_on_nested_property_at_protocol_version_14() {
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
+        let result = try_document_type_from_schema_on_version(
+            nested_required_since_schema(true),
+            platform_version,
+        );
 
         assert!(
             result.is_err(),
-            "requiredSince on a nested property must be rejected"
+            "requiredSince on a nested property must be rejected at protocol version 14"
+        );
+    }
+
+    #[test]
+    fn should_parse_required_since_on_a_nested_property_its_object_requires() {
+        let document_type = try_document_type_from_schema(nested_required_since_schema(true))
+            .expect("a nested member its object requires may carry requiredSince");
+
+        let DocumentPropertyType::Object(members) =
+            &document_type.properties()["outer"].property_type
+        else {
+            panic!("expected outer to parse as an object");
+        };
+        let inner = &members["inner"];
+        assert!(inner.required);
+        assert_eq!(inner.required_since, Some(2));
+        assert!(
+            !inner.always_required(),
+            "a member required from a contract version is stored like an optional one"
+        );
+    }
+
+    /// A `$defs` definition's own `required` is not read for storage (its members are stored as
+    /// optional), so a member it alone lists may not carry `requiredSince`: the refusal says
+    /// where the list that may name it is written.
+    #[test]
+    fn should_reject_required_since_on_a_member_only_its_definition_requires() {
+        let platform_version = PlatformVersion::latest();
+        let config =
+            DataContractConfig::default_for_version(platform_version).expect("config should build");
+        let defs = BTreeMap::from([(
+            "m".to_string(),
+            platform_value::to_value(json!({
+                "type": "object",
+                "properties": {
+                    "x": {"type": "string", "position": 0, "maxLength": 60, "requiredSince": 1},
+                },
+                "required": ["x"],
+                "additionalProperties": false
+            }))
+            .expect("definition should convert"),
+        )]);
+        let schema = platform_value::to_value(json!({
+            "type": "object",
+            "properties": {
+                "meta": {"$ref": "#/$defs/m", "position": 0},
+            },
+            "additionalProperties": false
+        }))
+        .expect("schema should convert");
+
+        let error = DocumentType::try_from_schema(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "msg",
+            schema,
+            Some(&defs),
+            &BTreeMap::new(),
+            &config,
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .expect_err("a member only its definition requires may not carry requiredSince");
+        assert!(
+            error.to_string().contains("beside the $ref"),
+            "the refusal should name where the list goes, got {error}"
+        );
+    }
+
+    #[test]
+    fn should_reject_required_since_on_a_nested_property_its_object_does_not_require() {
+        let result = try_document_type_from_schema(nested_required_since_schema(false));
+
+        assert!(
+            result.is_err(),
+            "requiredSince on a nested property its object does not require must be rejected"
         );
     }
 

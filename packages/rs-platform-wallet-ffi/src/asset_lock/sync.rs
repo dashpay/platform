@@ -139,7 +139,6 @@ fn forwarded(timeout: Option<Duration>) -> Option<Duration> {
 /// with a fallible return. Don't relax the signature without
 /// hardening the body.
 fn parse_outpoint(txid: *const [u8; 32], vout: u32) -> dashcore::OutPoint {
-    use dashcore::hashes::Hash;
     let txid_bytes = unsafe { *txid };
     dashcore::OutPoint {
         txid: dashcore::Txid::from_slice(&txid_bytes).expect("txid is 32 bytes"),
@@ -220,6 +219,37 @@ pub unsafe extern "C" fn asset_lock_manager_resume(
     out_proof_len: *mut usize,
     out_derivation_path: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("asset-lock resume", || {
+        asset_lock_manager_resume_inner(
+            handle,
+            txid,
+            vout,
+            timeout_secs,
+            out_proof_bytes,
+            out_proof_len,
+            out_derivation_path,
+        )
+    })
+}
+
+/// Body of [`asset_lock_manager_resume`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn asset_lock_manager_resume_inner(
+    handle: Handle,
+    txid: *const [u8; 32],
+    vout: u32,
+    timeout_secs: u64,
+    out_proof_bytes: *mut *mut u8,
+    out_proof_len: *mut usize,
+    out_derivation_path: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
     check_ptr!(txid);
     check_ptr!(out_proof_bytes);
     check_ptr!(out_proof_len);
@@ -246,15 +276,21 @@ pub unsafe extern "C" fn asset_lock_manager_resume(
         }
     };
     let (proof, path) = unwrap_result_or_return!(result);
-    let bytes = unwrap_result_or_return!(dpp::bincode::encode_to_vec(
-        &proof,
-        dpp::bincode::config::standard()
-    ));
+    // The resumed lock stays tracked: a failure to hand the result back is
+    // `MaybeSent` and names no lock (the tracked asset-lock list offers it). Both fallible steps run before any out-parameter
+    // is written, so a failure leaves nothing for the host to free.
+    let bytes = match dpp::bincode::encode_to_vec(&proof, dpp::bincode::config::standard()) {
+        Ok(bytes) => bytes,
+        Err(e) => return super::lock_handoff_failure(handle, out_point, e.into()),
+    };
+    let path_c = match CString::new(path.to_string()) {
+        Ok(path_c) => path_c,
+        Err(e) => return super::lock_handoff_failure(handle, out_point, e.into()),
+    };
     let len = bytes.len();
     let boxed = bytes.into_boxed_slice();
     *out_proof_bytes = Box::into_raw(boxed) as *mut u8;
     *out_proof_len = len;
-    let path_c = unwrap_result_or_return!(CString::new(path.to_string()));
     *out_derivation_path = path_c.into_raw();
     PlatformWalletFFIResult::ok()
 }
@@ -301,6 +337,26 @@ pub unsafe extern "C" fn asset_lock_manager_resume(
 /// from the record.
 #[no_mangle]
 pub unsafe extern "C" fn asset_lock_manager_catch_up_blocking(
+    handle: Handle,
+    txid: *const [u8; 32],
+    vout: u32,
+    timeout_secs: u64,
+) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("asset-lock catch-up", || {
+        asset_lock_manager_catch_up_blocking_inner(handle, txid, vout, timeout_secs)
+    })
+}
+
+/// Body of [`asset_lock_manager_catch_up_blocking`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn asset_lock_manager_catch_up_blocking_inner(
     handle: Handle,
     txid: *const [u8; 32],
     vout: u32,
@@ -371,25 +427,7 @@ pub unsafe extern "C" fn asset_lock_manager_catch_up_blocking(
                 error = %e,
                 "asset_lock_manager_catch_up_blocking: resume_asset_lock failed"
             );
-            match e {
-                // Double-spend verdicts route through the typed conversion
-                // so the host receives the real code. In practice that is
-                // always the provisional ErrorAssetLockInputContested
-                // (48), which bounds the wait but keeps the lock for a
-                // later retry: the resume never raises the terminal
-                // ErrorAssetLockInputConflict (47), which stays reserved
-                // for a finalized-ancestry proof the wallet cannot make.
-                // 47 is matched anyway so the reserved code would cross
-                // intact rather than flattening the day it ships.
-                // Flattening either to ErrorWalletOperation would leave
-                // the host with a spinner it can never resolve.
-                conflict @ (PlatformWalletError::AssetLockInputConflict { .. }
-                | PlatformWalletError::AssetLockInputContested { .. }) => conflict.into(),
-                other => PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorWalletOperation,
-                    format!("{}", other),
-                ),
-            }
+            catch_up_error_result(e)
         }
     }
 }
@@ -456,17 +494,56 @@ pub unsafe extern "C" fn asset_lock_manager_recover(
     PlatformWalletFFIResult::ok()
 }
 
+/// The result a failed catch-up resume reports: the double-spend verdicts and
+/// the input-cap refusal keep their typed codes, everything else folds into
+/// `ErrorWalletOperation`; every arm keeps the error's payment class.
+fn catch_up_error_result(e: PlatformWalletError) -> PlatformWalletFFIResult {
+    // Read through the payment-class wrapper: a contested lock the
+    // resume names no held lock for keeps its typed code.
+    match e.dispatched_source() {
+        // Double-spend verdicts route through the typed conversion
+        // so the host receives the real code. In practice that is
+        // always the provisional ErrorAssetLockInputContested
+        // (48), which bounds the wait but keeps the lock for a
+        // later retry: the resume never raises the terminal
+        // ErrorAssetLockInputConflict (47), which stays reserved
+        // for a finalized-ancestry proof the wallet cannot make.
+        // 47 is matched anyway so the reserved code would cross
+        // intact rather than flattening the day it ships.
+        // Flattening either to ErrorWalletOperation would leave
+        // the host with a spinner it can never resolve.
+        //
+        // The input-cap refusal (60) crosses typed for the same
+        // reason: a lock over the cap is never re-sent, so every
+        // catch-up of it ends here, and only the code tells the
+        // host why this row will not complete.
+        PlatformWalletError::AssetLockInputConflict { .. }
+        | PlatformWalletError::AssetLockInputContested { .. }
+        | PlatformWalletError::AssetLockTooManyInputs { .. } => e.into(),
+        // The fold keeps the error's payment-delivery class, so a
+        // proof wait that timed out still names the lock it holds.
+        _ => PlatformWalletFFIResult::err_from_wallet_error(
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            format!("{}", e),
+            &e,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        asset_lock_manager_catch_up_blocking, asset_lock_manager_resume, resume_timeout,
-        timeout_probe, validate_asset_lock_proof_size, MAX_ASSET_LOCK_PROOF_SIZE_BYTES,
-        MAX_TIMEOUT_SECS,
+        asset_lock_manager_catch_up_blocking, asset_lock_manager_resume, catch_up_error_result,
+        resume_timeout, timeout_probe, validate_asset_lock_proof_size,
+        MAX_ASSET_LOCK_PROOF_SIZE_BYTES, MAX_TIMEOUT_SECS,
     };
     use crate::error::PlatformWalletFFIResultCode;
     use crate::handle::{Handle, ASSET_LOCK_MANAGER_STORAGE};
     use crate::runtime::runtime;
+    use dashcore::{OutPoint, Transaction, TxIn, Txid};
+    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use platform_wallet::test_support::{test_platform_wallet_manager, NoopTestPersister};
+    use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
     use platform_wallet::PlatformWalletManager;
     use std::os::raw::c_char;
     use std::sync::Arc;
@@ -595,9 +672,9 @@ mod tests {
         assert_eq!(
             code,
             PlatformWalletFFIResultCode::ErrorWalletOperation,
-            "the catch-up maps every resume failure but a double-spend verdict \
-             to this one code, so this proves the resume ran rather than the \
-             handle lookup missing"
+            "the catch-up maps every resume failure it does not pass through \
+             typed to this one code, so this proves the resume ran rather than \
+             the handle lookup missing"
         );
         assert_eq!(
             recorded,
@@ -607,6 +684,92 @@ mod tests {
         );
         let bound = recorded[0].expect("a non-zero request is bounded");
         let _deadline = std::time::Instant::now() + bound;
+
+        ASSET_LOCK_MANAGER_STORAGE.remove(handle);
+    }
+
+    /// The launch catch-up must hand the host the typed input-cap refusal,
+    /// not the generic code every other resume failure flattens to: the
+    /// row is never re-sent, so this code is all the host learns about it.
+    /// The row is tracked the way a restored one is, over a transaction
+    /// with one input more than the cap. It carries no asset-lock payload:
+    /// the resume asks only DPP's input check, which reads the input count
+    /// and nothing else.
+    #[test]
+    fn should_keep_a_contested_lock_typed_when_the_resume_names_no_held_lock() {
+        use platform_wallet::PlatformWalletError;
+        let contested = PlatformWalletError::AssetLockInputContested {
+            out_point: OutPoint::new(Txid::from_byte_array([1u8; 32]), 0),
+            input: OutPoint::new(Txid::from_byte_array([2u8; 32]), 1),
+            spent_by: Txid::from_byte_array([3u8; 32]),
+            height: None,
+        };
+        let wrapped = PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: None,
+            source: Box::new(contested),
+        };
+        let result = catch_up_error_result(wrapped);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockInputContested
+        );
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+    }
+
+    #[test]
+    fn should_keep_the_input_cap_refusal_typed_through_the_exported_catch_up() {
+        let (manager, handle) = live_manager_handle();
+        let asset_locks = runtime().block_on(async {
+            let wallet_id = manager.wallet_ids().await[0];
+            let wallet = manager
+                .get_wallet(&wallet_id)
+                .await
+                .expect("the manager just registered this wallet");
+            Arc::clone(wallet.asset_locks())
+        });
+        let transaction = Transaction {
+            version: 3,
+            lock_time: 0,
+            input: (0..101)
+                .map(|vout| TxIn {
+                    previous_output: OutPoint::new(Txid::from_byte_array([9u8; 32]), vout),
+                    ..TxIn::default()
+                })
+                .collect(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        let out_point = OutPoint::new(transaction.txid(), 0);
+        asset_locks.recover_asset_lock_blocking(
+            transaction,
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            out_point,
+            None,
+        );
+
+        let result = unsafe {
+            asset_lock_manager_catch_up_blocking(
+                handle,
+                &out_point.txid.to_byte_array(),
+                out_point.vout,
+                1,
+            )
+        };
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
+        );
+        let tracked = asset_locks.list_tracked_locks_blocking();
+        assert_eq!(tracked.len(), 1, "the refused row stays tracked");
+        assert_eq!(tracked[0].out_point, out_point);
+        assert_eq!(tracked[0].status, AssetLockStatus::Broadcast);
 
         ASSET_LOCK_MANAGER_STORAGE.remove(handle);
     }

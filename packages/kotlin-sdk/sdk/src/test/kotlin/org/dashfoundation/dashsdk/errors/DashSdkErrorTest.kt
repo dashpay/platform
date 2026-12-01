@@ -20,6 +20,15 @@ class DashSdkErrorTest {
     }
 
     @Test
+    fun shouldPreserveAssetLockRecipientMismatchAsATypedRefusal() {
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 61, "cannot be resumed to")
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockRecipientMismatch)
+        assertEquals(native.message, mapped.message)
+        assertFalse(mapped.isRetryable)
+    }
+
+    @Test
     fun mapsNativeCodesToHierarchy() {
         // Codes mirror DashSDKErrorCode in rs-sdk-ffi/src/error.rs.
         val cases = mapOf(
@@ -33,6 +42,7 @@ class DashSdkErrorTest {
             8 to DashSdkError.Timeout::class,
             9 to DashSdkError.NotImplemented::class,
             10 to DashSdkError.DriveInternalError::class,
+            11 to DashSdkError.StateTransitionResultUnconfirmed::class,
             99 to DashSdkError.InternalError::class,
         )
         cases.forEach { (code, expected) ->
@@ -40,6 +50,19 @@ class DashSdkErrorTest {
             assertEquals("code $code", expected, mapped::class)
             assertEquals("boom", mapped.message)
         }
+    }
+
+    @Test
+    fun shouldPreserveUnconfirmedSubmissionWithoutRetrying() {
+        val detail = "State transition may have executed: wait timeout after nonce rejection"
+        val native = DashSDKException(11, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.StateTransitionResultUnconfirmed)
+        assertEquals(detail, mapped.message)
+        assertEquals(native, mapped.cause)
+        assertNull(mapped.consensusError)
+        assertFalse(mapped.isRetryable)
+        assertTrue(mapped.userMessage.contains("before submitting again"))
     }
 
     @Test
@@ -68,6 +91,17 @@ class DashSdkErrorTest {
             assertEquals(native, mapped.cause)
             assertFalse(mapped.isRetryable)
         }
+    }
+
+    @Test
+    fun shouldMapAnUnreadableIdentityBalanceToItsOwnType() {
+        val message = "identity balance unavailable for 7y3Q"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 58, message)
+        val mapped = DashSdkError.fromNative(native)
+
+        assertTrue(mapped is DashSdkError.PlatformWallet.IdentityBalanceUnavailable)
+        assertEquals(message, mapped.message)
+        assertEquals(native, mapped.cause)
     }
 
     @Test
@@ -123,7 +157,7 @@ class DashSdkErrorTest {
             DashSdkError.fromNative(DashSDKException(offset + 18, "ambiguous spend"))
         assertTrue(spendUnconfirmed is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
         assertFalse(
-            "ShieldedSpendUnconfirmed must NOT be retryable (notes stay reserved)",
+            "ShieldedSpendUnconfirmed must NOT be retryable (a retry signs a second transition)",
             spendUnconfirmed.isRetryable,
         )
         // The message must warn against retrying, like the broadcast sibling.
@@ -181,6 +215,8 @@ class DashSdkErrorTest {
         )
         // The message must warn against retrying (distinct from the anchor case).
         assertTrue(broadcastUnconfirmed.message!!.contains("do NOT retry"))
+        assertTrue(broadcastUnconfirmed.message!!.contains("reconcile the original operation"))
+        assertFalse(broadcastUnconfirmed.message!!.contains("inputs reserved"))
 
         // Definitive broadcast rejection (26) must reach callers as its own type,
         // NOT as Generic: it is the definitive counterpart to the ambiguous
@@ -257,6 +293,300 @@ class DashSdkErrorTest {
             "Sync could not be stopped cleanly. Restart the app to use it again.",
             restart.userMessage,
         )
+    }
+
+    @Test
+    fun shouldRouteARequestThatNeedsAPrivateReplyByItsOwnCode() {
+        // PlatformWalletFFIResultCode::ErrorPrivateContactRequestNeedsPrivateReply = 68
+        // (rs-platform-wallet-ffi/src/error.rs); a host catches this type to
+        // accept privately, as the Swift app does on its typed error.
+        val detail = "the contact requests with 9fRYTJZW came or went privately; " +
+            "reply to or rotate with it privately"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 68, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PrivateContactRequestNeedsPrivateReply)
+        assertEquals(detail, mapped.message)
+        assertEquals(detail, mapped.userMessage)
+        assertEquals(native, mapped.cause)
+        assertFalse("the same public call is refused again", mapped.isRetryable)
+    }
+
+    @Test
+    fun shouldTellAPrivateReplyOnABuildWithoutShieldedSupportByItsOwnCode() {
+        val detail = "this contact request needs a private reply, which is paid " +
+            "from the shielded pool; this build has no shielded support"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 69, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedBuildRequired)
+        assertEquals(detail, mapped.message)
+        assertFalse("the same build refuses it again", mapped.isRetryable)
+    }
+
+    @Test
+    fun shouldTellARequestTheNetworkDoesNotServeYetByItsOwnCode() {
+        val detail = "get_private_document_entries needs protocol version 15; " +
+            "the network is proven at protocol version 14"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 70, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ProtocolVersionNotActive)
+        assertEquals(detail, mapped.message)
+    }
+
+    @Test
+    fun shouldReportAPendingPrivateRequestByItsOwnCode() {
+        val detail = "a private contact request to 9fRYTJZW is in flight or not yet read " +
+            "back from the store; sync private contact requests to settle it"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 71, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PrivateContactRequestPending)
+        assertEquals(detail, mapped.message)
+        assertFalse("pending, not a failure to retry", mapped.isRetryable)
+    }
+
+    /** Unrestored private payments hold the wallet: their own code, apart from 71. */
+    @Test
+    fun shouldReportUnrestoredPrivatePaymentsByTheirOwnCode() {
+        val detail = "the wallet's private payments are not restored from the shielded store yet"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 72, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PrivateContactPaymentsNotRestored)
+        assertEquals(detail, mapped.message)
+        assertFalse("held, not a failure to retry", mapped.isRetryable)
+    }
+
+    /** A store that cannot keep a private payment's recovery state has its own code. */
+    @Test
+    fun shouldReportUnsupportedPrivateContactRecoveryByItsOwnCode() {
+        val detail = "the persister does not keep the private contact request scan state atomically"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 73, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported)
+        assertEquals(detail, mapped.message)
+        assertFalse("a configuration error, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * An unfinished private store read has its own code, apart from a
+     * pending request (71): nothing was reserved, and calling again
+     * continues the read.
+     */
+    @Test
+    fun shouldReportAnUnfinishedPrivateStoreReadByItsOwnCode() {
+        val detail = "the private contact request store was not read to its end for 9fRYTJZW"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 74, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PrivateContactStoreNotRead)
+        assertEquals(detail, mapped.message)
+        assertTrue("calling again continues the read", mapped.isRetryable)
+    }
+
+    /**
+     * An SDK pinned below the protocol version has its own code, apart from a
+     * network below it (70), which lifts by itself.
+     */
+    @Test
+    fun shouldReportAnSdkPinnedBelowTheProtocolVersionByItsOwnCode() {
+        val detail = "get_private_document_entries needs protocol version 15; " +
+            "the SDK is pinned at protocol version 14"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 75, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion)
+        assertEquals(detail, mapped.message)
+        assertFalse("only raising the pin lifts it", mapped.isRetryable)
+    }
+
+    /**
+     * A public request awaiting its outcome has its own code, apart from a
+     * private request pending (71): a DashPay sync, not a private one,
+     * settles it.
+     */
+    @Test
+    fun shouldReportAnUnconfirmedPublicRequestByItsOwnCode() {
+        val detail = "a public contact request to this identity awaits its outcome"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 76, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PublicContactRequestUnconfirmed)
+        assertFalse(mapped is DashSdkError.PlatformWallet.PrivateContactRequestPending)
+        assertEquals(detail, mapped.message)
+        assertFalse("a sync settles it, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * A shielded spend run against a plan whose notes moved since has its own
+     * code, apart from an unconfirmed spend (18): nothing was sent, and the
+     * spend needs a new plan and a new confirmation, not a retry.
+     */
+    @Test
+    fun shouldReportAChangedShieldedPlanByItsOwnCode() {
+        val detail = "the shielded spend no longer selects the planned notes"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 77, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedPlanChanged)
+        assertFalse(mapped is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(detail, mapped.message)
+        assertFalse("plan again and confirm, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * A shielded spend the notes cover only with more notes than one
+     * transition spends has its own code: nothing was sent, and a smaller
+     * amount fits, so it is neither a retry nor a balance shortfall (41).
+     */
+    @Test
+    fun shouldReportAShieldedSpendOfTooManyNotesByItsOwnCode() {
+        val detail = "Shielded spend needs 7 notes, more than the 6 one transition can spend"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 78, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedSpendTooManyNotes)
+        assertFalse(mapped is DashSdkError.PlatformWallet.PlatformShieldCapacityExceeded)
+        assertEquals(detail, mapped.message)
+        assertFalse("a smaller amount fits, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * A shielded withdrawal amount outside the protocol bounds has its own
+     * code: nothing was sent, and another amount fits, so it is neither a
+     * retry nor a balance shortfall (41).
+     */
+    @Test
+    fun shouldReportAWithdrawalAmountOutOfRangeByItsOwnCode() {
+        val detail = "Shielded withdrawal amount 1 is outside the allowed range 1000000 to 50000000000000"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 79, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedWithdrawalAmountOutOfRange)
+        assertFalse(mapped is DashSdkError.PlatformWallet.PlatformShieldCapacityExceeded)
+        assertEquals(detail, mapped.message)
+        assertFalse("another amount fits, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * A network on a protocol version this SDK has no tables for has its own
+     * code, apart from a generic build error, so a host can ask for an app
+     * update; a retry does not lift it.
+     */
+    @Test
+    fun shouldReportAnUnsupportedNetworkProtocolVersionByItsOwnCode() {
+        val detail = "The network runs protocol version 16, which this SDK does not support (it supports up to 15); update the app"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 81, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported)
+        assertEquals(detail, mapped.message)
+        assertFalse("only an app update lifts it, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * A failed identity lookup sent nothing: its own code, retryable as it is,
+     * apart from the unmapped SDK errors a host reads as possibly delivered.
+     */
+    @Test
+    fun shouldReportAFailedIdentityLookupByItsOwnCode() {
+        val detail = "could not look up identity on Platform; nothing was sent"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 80, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.IdentityLookupFailed)
+        assertEquals(detail, mapped.message)
+        assertTrue("nothing was sent, so it may be retried as it is", mapped.isRetryable)
+    }
+
+    /**
+     * A note the local tree cannot witness yet is refused before the proof
+     * and the broadcast: its own code, retryable, apart from the generic
+     * wallet failure a host reads as possibly sent.
+     */
+    @Test
+    fun shouldReportAnUnavailableMerkleWitnessByItsOwnCode() {
+        val detail = "Shielded Merkle witness unavailable: no checkpoint of the commitment tree " +
+            "covers the note at position 7 yet; try again after the next shielded sync, " +
+            "which checkpoints the tree"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 88, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedMerkleWitnessUnavailable)
+        assertEquals(detail, mapped.message)
+        assertTrue("nothing was sent, so a retry after sync is safe", mapped.isRetryable)
+    }
+
+    @Test
+    fun shouldReportAMissingIdentityBalanceAsRetryable() {
+        val detail = "Platform returned no balance for the identity"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 58, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.IdentityBalanceUnavailable)
+        assertEquals(detail, mapped.message)
+        assertTrue("nothing was sent, so the read may be retried", mapped.isRetryable)
+    }
+
+    /**
+     * A balance history read that could not reach consistent heights has its own,
+     * retryable code (83), as Swift's `balanceHistoryInconsistentHeights`.
+     */
+    @Test
+    fun shouldReportInconsistentBalanceHistoryHeightsByTheirOwnRetryableCode() {
+        val detail = "page proved at height 11, below height 12"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 83, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.BalanceHistoryInconsistentHeights)
+        assertEquals(detail, mapped.message)
+        assertTrue("the read can be made again", mapped.isRetryable)
+    }
+
+    /**
+     * Code 84: a shielded Clear refused while a shielded operation is in
+     * flight. Typed and retryable, so a host tells it apart from a Clear that
+     * failed and offers the Clear again.
+     */
+    @Test
+    fun shouldReportAShieldedClearRefusedDuringAnOperationByItsOwnRetryableCode() {
+        val detail =
+            "A shielded operation is in progress; clear the shielded state once it has finished"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 84, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedOperationInProgress)
+        assertEquals(detail, mapped.message)
+        assertTrue("Clear can be requested again", mapped.isRetryable)
+    }
+
+    /**
+     * A refused tip has its own code (85), apart from a spend that may have
+     * left the wallet (18): nothing was sent, and a shielded sync lifts it.
+     */
+    @Test
+    fun shouldReportARefusedShieldedTipByItsOwnCode() {
+        val detail = "A shielded payment to this recipient is still being sent or is unresolved"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 85, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedTipPending)
+        assertFalse(mapped is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(detail, mapped.message)
+        assertFalse("a shielded sync lifts it, not a retry", mapped.isRetryable)
+    }
+
+    /**
+     * A tip refused because the contact's name moved to another identity has
+     * its own code (86): nothing was sent, and sending again does not help.
+     */
+    @Test
+    fun shouldReportATipToAMovedContactNameByItsOwnCode() {
+        val detail = "This username now belongs to identity B, not to the expected identity A"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 86, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch)
+        assertEquals(detail, mapped.message)
+        assertFalse("the recipient is picked again, not retried", mapped.isRetryable)
+    }
+
+    /**
+     * A busy shielded balance read has its own retryable code (87), apart
+     * from a read that failed (6): the host keeps the last state and reads
+     * again.
+     */
+    @Test
+    fun shouldReportABusyShieldedBalanceReadByItsOwnRetryableCode() {
+        val detail = "shielded identity balance busy; retry after sync releases its locks"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 87, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedBalanceBusy)
+        assertEquals(detail, mapped.message)
+        assertTrue("the read can be made again", mapped.isRetryable)
     }
 
     @Test

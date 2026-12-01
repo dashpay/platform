@@ -5,6 +5,7 @@ use crate::error::Error;
 use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::block::epoch::Epoch;
+use dpp::decision_proposal::multiple_choice_proposal_processing_fee;
 use dpp::fee::Credits;
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 
 use dpp::version::PlatformVersion;
+use drive::drive::votes::resolved::votes::ResolvedVote;
 use drive::state_transition_action::StateTransitionAction;
 
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -186,7 +188,6 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
         additional_fixed_fee_cost: Option<Credits>,
     },
     /// A drive event that is free
-    #[allow(dead_code)] // TODO investigate why `variant `Free` is never constructed`
     Free {
         /// the operations that should be performed
         operations: Vec<DriveOperation<'a>>,
@@ -314,6 +315,12 @@ impl ExecutionEvent<'_> {
                 // Read off the transitions as state validation left them: one it replaced with
                 // a nonce bump owes no action fee.
                 let action_fees = batch_action.resolved_action_fees()?;
+                // Each multiple choice proposal the batch creates (protocol version 15) pays a
+                // flat processing fee: it opens no poll, so it prefunds no votes. The fee
+                // schedules before that version carry 0, and no such proposal exists there.
+                let multiple_choice_proposal_fees = batch_action
+                    .multiple_choice_proposals_created()
+                    .saturating_mul(multiple_choice_proposal_processing_fee(platform_version));
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
@@ -323,7 +330,8 @@ impl ExecutionEvent<'_> {
                         added_to_balance_outputs: None,
                         operations,
                         execution_operations: execution_context.operations_consume(),
-                        additional_fixed_fee_cost: None,
+                        additional_fixed_fee_cost: (multiple_choice_proposal_fees > 0)
+                            .then_some(multiple_choice_proposal_fees),
                         user_fee_increase,
                         signing_key_limits,
                         gas_sponsor,
@@ -335,9 +343,19 @@ impl ExecutionEvent<'_> {
                     )))
                 }
             }
-            StateTransitionAction::MasternodeVoteAction(_) => {
+            StateTransitionAction::MasternodeVoteAction(ref masternode_vote_action) => {
+                // A vote on an emergency switch (protocol version 16) answers no poll, so no
+                // fund pays for it: it is free, and bounded by how many times an evonode may
+                // change its flip.
+                let is_free = matches!(
+                    masternode_vote_action.vote_ref(),
+                    ResolvedVote::EmergencySwitchVote(_)
+                );
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
+                if is_free {
+                    return Ok(ExecutionEvent::Free { operations });
+                }
 
                 Ok(ExecutionEvent::PaidFixedCost {
                     operations,
@@ -635,6 +653,21 @@ impl ExecutionEvent<'_> {
             }
             StateTransitionAction::TokenPurchaseFromShieldedPoolAction(ref pool_action) => {
                 let fee_amount = pool_action.fee_amount();
+                let operations =
+                    action.into_high_level_drive_operations(epoch, platform_version)?;
+                Ok(ExecutionEvent::PaidFromShieldedPool {
+                    operations,
+                    fees_to_add_to_pool: fee_amount,
+                    added_to_balance_outputs: None,
+                    chargeable_failure: false,
+                })
+            }
+            StateTransitionAction::PrivateDocumentCreateFromShieldedPoolAction(
+                ref private_document_action,
+            ) => {
+                // Pool-paid exactly like ShieldedTransfer: the whole value balance is the fee,
+                // routed to the fee pools. Nothing is credited outside the pool.
+                let fee_amount = private_document_action.fee_amount();
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {

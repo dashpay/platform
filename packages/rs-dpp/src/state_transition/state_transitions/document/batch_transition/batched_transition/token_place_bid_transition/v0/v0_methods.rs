@@ -26,6 +26,10 @@ pub trait TokenPlaceBidTransitionV0Methods: TokenBaseTransitionAccessors {
     fn price(&self) -> Credits;
 
     fn set_price(&mut self, price: Credits);
+
+    fn max_total_price(&self) -> Credits;
+
+    fn set_max_total_price(&mut self, max_total_price: Credits);
 }
 
 impl TokenPlaceBidTransitionV0Methods for TokenPlaceBidTransitionV0 {
@@ -43,5 +47,13 @@ impl TokenPlaceBidTransitionV0Methods for TokenPlaceBidTransitionV0 {
 
     fn set_price(&mut self, price: Credits) {
         self.price = price;
+    }
+
+    fn max_total_price(&self) -> Credits {
+        self.max_total_price
+    }
+
+    fn set_max_total_price(&mut self, max_total_price: Credits) {
+        self.max_total_price = max_total_price;
     }
 }

@@ -62,6 +62,36 @@ fn stored_error(message: String) -> ProtocolError {
     ProtocolError::CorruptedSerialization(format!("stored document type: {message}"))
 }
 
+/// Deletion policy encoded where earlier compiled types stored a boolean. The first two
+/// variants preserve the boolean's bytes; only erasable history uses the third variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
+enum StoredDeletion {
+    NotDeletable,
+    Deletable,
+    DeletableAndErasable,
+}
+
+impl StoredDeletion {
+    fn of(deletable: bool, erasable: bool) -> Result<Self, ProtocolError> {
+        match (deletable, erasable) {
+            (false, false) => Ok(Self::NotDeletable),
+            (true, false) => Ok(Self::Deletable),
+            (true, true) => Ok(Self::DeletableAndErasable),
+            (false, true) => Err(stored_error("erasable type cannot be deleted".to_string())),
+        }
+    }
+    fn into_parts(self, keeps_history: bool) -> Result<(bool, bool), ProtocolError> {
+        match self {
+            Self::NotDeletable => Ok((false, false)),
+            Self::Deletable => Ok((true, false)),
+            Self::DeletableAndErasable if keeps_history => Ok((true, true)),
+            Self::DeletableAndErasable => {
+                Err(stored_error("erasable type keeps no history".to_string()))
+            }
+        }
+    }
+}
+
 /// A document type compiled, generation 0.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted)]
 pub struct DocumentTypeInSerializationFormatV0 {
@@ -85,7 +115,7 @@ pub struct DocumentTypeInSerializationFormatV0 {
     documents_keep_purchase_history: bool,
     documents_keep_pricing_history: bool,
     documents_mutable: bool,
-    documents_can_be_deleted: bool,
+    documents_can_be_deleted: StoredDeletion,
     documents_deleted_only_when_consumed: bool,
     documents_transferable: StoredTransferable,
     trade_mode: StoredTradeMode,
@@ -98,6 +128,10 @@ pub struct DocumentTypeInSerializationFormatV0 {
     range_countable: bool,
     documents_summable: Option<String>,
     range_summable: bool,
+    /// Whether the type keeps its sums in 128 bits, as the parse decided from the summed
+    /// property's bounds when the type was stored: stored decided, so reading back gives the
+    /// same trees whatever limit a later protocol version holds.
+    big_sums: bool,
     storage: StoredDocumentStorage,
     action_fees: Option<StoredActionFees>,
     documents_can_be_deleted_by_moderators: bool,
@@ -177,6 +211,7 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_keep_pricing_history,
             documents_mutable,
             documents_can_be_deleted,
+            documents_can_be_erased,
             documents_deleted_only_when_consumed,
             documents_transferable,
             trade_mode,
@@ -192,6 +227,7 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable,
             documents_summable,
             range_summable,
+            big_sums,
             index_only,
             action_fees,
             documents_can_be_deleted_by_moderators,
@@ -230,7 +266,10 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_keep_purchase_history: *documents_keep_purchase_history,
             documents_keep_pricing_history: *documents_keep_pricing_history,
             documents_mutable: *documents_mutable,
-            documents_can_be_deleted: *documents_can_be_deleted,
+            documents_can_be_deleted: StoredDeletion::of(
+                *documents_can_be_deleted,
+                *documents_can_be_erased,
+            )?,
             documents_deleted_only_when_consumed: *documents_deleted_only_when_consumed,
             documents_transferable: (*documents_transferable).into(),
             trade_mode: (*trade_mode).into(),
@@ -243,6 +282,7 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable: *range_countable,
             documents_summable: documents_summable.clone(),
             range_summable: *range_summable,
+            big_sums: *big_sums,
             storage: StoredDocumentStorage::of(*index_only, *private_document)?,
             action_fees: action_fees.as_ref().map(StoredActionFees::from),
             documents_can_be_deleted_by_moderators: *documents_can_be_deleted_by_moderators,
@@ -345,6 +385,7 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable,
             documents_summable,
             range_summable,
+            big_sums,
             storage,
             action_fees,
             documents_can_be_deleted_by_moderators,
@@ -364,6 +405,8 @@ impl DocumentTypeInSerializationFormatV0 {
         } = self;
 
         let (index_only, private_document) = storage.into_parts()?;
+        let (documents_can_be_deleted, documents_can_be_erased) =
+            documents_can_be_deleted.into_parts(documents_keep_history)?;
 
         let properties = properties_from_stored(properties)?;
         let flattened_properties = properties_from_stored(flattened_properties)?;
@@ -376,6 +419,11 @@ impl DocumentTypeInSerializationFormatV0 {
         // parse stamped them when the type was stored
         if !indexed_arrays.is_empty() {
             stamp_stored_indexed_arrays(&mut index_structure, &indexed_arrays);
+        }
+        // The levels of the summing indexes carry the width of the type's sums, as the parse
+        // stamped them when the type was stored
+        if big_sums {
+            index_structure.mark_big_sums();
         }
 
         let distinct_from_fields = stored_distinct_from_fields(&flattened_properties);
@@ -436,6 +484,7 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_keep_pricing_history,
             documents_mutable,
             documents_can_be_deleted,
+            documents_can_be_erased,
             documents_deleted_only_when_consumed,
             documents_transferable: documents_transferable.into(),
             trade_mode: trade_mode.into(),
@@ -451,6 +500,7 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable,
             documents_summable,
             range_summable,
+            big_sums,
             index_only,
             action_fees: action_fees.map(Into::into),
             documents_can_be_deleted_by_moderators,

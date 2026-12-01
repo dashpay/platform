@@ -29,11 +29,11 @@ use crate::platform_types::platform_state::platform_state_for_saving::v2::Platfo
 use crate::platform_types::platform_state::platform_state_for_saving::PlatformStateForSaving;
 use crate::platform_types::signature_verification_quorum_set::SignatureVerificationQuorumSet;
 use dpp::block::block_info::BlockInfo;
-use dpp::dashcore::hashes::Hash;
 use dpp::dashcore_rpc::json::MasternodeListItem;
 use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::util::hash::hash_double;
+use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
@@ -69,7 +69,9 @@ pub struct PlatformState {
     /// current HPMN masternode list
     pub hpmn_masternode_list: BTreeMap<ProTxHash, MasternodeListItem>,
 
-    /// previous FeeVersions
+    /// The fee versions earlier epochs ran on. Saved with the state and not read by block
+    /// execution: from protocol version 15 a refund uses the schedule of the epoch that stored
+    /// the bytes, read from that epoch's tree, and before it the removing block's schedule.
     pub previous_fee_versions: CachedEpochIndexFeeVersions,
 
     /// True when a field carried only by the full saved record has changed since
@@ -91,6 +93,14 @@ pub struct PlatformState {
     /// Which validator set entries the next store writes or deletes. Not part
     /// of the saved record.
     pub validator_set_changes: EntryChanges<QuorumHash>,
+
+    /// Where each emergency switch stands (protocol version 16), as the block's
+    /// evaluation left it, so the checks that refuse a gated state transition
+    /// read no storage. A switch nobody has voted on is not in the map: its
+    /// status is the default one. Not part of the saved record: the statuses
+    /// are in Drive, written in the block that changes them, and are read from
+    /// there when the state is loaded (`fetch_platform_state`).
+    pub emergency_switch_statuses: BTreeMap<EmergencySwitch, EmergencySwitchStatus>,
 }
 
 fn hex_encoded_validator_sets(validator_sets: &IndexMap<QuorumHash, ValidatorSet>) -> String {
@@ -214,6 +224,7 @@ impl PlatformState {
             heavy_fields_dirty: true,
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
+            emergency_switch_statuses: Default::default(),
         };
 
         Ok(state)
@@ -323,18 +334,7 @@ impl TryFromPlatformVersioned<PlatformStateForSaving> for PlatformState {
         platform_version: &PlatformVersion,
     ) -> Result<Self, Self::Error> {
         match value {
-            PlatformStateForSaving::V0(v0) => {
-                match platform_version.drive_abci.structs.platform_state_structure {
-                    0 => Ok(PlatformState::from(v0)),
-                    version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                        method:
-                            "PlatformState::try_from_platform_versioned(PlatformStateForSavingV0)"
-                                .to_string(),
-                        known_versions: vec![0],
-                        received: version,
-                    })),
-                }
-            }
+            PlatformStateForSaving::V0(retired) => match retired {},
             PlatformStateForSaving::V1(v1) => {
                 match platform_version.drive_abci.structs.platform_state_structure {
                     0 => Ok(PlatformState::from(v1)),
@@ -368,26 +368,36 @@ mod tests {
     mod versioned_deserialize {
         use super::*;
         use crate::test::fixture::platform_state::{
-            PLATFORM_STATE_V3_TESTNET, PLATFORM_STATE_V8_DEVNET,
+            PLATFORM_STATE_V3_TESTNET, PLATFORM_STATE_V8_DEVNET, PLATFORM_STATE_V8_DEVNET_SUPPORTED,
         };
         use platform_version::version::v3::PLATFORM_V3;
         use platform_version::version::v9::PLATFORM_V9;
         use std::ops::Deref;
 
         #[test]
-        fn should_deserialize_state_stored_in_version_0_from_testnet() {
+        fn should_reject_legacy_bls_state_from_testnet_with_upgrade_instructions() {
             let serialized_state =
                 hex::decode(PLATFORM_STATE_V3_TESTNET.deref()).expect("failed to decode hex");
 
-            PlatformState::versioned_deserialize_trusted(&serialized_state, &PLATFORM_V3)
-                .expect("failed to deserialize state");
+            let error =
+                match PlatformState::versioned_deserialize_trusted(&serialized_state, &PLATFORM_V3)
+                {
+                    Ok(_) => panic!("legacy state must require an intermediate upgrade"),
+                    Err(error) => error,
+                };
+            assert!(matches!(
+                error,
+                ProtocolError::PlatformDeserializationError(_)
+            ));
+            assert!(error.to_string().contains("v4.0.0"));
+            assert!(error.to_string().contains("commit at least one block"));
         }
 
         /// Serializing through the borrowed conversion must preserve the saved format.
         #[test]
         fn should_preserve_pre_change_serialization_hash() {
-            let serialized_state =
-                hex::decode(PLATFORM_STATE_V8_DEVNET.deref()).expect("failed to decode hex");
+            let serialized_state = hex::decode(PLATFORM_STATE_V8_DEVNET_SUPPORTED.deref())
+                .expect("failed to decode hex");
 
             let state =
                 PlatformState::versioned_deserialize_trusted(&serialized_state, &PLATFORM_V9)
@@ -404,12 +414,48 @@ mod tests {
         }
 
         #[test]
-        fn should_deserialize_state_stored_in_version_8_from_devnet() {
+        fn should_preserve_supported_storage_tags_and_bytes() {
+            let bytes = hex::decode(PLATFORM_STATE_V8_DEVNET_SUPPORTED.deref()).unwrap();
+            let state = PlatformState::versioned_deserialize_trusted(&bytes, &PLATFORM_V9).unwrap();
+            let config = PLATFORM_BINCODE_CONFIG;
+            let v1 = PlatformStateForSavingV1::try_from(&state).unwrap();
+            for quorums in [
+                &v1.chain_lock_validating_quorums,
+                &v1.instant_lock_validating_quorums,
+            ] {
+                let encoded = bincode::encode_to_vec(quorums, config).unwrap();
+                assert_eq!(encoded[0], 2, "quorum storage tag must remain V2");
+            }
+            let v2 = PlatformStateForSavingV2::from(&state);
+            for (tag, record) in [
+                (1, PlatformStateForSaving::V1(v1)),
+                (2, PlatformStateForSaving::V2(v2)),
+            ] {
+                let encoded = bincode::encode_to_vec(record, config).unwrap();
+                assert_eq!(encoded[0], tag, "platform storage tag must not change");
+                let (decoded, consumed): (PlatformStateForSaving, _) =
+                    bincode::borrow_decode_from_slice(&encoded, config).unwrap();
+                assert_eq!(consumed, encoded.len());
+                assert_eq!(bincode::encode_to_vec(decoded, config).unwrap(), encoded);
+            }
+        }
+
+        #[test]
+        fn should_reject_devnet_state_containing_legacy_quorums() {
             let serialized_state =
                 hex::decode(PLATFORM_STATE_V8_DEVNET.deref()).expect("failed to decode hex");
 
-            PlatformState::versioned_deserialize_trusted(&serialized_state, &PLATFORM_V9)
-                .expect("failed to deserialize state");
+            let error =
+                match PlatformState::versioned_deserialize_trusted(&serialized_state, &PLATFORM_V9)
+                {
+                    Ok(_) => panic!("legacy quorums must require an intermediate upgrade"),
+                    Err(error) => error,
+                };
+            assert!(matches!(
+                error,
+                ProtocolError::PlatformDeserializationError(_)
+            ));
+            assert!(error.to_string().contains("v4.0.0"));
         }
     }
 }

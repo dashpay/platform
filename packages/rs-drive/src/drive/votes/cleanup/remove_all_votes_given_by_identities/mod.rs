@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::drive::Drive;
 
@@ -43,15 +44,17 @@ impl Drive {
             ),
             1 => self.remove_all_votes_given_by_identities_v1(
                 identity_ids_as_byte_arrays,
-                block_height,
-                network,
-                chain_id,
+                transaction,
+                platform_version,
+            ),
+            2 => self.remove_all_votes_given_by_identities_v2(
+                identity_ids_as_byte_arrays,
                 transaction,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "remove_all_votes_given_by_identities".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

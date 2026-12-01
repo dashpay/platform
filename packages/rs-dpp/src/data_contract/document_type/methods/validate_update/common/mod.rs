@@ -419,6 +419,10 @@ impl DocumentTypeRef<'_> {
             );
         }
 
+        // The order of every object's members, private types included, is held by generation 2
+        // of the update validation (`v2`), the only one that sees a private type: no protocol
+        // version before 15 parses one.
+
         // The entry payload is part of every stored entry's value layout:
         // adding, dropping or renaming a payload property would leave the
         // existing entries undecodable (and their commitments unrecomputable).

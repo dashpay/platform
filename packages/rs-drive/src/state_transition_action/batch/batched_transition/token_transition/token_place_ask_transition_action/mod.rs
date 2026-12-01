@@ -14,7 +14,7 @@ pub use v0::*;
 use crate::drive::contract::DataContractFetchInfo;
 use crate::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionAction;
 
-/// Token place ask transition action: a listing of a tradeable token (protocol version 15)
+/// Token place ask transition action: a listing of a tradeable token (protocol version 16)
 #[derive(Debug, Clone, From)]
 pub enum TokenPlaceAskTransitionAction {
     /// v0

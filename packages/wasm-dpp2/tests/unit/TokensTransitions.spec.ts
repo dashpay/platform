@@ -852,6 +852,7 @@ describe('TokenTransitions', () => {
       base: baseTransition,
       amount: BigInt(1000),
       price: BigInt(100),
+      maxTotalPrice: BigInt(10000),
     });
 
     it('should set the integer terms', () => {
@@ -859,12 +860,14 @@ describe('TokenTransitions', () => {
 
       transition.amount = BigInt(2000);
       transition.price = BigInt(200);
+      transition.maxTotalPrice = BigInt(20000);
 
       expect(transition.amount).to.equal(BigInt(2000));
       expect(transition.price).to.equal(BigInt(200));
+      expect(transition.maxTotalPrice).to.equal(BigInt(20000));
     });
 
-    ['amount', 'price'].forEach((term) => {
+    ['amount', 'price', 'maxTotalPrice'].forEach((term) => {
       it(`should refuse an out-of-range ${term} and keep the previous one`, () => {
         const transition = offer();
         const previous = transition[term];

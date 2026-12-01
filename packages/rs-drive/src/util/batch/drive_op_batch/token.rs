@@ -192,7 +192,7 @@ pub enum TokenOperationType {
         notes: Vec<ShieldedActionNote>,
     },
     /// Moves `amount` of a token from `holder_id`'s balance into the escrow of the new listing
-    /// `order_id` (the token marketplace, protocol version 15). The supply is unchanged: the
+    /// `order_id` (the token marketplace, protocol version 16). The supply is unchanged: the
     /// escrow is a term of the token conservation sum beside the balances.
     TokenPlaceInOrderEscrow {
         /// The token id
@@ -206,7 +206,7 @@ pub enum TokenOperationType {
     },
     /// Moves `amount` of a token out of the escrow of the listing `order_id` into `recipient_id`'s
     /// balance: the buyer of a fill, or the seller when the listing is cancelled (the token
-    /// marketplace, protocol version 15). `remaining_after` is what the escrow holds afterwards;
+    /// marketplace, protocol version 16). `remaining_after` is what the escrow holds afterwards;
     /// at 0 its entry is removed.
     TokenReleaseFromOrderEscrow {
         /// The token id
@@ -221,7 +221,7 @@ pub enum TokenOperationType {
         remaining_after: TokenAmount,
     },
     /// Holds `credits` in escrow for the new offer `order_id` (the token marketplace, protocol
-    /// version 15). The credits come out of the buyer's balance through an identity balance
+    /// version 16). The credits come out of the buyer's balance through an identity balance
     /// operation of the same batch; the escrow sits under the prefunded specialized balances,
     /// which the credit conservation check counts.
     TokenHoldCreditsInOrderEscrow {
@@ -232,7 +232,7 @@ pub enum TokenOperationType {
     },
     /// Sets what the offer `order_id` holds in escrow to `credits_after`, after a fill or a cancel
     /// paid credits out of it through identity balance operations of the same batch (the token
-    /// marketplace, protocol version 15). At 0 its entry is removed.
+    /// marketplace, protocol version 16). At 0 its entry is removed.
     TokenSetCreditsInOrderEscrow {
         /// The offer's order id
         order_id: Identifier,

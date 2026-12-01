@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * [TokenMaterializer] coverage for `marketplaceRules.tradeMode`. rs-dpp
  * writes `TokenTradeMode` externally tagged: `NotTradeable` as a bare
- * string, `Tradeable` (protocol version 15) as an object holding its
+ * string, `Tradeable` (protocol version 16) as an object holding its
  * `minFill` (a JSON number, or a decimal string above 2^53 - 1). The
  * variant name lands in [TokenEntity.tradeMode]; `minFill` is not kept. Any
  * other name is stored as `NotTradeable`.

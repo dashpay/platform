@@ -139,6 +139,29 @@
         - name: envoy.filters.http.cors
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+        # gzip grpc-web responses for clients that send Accept-Encoding (browsers
+        # do it on their own and decompress transparently). It sits above grpc_web
+        # so it compresses the final grpc-web body, trailer frame included. Native
+        # gRPC (application/grpc) is not matched: rs-dapi compresses those messages
+        # itself when the client lists gzip in grpc-accept-encoding.
+        - name: envoy.filters.http.compressor
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.compressor.v3.Compressor
+            response_direction_config:
+              common_config:
+                content_type:
+                  - application/grpc-web
+                  - application/grpc-web+proto
+                  - application/grpc-web-text
+                  - application/grpc-web-text+proto
+            compressor_library:
+              name: gzip
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.compression.gzip.compressor.v3.Gzip
+                # zlib's full 32 KiB window instead of Envoy's 4 KiB default: on mainnet
+                # responses above 64 KiB it is the difference between ~83% and ~6%
+                # savings. Costs ~144 KiB of zlib state per in-flight compressed response.
+                window_bits: 15
         - name: envoy.filters.http.grpc_web
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.filters.http.grpc_web.v3.GrpcWeb
@@ -188,18 +211,19 @@
                   cluster: rs_dapi
                   # Upstream response timeout
                   timeout: 15s
-              # rs-dapi subscribePlatformEvents endpoint with bigger timeout (now exposed directly)
+              # Platform streaming endpoint: as long-lived as the Core streams. The stream sends
+              # a checkpoint at least every 10s, well within the idle timeout.
               - match:
-                  path: "/org.dash.platform.dapi.v0.Platform/subscribePlatformEvents"
+                  path: "/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions"
                 route:
                   cluster: rs_dapi
-                  idle_timeout: {{= it.platform.gateway.listeners.dapiAndDrive.waitForStResultTimeout }}
+                  idle_timeout: 300s
                   # Upstream response timeout
-                  timeout: {{= it.platform.gateway.listeners.dapiAndDrive.waitForStResultTimeout }}
+                  timeout: 601s
                   max_stream_duration:
                     # Entire stream/request timeout
-                    max_stream_duration: {{= it.platform.gateway.listeners.dapiAndDrive.waitForStResultTimeout }}
-                    grpc_timeout_header_max: {{= it.platform.gateway.listeners.dapiAndDrive.waitForStResultTimeout }}
+                    max_stream_duration: 601s
+                    grpc_timeout_header_max: 600s
               # rs-dapi waitForStateTransitionResult endpoint with bigger timeout (now exposed directly)
               - match:
                   path: "/org.dash.platform.dapi.v0.Platform/waitForStateTransitionResult"
@@ -212,6 +236,22 @@
                     # Entire stream/request timeout
                     max_stream_duration: {{= it.platform.gateway.listeners.dapiAndDrive.waitForStResultTimeout }}
                     grpc_timeout_header_max: {{= it.platform.gateway.listeners.dapiAndDrive.waitForStResultTimeout }}
+              # rs-dapi getBlocks endpoint with its own per-IP limit: must precede the Platform
+              # prefix below. A route with rate_limits replaces the virtual host's for its requests.
+              - match:
+                  path: "/org.dash.platform.dapi.v0.Platform/getBlocks"
+                route:
+                  cluster: rs_dapi
+                  # Upstream response timeout
+                  timeout: 60s
+                  {{? it.platform.gateway.rateLimiter.enabled }}
+                  rate_limits:
+                    - actions:
+                        - generic_key:
+                            descriptor_key: method
+                            descriptor_value: getBlocks
+                        - remote_address: {}
+                  {{?}}
               # rs-dapi Platform endpoints (now exposed directly)
               - match:
                   prefix: "/org.dash.platform.dapi.v0.Platform"
