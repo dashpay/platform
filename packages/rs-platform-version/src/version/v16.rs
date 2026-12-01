@@ -50,9 +50,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The switches of this version (`EmergencySwitch::existing` 0, `VOTING_VERSION_V4`):
 ///      `StopTransfersToCore` gates withdrawals to Dash Core, `PlatformAddressSpends` every
 ///      transition that names a platform address as an input, one switch per identity key
-///      type gates transitions signed with a key of that type and transitions adding one, and
+///      type gates transitions signed with a key of that type and transitions adding one,
 ///      `ShieldedPools` gates every transition that carries a shielded bundle, for the credit
-///      pool or for a token's pool.
+///      pool or for a token's pool, and `AssetLockFunding` gates every transition funded by an
+///      asset lock.
 ///      Which switches gate a transition is `StateTransition::gating_emergency_switches`.
 ///    - A flip is a masternode vote, `Vote::EmergencySwitchVote`, which does not decode before
 ///      this version. Masternode vote `transform_into_action` 2
