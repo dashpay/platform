@@ -634,7 +634,8 @@ impl Sdk {
     /// sender, and the recipient when it is supplied as an identity, and
     /// refuses a named key that Platform holds absent or disabled: a snapshot
     /// read before another device disabled the key would otherwise hand the
-    /// payment xpub to whoever holds it.
+    /// payment xpub to whoever holds it. The xpub is encrypted to the
+    /// recipient key Platform holds, not to the snapshot's.
     ///
     /// # Errors
     ///
@@ -645,7 +646,7 @@ impl Sdk {
     /// - State transition submission fails
     pub async fn send_contact_request<S: Signer<IdentityPublicKey>, F, Fut, G, Gut, H, Hut>(
         &self,
-        input: SendContactRequestInput<S>,
+        mut input: SendContactRequestInput<S>,
         ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
         get_extended_public_key: H,
     ) -> Result<SendContactRequestResult, Error>
@@ -657,8 +658,12 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
-        self.refuse_keys_not_current_on_platform(&input.contact_request)
-            .await?;
+        if let Some(recipient) = self
+            .refuse_keys_not_current_on_platform(&input.contact_request)
+            .await?
+        {
+            input.contact_request.recipient = RecipientIdentity::Identity(recipient);
+        }
         let SignedContactRequest {
             state_transition,
             recipient_id,
@@ -687,10 +692,11 @@ impl Sdk {
     /// The keys `input` names, checked against the identities as Platform holds
     /// them now: the sender, and the recipient when it is supplied as an
     /// identity (one supplied by id is fetched by `create_contact_request`).
+    /// Returns the recipient as Platform holds it, when supplied as an identity.
     async fn refuse_keys_not_current_on_platform(
         &self,
         input: &ContactRequestInput,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Identity>, Error> {
         use crate::platform::Fetch;
         let sender_id = input.sender_identity.id();
         let sender = Identity::fetch(self, sender_id)
@@ -703,8 +709,9 @@ impl Sdk {
                 .await?
                 .ok_or(Error::ContactRequestIdentityNotFound(recipient_id))?;
             refuse_key_not_current_on_platform(&recipient, input.recipient_key_index)?;
+            return Ok(Some(recipient));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Sign a contact request without broadcasting it: what
@@ -1075,7 +1082,7 @@ mod tests {
 
     /// A send of `sender` to `recipient`, both snapshots, over a mock SDK
     /// whose Platform holds `on_platform`. The ECDH callback fails, so a send
-    /// that got past the key checks reports `"ECDH reached"`.
+    /// that got past the key checks reports `"ECDH reached with <recipient key>"`.
     #[cfg(feature = "mocks")]
     async fn send_from_snapshots(
         sender: Identity,
@@ -1123,10 +1130,11 @@ mod tests {
             identity_public_key,
             signer: CountingSigner::default(),
         };
-        type NoSecret = fn(&PublicKey) -> std::future::Ready<Result<[u8; 32], Error>>;
-        let ecdh: EcdhProvider<_, _, NoSecret, _> = EcdhProvider::SdkSide {
-            get_private_key: |_: &IdentityPublicKey, _: u32| async {
-                Err::<SecretKey, _>(Error::Generic("ECDH reached".to_string()))
+        type NoKey = fn(&IdentityPublicKey, u32) -> std::future::Ready<Result<SecretKey, Error>>;
+        let ecdh: EcdhProvider<NoKey, _, _, _> = EcdhProvider::ClientSide {
+            get_shared_secret: |recipient_key: &PublicKey| {
+                let reached = Error::Generic(format!("ECDH reached with {recipient_key}"));
+                async move { Err::<[u8; 32], _>(reached) }
             },
         };
         sdk.send_contact_request(input, ecdh, |_| async { Ok(vec![0; COMPACT_XPUB_LEN]) })
@@ -1304,6 +1312,27 @@ mod tests {
             send_from_snapshots(sender.clone(), recipient.clone(), &[sender, recipient]).await;
 
         assert!(error.to_string().contains("ECDH reached"), "{error}");
+    }
+
+    /// A recipient snapshot holding other bytes under the key index Platform
+    /// holds enabled: the xpub is encrypted to the key Platform holds.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_encrypt_to_the_recipient_key_platform_holds_not_the_snapshots() {
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let on_platform = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let snapshot = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let platform_key =
+            PublicKey::from_slice(on_platform.public_keys()[&0].data().as_slice()).unwrap();
+
+        let error = send_from_snapshots(sender.clone(), snapshot, &[sender, on_platform]).await;
+
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("ECDH reached with {platform_key}")),
+            "{error}"
+        );
     }
 
     #[test]
