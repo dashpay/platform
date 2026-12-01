@@ -258,6 +258,7 @@ impl<'de> Deserialize<'de> for Bytes32 {
 /// One value, or a list of them: the keywords that take a name or several
 /// (`"terminal": "a"`, `"terminal": ["a", "b"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum OneOrMany<T> {
     /// One value, written on its own.
@@ -416,6 +417,7 @@ checked_decoders!(Whole, f64, decoded_whole);
 /// An integer a rule or a condition takes as a literal: an integer of either sign, or a whole
 /// number written as a float, which they read as the integer it equals.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum Integer {
     /// Zero or more.
@@ -463,6 +465,7 @@ impl<'de> Deserialize<'de> for Integer {
 
 /// A number a keyword takes as a literal: a bound, a divisor.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum Number {
     /// An integer of zero or more.
@@ -557,6 +560,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Constant<T> {
 /// A value where a keyword takes the name of a property or a literal written as
 /// `{ "const": ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum NameOrConstant<T> {
     /// The name of a property, or of a system value such as `$ownerId`.

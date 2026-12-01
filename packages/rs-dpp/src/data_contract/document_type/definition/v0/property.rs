@@ -155,6 +155,7 @@ names! {
 
 /// A value written out in a definition: a member of an `enum`, a `const`, an example.
 #[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum Literal {
     /// `null`.

@@ -35,8 +35,8 @@ use std::cell::Cell;
 /// A node's workers have 8 MiB (`drive-abci`, `rs-dapi`). A client on a smaller stack, such as
 /// a WebAssembly one of 1 MiB, has less to spare at such a depth.
 ///
-/// The bound is part of what generation 0 decodes: it can be raised in a later generation, and
-/// never lowered in this one.
+/// The bound is part of what a definition decodes. It is never lowered, and it can be raised as
+/// a keyword is added: from a protocol version on.
 pub const MAX_DEFINITION_DEPTH: usize = 128;
 
 std::thread_local! {

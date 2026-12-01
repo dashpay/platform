@@ -130,6 +130,7 @@ shapes! {
 
 /// A comparison of a `where`. The order of the variants is their encoding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(rename_all = "camelCase")]
 pub enum WhereComparison {
     /// `{ "const": literal }`: it equals the literal.
@@ -277,6 +278,7 @@ shapes! {
 
 /// A combination of a requirement's properties.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(rename_all = "camelCase")]
 pub enum RequiredCombination {
     /// Any of them.
@@ -411,6 +413,7 @@ names! {
 /// A condition on a document type, or on a property of it, that a reference reads from the
 /// referring document. The order of the variants is their encoding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(rename_all = "camelCase")]
 pub enum TypeCondition {
     /// `{ "equal": [a, b] }`.

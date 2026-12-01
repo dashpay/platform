@@ -8,8 +8,8 @@
 //! before it is entered.
 
 /// Declares a value that is one of a few names, written as a string and read from a string
-/// alone. As bytes it is the position of its name among those declared, so a name is added at
-/// the end, in a new generation of the definition.
+/// alone. As bytes it is the position of its name among those declared, so a name is only ever
+/// added at the end.
 macro_rules! names {
     (
         $(#[$meta:meta])*
@@ -44,6 +44,17 @@ macro_rules! names {
                 match self {
                     $( $name::$variant => $text, )+
                 }
+            }
+        }
+
+        #[cfg(test)]
+        impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
+            for $name
+        {
+            fn encoding_order() -> Vec<String> {
+                $crate::data_contract::document_type::definition::v0::layout::in_order(&[
+                    $( format!("{:?}", $text), )+
+                ])
             }
         }
 
@@ -84,8 +95,8 @@ macro_rules! names {
 }
 
 /// Declares a value that is one of a few codes, written as an integer and read from an integer
-/// alone. As bytes it is the position of its code among those declared, so a code is added at
-/// the end, in a new generation of the definition.
+/// alone. As bytes it is the position of its code among those declared, so a code is only ever
+/// added at the end.
 macro_rules! codes {
     (
         $(#[$meta:meta])*
@@ -120,6 +131,17 @@ macro_rules! codes {
                 match self {
                     $( $name::$variant => $code, )+
                 }
+            }
+        }
+
+        #[cfg(test)]
+        impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
+            for $name
+        {
+            fn encoding_order() -> Vec<String> {
+                $crate::data_contract::document_type::definition::v0::layout::in_order(&[
+                    $( format!("code {}", $code), )+
+                ])
             }
         }
 
@@ -165,7 +187,7 @@ macro_rules! codes {
 /// Declares a value that is one of several shapes, each its own variant: a boolean, a number,
 /// a string, a list or an object. The shape written picks the variant, which is then read from
 /// it; a shape no variant declares is refused without being read. As bytes it is the position
-/// of its variant, then the variant.
+/// of its variant, then the variant, so a variant is only ever added at the end.
 ///
 /// `number` takes an integer of either sign or a number with a fraction; what the variant holds
 /// decides which of them it reads.
@@ -196,6 +218,23 @@ macro_rules! shapes {
                 $(#[$variant_meta])*
                 $variant($held),
             )+
+        }
+
+        #[cfg(test)]
+        impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
+            for $name
+        {
+            fn encoding_order() -> Vec<String> {
+                $crate::data_contract::document_type::definition::v0::layout::in_order(&[
+                    $(
+                        $crate::data_contract::document_type::definition::v0::layout::shape_entry(
+                            stringify!($shape),
+                            stringify!($variant),
+                            stringify!($held),
+                        ),
+                    )+
+                ])
+            }
         }
 
         impl<'de> serde::Deserialize<'de> for $name {

@@ -70,9 +70,38 @@
 //! document types that use every keyword (`native_schema/tests.rs`, where the checks of
 //! registration live).
 //!
-//! The form carries its own generation: the variant decides how it is read, whatever version
-//! reads it. Generation 0 is in [`v0`]. No protocol version selects a definition yet: document
-//! types are still registered from their schemas.
+//! # How the grammar grows
+//!
+//! A keyword added to the grammar is appended, not put in a copy of the grammar: it goes at the
+//! end of its group, where it takes the next bit of the group's mask, and a name, a code or a
+//! variant goes at the end of its type. Bytes written before it existed decode as they did, so
+//! one set of types holds every definition, and the rules that check a definition are written
+//! against that one set. The other way, a generation for each keyword, would copy every type
+//! that holds the changed one, up to the document type.
+//!
+//! What this asks:
+//!
+//! * **Nothing moves.** A keyword, a name, a code or a variant keeps its position and the type
+//!   of its value for good, and is never removed. One no longer wanted is refused in new
+//!   contracts from a protocol version on, and still decodes. A test pins every position
+//!   (`v0/layout.rs`). Until a released protocol version carries definitions the grammar may
+//!   still change in place.
+//! * **A keyword is available from a protocol version.** A node knows every keyword its build
+//!   has, whichever version is in force. One added after the first version that carries
+//!   definitions must say the version it is available from, and below that version a node must
+//!   refuse it as a node built before the keyword existed does: as bytes that do not decode, and
+//!   as a keyword the grammar does not have. Nodes of both builds run side by side until the
+//!   version is in force and must give the same bytes the same answer. Every keyword here is
+//!   available from that first version, so nothing checks this yet; decoding takes no version
+//!   today, and the first keyword added has to bring that check with it.
+//! * **A group holds at most 64 optional keywords**, the bits of its mask.
+//!
+//! The form still carries a generation, the variant of [`DocumentTypeDefinition`], for what
+//! appending can not do: a keyword whose value changes shape, a group grown past its mask,
+//! another layout of the bytes. Generation 0 is in [`v0`].
+//!
+//! No protocol version selects a definition yet: document types are still registered from their
+//! schemas.
 
 pub mod v0;
 
@@ -106,6 +135,7 @@ pub use v0::DocumentTypeDefinitionV0;
 
 /// A document type as its author declares it. See the module documentation.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[platform_serialize(unversioned)]
 pub enum DocumentTypeDefinition {
     /// Generation 0.
@@ -115,6 +145,7 @@ pub enum DocumentTypeDefinition {
 /// The definitions of a contract (`$defs`) as their author declares them: the property schemas
 /// its document types refer to by name.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[platform_serialize(unversioned)]
 pub enum SchemaDefinitions {
     /// Generation 0.

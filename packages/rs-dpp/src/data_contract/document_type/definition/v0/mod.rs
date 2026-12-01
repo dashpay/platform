@@ -1,5 +1,5 @@
-//! Generation 0 of a document type's definition: one field per keyword a document type may
-//! declare, each of the type its value takes.
+//! The grammar of a document type's definition, in generation 0 of its layout: one field per
+//! keyword a document type may declare, each of the type its value takes.
 //!
 //! The modules below hold the parts of the grammar: [`property`] a property and what its values
 //! may be, [`index`] an index, [`mod@reference`] what a value, an owner or a creator refers to,
@@ -8,8 +8,13 @@
 //! declaration: `keywords!` an object of keywords, and `names!`, `codes!` and `shapes!` (in
 //! `shapes`) a value that is one of a few names, of a few codes, or of several shapes.
 //!
-//! This module is frozen once a released protocol version carries it: a keyword added, or one
-//! whose value changes shape, is a new generation.
+//! Each declaration is its encoding: the order of a group's keywords, and of a type's names,
+//! codes or variants. Once a released protocol version carries definitions, a declaration only
+//! grows at its end, and what it already holds is never moved, removed or given a value of
+//! another type: a keyword added later is appended and says the protocol version it is available
+//! from (see "How the grammar grows" in the documentation of
+//! [`definition`](crate::data_contract::document_type::definition)). `layout` pins the order of
+//! every one of them.
 
 pub mod abilities;
 pub mod index;
@@ -192,5 +197,7 @@ keywords! {
     }
 }
 
+#[cfg(test)]
+mod layout;
 #[cfg(test)]
 mod tests;

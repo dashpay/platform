@@ -3,8 +3,7 @@
 //! values of its stored version, or values of a document one of its references finds.
 //!
 //! A condition and an operation are each written as an object of one key, which names it. The
-//! order of the variants below is their encoding: a new one is added at the end, in a new
-//! generation of the definition.
+//! order of the variants below is their encoding: a new one is only ever added at the end.
 
 use super::keywords::keywords;
 use super::nested::Nested;
@@ -18,6 +17,7 @@ use std::fmt;
 
 /// One condition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(rename_all = "camelCase")]
 pub enum Rule {
     /// `{ "equal": [a, b] }`.
@@ -95,6 +95,7 @@ keywords! {
 
 /// An operation of an expression.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(rename_all = "camelCase")]
 pub enum Operation {
     /// `{ "referenced": [reference, property] }`.
@@ -139,6 +140,7 @@ pub enum Operation {
 
 /// The operands of `countOf`.
 #[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum CountOf {
     /// Every document of the type.
@@ -149,6 +151,7 @@ pub enum CountOf {
 
 /// The operands of `sumOf`.
 #[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum SumOf {
     /// The property summed over every document of the type.
@@ -230,6 +233,7 @@ pub type AggregateFilter = OrderedMap<AggregateBinding>;
 
 /// What a filter binds a property of the counted type to.
 #[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
+#[cfg_attr(test, derive(strum::VariantNames))]
 #[serde(untagged)]
 pub enum AggregateBinding {
     /// An integer literal.

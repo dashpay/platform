@@ -16,9 +16,12 @@
 //!   encoding. A group with no optional keyword has no mask, and one with more than 64 does not
 //!   compile.
 //!
-//! The order of the fields is the encoding: a keyword is added at the end of its struct, in a
-//! new generation of the definition. The keywords written most often come first, so the mask of
-//! a usual value fits one byte.
+//! The order of the fields is the encoding. A keyword added later goes at the end of its struct,
+//! where it takes the next bit of the mask: bytes written before it existed decode as they did,
+//! so the struct is not copied into a new generation to add one (see "How the grammar grows" in
+//! the documentation of [`definition`](crate::data_contract::document_type::definition)). The
+//! keywords a group starts with are ordered the most often written first, so the mask of a usual
+//! value fits one byte.
 
 /// Declares a group of keywords. See the module documentation.
 macro_rules! keywords {
@@ -50,6 +53,18 @@ macro_rules! keywords {
                 #[serde(rename = $key, skip_serializing_if = "Option::is_none")]
                 pub $field: Option<$field_type>,
             )*
+        }
+
+        #[cfg(test)]
+        impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
+            for $name
+        {
+            fn encoding_order() -> Vec<String> {
+                $crate::data_contract::document_type::definition::v0::layout::keywords_in_order(
+                    &[$($( ($always_key, stringify!($always_type)), )*)?],
+                    &[$( ($key, stringify!($field_type)), )*],
+                )
+            }
         }
 
         impl<'de> serde::Deserialize<'de> for $name {
