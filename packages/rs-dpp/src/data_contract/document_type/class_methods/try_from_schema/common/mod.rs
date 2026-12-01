@@ -23,6 +23,7 @@ use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
@@ -2181,11 +2182,172 @@ fn parse_paths_and_key_requirements(
 /// The token costs attached to each document action.
 ///
 /// `ctx` is only read by the validation-gated checks on those costs.
+/// The rules of registration on what one action costs in tokens, `key` naming the action: a
+/// cost in a token of this contract names a position the contract has, and burns the token
+/// when it is not transferable; a cost in a token of another contract does not name this
+/// contract, and is not burnt.
+#[cfg(feature = "validation")]
+fn token_cost_rules(
+    ctx: &CoreParseContext<'_>,
+    key: &str,
+    target_contract_id: Option<Identifier>,
+    token_contract_position: TokenContractPosition,
+    effect: DocumentActionTokenEffect,
+) -> Result<(), ProtocolError> {
+    // contract id is none if we are on our own contract
+    if target_contract_id.is_none()
+        && !ctx
+            .token_configurations
+            .contains_key(&token_contract_position)
+    {
+        return Err(ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::InvalidTokenPositionError(
+                InvalidTokenPositionError::new(
+                    ctx.token_configurations
+                        .last_key_value()
+                        .map(|(position, _)| *position),
+                    token_contract_position,
+                ),
+            ))
+            .into(),
+        ));
+    }
+
+    // A non-transferable token pays only by burning: paying the contract
+    // owner would move it to another identity. Only a format 1 token
+    // configuration can be non-transferable, and the pre-activation gate
+    // refuses that format before protocol version 14, so no earlier version
+    // reaches this refusal.
+    if target_contract_id.is_none()
+        && effect == DocumentActionTokenEffect::TransferTokenToContractOwner
+        && ctx
+            .token_configurations
+            .get(&token_contract_position)
+            .is_some_and(|configuration| !configuration.is_transferable())
+    {
+        return Err(ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::NonTransferableTokenPaymentMustBurnError(
+                NonTransferableTokenPaymentMustBurnError::new(
+                    token_contract_position,
+                    key.to_string(),
+                ),
+            ))
+            .into(),
+        ));
+    }
+
+    // If contractId is present and user tries to burn, bail out:
+    if let Some(target_contract_id) = target_contract_id {
+        if target_contract_id == ctx.data_contract_id {
+            // we are in the same contract, but we set the data contract id
+            return Err(ProtocolError::ConsensusError(
+                ConsensusError::BasicError(
+                    BasicError::RedundantDocumentPaidForByTokenWithContractId(
+                        RedundantDocumentPaidForByTokenWithContractId::new(target_contract_id),
+                    ),
+                )
+                .into(),
+            ));
+        }
+        if effect == DocumentActionTokenEffect::BurnToken {
+            return Err(ProtocolError::ConsensusError(
+                ConsensusError::BasicError(
+                    BasicError::TokenPaymentByBurningOnlyAllowedOnInternalTokenError(
+                        TokenPaymentByBurningOnlyAllowedOnInternalTokenError::new(
+                            target_contract_id,
+                            token_contract_position,
+                            key.to_string(),
+                        ),
+                    ),
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `tokenCost` read from a typed definition, held under full validation to the rules
+/// [`parse_token_costs`] holds a schema's to ([`token_cost_rules`]), action by action in the
+/// order it reads them.
+#[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+fn token_costs_from_definition(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+) -> Result<TokenCosts, ProtocolError> {
+    let cost = |declared: Option<&definition_abilities::TokenCost>,
+                key: &str|
+     -> Result<Option<DocumentActionTokenCost>, ProtocolError> {
+        let Some(declared) = declared else {
+            return Ok(None);
+        };
+        let target_contract_id = declared
+            .contract_id
+            .map(|contract_id| Identifier::new(contract_id.0));
+        let token_contract_position = TokenContractPosition::try_from(declared.token_position)
+            .map_err(|_| {
+                ProtocolError::DataContractError(DataContractError::ValueWrongType(format!(
+                    "tokenCost.{key}.tokenPosition {} is not a token position",
+                    declared.token_position
+                )))
+            })?;
+        let effect = declared
+            .effect
+            .map(|effect| u64::from(effect.code()).try_into())
+            .transpose()?
+            .unwrap_or(DocumentActionTokenEffect::TransferTokenToContractOwner);
+
+        #[cfg(feature = "validation")]
+        if ctx.full_validation {
+            token_cost_rules(
+                ctx,
+                key,
+                target_contract_id,
+                token_contract_position,
+                effect,
+            )?;
+        }
+
+        let gas_fees_paid_by = declared
+            .gas_fees_paid_by
+            .map(|paid_by| u64::from(paid_by.code()).try_into())
+            .transpose()?
+            .unwrap_or(GasFeesPaidBy::DocumentOwner);
+
+        Ok(Some(DocumentActionTokenCost {
+            contract_id: target_contract_id,
+            token_contract_position,
+            token_amount: declared.amount,
+            effect,
+            gas_fees_paid_by,
+            optional: declared.optional.unwrap_or_default(),
+        }))
+    };
+    let costs = definition.token_cost.as_ref();
+    Ok(TokenCostsV0 {
+        create: cost(costs.and_then(|costs| costs.create.as_ref()), "create")?,
+        replace: cost(costs.and_then(|costs| costs.replace.as_ref()), "replace")?,
+        delete: cost(costs.and_then(|costs| costs.delete.as_ref()), "delete")?,
+        transfer: cost(costs.and_then(|costs| costs.transfer.as_ref()), "transfer")?,
+        update_price: cost(
+            costs.and_then(|costs| costs.update_price.as_ref()),
+            "update_price",
+        )?,
+        purchase: cost(costs.and_then(|costs| costs.purchase.as_ref()), "purchase")?,
+    }
+    .into())
+}
+
+#[rustfmt::skip]
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_token_costs(
     ctx: &CoreParseContext<'_>,
     schema: &Value,
 ) -> Result<TokenCosts, ProtocolError> {
+    if let Some(definition) = ctx.definition {
+        return token_costs_from_definition(ctx, definition);
+    }
+
     let token_costs_value = schema.get_optional_value(property_names::TOKEN_COST)?;
 
     let extract_cost = |key: &str| -> Result<Option<DocumentActionTokenCost>, ProtocolError> {
@@ -2219,72 +2381,13 @@ fn parse_token_costs(
 
                     #[cfg(feature = "validation")]
                     if ctx.full_validation {
-                        // contract id is none if we are on our own contract
-                        if target_contract_id.is_none() && !ctx.token_configurations.contains_key(&token_contract_position) {
-                            return Err(ProtocolError::ConsensusError(
-                                ConsensusError::BasicError(
-                                    BasicError::InvalidTokenPositionError(
-                                        InvalidTokenPositionError::new(
-                                            ctx.token_configurations.last_key_value().map(|(position, _)| *position),
-                                            token_contract_position,
-                                        ),
-                                    ),
-                                )
-                                    .into(),
-                            ));
-                        }
-
-                        // A non-transferable token pays only by burning: paying the contract
-                        // owner would move it to another identity. Only a format 1 token
-                        // configuration can be non-transferable, and the pre-activation gate
-                        // refuses that format before protocol version 14, so no earlier version
-                        // reaches this refusal.
-                        if target_contract_id.is_none()
-                            && effect == DocumentActionTokenEffect::TransferTokenToContractOwner
-                            && ctx
-                                .token_configurations
-                                .get(&token_contract_position)
-                                .is_some_and(|configuration| !configuration.is_transferable())
-                        {
-                            return Err(ProtocolError::ConsensusError(
-                                ConsensusError::BasicError(
-                                    BasicError::NonTransferableTokenPaymentMustBurnError(
-                                        NonTransferableTokenPaymentMustBurnError::new(
-                                            token_contract_position,
-                                            key.to_string(),
-                                        ),
-                                    ),
-                                )
-                                    .into(),
-                            ));
-                        }
-
-                        // If contractId is present and user tries to burn, bail out:
-                        if let Some(target_contract_id) = target_contract_id {
-                            if target_contract_id == ctx.data_contract_id {
-                                // we are in the same contract, but we set the data contract id
-                                return Err(ProtocolError::ConsensusError(
-                                    ConsensusError::BasicError(
-                                        BasicError::RedundantDocumentPaidForByTokenWithContractId(RedundantDocumentPaidForByTokenWithContractId::new(target_contract_id))
-                                    )
-                                        .into(),
-                                ));
-                            }
-                            if effect == DocumentActionTokenEffect::BurnToken {
-                                return Err(ProtocolError::ConsensusError(
-                                    ConsensusError::BasicError(
-                                        BasicError::TokenPaymentByBurningOnlyAllowedOnInternalTokenError(
-                                            TokenPaymentByBurningOnlyAllowedOnInternalTokenError::new(
-                                                target_contract_id,
-                                                token_contract_position,
-                                                key.to_string(),
-                                            ),
-                                        ),
-                                    )
-                                        .into(),
-                                ));
-                            }
-                        }
+                        token_cost_rules(
+                            ctx,
+                            key,
+                            target_contract_id,
+                            token_contract_position,
+                            effect,
+                        )?;
                     }
 
                     // Extract an optional string and map it to the enum, defaulting if missing or unrecognized.

@@ -1600,6 +1600,23 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 "update_price": { "owner": 5 },
                 "purchase": { "owner": 6 },
             });
+            let cost = |amount: u64, paid_by: u64, optional: bool| {
+                json!({
+                    "contractId": vec![7; 32],
+                    "tokenPosition": amount,
+                    "amount": amount * 10,
+                    "gasFeesPaidBy": paid_by,
+                    "optional": optional,
+                })
+            };
+            target["schema"]["tokenCost"] = json!({
+                "create": cost(1, 0, false),
+                "replace": cost(2, 1, false),
+                "delete": cost(3, 2, false),
+                "transfer": cost(4, 0, true),
+                "update_price": cost(5, 1, false),
+                "purchase": cost(6, 2, true),
+            });
         }),
         changed(named("moderated"), "keeping no record", |target| {
             let abilities = target["schema"]["moderatorAbilities"]
@@ -1774,6 +1791,40 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         }),
         ("requiresIdentityDecryptionBoundedKey", |schema| {
             schema["requiresIdentityDecryptionBoundedKey"].is_u64()
+        }),
+        ("tokenCost, in another contract's token", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.values().any(|cost| cost["contractId"].is_array()))
+        }),
+        ("tokenCost, in a token of the contract", |schema| {
+            schema["tokenCost"].as_object().is_some_and(|costs| {
+                costs
+                    .values()
+                    .any(|cost| cost.is_object() && cost.get("contractId").is_none())
+            })
+        }),
+        ("tokenCost, burnt", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.values().any(|cost| cost["effect"] == json!(1)))
+        }),
+        ("tokenCost.gasFeesPaidBy", |schema| {
+            schema["tokenCost"].as_object().is_some_and(|costs| {
+                costs
+                    .values()
+                    .any(|cost| cost["gasFeesPaidBy"].as_u64().is_some_and(|by| by > 0))
+            })
+        }),
+        ("tokenCost.optional", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.values().any(|cost| cost["optional"] == json!(true)))
+        }),
+        ("tokenCost, every action", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.len() == 6)
         }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];
