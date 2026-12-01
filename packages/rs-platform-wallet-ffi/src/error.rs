@@ -942,7 +942,7 @@ pub enum PlatformWalletFFIResultCode {
     /// is planned, before anything is signed or broadcast. Another amount
     /// fits: `platform_address_wallet_preflight_withdrawal_amount` reports
     /// the bounds.
-    ErrorWithdrawalAmountOutOfRange = 89,
+    ErrorWithdrawalAmountOutOfRange = 92,
 
     /// The named thing does not exist.
     ///
@@ -2520,7 +2520,7 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorWithdrawalAmountOutOfRange
         );
-        assert_eq!(result.code as i32, 89);
+        assert_eq!(result.code as i32, 92);
     }
 
     #[test]

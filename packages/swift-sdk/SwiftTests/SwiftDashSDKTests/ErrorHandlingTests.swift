@@ -740,7 +740,7 @@ final class ErrorHandlingTests: XCTestCase {
             ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE
         )
         XCTAssertEqual(code, .errorWithdrawalAmountOutOfRange)
-        XCTAssertEqual(code.rawValue, 89)
+        XCTAssertEqual(code.rawValue, 92)
         let detail = "Cannot withdraw 1 credits: the amount must be between 380000 and 700000000000 credits"
         guard case .withdrawalAmountOutOfRange(let message) =
             PlatformWalletError(code: code, message: detail) else {

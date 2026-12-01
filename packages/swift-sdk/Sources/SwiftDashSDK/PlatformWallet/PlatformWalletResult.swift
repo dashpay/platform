@@ -411,7 +411,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the account's addresses can withdraw in one transition. Refused while
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
-    case errorWithdrawalAmountOutOfRange = 89
+    case errorWithdrawalAmountOutOfRange = 92
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
