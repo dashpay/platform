@@ -13,7 +13,8 @@
 //! sends it first, and a checkpoint is given only once every source has scanned through its
 //! height. As long as every height below a checkpoint was scanned by at least one honest node,
 //! nothing below it was left out. A transition another source sends again is not delivered
-//! again while it is one of the last 10,000 delivered above the checkpoint. Transitions from
+//! again while the subscription remembers it: up to 10,000 delivered above the checkpoint, the
+//! one delivered first forgotten first. Transitions from
 //! different sources interleave, so one can come for a height below the transition before it.
 //! A source that cannot be read holds the checkpoint back, as a single stream that cannot be
 //! read would.
@@ -149,7 +150,8 @@ pub const MAX_SOURCES: usize = 4;
 
 /// Transitions remembered as given above the checkpoint, so another source sending them again
 /// is not given them again. A source that falls far behind keeps the checkpoint low; past this
-/// many, the lowest are forgotten, and could be given again, as delivery is at least once.
+/// many, the ones given first are forgotten, and could be given again, as delivery is at least
+/// once.
 const MAX_REMEMBERED_TRANSITIONS: usize = 10_000;
 
 /// Opens in a row a source may land on a node another source reads from before it reads
@@ -617,9 +619,9 @@ impl StateTransitionSubscription {
     }
 
     /// What the app is given of a source's event. A transition goes once, whichever source
-    /// sends it first, while it is one of the last [`MAX_REMEMBERED_TRANSITIONS`] given above
-    /// the checkpoint; one at or below the checkpoint given may go again, as delivery is at
-    /// least once. A checkpoint goes when the height every source has scanned through rises:
+    /// sends it first, while it is remembered: up to [`MAX_REMEMBERED_TRANSITIONS`] given above
+    /// the checkpoint, the one given first forgotten first. One forgotten, or at or below the
+    /// checkpoint given, may go again, as delivery is at least once. A checkpoint goes when the height every source has scanned through rises:
     /// as long as every height below it was scanned by at least one honest node, nothing below
     /// it was left out.
     fn merge(&mut self, event: SubscriptionEvent) -> Option<SubscriptionEvent> {
@@ -648,8 +650,15 @@ impl StateTransitionSubscription {
                     return None;
                 }
                 self.checkpoint = Some(lowest);
-                self.delivered = self.delivered.split_off(&(lowest + 1, [0; 32]));
-                self.given_order.retain(|(height, _)| *height > lowest);
+                // Most checkpoints pass no remembered transition: then nothing is scanned.
+                if self
+                    .delivered
+                    .first()
+                    .is_some_and(|(height, _)| *height <= lowest)
+                {
+                    self.delivered = self.delivered.split_off(&(lowest + 1, [0; 32]));
+                    self.given_order.retain(|(height, _)| *height > lowest);
+                }
                 Some(SubscriptionEvent::Checkpoint {
                     block_height: lowest,
                 })
@@ -898,6 +907,10 @@ impl Source {
                 if self.shared_node_opens < MAX_SHARED_NODE_OPENS && self.read_by_another(&address)
                 {
                     self.shared_node_opens += 1;
+                    // That node serves the place to resume from, so the nodes passed over so far
+                    // are not all the nodes: refusals in between must not end the source before
+                    // its opens on taken nodes run out and it shares one.
+                    self.passed_over_in_a_row = 0;
                     return Ok(());
                 }
                 self.shared_node_opens = 0;
@@ -2136,6 +2149,37 @@ mod tests {
             ["checkpoint 41", "checkpoint 45"]
         );
         assert_eq!(self::opens(&opens), vec![Some(42); 4]);
+    }
+
+    /// A source looking for a node of its own can meet nodes refusing the place to resume from
+    /// between opens on a node another source reads from, which it drops. Those opens show a
+    /// node serves that place: the refusals around them do not end the subscription before
+    /// the source runs out of opens on taken nodes and shares that node.
+    #[tokio::test(start_paused = true)]
+    async fn should_share_a_node_that_serves_what_other_nodes_refuse() {
+        // The first source's node checkpoints every 10 seconds, through the waits after the
+        // refusals.
+        let busy = Box::pin(ending(vec![checkpoint(41)]).chain(repeating(
+            45,
+            Duration::from_secs(10),
+            100,
+        )));
+        let taken = || Ok((silent(vec![checkpoint(41), checkpoint(45)]), node_at(1)));
+        let refused = || Err(Status::out_of_range("behind the replay window"));
+        let mut opens: Vec<Open> = vec![Ok((busy, node_at(1)))];
+        opens.extend((0..4).map(|_| refused()));
+        for _ in 0..MAX_SHARED_NODE_OPENS {
+            opens.extend([taken(), refused()]);
+        }
+        opens.push(taken());
+        let opens_in_all = opens.len();
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
+        assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
     }
 
     /// A source far ahead fills what the subscription remembers. A transition a lagging source

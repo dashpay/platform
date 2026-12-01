@@ -145,8 +145,8 @@ that sends a proof that does not hold, or none where one is due. A transition th
 that the SDK cannot decode ends the subscription: no node can send one it reads, and the SDK
 must be upgraded. It reads two streams at once by default (`SubscriptionConfig::sources`, 1 to
 4), each resumed on its own, and merges them as above. It does not deliver again a transition
-another stream sent while that transition is one of the last 10,000 delivered above the
-checkpoint. Every stream starts at the same height: the one asked for, or when none is, the
+another stream sent while it remembers that transition: it remembers up to 10,000 delivered
+above the checkpoint, and forgets the one delivered first when it is full. Every stream starts at the same height: the one asked for, or when none is, the
 block after the newest one a proved read shows, so no node's opening checkpoint decides where
 the streams start. Nothing below that height is delivered. A stream that opens on a node
 another stream reads from opens again, up to 4 times in a row, and then shares that node, so
