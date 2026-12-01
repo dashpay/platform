@@ -14,7 +14,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::{
 use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
-use dpp::withdrawal::Pooling;
+use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, Pooling};
 
 pub(in crate::execution::validation::state_transition::state_transitions::identity_credit_withdrawal) trait IdentityCreditWithdrawalStateTransitionStructureValidationV1 {
     fn validate_basic_structure_v1(&self, platform_version: &PlatformVersion) -> Result<SimpleConsensusValidationResult, Error>;
@@ -29,15 +29,23 @@ impl IdentityCreditWithdrawalStateTransitionStructureValidationV1
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let mut result = SimpleConsensusValidationResult::default();
 
+        // In-place change to a shipped generation, inert: the maximum is read through
+        // `max_withdrawal_amount_with_core_fee`, whose gate is `None` at every protocol version
+        // up to 15, where it returns `system_limits.max_withdrawal_amount` whatever the rate,
+        // the number this check compared against and reported before. Protocol version 16
+        // sets the gate and reaches this generation through version 2.
+        let max_withdrawal_amount =
+            max_withdrawal_amount_with_core_fee(self.core_fee_per_byte(), platform_version)?;
+
         let amount = self.amount();
         if amount < platform_version.system_limits.min_withdrawal_amount
-            || amount > platform_version.system_limits.max_withdrawal_amount
+            || amount > max_withdrawal_amount
         {
             result.add_error(ConsensusError::from(
                 InvalidIdentityCreditWithdrawalTransitionAmountError::new(
                     self.amount(),
                     platform_version.system_limits.min_withdrawal_amount,
-                    platform_version.system_limits.max_withdrawal_amount,
+                    max_withdrawal_amount,
                 ),
             ));
         }

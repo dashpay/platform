@@ -1,3 +1,4 @@
+use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -6,6 +7,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
+use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
 use crate::version::v15::PLATFORM_V15;
 use crate::version::ProtocolVersion;
 
@@ -82,18 +84,60 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      withdrawal limit is measured from. A transaction Core already holds is not recalled.
 ///    - The proofs of the statuses and of the flips are verified by
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
+///
+/// 3. **Largest withdrawal 4000 Dash**: the output of one withdrawal is at most 4000 Dash
+///    (`SYSTEM_LIMITS_V6.max_withdrawal_amount`), the collateral of an evonode, where protocol
+///    versions 1 to 15 let a withdrawal carry 500 Dash.
+///    - The limit applies after the Core fee. From protocol version 14 that fee is carved out
+///      of the withdrawn amount, so under a limit on the amount no withdrawal pays out the
+///      limit itself. `max_withdrawal_amount_with_core_fee` `Some(0)`
+///      (`DPP_METHOD_VERSIONS_V5`) is the most a withdrawal may reserve for Core: the limit
+///      plus the Core fee of the asset unlock at the withdrawal's rate. A withdrawal of 4000
+///      Dash plus its Core fee pays out exactly 4000 Dash. The identity, address and shielded
+///      withdrawal validations compare the amount against it. It is `None` up to protocol
+///      version 15, where it is `max_withdrawal_amount` itself and they compare as they did.
+///    - `daily_withdrawal_limit` 3 (`DPP_METHOD_VERSIONS_V5`) floors the daily limit at the
+///      most one withdrawal may reserve at the highest Core fee rate, 4000.0128535 Dash,
+///      where version 2 floors it at `max_withdrawal_amount`. As before, no accepted
+///      withdrawal is larger than the daily limit of a day in which nothing else was pooled.
+///      The daily limit of a Platform holding less than about 26,667 Dash rises to that floor
+///      with it, from 15% of its credits and at least 500 Dash; the Core-anchored limit still
+///      holds such a Platform to what Core's credit pool may give up.
+///    - The Core-anchored limit of protocol version 14 (v14 note 74) is unchanged: the pool
+///      may drop by 15% of its window start balance, at least 1500 Dash. Its floor cannot
+///      follow the largest withdrawal, because Core's own is 2000 Dash, so a withdrawal can
+///      now be larger than the limit ever gets: a 4000 Dash withdrawal fits only while Core's
+///      credit pool holds about 26,667 Dash or received as much inside the window. Until then
+///      it stays queued; a queued withdrawal cannot be cancelled.
+///    - `pool_withdrawals_into_transactions_queue` 3 (`DRIVE_ABCI_METHOD_VERSIONS_V12`, the
+///      generation of note 2) keeps such a withdrawal from holding the queue. It reads the
+///      first 16 queued withdrawals
+///      (`SYSTEM_LIMITS_V6.withdrawal_pooling_candidates_per_block_limit`) in the queue's
+///      order, by pooling type, then Core fee rate, then age, passes over one that does not
+///      fit what the daily limit and the Core-anchored limit have left, and pools the ones
+///      behind it that fit, up to the 4 a block pools; version 2 stops at the first that does
+///      not fit. A withdrawal passed over stays queued, keeps its place in that order, and is
+///      pooled in a later block where the limits have that much left when it is read. The
+///      queue is therefore no longer served strictly in order: while the limits are short, a
+///      smaller withdrawal is pooled before a larger one read ahead of it.
+///    - Dash Core before its V24 fork admits no asset unlock above 2000 Dash
+///      (`LimitAmountV22`), so it does not mine a larger withdrawal. This version does not
+///      wait for V24: a network must have V24 active on Core before it activates protocol
+///      version 16.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 3)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
+        methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_withdrawal_amount is 4000 Dash and pooling considers 16 queued withdrawals per block (note 3)
     ..PLATFORM_V15
 };

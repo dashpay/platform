@@ -7,7 +7,10 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
-use dpp::withdrawal::{min_withdrawal_amount_with_core_fee, validate_core_fee_per_byte_cap};
+use dpp::withdrawal::{
+    max_withdrawal_amount_with_core_fee, min_withdrawal_amount_with_core_fee,
+    validate_core_fee_per_byte_cap,
+};
 
 pub(in crate::execution::validation::state_transition::state_transitions::identity_credit_withdrawal) trait IdentityCreditWithdrawalStateTransitionStructureValidationV2 {
     fn validate_basic_structure_v2(&self, platform_version: &PlatformVersion) -> Result<SimpleConsensusValidationResult, Error>;
@@ -37,10 +40,16 @@ impl IdentityCreditWithdrawalStateTransitionStructureValidationV2
             min_withdrawal_amount_with_core_fee(self.core_fee_per_byte(), platform_version);
         if self.amount() < minimum_amount {
             return Ok(SimpleConsensusValidationResult::new_with_error(
+                // In-place change to a shipped generation, inert: the maximum this error
+                // reports is read through `max_withdrawal_amount_with_core_fee`, which is
+                // `system_limits.max_withdrawal_amount` at every protocol version up to 15.
                 ConsensusError::from(InvalidIdentityCreditWithdrawalTransitionAmountError::new(
                     self.amount(),
                     minimum_amount,
-                    platform_version.system_limits.max_withdrawal_amount,
+                    max_withdrawal_amount_with_core_fee(
+                        self.core_fee_per_byte(),
+                        platform_version,
+                    )?,
                 )),
             ));
         }
@@ -147,5 +156,41 @@ mod tests {
             .validate_basic_structure(Network::Testnet, version_14)
             .expect("validation")
             .is_valid());
+    }
+
+    /// Protocol version 16 applies the largest withdrawal after the Core fee: the amount may
+    /// exceed `max_withdrawal_amount` by that fee and no more. Protocol version 15 holds the
+    /// amount itself to its limit.
+    #[test]
+    fn protocol_version_16_admits_the_core_fee_above_the_largest_withdrawal_through_the_dispatcher()
+    {
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let latest = PlatformVersion::latest();
+
+        for core_fee_per_byte in [1, 6_765] {
+            let core_fee = core_fee_in_credits(core_fee_per_byte).expect("core fee");
+            for (platform_version, largest) in [
+                (
+                    latest,
+                    latest.system_limits.max_withdrawal_amount + core_fee,
+                ),
+                (version_15, version_15.system_limits.max_withdrawal_amount),
+            ] {
+                assert!(transition(largest, core_fee_per_byte)
+                    .validate_basic_structure(Network::Testnet, platform_version)
+                    .expect("validation")
+                    .is_valid());
+                assert_matches!(
+                    transition(largest + 1, core_fee_per_byte)
+                        .validate_basic_structure(Network::Testnet, platform_version)
+                        .expect("validation")
+                        .errors
+                        .as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(error)
+                    )] if error.max_amount() == largest
+                );
+            }
+        }
     }
 }

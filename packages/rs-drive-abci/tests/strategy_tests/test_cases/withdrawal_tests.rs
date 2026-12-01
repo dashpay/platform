@@ -2232,15 +2232,20 @@ mod tests {
 
     #[tokio::test]
     async fn should_cap_withdrawals_at_the_relative_daily_limit() {
-        // Latest protocol version: the daily withdrawal limit is 15% of the total credits
-        // Platform held a day ago (the flat 2000 Dash of the previous rule while no recorded
-        // total is a day old yet) plus the credit inflows of the last 25 hours (the limit is
-        // one on net outflow), counted against the amounts pooled in the last 24 hours.
+        // The daily withdrawal limit is 15% of the total credits Platform held a day ago (the
+        // flat 2000 Dash of the previous rule while no recorded total is a day old yet) plus
+        // the credit inflows of the last 25 hours (the limit is one on net outflow), counted
+        // against the amounts pooled in the last 24 hours.
+        //
+        // Protocol version 15: the last whose daily limit is floored at 500 Dash, below the
+        // 15% of this chain's 10,100 Dash that the phases below measure. From protocol
+        // version 16 the floor is one withdrawal of 4000 Dash and its Core fee, which a chain
+        // this small sits on; the rule above it is the same (`daily_withdrawal_limit` 3).
         //
         // The identities are funded through asset locks, which are credit inflows, so a
         // waiting phase lets those inflows expire before the withdrawals start: the phases
         // after it exercise the relative limit alone.
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let start_strategy = NetworkStrategy {
             strategy: Strategy {
                 start_contracts: vec![],
@@ -2298,7 +2303,7 @@ mod tests {
         };
 
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(platform_version.protocol_version)
             .with_config(config.clone())
             .build_with_mock_rpc();
 
