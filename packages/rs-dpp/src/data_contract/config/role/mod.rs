@@ -85,6 +85,7 @@ mod json_convertible_tests {
     use platform_value::string_encoding::Encoding;
     use platform_value::{platform_value, Identifier, Value};
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn other_contract() -> Identifier {
         Identifier::new([0xc4; 32])
@@ -251,6 +252,99 @@ mod json_convertible_tests {
         let recovered = ContractRole::from_object(value).expect("from_object");
         assert_eq!(recovered, original);
         assert_fixture_fields(&recovered);
+    }
+
+    /// An `allOf` of a list's element in another contract, its document found by the id the
+    /// acted-on document holds and bounded by a `where`, and a member found by the actor.
+    fn all_of_json() -> serde_json::Value {
+        json!({
+            "$formatVersion": "0",
+            "allOf": [
+                {
+                    "type": "permanentDocument",
+                    "contractId": other_contract().to_string(Encoding::Base58),
+                    "documentType": "roster",
+                    "findBy": { "$id": "rosterId" },
+                    "inList": "members",
+                    "where": { "open": { "const": true } }
+                },
+                {
+                    "type": "deletableDocument",
+                    "documentType": "member",
+                    "findBy": { "identityId": "." }
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn should_round_trip_an_all_of_holding_an_in_list_leaf() {
+        let original = ContractRole::from_json(all_of_json()).expect("the role reads");
+        let RoleTarget::AllOf(operands) = original.target() else {
+            panic!("the role is an allOf: {original:?}");
+        };
+        let [listed, member] = operands.operands() else {
+            panic!("the allOf has two operands: {original:?}");
+        };
+        let RoleTarget::Lookup(DocumentPropertyReferenceTarget::ListElement(list)) = listed else {
+            panic!("the first operand is a list's element: {listed:?}");
+        };
+        assert_eq!(list.contract_id, Some(other_contract()));
+        assert_eq!(list.document_type_name, "roster");
+        assert_eq!(list.in_list, "members");
+        // The id of the list's document joins the equalities, as `{ property: "$id" }`
+        assert_eq!(
+            list.property_agreement,
+            BTreeMap::from([("rosterId".to_string(), "$id".to_string())])
+        );
+        assert_eq!(
+            list.where_conditions,
+            BTreeMap::from([(
+                "open".to_string(),
+                WhereCondition::Constant(WhereLiteral::Boolean(true))
+            )])
+        );
+        assert!(
+            matches!(
+                member,
+                RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+                    document_type_name,
+                    ..
+                }) if document_type_name == "member"
+            ),
+            "{member:?}"
+        );
+
+        let json = original.to_json().expect("to_json");
+        assert_eq!(json, all_of_json());
+        assert_eq!(ContractRole::from_json(json).expect("from_json"), original);
+
+        let value = original.to_object().expect("to_object");
+        assert_eq!(
+            value,
+            platform_value!({
+                "$formatVersion": "0",
+                "allOf": [
+                    {
+                        "type": "permanentDocument",
+                        "contractId": other_contract(),
+                        "documentType": "roster",
+                        "findBy": { "$id": "rosterId" },
+                        "inList": "members",
+                        "where": { "open": { "const": true } }
+                    },
+                    {
+                        "type": "deletableDocument",
+                        "documentType": "member",
+                        "findBy": { "identityId": "." }
+                    }
+                ]
+            })
+        );
+        assert_eq!(
+            ContractRole::from_object(value).expect("from_object"),
+            original
+        );
     }
 
     #[test]
