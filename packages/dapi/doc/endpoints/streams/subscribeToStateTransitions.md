@@ -127,7 +127,9 @@ word: code that relies on a particular filter evaluates the proved transition it
 
 What no proof shows is that nothing was left out: a node can still skip a match below a
 checkpoint. A client that must not miss one streams from more than one node, or reads what it
-acts on with a proved query. Delivery is at least once. A transition shows what executed, not
+acts on with a proved query. Streaming from several nodes, it delivers each transition once,
+whichever node sends it, and takes a checkpoint as the lowest the streams have reached: as
+long as one of those nodes is honest, nothing below it was left out. Delivery is at least once. A transition shows what executed, not
 the state now: act on it after reading the state it changed with a proved query, and catch up
 after being offline from a proved read's `metadata.height + 1`.
 
@@ -135,7 +137,8 @@ The Rust SDK verifies every proof when it verifies proofs (the default), fetchin
 quorum its context provider has not cached as every other proved read does, and bans a node
 that sends a proof that does not hold, or none where one is due. A transition the quorum signed that the
 SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
-upgraded.
+upgraded. It streams from two nodes at once by default (`SubscriptionConfig::sources`, 1 to
+4), each resumed on its own, and merges them as above.
 
 ## Internal Implementation
 
