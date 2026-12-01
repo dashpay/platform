@@ -631,6 +631,30 @@ fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
     );
 }
 
+/// The protocol version's limit on a role's nesting is judged under full validation only, as the
+/// references' is: a contract read back without it, as a node reloads one, reads a role nested
+/// past the limit, which a later version could lower, and registration refuses it.
+#[test]
+fn should_hold_a_role_to_the_protocol_depth_limit_under_full_validation_only() {
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+
+    let max_depth = TEST_PLATFORM_V5
+        .system_limits
+        .max_reference_expression_depth;
+    let mut contract = club();
+    contract["config"]["roles"]["admin"] = versioned_role(role_nested(usize::from(max_depth) + 1));
+    let value = platform_value::to_value(&contract).expect("the contract converts");
+    assert!(DataContract::from_value(value, false, &TEST_PLATFORM_V5).is_ok());
+    refused(
+        &contract,
+        &format!(
+            "config.roles role \"admin\" declares a reference expression nested {} deep, above \
+             the maximum of {max_depth}",
+            max_depth + 1
+        ),
+    );
+}
+
 /// The club with a role `senior`, a member found by the actor whose `where` is `where_entries`,
 /// named by an event create rule when `named`.
 fn club_with_senior(where_entries: Value, named: bool) -> Value {

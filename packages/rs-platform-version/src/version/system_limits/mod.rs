@@ -145,11 +145,10 @@ pub struct SystemLimits {
     /// `dpp`'s `MAX_REFERENCE_EXPRESSION_DECODE_DEPTH` (16), the nesting a decoder of a
     /// consensus error carrying the declaration accepts; a test there holds every version to
     /// it. Read by document type parser generation 3 (protocol version 14) and never reached
-    /// before. Also read by the shared-role parser of document type parser generation 5
-    /// (`config.roles`, selected only with the permission tables), which refuses a role nested
-    /// deeper while it parses, before reading the operands past the limit, in every validation
-    /// mode, so every walk over a parsed role is that shallow; a stored role decodes up to
-    /// `dpp`'s `MAX_ROLE_EXPRESSION_DECODE_DEPTH` (16).
+    /// before. Also read by the contract-wide permission checks (`validate_permissions` 0,
+    /// selected only with the permission tables), which refuse a shared role (`config.roles`)
+    /// nested deeper, under full validation only, as the references are; a role is read and
+    /// decoded up to `dpp`'s `MAX_ROLE_EXPRESSION_DECODE_DEPTH` (16) in every validation mode.
     pub max_reference_expression_depth: u16,
     /// Maximum number of slots the `documentTypeRequirements` of a `refersTo` naming its
     /// target through the referring document (`"$self.<property>"`) may declare (it holds

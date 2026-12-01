@@ -140,7 +140,7 @@ fn validate_contract_permissions_v0(
                 )));
             }
             let target = declaration.target();
-            if let Some(refusal) = role_target_refusal(target, platform_version) {
+            if let Some(refusal) = role_target_refusal(target) {
                 return Err(structure(format!("config.roles role \"{name}\" {refusal}")));
             }
             budget.charge(target.leaf_count())?;

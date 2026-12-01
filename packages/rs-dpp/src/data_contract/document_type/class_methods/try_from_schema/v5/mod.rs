@@ -281,13 +281,7 @@ pub(super) fn parse_permissions(
 
     let mut parsed_roles = BTreeMap::new();
     for (role, declaration) in named_roles {
-        let target = roles::parse_role(
-            document_type,
-            type_name,
-            &role,
-            declaration.target(),
-            platform_version,
-        )?;
+        let target = roles::parse_role(document_type, type_name, &role, declaration.target())?;
         parsed_roles.insert(role, target);
     }
     Ok(Some(DocumentPermissions {

@@ -28,8 +28,9 @@
 //!
 //! **Read, then judged.** A declaration is read without the protocol version
 //! ([`read_role_declaration`]), as a role's JSON and platform value forms are, refusing what has
-//! no place in the grammar. Registration judges the role read under the version's limits
-//! ([`role_target_refusal`]), and with each document type naming it ([`parse_role`]).
+//! no place in the grammar. Registration judges the role read ([`role_target_refusal`]), with
+//! each document type naming it ([`parse_role`]), and under full validation holds it to the
+//! version's limits on a reference expression.
 
 use super::super::{
     apply_property_reference_v0, dynamic_reference, parse_document_reference_type, parse_where,
@@ -51,7 +52,6 @@ use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::{CREATOR_ID, ID, OWNER_ID};
-use crate::version::PlatformVersion;
 use platform_value::Value;
 use std::collections::BTreeMap;
 
@@ -124,28 +124,15 @@ pub fn read_role_declaration(declaration: &Value) -> Result<RoleTarget, String> 
 }
 
 /// Why `target`, a role as a contract's config holds it, is not one the contract registers,
-/// `None` when it is: nested deeper than `max_reference_expression_depth`; held in a form its
-/// own declaration does not read back as ([`RoleTarget::to_declaration`] then
-/// [`read_role_declaration`]), which only a role decoded from bytes can be; a lookup reading one
-/// property of the acted-on document for two keys; a by-id leaf naming no actor; a `where`
-/// bounding by a system time that changes with every write. The refusal is the rest of a
-/// message naming the role.
-pub(in crate::data_contract) fn role_target_refusal(
-    target: &RoleTarget,
-    platform_version: &PlatformVersion,
-) -> Option<String> {
-    let max_depth = usize::from(
-        platform_version
-            .system_limits
-            .max_reference_expression_depth,
-    );
-    let depth = target.expression_depth();
-    if depth > max_depth {
-        return Some(format!(
-            "declares a reference expression nested {depth} deep, above the maximum of \
-             {max_depth}"
-        ));
-    }
+/// `None` when it is: held in a form its own declaration does not read back as
+/// ([`RoleTarget::to_declaration`] then [`read_role_declaration`]), which only a role decoded
+/// from bytes can be; a lookup reading one property of the acted-on document for two keys; a
+/// by-id leaf naming no actor; a `where` bounding by a system time that changes with every
+/// write. None of it depends on the protocol version, so it holds whenever a type naming the
+/// role is parsed; the version's limit on nesting is judged under full validation only, with
+/// the contract's other reference limits, and a role read back is held to
+/// [`MAX_ROLE_EXPRESSION_DECODE_DEPTH`]. The refusal is the rest of a message naming the role.
+pub(in crate::data_contract) fn role_target_refusal(target: &RoleTarget) -> Option<String> {
     match target
         .to_declaration()
         .and_then(|declaration| read_role_declaration(&declaration))
@@ -712,14 +699,13 @@ pub(super) fn parse_role(
     type_name: &str,
     role: &str,
     target: &RoleTarget,
-    platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, DataContractError> {
     let error = |message: String| {
         DataContractError::InvalidContractStructure(format!(
             "document type \"{type_name}\" names the role \"@{role}\", which {message}"
         ))
     };
-    if let Some(refusal) = role_target_refusal(target, platform_version) {
+    if let Some(refusal) = role_target_refusal(target) {
         return Err(error(refusal));
     }
     let declaring_ref = DocumentTypeRef::V2(declaring);
