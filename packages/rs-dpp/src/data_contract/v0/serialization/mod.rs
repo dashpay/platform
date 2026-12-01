@@ -1,3 +1,4 @@
+use crate::data_contract::config::v3::refuse_role_integers_json_cannot_write;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_required_fields_error;
 use crate::data_contract::document_type::validate_required_since_within_contract_version;
 use crate::data_contract::document_type::DocumentType;
@@ -50,6 +51,7 @@ impl DataContractV0 {
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        refuse_role_integers_json_cannot_write(value.config())?;
         match value {
             DataContractInSerializationFormat::V0(serialization_format_v0) => {
                 let data_contract = DataContractV0::try_from_platform_versioned_v0(

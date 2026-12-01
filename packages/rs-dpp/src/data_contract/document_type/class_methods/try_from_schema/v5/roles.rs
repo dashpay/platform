@@ -318,44 +318,48 @@ fn read_role_leaf(
     leaf.map_err(|reason| format!("{at} {reason}").trim_start().to_string())
 }
 
-/// Why the leaf `leaf`, read by the shipped grammar, compares with an integer JSON cannot write,
-/// outside `i64::MIN..=u64::MAX`, `None` when it does not. The shipped grammar reads any whole
-/// number of 128 bits; a role holds only those its JSON writes back, so every role read
-/// round-trips.
-fn wide_integer_refusal(leaf: &RoleTarget) -> Option<String> {
+/// Why `target`, a role, compares with an integer JSON cannot write, outside
+/// `i64::MIN..=u64::MAX`, `None` when it does not. The shipped grammar reads any whole number of
+/// 128 bits; a role holds only those its JSON writes back, so every role reads alike from JSON,
+/// a platform value and bytes: the read of a declaration refuses one ([`read_role_leaf`]), and
+/// so does every read of a contract, its stored bytes included. The refusal is the rest of a
+/// message naming the role.
+pub(crate) fn wide_integer_refusal(target: &RoleTarget) -> Option<String> {
     let json_writes =
         |integer: i128| u64::try_from(integer).is_ok() || i64::try_from(integer).is_ok();
-    let leaf = match leaf {
-        RoleTarget::Lookup(target) => RoleLeaf::Lookup(target),
-        RoleTarget::ById(by_id) => RoleLeaf::ById(by_id),
-        RoleTarget::AnyOf(_) | RoleTarget::AllOf(_) => return None,
-    };
-    for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
-        let literals: Vec<i128> = match condition {
-            WhereCondition::Constant(WhereLiteral::Integer(integer))
-            | WhereCondition::NotEqual(WhereNotEqualBound::Constant(WhereLiteral::Integer(
-                integer,
-            )))
-            | WhereCondition::Ordering {
-                bound: WhereOrderingBound::Constant(integer),
-                ..
-            } => vec![*integer],
-            WhereCondition::In(literals) => literals
-                .iter()
-                .filter_map(|literal| match literal {
-                    WhereLiteral::Integer(integer) => Some(*integer),
-                    WhereLiteral::Boolean(_) | WhereLiteral::Text(_) => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if let Some(integer) = literals.into_iter().find(|integer| !json_writes(*integer)) {
-            return Some(format!(
-                "compares where \"{referenced}\" with {integer}, outside the integers JSON \
-                 writes: a role compares integers from {} to {}",
-                i64::MIN,
-                u64::MAX
-            ));
+    for (leaf_path, leaf) in target.leaves_with_paths() {
+        for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
+            let literals: Vec<i128> = match condition {
+                WhereCondition::Constant(WhereLiteral::Integer(integer))
+                | WhereCondition::NotEqual(WhereNotEqualBound::Constant(WhereLiteral::Integer(
+                    integer,
+                )))
+                | WhereCondition::Ordering {
+                    bound: WhereOrderingBound::Constant(integer),
+                    ..
+                } => vec![*integer],
+                WhereCondition::In(literals) => literals
+                    .iter()
+                    .filter_map(|literal| match literal {
+                        WhereLiteral::Integer(integer) => Some(*integer),
+                        WhereLiteral::Boolean(_) | WhereLiteral::Text(_) => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if let Some(integer) = literals.into_iter().find(|integer| !json_writes(*integer)) {
+                return Some(
+                    format!(
+                        "{} compares where \"{referenced}\" with {integer}, outside the \
+                         integers JSON writes: a role compares integers from {} to {}",
+                        located(&leaf_path),
+                        i64::MIN,
+                        u64::MAX
+                    )
+                    .trim_start()
+                    .to_string(),
+                );
+            }
         }
     }
     None

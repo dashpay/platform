@@ -855,3 +855,77 @@ fn should_refuse_roles_in_a_config_below_version_3_whether_they_read_or_not() {
     );
     accepted(&with_config("3", valid));
 }
+
+/// `contract` with its `admin` role also bounding the found document's `rank` by `bound`, which
+/// only bytes can carry past the integers JSON writes.
+fn with_admin_rank_bound(contract: &mut DataContract, bound: i128) {
+    use crate::data_contract::accessors::v0::DataContractV0Setters;
+    use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
+    use crate::data_contract::config::role::v0::ContractRoleV0;
+    use crate::data_contract::config::role::ContractRole;
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::permissions::RoleTarget;
+    use crate::data_contract::document_type::{
+        DocumentPropertyReferenceTarget, WhereCondition, WhereOrdering, WhereOrderingBound,
+    };
+
+    let DataContractConfig::V3(mut config) = contract.config().clone() else {
+        panic!("the club's config is a V3");
+    };
+    let mut target = config.roles["admin"].target().clone();
+    let RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+        where_conditions,
+        ..
+    }) = &mut target
+    else {
+        panic!("the admin role is a lookup: {target:?}");
+    };
+    where_conditions.insert(
+        "rank".to_string(),
+        WhereCondition::Ordering {
+            ordering: WhereOrdering::GreaterThan,
+            bound: WhereOrderingBound::Constant(bound),
+        },
+    );
+    config.roles.insert(
+        "admin".to_string(),
+        ContractRole::V0(ContractRoleV0 { target }),
+    );
+    contract.set_config(DataContractConfig::V3(config));
+}
+
+/// A role integer JSON cannot write is refused on every read of a contract, its stored bytes
+/// included, which a node reads without registering the contract again: no role reads from
+/// bytes that would not from JSON. The refusal is the contract structure error registration
+/// gives.
+#[test]
+fn should_refuse_a_stored_contract_whose_role_integer_json_cannot_write() {
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+
+    let refusal = "config.roles role \"admin\" compares where \"rank\" with 18446744073709551616, \
+                   outside the integers JSON writes";
+    let mut contract = accepted(&club());
+    with_admin_rank_bound(&mut contract, i128::from(u64::MAX) + 1);
+    let bytes = contract
+        .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
+        .expect("the contract is stored");
+    let trusted = DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5);
+    let untrusted = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5);
+    for read in [trusted, untrusted] {
+        match &read {
+            Err(ProtocolError::ConsensusError(error)) => {
+                assert_eq!(error.code(), 10231, "{error:?}");
+                assert!(error.to_string().contains(refusal), "{error}");
+            }
+            read => panic!("expected the stored role to be refused: {read:?}"),
+        }
+    }
+    // At the bound the stored contract reads
+    let mut contract = accepted(&club());
+    with_admin_rank_bound(&mut contract, i128::from(u64::MAX));
+    let bytes = contract
+        .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
+        .expect("the contract is stored");
+    assert!(DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5).is_ok());
+}

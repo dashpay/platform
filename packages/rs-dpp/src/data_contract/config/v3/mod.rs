@@ -1,9 +1,12 @@
 use crate::data_contract::config;
 use crate::data_contract::config::moderation::ContractModerationConfig;
+use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::{
+    consensus_or_protocol_data_contract_error, wide_integer_refusal,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
@@ -144,6 +147,24 @@ pub(in crate::data_contract) fn refuse_unread_tagged_roles(
         Some(format_version) => refuse_unread_roles(config, format_version),
         None => Ok(()),
     }
+}
+
+/// Refuses `config` when one of its roles compares with an integer JSON cannot write
+/// ([`wide_integer_refusal`]), with the error registration gives a role the role grammar
+/// refuses ([`unread_role_error`]). Every read of a contract calls it, from JSON, a platform
+/// value or bytes, a node's stored bytes included, which are read without registering the
+/// contract again: so no role reads from one form that would not from another.
+pub(in crate::data_contract) fn refuse_role_integers_json_cannot_write(
+    config: &DataContractConfig,
+) -> Result<(), ProtocolError> {
+    for (name, role) in config.roles().into_iter().flatten() {
+        if let Some(refusal) = wide_integer_refusal(role.target()) {
+            return Err(unread_role_error(format!(
+                "config.roles role \"{name}\" {refusal}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Trait representing getters for `DataContractConfigV3`

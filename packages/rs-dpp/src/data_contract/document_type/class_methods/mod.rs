@@ -13,13 +13,13 @@ mod should_use_creator_id;
 mod system_properties;
 mod try_from_schema;
 
-pub(crate) use try_from_schema::read_role_declaration;
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use try_from_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
 };
+pub(crate) use try_from_schema::{read_role_declaration, wide_integer_refusal};
 pub use try_from_schema::{
     referenced_peer_kind_error, referenced_peer_kind_mismatch, referenced_reads_error,
     role_source_error, role_where_referenced_side_error, where_condition_literal_error,

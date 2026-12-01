@@ -19,7 +19,7 @@ pub use contract::{
     role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
     RoleWhereEntry, RoleWhereRefusal,
 };
-pub(crate) use roles::read_role_declaration;
+pub(crate) use roles::{read_role_declaration, wide_integer_refusal};
 
 use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;

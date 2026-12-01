@@ -31,6 +31,9 @@ use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethod
 use dpp::data_contract::document_type::permissions::{
     DocumentTypePermissionsGetters, RoleOperands, RoleTarget,
 };
+use dpp::data_contract::document_type::{
+    DocumentPropertyReferenceTarget, WhereCondition, WhereOrdering, WhereOrderingBound,
+};
 use dpp::data_contract::DataContract;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -1263,4 +1266,45 @@ fn assert_structure_error_code(outcome: &Outcome) {
         panic!("expected a paid refusal, got {:?}", outcome.block);
     };
     assert_eq!(error.code(), 10231, "block: {error:?}");
+}
+
+/// A role integer JSON cannot write, which only bytes can carry, is refused when the transition's
+/// contract is read, in `check_tx` and in the block: `InvalidContractStructure` (10231), paid, as
+/// every read of a contract refuses it.
+#[tokio::test]
+async fn should_refuse_a_create_carrying_a_role_integer_json_cannot_write() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let mut contract = parsed(&club());
+    let DataContractConfig::V3(mut config) = contract.config().clone() else {
+        panic!("the club's config is a V3");
+    };
+    let mut target = config.roles["admin"].target().clone();
+    let RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+        where_conditions,
+        ..
+    }) = &mut target
+    else {
+        panic!("the admin role is a lookup: {target:?}");
+    };
+    where_conditions.insert(
+        "rank".to_string(),
+        WhereCondition::Ordering {
+            ordering: WhereOrdering::GreaterThan,
+            bound: WhereOrderingBound::Constant(i128::from(u64::MAX) + 1),
+        },
+    );
+    config.roles.insert(
+        "admin".to_string(),
+        ContractRole::V0(ContractRoleV0 { target }),
+    );
+    contract.set_config(DataContractConfig::V3(config));
+    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    assert_paid_contract_structure_error(
+        &outcome,
+        "config.roles role \"admin\" compares where \"rank\" with 18446744073709551616, outside \
+         the integers JSON writes",
+        1,
+    );
+    assert_structure_error_code(&outcome);
 }
