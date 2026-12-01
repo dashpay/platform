@@ -444,6 +444,81 @@ mod json_convertible_tests {
         }
     }
 
+    /// A member found by the actor, its rank ordered by `rank` and its tier one of `tiers`.
+    fn member_bounded(rank: Value, tiers: Vec<Value>) -> Value {
+        platform_value!({
+            "$formatVersion": "0",
+            "type": "deletableDocument",
+            "documentType": "member",
+            "findBy": { "identityId": "." },
+            "where": {
+                "rank": { "greaterThan": { "const": rank } },
+                "tier": { "in": tiers }
+            }
+        })
+    }
+
+    /// The integers JSON writes, from `i64::MIN` to `u64::MAX`, a role takes, and writes back
+    /// through JSON and a platform value alike.
+    #[test]
+    fn should_round_trip_a_role_bounded_by_the_widest_integers_json_writes() {
+        let role = ContractRole::from_object(member_bounded(
+            Value::I64(i64::MIN),
+            vec![Value::U64(u64::MAX), Value::I64(i64::MIN), Value::U64(0)],
+        ))
+        .expect("the role reads");
+        let json = role.to_json().expect("to_json");
+        assert_eq!(
+            json["where"]["rank"]["greaterThan"]["const"],
+            json!(i64::MIN)
+        );
+        assert_eq!(json["where"]["tier"]["in"], json!([u64::MAX, i64::MIN, 0]));
+        assert_eq!(ContractRole::from_json(json).expect("from_json"), role);
+        let value = role.to_object().expect("to_object");
+        assert_eq!(ContractRole::from_object(value).expect("from_object"), role);
+    }
+
+    /// An integer JSON cannot write, past `u64::MAX` or below `i64::MIN`, is refused as the role
+    /// is read: every role read writes back through JSON. A whole float is an integer to the
+    /// grammar, and JSON spells an integer past 64 bits as one.
+    #[test]
+    fn should_refuse_a_role_bounded_by_an_integer_json_cannot_write() {
+        for (rank, tiers, refused) in [
+            (
+                Value::Float(1e20),
+                vec![Value::U64(1), Value::U64(2)],
+                "100000000000000000000",
+            ),
+            (
+                Value::U64(1),
+                vec![Value::U64(1), Value::Float(-1e19)],
+                "-10000000000000000000",
+            ),
+        ] {
+            let read = ContractRole::from_object(member_bounded(rank, tiers));
+            assert!(
+                read.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains(&format!("{refused}, outside the integers JSON writes"))),
+                "{read:?}"
+            );
+        }
+        let json = json!({
+            "$formatVersion": "0",
+            "type": "deletableDocument",
+            "documentType": "member",
+            "findBy": { "identityId": "." },
+            "where": { "rank": { "greaterThan": { "const": 18_446_744_073_709_551_616.0 } } }
+        });
+        let read = ContractRole::from_json(json);
+        assert!(
+            read.as_ref().is_err_and(|error| error
+                .to_string()
+                .contains("18446744073709551616, outside the integers JSON writes")),
+            "{read:?}"
+        );
+    }
+
     /// A role read back must say which format it is in, and be in one this version knows.
     #[test]
     fn should_refuse_a_role_without_a_known_format_version() {

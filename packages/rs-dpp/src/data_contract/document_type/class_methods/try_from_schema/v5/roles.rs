@@ -43,7 +43,8 @@ use crate::data_contract::document_type::permissions::{
 };
 use crate::data_contract::document_type::property::{
     is_transient, DocumentPropertyReferenceTarget, DocumentPropertyType, LookupKeySource,
-    ReferenceCombinator, WhereBoundRead,
+    ReferenceCombinator, WhereBoundRead, WhereCondition, WhereLiteral, WhereNotEqualBound,
+    WhereOrderingBound,
 };
 use crate::data_contract::document_type::property_constraints::SystemProperty;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -110,7 +111,8 @@ fn is_creation_time(property: SystemProperty) -> bool {
 /// form a role's JSON and platform value take, read back ([`RoleTarget`]'s `Deserialize`). It
 /// refuses what has no place in the grammar (see the module documentation): a declaration of
 /// another shape, a leaf of a kind no role takes, the document's owner as a value, a lookup
-/// that consumes or constrains, an `anyOf` or `allOf` of fewer than two operands or directly
+/// that consumes or constrains, an integer literal JSON cannot write ([`wide_integer_refusal`]),
+/// an `anyOf` or `allOf` of fewer than two operands or directly
 /// inside the same combinator, and one nested deeper than
 /// [`MAX_ROLE_EXPRESSION_DECODE_DEPTH`], the bound a role read back from bytes is held to. What
 /// a protocol version limits and what makes a role one a contract may register is judged at
@@ -308,8 +310,55 @@ fn read_role_leaf(
         read_by_id_leaf(&with_actor).map(RoleTarget::ById)
     } else {
         read_lookup_leaf(&with_actor).map(RoleTarget::Lookup)
-    };
+    }
+    .and_then(|leaf| match wide_integer_refusal(&leaf) {
+        Some(refusal) => Err(refusal),
+        None => Ok(leaf),
+    });
     leaf.map_err(|reason| format!("{at} {reason}").trim_start().to_string())
+}
+
+/// Why the leaf `leaf`, read by the shipped grammar, compares with an integer JSON cannot write,
+/// outside `i64::MIN..=u64::MAX`, `None` when it does not. The shipped grammar reads any whole
+/// number of 128 bits; a role holds only those its JSON writes back, so every role read
+/// round-trips.
+fn wide_integer_refusal(leaf: &RoleTarget) -> Option<String> {
+    let json_writes =
+        |integer: i128| u64::try_from(integer).is_ok() || i64::try_from(integer).is_ok();
+    let leaf = match leaf {
+        RoleTarget::Lookup(target) => RoleLeaf::Lookup(target),
+        RoleTarget::ById(by_id) => RoleLeaf::ById(by_id),
+        RoleTarget::AnyOf(_) | RoleTarget::AllOf(_) => return None,
+    };
+    for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
+        let literals: Vec<i128> = match condition {
+            WhereCondition::Constant(WhereLiteral::Integer(integer))
+            | WhereCondition::NotEqual(WhereNotEqualBound::Constant(WhereLiteral::Integer(
+                integer,
+            )))
+            | WhereCondition::Ordering {
+                bound: WhereOrderingBound::Constant(integer),
+                ..
+            } => vec![*integer],
+            WhereCondition::In(literals) => literals
+                .iter()
+                .filter_map(|literal| match literal {
+                    WhereLiteral::Integer(integer) => Some(*integer),
+                    WhereLiteral::Boolean(_) | WhereLiteral::Text(_) => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if let Some(integer) = literals.into_iter().find(|integer| !json_writes(*integer)) {
+            return Some(format!(
+                "compares where \"{referenced}\" with {integer}, outside the integers JSON \
+                 writes: a role compares integers from {} to {}",
+                i64::MIN,
+                u64::MAX
+            ));
+        }
+    }
+    None
 }
 
 /// Why the leaf `map` names the document's owner or creator as a value, or the actor where it

@@ -302,7 +302,9 @@ fn condition_declaration(condition: &WhereCondition) -> Value {
 }
 
 /// A literal as declared, an integer in the narrowest type holding it: unsigned when it is not
-/// negative, so one integer is always written alike.
+/// negative, so one integer is always written alike. A role read holds no integer past 64 bits;
+/// one decoded from bytes may, and is written as 128 bits for registration to refuse on reading
+/// it back.
 fn literal_declaration(literal: &WhereLiteral) -> Value {
     match literal {
         WhereLiteral::Integer(integer) => u64::try_from(*integer)
@@ -429,6 +431,62 @@ mod tests {
         );
         let read_back: RoleTarget = serde_json::from_value(json).expect("the JSON reads back");
         assert_eq!(read_back, role);
+    }
+
+    /// Past the integers JSON writes, from `i64::MIN` to `u64::MAX`, a literal is refused as the
+    /// role is read, in a platform value's 128-bit integers as in any other spelling; at them it
+    /// is read and written back.
+    #[test]
+    fn should_read_only_the_integers_json_writes() {
+        let bounded = |constant: Value, tiers: Vec<Value>| {
+            platform_value!({
+                "type": "deletableDocument",
+                "documentType": "member",
+                "findBy": { "identityId": "." },
+                "where": {
+                    "rank": { "lessThanOrEqual": { "const": constant } },
+                    "tier": { "notEqual": { "const": tiers[0].clone() } },
+                    "level": { "in": tiers }
+                }
+            })
+        };
+        let at_the_bounds = bounded(
+            Value::U64(u64::MAX),
+            vec![Value::I64(i64::MIN), Value::U64(u64::MAX)],
+        );
+        let role = read_role_declaration(&at_the_bounds).expect("the role reads");
+        assert_eq!(
+            read_role_declaration(&role.to_declaration().expect("the role writes")),
+            Ok(role.clone())
+        );
+        assert!(serde_json::to_value(&role).is_ok());
+
+        let past_u64 = i128::from(u64::MAX) + 1;
+        let below_i64 = i128::from(i64::MIN) - 1;
+        for (declaration, refused) in [
+            (
+                bounded(
+                    Value::U128(past_u64 as u128),
+                    vec![Value::U64(1), Value::U64(2)],
+                ),
+                past_u64,
+            ),
+            (
+                bounded(Value::U64(1), vec![Value::I128(below_i64), Value::U64(2)]),
+                below_i64,
+            ),
+            (
+                bounded(Value::I128(below_i64), vec![Value::U64(1), Value::U64(2)]),
+                below_i64,
+            ),
+        ] {
+            let read = read_role_declaration(&declaration);
+            assert!(
+                read.as_ref().is_err_and(|refusal| refusal
+                    .contains(&format!("{refused}, outside the integers JSON writes"))),
+                "{read:?}"
+            );
+        }
     }
 
     /// A member found by the actor, its lookup and `where` changed by `change`.
