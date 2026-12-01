@@ -2320,15 +2320,14 @@ pub(super) fn parse_doctype_aggregate_keywords(
     // and the rule that follows from it.
     let schema_map_opt = schema.to_map().ok();
 
-    let documents_countable = schema_map_opt
+    let documents_countable_opt = schema_map_opt
         .as_ref()
         .and_then(|schema_map| {
             Value::inner_optional_bool_value(schema_map, DOCUMENTS_COUNTABLE)
                 .map_err(consensus_or_protocol_value_error)
                 .transpose()
         })
-        .transpose()?
-        .unwrap_or(false);
+        .transpose()?;
 
     // Keep the raw `Option<bool>` so the averageable desugar below
     // can distinguish "field absent (default false)" from
@@ -2343,7 +2342,6 @@ pub(super) fn parse_doctype_aggregate_keywords(
                 .transpose()
         })
         .transpose()?;
-    let range_countable = range_countable_opt.unwrap_or(false);
 
     // `documentsSummable` names the integer property whose values are
     // summed across all documents of this type. When set, the primary
@@ -2386,7 +2384,6 @@ pub(super) fn parse_doctype_aggregate_keywords(
                 .transpose()
         })
         .transpose()?;
-    let range_summable = range_summable_opt.unwrap_or(false);
 
     // `documentsAverageable` is syntactic sugar for
     // `documentsCountable: true` + `documentsSummable: "<prop>"`.
@@ -2428,6 +2425,55 @@ pub(super) fn parse_doctype_aggregate_keywords(
         .transpose()?
         .unwrap_or(false);
 
+    desugar_doctype_aggregates(
+        DeclaredDoctypeAggregates {
+            documents_countable: documents_countable_opt,
+            range_countable: range_countable_opt,
+            documents_summable,
+            range_summable: range_summable_opt,
+            documents_averageable,
+            range_averageable,
+        },
+        name,
+    )
+}
+
+/// The doctype-level aggregate keywords as a document type declares them, each read and none
+/// yet weighed against another: what [`parse_doctype_aggregate_keywords`] reads off a schema,
+/// and what a typed definition holds in its fields.
+pub(super) struct DeclaredDoctypeAggregates {
+    /// `documentsCountable`, `None` when left out.
+    pub(super) documents_countable: Option<bool>,
+    /// `rangeCountable`, `None` when left out.
+    pub(super) range_countable: Option<bool>,
+    /// `documentsSummable`.
+    pub(super) documents_summable: Option<String>,
+    /// `rangeSummable`, `None` when left out.
+    pub(super) range_summable: Option<bool>,
+    /// `documentsAverageable`.
+    pub(super) documents_averageable: Option<String>,
+    /// `rangeAverageable`, `false` when left out.
+    pub(super) range_averageable: bool,
+}
+
+/// Desugars the `documentsAverageable` and `rangeAverageable` shorthands into the count and
+/// sum flags they stand for, and refuses the declarations that contradict one another.
+pub(super) fn desugar_doctype_aggregates(
+    declared: DeclaredDoctypeAggregates,
+    name: &str,
+) -> Result<DoctypeAggregates, ProtocolError> {
+    let DeclaredDoctypeAggregates {
+        documents_countable: documents_countable_opt,
+        range_countable: range_countable_opt,
+        documents_summable,
+        range_summable: range_summable_opt,
+        documents_averageable,
+        range_averageable,
+    } = declared;
+    let documents_countable = documents_countable_opt.unwrap_or(false);
+    let range_countable = range_countable_opt.unwrap_or(false);
+    let range_summable = range_summable_opt.unwrap_or(false);
+
     // Desugar averageable into count + sum flags. Conflict rules
     // mirror the per-index dispatch: if both `averageable` and
     // `documentsSummable` are set, the property names must match;
@@ -2452,24 +2498,17 @@ pub(super) fn parse_doctype_aggregate_keywords(
             }
             // averageable implies countable; explicit
             // `documentsCountable: false` alongside is a contradiction.
-            if let Some(schema_map) = schema_map_opt.as_ref() {
-                if let Some(explicit_countable) =
-                    Value::inner_optional_bool_value(schema_map, DOCUMENTS_COUNTABLE)
-                        .map_err(consensus_or_protocol_value_error)?
-                {
-                    if !explicit_countable {
-                        return Err(ProtocolError::DataContractError(
-                            DataContractError::InvalidContractStructure(format!(
-                                "documentsAverageable=\"{}\" on document type \"{}\" \
-                                 implies documentsCountable: true, but the schema \
-                                 explicitly sets documentsCountable: false. Remove the \
-                                 explicit false (or drop documentsAverageable in favor \
-                                 of just documentsSummable).",
-                                avg_prop, name,
-                            )),
-                        ));
-                    }
-                }
+            if documents_countable_opt == Some(false) {
+                return Err(ProtocolError::DataContractError(
+                    DataContractError::InvalidContractStructure(format!(
+                        "documentsAverageable=\"{}\" on document type \"{}\" \
+                         implies documentsCountable: true, but the schema \
+                         explicitly sets documentsCountable: false. Remove the \
+                         explicit false (or drop documentsAverageable in favor \
+                         of just documentsSummable).",
+                        avg_prop, name,
+                    )),
+                ));
             }
             // When `rangeAverageable: true` is set, BOTH range axes
             // are promoted. Reject explicit-`false` contradictions

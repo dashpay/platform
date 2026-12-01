@@ -597,7 +597,10 @@ fn parse_generation_3(
     // `schema`. Each is read wherever it appears, and its shape is enforced on
     // both paths: see "Doctype-level keywords on contracts that predate them"
     // above.
-    let aggregates = common::parse_doctype_aggregate_keywords(&schema, name)?;
+    let aggregates = match definition {
+        Some(definition) => typed_keywords::aggregates(definition, name)?,
+        None => common::parse_doctype_aggregate_keywords(&schema, name)?,
+    };
     let index_only = match definition {
         Some(definition) => typed_keywords::index_only(definition),
         None => common::parse_index_only_keyword(&schema)?,
@@ -609,7 +612,10 @@ fn parse_generation_3(
         }
     };
     let action_fees = DocumentActionFees::try_from_document_schema(&schema, name)?;
-    let moderator_abilities = common::parse_moderator_abilities_keyword(&schema, name)?;
+    let moderator_abilities = match definition {
+        Some(definition) => typed_keywords::moderator_abilities(definition, name)?,
+        None => common::parse_moderator_abilities_keyword(&schema, name)?,
+    };
     let documents_ttl = match definition {
         Some(definition) => typed_keywords::ttl(definition),
         None => common::parse_seconds_keyword(&schema, property_names::TTL)?,

@@ -13,7 +13,10 @@ use crate::consensus::codes::ErrorWithCode;
 use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::accessors::v1::DataContractV1Getters;
-use crate::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
+use crate::data_contract::config::moderation::{
+    ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
+    ModerationAbility, DEFAULT_ELECTION_WINDOW_SECONDS,
+};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
@@ -1537,9 +1540,73 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ]
     }));
 
+    // And the aggregate and moderator keywords no written document type declares
+    let named = |name: &str| {
+        written
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("expected a written document type {name}"))
+    };
+    cases.extend([
+        changed(named("summed"), "counted over a range", |target| {
+            target["schema"]["rangeCountable"] = json!(true);
+        }),
+        changed(named("summed"), "averaged", |target| {
+            let schema = target["schema"]
+                .as_object_mut()
+                .expect("expected a schema object");
+            for keyword in ["documentsCountable", "documentsSummable", "rangeSummable"] {
+                schema.remove(keyword);
+            }
+            schema.insert("documentsAverageable".to_string(), json!("amount"));
+            schema.insert("rangeAverageable".to_string(), json!(true));
+        }),
+        changed(named("moderated"), "keeping no record", |target| {
+            let abilities = target["schema"]["moderatorAbilities"]
+                .as_object_mut()
+                .expect("expected the abilities");
+            abilities.remove("deleteKeepsFields");
+            abilities.insert("deleteKeepsRecord".to_string(), json!(false));
+        }),
+        changed(named("moderated"), "refunding the owner", |target| {
+            target["schema"]["moderatorAbilities"]["deleteRefundsOwner"] = json!(true);
+        }),
+        {
+            // A settled deletion names the leader of an elected team
+            let mut settled = changed(named("moderated"), "settled", |target| {
+                target["schema"]["moderatorAbilities"]["deleteSettled"] = json!({ "leader": true });
+                target["schema"]["required"] = json!(["$createdAt", "$updatedAt"]);
+            });
+            settled.config = DataContractConfig::default_for_version(PlatformVersion::latest())
+                .expect("expected a default config")
+                .with_moderation(Some(ContractModerationConfig {
+                    banlist: true,
+                    suspensions: false,
+                    moderators: ContractModerators::Elected(Box::new(ElectedModerators {
+                        join_window: DEFAULT_ELECTION_WINDOW_SECONDS,
+                        vote_window: DEFAULT_ELECTION_WINDOW_SECONDS,
+                        challenge_cool_down: None,
+                        election_delay: None,
+                        max_added_moderators: 0,
+                        moderated_document_types: BTreeMap::from([(
+                            "moderated".to_string(),
+                            BTreeSet::from([ModerationAbility::DeleteDocuments]),
+                        )]),
+                        interim: InterimModerators::ContractOwner,
+                        owner_protected: false,
+                    })),
+                    warnings: false,
+                }));
+            settled
+        },
+        changed(named("moderated"), "changing a field", |target| {
+            target["schema"]["moderatorAbilities"]["changeFields"] = json!(["deleted"]);
+        }),
+    ]);
+
     // The keywords read from the definition's typed fields, and whether a case declares one
     type Declares = fn(&JsonValue) -> bool;
-    let typed: [(&str, Declares); 5] = [
+    let typed: Vec<(&str, Declares)> = vec![
         ("indexOnly", |schema| schema["indexOnly"] == json!(true)),
         ("entryPayload", |schema| schema["entryPayload"].is_array()),
         ("ttl", |schema| schema["ttl"].is_u64()),
@@ -1547,8 +1614,48 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ("canBeDeleted: onlyWhenConsumed", |schema| {
             schema["canBeDeleted"] == json!("onlyWhenConsumed")
         }),
+        ("documentsCountable", |schema| {
+            schema["documentsCountable"] == json!(true)
+        }),
+        ("rangeCountable", |schema| {
+            schema["rangeCountable"] == json!(true)
+        }),
+        ("documentsSummable", |schema| {
+            schema["documentsSummable"].is_string()
+        }),
+        ("rangeSummable", |schema| {
+            schema["rangeSummable"] == json!(true)
+        }),
+        ("documentsAverageable", |schema| {
+            schema["documentsAverageable"].is_string()
+        }),
+        ("rangeAverageable", |schema| {
+            schema["rangeAverageable"] == json!(true)
+        }),
+        ("moderatorAbilities.delete", |schema| {
+            schema["moderatorAbilities"]["delete"] == json!(true)
+        }),
+        ("moderatorAbilities.deleteWithin", |schema| {
+            schema["moderatorAbilities"]["deleteWithin"].is_u64()
+        }),
+        // Said to be `false`: left out, a deletion keeps a record
+        ("moderatorAbilities.deleteKeepsRecord", |schema| {
+            schema["moderatorAbilities"]["deleteKeepsRecord"] == json!(false)
+        }),
+        ("moderatorAbilities.deleteRefundsOwner", |schema| {
+            schema["moderatorAbilities"]["deleteRefundsOwner"].is_boolean()
+        }),
+        ("moderatorAbilities.deleteSettled", |schema| {
+            schema["moderatorAbilities"]["deleteSettled"].is_object()
+        }),
+        ("moderatorAbilities.deleteKeepsFields", |schema| {
+            schema["moderatorAbilities"]["deleteKeepsFields"].is_array()
+        }),
+        ("moderatorAbilities.changeFields", |schema| {
+            schema["moderatorAbilities"]["changeFields"].is_array()
+        }),
     ];
-    let mut declared_and_built = [0usize; 5];
+    let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);
     let mut differences = Vec::new();
     for case in &cases {
@@ -1584,12 +1691,16 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     );
     // Enough build for the comparison to mean something, and each typed keyword is among them
     assert!(built > written.len() + 300, "{built} of {read}");
-    for (count, (keyword, _)) in declared_and_built.iter().zip(&typed) {
-        assert!(
-            *count > 0,
-            "no document type that builds declares `{keyword}`"
-        );
-    }
+    let never_built: Vec<&str> = declared_and_built
+        .iter()
+        .zip(&typed)
+        .filter(|(count, _)| **count == 0)
+        .map(|(_, (keyword, _))| *keyword)
+        .collect();
+    assert!(
+        never_built.is_empty(),
+        "no document type that builds declares {never_built:?}"
+    );
 }
 
 /// A document schema with a value at every keyword that takes one of a few names or codes.
