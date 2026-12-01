@@ -274,6 +274,7 @@ mod tests {
     use crate::state_transition::masternode_vote_transition::MasternodeVoteTransition;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+    use platform_version::version::PlatformVersion;
 
     fn switches(
         state_transition: &StateTransition,
@@ -429,6 +430,19 @@ mod tests {
                 state_transition.name()
             );
         }
+
+        // The gate agrees with the function that says which transitions are asset lock
+        // transactions.
+        for state_transition in funded_by_an_asset_lock.iter().chain(&funded_from_platform) {
+            assert_eq!(
+                switches(state_transition, None).contains(&EmergencySwitch::AssetLockFunding),
+                state_transition
+                    .required_asset_lock_balance_for_processing_start(PlatformVersion::latest())
+                    .is_ok(),
+                "{}",
+                state_transition.name()
+            );
+        }
     }
 
     #[test]
@@ -485,6 +499,7 @@ mod shielded_pool_tests {
     use crate::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use crate::tokens::token_payment_info::v1::TokenPaymentInfoV1;
     use crate::tokens::token_payment_info::TokenPaymentInfo;
+    use platform_version::version::PlatformVersion;
 
     fn switches(state_transition: &StateTransition) -> Vec<EmergencySwitch> {
         state_transition
@@ -554,6 +569,24 @@ mod shielded_pool_tests {
         for state_transition in &shielded {
             assert!(
                 switches(state_transition).contains(&EmergencySwitch::ShieldedPools),
+                "{}",
+                state_transition.name()
+            );
+            // Of them only shielding an asset lock is funded by one: an identity created or
+            // topped up from the pool spends credits that are already on Platform.
+            assert_eq!(
+                switches(state_transition).contains(&EmergencySwitch::AssetLockFunding),
+                matches!(state_transition, StateTransition::ShieldFromAssetLock(_)),
+                "{}",
+                state_transition.name()
+            );
+            // The gate agrees with the function that says which transitions are asset lock
+            // transactions.
+            assert_eq!(
+                switches(state_transition).contains(&EmergencySwitch::AssetLockFunding),
+                state_transition
+                    .required_asset_lock_balance_for_processing_start(PlatformVersion::latest())
+                    .is_ok(),
                 "{}",
                 state_transition.name()
             );

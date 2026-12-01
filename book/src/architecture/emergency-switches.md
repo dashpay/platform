@@ -85,8 +85,9 @@ Things worth knowing before anyone flips one:
   lock is checked, which would make credits no Dash was locked for. Credits
   already on Platform keep moving: identities are still created and topped up
   from platform addresses and from the shielded pool.
-- **A refused asset lock is not used.** The switch is checked before the proof
-  is, so the same lock funds a transition once the pause ends. Dash that was
+- **A refused asset lock is not used.** The refusal comes before the lock is
+  verified against Core and before it is recorded as used, so the same lock
+  funds a transition once the pause ends. Dash that was
   locked on Core during a pause waits until then. If the switch goes off, it
   waits for the protocol version that turns funding back on, and until then no
   new credits enter Platform.
@@ -158,6 +159,12 @@ A gated state transition is refused with
 `StateTransitionRefusedByEmergencySwitchError` (41400), which names the switch
 and, for a pause, the block time it ends at. The refusal is not charged: check
 tx gives it, and a block never contains the transition.
+
+When a transition is first sent, check tx reads the switches after it has
+checked the transition's structure, nonces, address inputs and signature. A
+gated transition that fails one of those gets that error, not 41400. Neither
+is charged, and neither uses an asset lock. A block reads the switches right
+after the signature.
 
 Two queries read the switches, both with proofs:
 
