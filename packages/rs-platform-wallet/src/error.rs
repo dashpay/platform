@@ -1604,6 +1604,18 @@ pub enum PlatformWalletError {
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
     #[error("A shielded operation is in progress; try again once it has finished")]
     ShieldedOperationInProgress,
+
+    /// A masternode vote was refused because none of this wallet's
+    /// `ProviderVotingKeys` has the hash the masternode registered as its
+    /// voting key. Raised before anything is signed or sent, so nothing left
+    /// the wallet. Not retryable with this wallet: the vote needs the wallet
+    /// (or the key) the masternode's voting address belongs to.
+    #[error(
+        "This wallet does not hold the masternode's voting key (hash160 {}); nothing was signed \
+         or sent",
+        hex::encode(voting_key_hash)
+    )]
+    MasternodeVotingKeyNotInWallet { voting_key_hash: [u8; 20] },
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -1837,6 +1849,7 @@ impl PlatformWalletError {
             | Self::MessageSigningFailed { .. }
             | Self::InvalidParameter(_)
             | Self::MasternodeListUnavailable
+            | Self::MasternodeVotingKeyNotInWallet { .. }
             | Self::AddressNotFound(_)
             | Self::WalletLocked
             | Self::SeedMismatch { .. }
@@ -2228,6 +2241,7 @@ impl PlatformWalletError {
                 | Self::MessageSigningFailed { .. }
                 | Self::InvalidParameter(_)
                 | Self::MasternodeListUnavailable
+                | Self::MasternodeVotingKeyNotInWallet { .. }
                 | Self::AddressNotFound(_)
                 | Self::WalletLocked
                 | Self::SeedMismatch { .. }
@@ -3359,7 +3373,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3500,6 +3514,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::ShieldedSyncRestartFailed(_) => 130,
             E::ShieldedTreeInconsistent { .. } => 131,
+            E::MasternodeVotingKeyNotInWallet { .. } => 132,
         }
     }
 
@@ -4057,6 +4072,13 @@ mod payment_delivery_tests {
             ),
             (
                 E::InvitationNotReady(dash_sdk::Error::Generic(s())),
+                NotSent,
+            ),
+            // No voting key of the wallet matches: nothing was signed or sent.
+            (
+                E::MasternodeVotingKeyNotInWallet {
+                    voting_key_hash: [1; 20],
+                },
                 NotSent,
             ),
         ]
