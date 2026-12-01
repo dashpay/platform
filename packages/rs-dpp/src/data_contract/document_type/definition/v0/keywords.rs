@@ -11,7 +11,8 @@
 //! * As bytes it is the fields that are always present, then one mask saying which of the
 //!   optional keywords follow, then those, in the order declared. A keyword left out costs one
 //!   bit. A mask naming a keyword the struct does not have is refused, so every value has one
-//!   encoding. A group with no optional keyword has no mask.
+//!   encoding. A group with no optional keyword has no mask, and one with more than 64 does not
+//!   compile.
 //!
 //! The order of the fields is the encoding: a keyword is added at the end of its struct, in a
 //! new generation of the definition. The keywords written most often come first, so the mask of
@@ -153,6 +154,11 @@ macro_rules! keywords {
     // The optional keywords of a group as bytes: none, and so no mask
     (@optional_encode $self:ident, $encoder:ident;) => {};
     (@optional_encode $self:ident, $encoder:ident; $( $field:ident, )+) => {
+        // The mask has a bit for each: a 65th would share the first one's
+        const _: () = assert!(
+            [$( stringify!($field), )+].len() <= 64,
+            "a group of keywords holds at most 64 optional ones"
+        );
         let mut mask = 0u64;
         let mut bit = 0u32;
         $(
