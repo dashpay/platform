@@ -4,6 +4,7 @@
 //! version, which admits neither `permissions` nor `config.roles`.
 
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
+    assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,
     assert_refused_unpaid_as_not_active, check_and_process, resign_with_contract, Outcome,
 };
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -22,8 +23,14 @@ use dpp::consensus::ConsensusError;
 use dpp::block::block_info::BlockInfo;
 use dpp::dash_to_credits;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
+use dpp::data_contract::config::role::v0::ContractRoleV0;
+use dpp::data_contract::config::role::ContractRole;
+use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
-use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
+use dpp::data_contract::document_type::permissions::{
+    DocumentTypePermissionsGetters, RoleOperands, RoleTarget,
+};
 use dpp::data_contract::DataContract;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -1111,4 +1118,99 @@ async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_
             result => panic!("named: {named}: expected a refused where entry, got {result:?}"),
         }
     }
+}
+
+// ---- roles in a form no declaration writes, carried by a transition's bytes --------------------
+
+/// `contract` with its role `role` held as an `anyOf` of `operand`'s target alone, a form no
+/// declaration writes: a transition's bytes can carry it, but no JSON reads as it.
+fn with_one_operand_role(contract: &mut DataContract, role: &str, operand: &str) {
+    let DataContractConfig::V3(mut config) = contract.config().clone() else {
+        panic!("the contract's config is a V3");
+    };
+    let target = config.roles[operand].target().clone();
+    config.roles.insert(
+        role.to_string(),
+        ContractRole::V0(ContractRoleV0 {
+            target: RoleTarget::AnyOf(RoleOperands::new(vec![target])),
+        }),
+    );
+    contract.set_config(DataContractConfig::V3(config));
+}
+
+/// The role grammar's refusal of a transition's role is the registration error it always was:
+/// `InvalidContractStructure` (10231), paid in the block. A role a type names is refused by the
+/// type's own parse, in `check_tx` too; a role no type names by the contract-wide check, which
+/// runs under full validation, in the block only.
+#[tokio::test]
+async fn should_refuse_a_create_carrying_a_role_the_grammar_refuses_as_a_contract_structure_error()
+{
+    let one_operand =
+        "at anyOf must list at least two operands: a single one is declared on its own";
+
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let mut contract = parsed(&club());
+    with_one_operand_role(&mut contract, "admin", "admin");
+    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    assert_paid_contract_structure_error(
+        &outcome,
+        &format!("document type \"event\" names the role \"@admin\", which {one_operand}"),
+        1,
+    );
+    assert_structure_error_code(&outcome);
+
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let mut contract = parsed(&club());
+    with_one_operand_role(&mut contract, "spare", "member");
+    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    assert_paid_contract_structure_error_in_block(
+        &outcome,
+        &format!("config.roles role \"spare\" {one_operand}"),
+        1,
+    );
+    assert_structure_error_code(&outcome);
+}
+
+/// An update carrying a role the grammar refuses is refused as a create is, before the roles'
+/// freeze is asked: `InvalidContractStructure` (10231), paid, the contract nonce bumped.
+#[tokio::test]
+async fn should_refuse_an_update_carrying_a_role_the_grammar_refuses_as_a_contract_structure_error()
+{
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let (state_transition, id) =
+        create_transition(&owner, parsed(&club()), &TEST_PLATFORM_V5).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "club",
+    );
+
+    let mut next = club();
+    next["version"] = json!(2);
+    let mut changed = parsed(&next);
+    changed.set_id(id);
+    changed.set_owner_id(owner.identity.id());
+    with_one_operand_role(&mut changed, "admin", "admin");
+    let outcome = process_update(&owner, changed, 2).await;
+    assert_paid_contract_structure_error(
+        &outcome,
+        "document type \"event\" names the role \"@admin\", which at anyOf must list at least \
+         two operands: a single one is declared on its own",
+        2,
+    );
+    assert_structure_error_code(&outcome);
+}
+
+/// Both refusals of `outcome` carry the code of `InvalidContractStructure`.
+fn assert_structure_error_code(outcome: &Outcome) {
+    if let Ok(errors) = &outcome.check_tx {
+        for error in errors {
+            assert_eq!(error.code(), 10231, "check_tx: {error:?}");
+        }
+    }
+    let StateTransitionExecutionResult::PaidConsensusError { error, .. } = &outcome.block else {
+        panic!("expected a paid refusal, got {:?}", outcome.block);
+    };
+    assert_eq!(error.code(), 10231, "block: {error:?}");
 }
