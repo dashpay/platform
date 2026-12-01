@@ -362,7 +362,8 @@ unsafe fn read_optional_identifier(
 ///
 /// Result codes a host must tell apart:
 /// - `ErrorShieldedSpendUnconfirmed` (18): the tip may have left the wallet
-///   and may still execute. Never send it again; a shielded sync resolves it.
+///   and may still execute. Never send it again while it is unresolved; a sync that does not
+///   show it yet does not prove it failed.
 ///   This is also what a panic inside the call returns in a build that
 ///   unwinds. `ErrorTransactionBroadcastUnconfirmed` (20), which the shielded
 ///   spend contract keeps for an SDK outcome it reports unconfirmed, means
@@ -386,7 +387,8 @@ unsafe fn read_optional_identifier(
 ///   `source_identity_id`. Nothing sent.
 /// - Every other code: this call sent nothing (for example
 ///   `ErrorWalletOperation` for a recipient that changed since the review
-///   or for a call made from a callback this library invokes,
+///   or for a call made from inside a Tokio runtime context (a callback
+///   this library invokes among them),
 ///   `ErrorInvalidParameter` for a tip to the account it is paid from,
 ///   `ErrorUtf8Conversion` for a bad string, `ErrorInvalidParameter` for an
 ///   over-long memo, `ErrorShieldedNoRecordedAnchor` while the tree catches
@@ -563,10 +565,19 @@ unsafe fn send_shielded_tip_inner(
 /// argument the wallet refuses, a tip to the account it is paid from among
 /// them. Nothing was sent in any of these.
 fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalletFFIResult {
-    match result.map_err(without_payment_class) {
-        Err(e @ PlatformWalletError::IdentityNotFound(..))
-        | Err(e @ PlatformWalletError::ShieldedTipRecipientMismatch { .. })
-        | Err(e @ PlatformWalletError::InvalidParameter(..)) => e.into(),
+    match result {
+        // Read through the payment-class wrapper, so a refusal it carries keeps
+        // its code; the conversion stamps the wrapper's class.
+        Err(e)
+            if matches!(
+                e.dispatched_source(),
+                PlatformWalletError::IdentityNotFound(..)
+                    | PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+                    | PlatformWalletError::InvalidParameter(..)
+            ) =>
+        {
+            e.into()
+        }
         other => map_spend_result(other, SEND_TIP_OPERATION),
     }
 }
@@ -594,9 +605,9 @@ fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalle
 ///   of this call that means that.
 /// - `ErrorIdentityNotFound`: the wallet holds no identity with that id.
 /// - `ErrorWalletOperation`: the wallet is unknown, no shielded coordinator
-///   is configured, the call was made from a callback this library invokes
-///   (the shielded balance callback among them: read the balance from
-///   another thread), or another failure, with the reason in the message.
+///   is configured, the call was made from inside a Tokio runtime context (a
+///   callback this library invokes, the shielded balance callback among
+///   them: read the balance from a thread outside any Tokio runtime), or another failure, with the reason in the message.
 /// - `ErrorShieldedRecoveryCorrupted` / `ErrorShieldedRecoveryKeysRequired`:
 ///   the wallet's persisted shielded state is unusable.
 ///
@@ -1203,7 +1214,7 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             );
             assert!(
-                message(&result).contains("from inside a wallet callback"),
+                message(&result).contains("outside any Tokio runtime"),
                 "{}",
                 message(&result)
             );
@@ -1289,6 +1300,28 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         free(refused);
+
+        // A refusal in a payment-class wrapper keeps its own code; the class
+        // is the wrapper's.
+        for (source, code) in [
+            (
+                PlatformWalletError::IdentityNotFound([7; 32].into()),
+                PlatformWalletFFIResultCode::ErrorIdentityNotFound,
+            ),
+            (
+                PlatformWalletError::InvalidParameter("refused".into()),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            ),
+        ] {
+            let wrapped = map_tip_send_result(Err(PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(source),
+            }));
+            assert_eq!(wrapped.code, code);
+            assert_eq!(
+                wrapped.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+        }
 
         let sent = map_tip_send_result(Ok(()));
         assert_eq!(sent.code, PlatformWalletFFIResultCode::Success);
