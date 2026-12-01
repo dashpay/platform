@@ -19,8 +19,10 @@
 //! with the list of the same revision, so it does not stop a change that moves a keyword and
 //! edits the list to match: what it does is make that change a changed or renumbered line, where
 //! an added keyword is one added line. Once the grammar no longer changes in place, the list is
-//! marked `@append_only`, and the CI check of that marker refuses a pull request that changes or
-//! removes a line of it.
+//! given the marker of an append-only structure, and the CI check of that marker ("Detect
+//! immutable structure changes", which compares with the base branch) refuses a pull request
+//! that changes or removes a line of it. The marker is not spelled out here: the check takes any
+//! line that holds it for the start of a marked structure.
 
 use super::abilities::{
     ActionFee, ActionFeePricing, ActionFees, CanBeDeleted, DeletionMode, GasFeesPaidBy, Immutable,
