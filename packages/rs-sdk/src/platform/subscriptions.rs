@@ -625,6 +625,11 @@ impl StateTransitionSubscription {
             if let Some(event) = self.pending.take() {
                 return Ok(event);
             }
+            // Failures made outside a read, the first open of the subscription's, may already
+            // interrupt it: say so before waiting for the next attempt.
+            if let Some(change) = self.streaming_change() {
+                return Ok(change);
+            }
             // Each source is polled first in turn. A source replaying history almost always
             // has a message ready, and one polled after it every time would go unread until
             // its node dropped it for not reading.
@@ -1999,6 +2004,29 @@ mod tests {
             opens(&recorded).len() >= 4,
             "the other source failed three opens in a row meanwhile"
         );
+    }
+
+    /// When the subscription's first open already failed as many times as interrupt it, the
+    /// first read says so at once, without waiting for the retry.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_an_interruption_the_first_open_already_reached() {
+        let recorded = Opens::default();
+        let open = opener(Duration::ZERO, vec![unavailable()], recorded.clone());
+        let config = SubscriptionConfig {
+            sources: 1,
+            interrupted_after_failures: 1,
+            ..Default::default()
+        };
+        let mut subscription =
+            StateTransitionSubscription::new(verifying_sdk(), filters(), config, open, 42);
+        subscription.sources[0]
+            .reopen()
+            .await
+            .expect("a transient failure is retried");
+        let started = tokio::time::Instant::now();
+        assert_eq!(events(&mut subscription, 1).await, ["interrupted"]);
+        assert_eq!(started.elapsed(), Duration::ZERO, "no retry was waited for");
+        assert_eq!(opens(&recorded).len(), 1);
     }
 
     /// A stream that ends before it sends anything is a failed attempt too: a node that accepts
