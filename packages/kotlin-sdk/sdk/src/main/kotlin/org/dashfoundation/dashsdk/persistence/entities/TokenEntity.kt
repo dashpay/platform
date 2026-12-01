@@ -94,7 +94,7 @@ data class TokenEntity(
     val distributionChangeRules: String? = null,
     /**
      * `TokenTradeMode.rawValue`: "NotTradeable" or "Tradeable" (protocol
-     * version 15). Contract JSON carries `Tradeable` as an object holding its
+     * version 16). Contract JSON carries `Tradeable` as an object holding its
      * `minFill` (`{"Tradeable":{"minFill":1000}}`); only the variant name is
      * kept, `minFill` is not persisted.
      */

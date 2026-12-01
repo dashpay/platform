@@ -11,7 +11,7 @@ pub use v0::*;
 use crate::drive::contract::DataContractFetchInfo;
 use crate::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionAction;
 
-/// Token cancel order transition action: a maker cancelling an open order (protocol version 15)
+/// Token cancel order transition action: a maker cancelling an open order (protocol version 16)
 #[derive(Debug, Clone, From)]
 pub enum TokenCancelOrderTransitionAction {
     /// v0

@@ -1,4 +1,4 @@
-use crate::version::system_limits::SystemLimits;
+use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 
 /// System limits for protocol version 13.
 ///
@@ -7,6 +7,9 @@ use crate::version::system_limits::SystemLimits;
 /// and mirrored by document validation. The rule cannot activate in v12 because v12 is already
 /// live on networks without it.
 pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
+    max_document_revisions_erased_per_transition: None,
+    max_enum_violation_listed_values: None,
+    max_enum_violation_listed_bytes: None,
     credit_pool_nullifier_backfill_page_size: 0,
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
@@ -16,14 +19,23 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_document_value_depth: Some(256),
     max_typed_array_items: 1024,
     max_index_property_name_bytes: 255,
+    max_contract_schema_patterns: 32,
+    max_schema_pattern_compiled_size: 131_072,
+    max_schema_pattern_bytes: 256,
+    max_contract_schema_pattern_bytes: 4096,
+    max_schema_pattern_case_folded_code_points: 4096,
     max_compiled_contract_size: None,
     max_private_document_entry_size: None,
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
+    max_private_document_entries_per_transition: None,
     max_references_per_document: 256,
     max_reference_operands: 4,
     max_reference_expression_depth: 4,
+    max_document_type_requirement_slots: 4,
+    max_document_type_requirement_condition_nodes: 16,
+    max_document_type_requirement_condition_text_length: 256,
     max_property_constraints: 16,
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
@@ -57,6 +69,26 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     min_yes_no_vote_poll_supermajority_percent: 50,  // a simple majority
     yes_no_vote_poll_masternode_vote_strength: 1,
     yes_no_vote_poll_evonode_vote_strength: 4,
+    emergency_switch_pause_tiers: [
+        EmergencySwitchPauseTier {
+            share_numerator: 1,
+            share_denominator: 4,
+            pause_duration_ms: 60 * 60 * 1000,
+        },
+        EmergencySwitchPauseTier {
+            share_numerator: 1,
+            share_denominator: 2,
+            pause_duration_ms: 6 * 60 * 60 * 1000,
+        },
+        EmergencySwitchPauseTier {
+            share_numerator: 2,
+            share_denominator: 3,
+            pause_duration_ms: 10 * 24 * 60 * 60 * 1000,
+        },
+    ],
+    emergency_switch_off_share_numerator: 3,
+    emergency_switch_off_share_denominator: 4,
+    max_emergency_switch_flip_changes_per_evonode: 4,
     max_contract_warnings_per_identity: 16,
     max_contract_moderation_reason_documents: 16,
     min_mainnet_contract_moderation_election_window_seconds: 86_400, // one day
@@ -77,6 +109,8 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     // only becomes reachable if the size limit is raised. Pinned by dpp's
     // `seed_pool_batch_fits_max_state_transition_size` signing test.
     max_shielded_transition_actions: 16,
+    shielded_action_wire_size: 2_681, // measured, see SystemLimits; client-side only
+    shielded_transition_fixed_wire_size: 3_000, // measured, see SystemLimits; client-side only
     max_token_pool_notes_for_outgoing: 250,
     max_time_range_overlap_factor: None,
     max_time_range_ttl_seconds: None,
@@ -87,9 +121,12 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_document_expiration_weight_per_block: 0,
     max_contested_summed_value_magnitude: None, // read only by parser generation 3 (v14)
     max_expiring_signed_summed_value_magnitude: None, // read only by parser generation 3 (v14)
+    max_summed_value_magnitude_without_type_total: None, // read from protocol version 15
+    max_summed_value_magnitude_in_64_bit_sums: None, // read from protocol version 15
     max_indexed_array_items: None,
     max_windowed_indexed_array_items: None,
     max_index_entries_per_document: None,
     max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
     max_rekey_batch_moves: None,        // read only by the protocol version 14 upgrade
+    max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
 };

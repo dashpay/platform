@@ -210,7 +210,7 @@ pub enum TokenEvent {
     /// - `Credits`: The number of credits paid.
     DirectPurchaseToPool(TokenAmount, Credits),
 
-    /// Event representing a token marketplace order placed (protocol version 15).
+    /// Event representing a token marketplace order placed (protocol version 16).
     ///
     /// - `Identifier`: The order id.
     /// - `TokenOrderSide`: Whether the order is a listing or an offer.
@@ -218,7 +218,7 @@ pub enum TokenEvent {
     /// - `Credits`: The price, in credits per whole token.
     OrderPlaced(Identifier, TokenOrderSide, TokenAmount, Credits),
 
-    /// Event representing a fill of a token marketplace order (protocol version 15).
+    /// Event representing a fill of a token marketplace order (protocol version 16).
     ///
     /// - `Identifier`: The order id.
     /// - `TokenOrderSide`: The side of the order filled.
@@ -227,7 +227,7 @@ pub enum TokenEvent {
     /// - `Credits`: The credits the fill moved between buyer and seller.
     OrderFilled(Identifier, TokenOrderSide, Identifier, TokenAmount, Credits),
 
-    /// Event representing a cancel of a token marketplace order (protocol version 15).
+    /// Event representing a cancel of a token marketplace order (protocol version 16).
     ///
     /// - `Identifier`: The order id.
     /// - `TokenOrderSide`: The side of the order cancelled.

@@ -266,7 +266,10 @@ final class ErrorHandlingTests: XCTestCase {
                 code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
                 message: nil,
                 consensus_code: 40722,
-                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE
+                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
+                payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                held_asset_lock: OutPointFFI(),
+                retryable: false
             )
         )
         XCTAssertEqual(
@@ -439,6 +442,86 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(keyMessage, detail)
     }
 
+    /// The invitation claim's outcomes keep pinned raw values and typed
+    /// cases, so the app branches on codes rather than on error text.
+    func testShouldPreserveInvitationClaimOutcomesFromFFI() {
+        let codes: [(PlatformWalletFFIResultCode, PlatformWalletResultCode, Int32)] = [
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_KEYS_ALREADY_REGISTERED,
+             .errorInvitationKeysAlreadyRegistered, 63),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_CLAIMED_BY_THIS_WALLET,
+             .errorInvitationClaimedByThisWallet, 64),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_NOT_READY,
+             .errorInvitationNotReady, 65),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_NOT_CHAIN_LOCKED,
+             .errorAssetLockNotChainLocked, 66),
+        ]
+        for (ffi, code, raw) in codes {
+            XCTAssertEqual(PlatformWalletResultCode(ffi: ffi), code)
+            XCTAssertEqual(code.rawValue, raw)
+        }
+
+        let id = "8eTDkBhpQjHeqgbVeriwLeZr1tCa6yBGw76SckvD1cwc"
+        // Found by the claim's own lookup: nothing was broadcast, so there is
+        // no refusal to carry.
+        let found = PlatformWalletError(
+            code: .errorInvitationKeysAlreadyRegistered, message: "{\"identityId\":\"\(id)\"}"
+        )
+        guard case .invitationKeysAlreadyRegistered(let owner, nil) = found
+        else { return XCTFail("lost typed keys-already-registered error") }
+        XCTAssertEqual(owner, id)
+        XCTAssertNil(found.consensusError)
+        // Refused by Platform after the broadcast: the typed case keeps the
+        // refusal, before and after protocol v11.
+        for refusal in [
+            PlatformConsensusError(code: 40207, kind: .state),
+            PlatformConsensusError(code: 10501, kind: .basic),
+        ] {
+            let refused = PlatformWalletError(
+                code: .errorInvitationKeysAlreadyRegistered,
+                message: "{\"identityId\":null}",
+                consensus: refusal
+            )
+            guard case .invitationKeysAlreadyRegistered(nil, refusal) = refused
+            else { return XCTFail("lost the refusal behind keys-already-registered") }
+            XCTAssertEqual(refused.consensusError, refusal)
+        }
+        guard case .invitationClaimedByThisWallet(let claimed) = PlatformWalletError(
+            code: .errorInvitationClaimedByThisWallet, message: "{\"identityId\":\"\(id)\"}"
+        ) else { return XCTFail("lost typed claimed-by-this-wallet error") }
+        XCTAssertEqual(claimed, id)
+        guard case .invitationNotReady = PlatformWalletError(
+            code: .errorInvitationNotReady, message: "quorum not verified"
+        ) else { return XCTFail("lost typed not-ready error") }
+        guard case .assetLockNotChainLocked = PlatformWalletError(
+            code: .errorAssetLockNotChainLocked, message: "retry later"
+        ) else { return XCTFail("lost typed not-chain-locked error") }
+    }
+
+    /// 64 always names its identity; a payload without one degrades to
+    /// `.unknown` instead of inventing an id.
+    func testShouldDegradeAnUndecodableInvitationDetailToUnknown() {
+        guard case .unknown = PlatformWalletError(
+            code: .errorInvitationClaimedByThisWallet, message: "{\"identityId\":null}"
+        ) else { return XCTFail("a claim with no identity must not be typed") }
+        guard case .unknown = PlatformWalletError(
+            code: .errorInvitationKeysAlreadyRegistered, message: "not json"
+        ) else { return XCTFail("a prose payload must not be typed") }
+    }
+
+    /// The FFI tri-state maps to `false` / `true` / `nil`.
+    func testShouldDecodeWhoseInvitationClaimItWas() {
+        func status(claimed: Bool, by: UInt8) -> ManagedPlatformWallet.InvitationClaimStatus {
+            var ffi = InvitationClaimStatusFFI()
+            ffi.already_claimed = claimed
+            ffi.claimed_by_this_wallet = by
+            return ManagedPlatformWallet.InvitationClaimStatus(ffi)
+        }
+        XCTAssertEqual(status(claimed: true, by: UInt8(INVITATION_CLAIMED_BY_THIS_WALLET_NO)).claimedByThisWallet, false)
+        XCTAssertEqual(status(claimed: true, by: UInt8(INVITATION_CLAIMED_BY_THIS_WALLET_YES)).claimedByThisWallet, true)
+        XCTAssertNil(status(claimed: true, by: UInt8(INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN)).claimedByThisWallet)
+        XCTAssertEqual(status(claimed: false, by: UInt8(INVITATION_CLAIMED_BY_THIS_WALLET_NO)).claimedByThisWallet, false)
+    }
+
     func testShouldPreserveSpvProcessRestartRequiredFromFFI() {
         let code = PlatformWalletResultCode(
             ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SPV_PROCESS_RESTART_REQUIRED
@@ -457,6 +540,372 @@ final class ErrorHandlingTests: XCTestCase {
             error.errorDescription,
             "Sync could not be stopped cleanly. Restart the app to use it again."
         )
+    }
+
+    func testShouldRouteAPrivatelyReceivedRequestByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_REQUEST_NEEDS_PRIVATE_REPLY
+        )
+        XCTAssertEqual(code, .errorPrivateContactRequestNeedsPrivateReply)
+        XCTAssertEqual(code.rawValue, 68)
+        let detail = "the contact requests with 9fRYTJZW came or went privately; "
+            + "reply to or rotate with it privately"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .privateContactRequestNeedsPrivateReply(let message) = error else {
+            return XCTFail("lost typed private-reply error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.errorDescription, detail)
+    }
+
+    func testShouldTellAPrivateReplyOnABuildWithoutShieldedSupportByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BUILD_REQUIRED
+        )
+        XCTAssertEqual(code, .errorShieldedBuildRequired)
+        XCTAssertEqual(code.rawValue, 69)
+        let detail = "this contact request needs a private reply, which is paid "
+            + "from the shielded pool; this build has no shielded support"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .shieldedBuildRequired(let message) = error else {
+            return XCTFail("lost typed shielded-build error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.errorDescription, detail)
+    }
+
+    func testShouldTellARequestTheNetworkDoesNotServeYetByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PROTOCOL_VERSION_NOT_ACTIVE
+        )
+        XCTAssertEqual(code, .errorProtocolVersionNotActive)
+        XCTAssertEqual(code.rawValue, 70)
+        let detail = "get_private_document_entries needs protocol version 15; "
+            + "the network is proven at protocol version 14"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .protocolVersionNotActive(let message) = error else {
+            return XCTFail("lost typed protocol-version error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    func testShouldReportAPendingPrivateRequestByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_REQUEST_PENDING
+        )
+        XCTAssertEqual(code, .errorPrivateContactRequestPending)
+        XCTAssertEqual(code.rawValue, 71)
+        let detail = "a private contact request to 9fRYTJZW is in flight or not yet read "
+            + "back from the store; sync private contact requests to settle it"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .privateContactRequestPending(let message) = error else {
+            return XCTFail("lost typed pending error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// Unrestored private payments are the wallet's hold, not one contact's
+    /// pending request: their own code and typed case, apart from 71.
+    func testShouldReportUnrestoredPrivatePaymentsByTheirOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_PAYMENTS_NOT_RESTORED
+        )
+        XCTAssertEqual(code, .errorPrivateContactPaymentsNotRestored)
+        XCTAssertEqual(code.rawValue, 72)
+        let detail = "the wallet's private payments are not restored from the shielded store yet"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .privateContactPaymentsNotRestored(let message) = error else {
+            return XCTFail("lost typed not-restored error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A store that cannot keep a private payment's recovery state has its
+    /// own code and typed case.
+    func testShouldReportUnsupportedPrivateContactRecoveryByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_RECOVERY_UNSUPPORTED
+        )
+        XCTAssertEqual(code, .errorPrivateContactRecoveryUnsupported)
+        XCTAssertEqual(code.rawValue, 73)
+        let detail = "the persister does not keep the private contact request scan state atomically"
+        guard case .privateContactRecoveryUnsupported(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed recovery-unsupported error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A private store read that did not finish before a contact request was
+    /// decided has its own code and typed case, apart from a pending request
+    /// (71): nothing was reserved, and calling again continues the read.
+    func testShouldReportAnUnfinishedPrivateStoreReadByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_STORE_NOT_READ
+        )
+        XCTAssertEqual(code, .errorPrivateContactStoreNotRead)
+        XCTAssertEqual(code.rawValue, 74)
+        let detail = "the private contact request store was not read to its end for 9fRYTJZW"
+        guard case .privateContactStoreNotRead(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed store-not-read error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// An SDK pinned below the protocol version a request needs has its own
+    /// code and typed case, apart from a network below it (70), which lifts by
+    /// itself.
+    func testShouldReportAnSdkPinnedBelowTheProtocolVersionByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SDK_PINNED_BELOW_PROTOCOL_VERSION
+        )
+        XCTAssertEqual(code, .errorSdkPinnedBelowProtocolVersion)
+        XCTAssertEqual(code.rawValue, 75)
+        let detail = "get_private_document_entries needs protocol version 15; "
+            + "the SDK is pinned at protocol version 14"
+        guard case .sdkPinnedBelowProtocolVersion(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed pinned-SDK error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A public contact request whose outcome is unconfirmed holds the pair by
+    /// its own code and typed case, apart from a private request pending (71).
+    func testShouldReportAnUnconfirmedPublicRequestByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PUBLIC_CONTACT_REQUEST_UNCONFIRMED
+        )
+        XCTAssertEqual(code, .errorPublicContactRequestUnconfirmed)
+        XCTAssertEqual(code.rawValue, 76)
+        let detail = "a public contact request to 9fRYTJZW was broadcast and its outcome is not proved"
+        guard case .publicContactRequestUnconfirmed(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed public-unconfirmed error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A spend run against a plan whose notes moved since keeps its own code
+    /// and typed case, apart from an unconfirmed spend (18): nothing was sent.
+    func testShouldReportAChangedShieldedPlanByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_PLAN_CHANGED
+        )
+        XCTAssertEqual(code, .errorShieldedPlanChanged)
+        XCTAssertEqual(code.rawValue, 77)
+        let detail = "the shielded spend no longer selects the planned notes"
+        guard case .shieldedPlanChanged(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed plan-changed error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A spend the notes cover only with more notes than one transition spends
+    /// keeps its own code and typed case, apart from a balance shortfall (41).
+    func testShouldReportAShieldedSpendOfTooManyNotesByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_SPEND_TOO_MANY_NOTES
+        )
+        XCTAssertEqual(code, .errorShieldedSpendTooManyNotes)
+        XCTAssertEqual(code.rawValue, 78)
+        let detail = "Shielded spend needs 17 notes, more than the 16 one transition can spend"
+        guard case .shieldedSpendTooManyNotes(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed too-many-notes error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A withdrawal amount outside the protocol bounds keeps its own code and
+    /// typed case, apart from a balance shortfall (41).
+    func testShouldReportAWithdrawalAmountOutOfRangeByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_WITHDRAWAL_AMOUNT_OUT_OF_RANGE
+        )
+        XCTAssertEqual(code, .errorShieldedWithdrawalAmountOutOfRange)
+        XCTAssertEqual(code.rawValue, 79)
+        let detail = "Shielded withdrawal amount 1 is outside the allowed range 1000000 to 50000000000000"
+        guard case .shieldedWithdrawalAmountOutOfRange(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed withdrawal-out-of-range error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A network on a protocol version this SDK has no tables for keeps its
+    /// own code and typed case, apart from a generic shielded build error, so
+    /// a host can ask for an app update.
+    func testShouldReportAnUnsupportedNetworkProtocolVersionByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NETWORK_PROTOCOL_VERSION_UNSUPPORTED
+        )
+        XCTAssertEqual(code, .errorNetworkProtocolVersionUnsupported)
+        XCTAssertEqual(code.rawValue, 81)
+        let detail = "The network runs protocol version 16, which this SDK does not support (it supports up to 15); update the app"
+        guard case .networkProtocolVersionUnsupported(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed unsupported-network-version error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A note the local tree cannot witness yet is refused before the proof
+    /// and the broadcast: it has its own code and typed case, apart from the
+    /// generic wallet failure a host reads as possibly sent.
+    func testShouldReportAnUnavailableMerkleWitnessByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_MERKLE_WITNESS_UNAVAILABLE
+        )
+        XCTAssertEqual(code, .errorShieldedMerkleWitnessUnavailable)
+        XCTAssertEqual(code.rawValue, 88)
+        let detail = "Shielded Merkle witness unavailable: no checkpoint of the commitment tree "
+            + "covers the note at position 7 yet; try again after the next shielded sync, "
+            + "which checkpoints the tree"
+        guard case .shieldedMerkleWitnessUnavailable(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed merkle-witness-unavailable error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A failed identity lookup, which sent nothing, has its own code and
+    /// typed case, apart from the unmapped SDK errors a host reads as possibly
+    /// delivered.
+    func testShouldReportAFailedIdentityLookupByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_LOOKUP_FAILED
+        )
+        XCTAssertEqual(code, .errorIdentityLookupFailed)
+        XCTAssertEqual(code.rawValue, 80)
+        let detail = "could not look up identity 9fRYTJZW on Platform; nothing was sent"
+        guard case .identityLookupFailed(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed identity-lookup-failed error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A balance history read that could not reach consistent heights keeps
+    /// its own code and typed case, not the unknown error.
+    func testShouldReportInconsistentBalanceHistoryHeightsByTheirOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_BALANCE_HISTORY_INCONSISTENT_HEIGHTS
+        )
+        XCTAssertEqual(code, .errorBalanceHistoryInconsistentHeights)
+        XCTAssertEqual(code.rawValue, 83)
+        let detail = "all 3 attempts to read a page were below the required height 12"
+        guard case .balanceHistoryInconsistentHeights(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed balance history height error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A shielded Clear refused while an operation is in flight keeps its own
+    /// code and typed case, so the host can keep its rows and offer a retry
+    /// instead of treating it as a failed reset.
+    func testShouldReportAClearRefusedDuringAShieldedOperationByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS
+        )
+        XCTAssertEqual(code, .errorShieldedOperationInProgress)
+        XCTAssertEqual(code.rawValue, 84)
+        let detail = "A shielded operation is in progress; clear the shielded state once it has finished"
+        guard case .shieldedOperationInProgress(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed shielded operation in progress error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A shielded tip refused while an earlier payment to its recipient is
+    /// unresolved keeps its own code and typed case, not the unknown error
+    /// and not the unconfirmed spend.
+    func testShouldReportAPendingShieldedTipByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_PENDING
+        )
+        XCTAssertEqual(code, .errorShieldedTipPending)
+        XCTAssertEqual(code.rawValue, 85)
+        let detail = "A shielded payment to this recipient is still being sent or is unresolved"
+        guard case .shieldedTipPending(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed shielded tip pending error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A shielded tip refused because the name belongs to another identity
+    /// than the contact it was started from keeps its own code and typed
+    /// case, not the unknown error.
+    func testShouldReportAShieldedTipRecipientMismatchByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_MISMATCH
+        )
+        XCTAssertEqual(code, .errorShieldedTipRecipientMismatch)
+        XCTAssertEqual(code.rawValue, 86)
+        let detail = "This username now belongs to identity"
+        guard case .shieldedTipRecipientMismatch(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed shielded tip recipient mismatch error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A busy local shielded balance read keeps its own code and typed case,
+    /// not the generic wallet operation error: it is the only error of that
+    /// read that means keep the last state and read again.
+    func testShouldReportABusyShieldedBalanceByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BALANCE_BUSY
+        )
+        XCTAssertEqual(code, .errorShieldedBalanceBusy)
+        XCTAssertEqual(code.rawValue, 87)
+        let detail = "shielded identity balance busy; retry after sync releases its locks"
+        guard case .shieldedBalanceBusy(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed shielded balance busy error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    func testShouldReadEveryFieldOfThePrivateContactReadiness() {
+        var ffi = PrivateContactReadinessFFI()
+        ffi.private_payments_restored = false
+        ffi.private_store_read = true
+        ffi.unresolved_private_payment = true
+        ffi.private_payments_restore_failed = true
+        XCTAssertEqual(
+            PrivateContactReadiness(ffi: ffi),
+            PrivateContactReadiness(
+                privatePaymentsRestored: false,
+                privateStoreRead: true,
+                unresolvedPrivatePayment: true,
+                privatePaymentsRestoreFailed: true))
+        // Each flag reaches its own field: clearing only the failure flag
+        // reads as a payment not restored yet.
+        ffi.private_payments_restore_failed = false
+        XCTAssertFalse(PrivateContactReadiness(ffi: ffi).privatePaymentsRestoreFailed)
+        XCTAssertFalse(PrivateContactReadiness(ffi: ffi).privatePaymentsRestored)
+    }
+
+    func testShouldReadEveryFieldOfAPrivateContact() {
+        var ffi = PrivateContactFFI()
+        ffi.received_privately = true
+        ffi.has_shielded_address = true
+        withUnsafeMutableBytes(of: &ffi.shielded_address) { raw in
+            for i in raw.indices { raw[i] = UInt8(i) }
+        }
+        let info = PrivateContactInfo(ffi: ffi)
+        XCTAssertTrue(info.receivedPrivately)
+        XCTAssertFalse(info.sentPrivately)
+        XCTAssertEqual(info.shieldedAddress, Data((0..<43).map { UInt8($0) }))
+
+        ffi.has_shielded_address = false
+        XCTAssertNil(PrivateContactInfo(ffi: ffi).shieldedAddress)
     }
 
     func testShouldPreserveShieldedIdentityDebitPendingFFIResult() {

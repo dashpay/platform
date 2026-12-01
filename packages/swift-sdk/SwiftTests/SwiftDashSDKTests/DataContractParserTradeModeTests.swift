@@ -17,7 +17,7 @@ import SwiftData
 /// }
 /// ```
 ///
-/// "Tradeable" is valid from protocol version 15. A parser reading only a
+/// "Tradeable" is valid from protocol version 16. A parser reading only a
 /// string `tradeMode` misses the object, so the token keeps the
 /// `notTradeable` default and `PersistentToken.isTradeable` reports false
 /// for a tradeable token. `minFill` itself is not persisted.

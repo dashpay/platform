@@ -5,10 +5,10 @@ use crate::internal_cache::NonceCache;
 use crate::mock::MockResponse;
 #[cfg(feature = "mocks")]
 use crate::mock::{provider::GrpcContextProvider, MockDashPlatformSdk};
-use crate::platform::fetch_current_no_parameters::FetchCurrent;
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::types::epoch::resolve_current_epoch;
 use crate::platform::Identifier;
-use arc_swap::ArcSwapOption;
+use arc_swap::ArcSwap;
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
@@ -19,7 +19,6 @@ use dash_context_provider::ContextProvider;
 use dash_context_provider::MockContextProvider;
 use dpp::bincode;
 use dpp::bincode::error::DecodeError;
-use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
@@ -41,6 +40,7 @@ use rs_dapi_client::{
 use std::fmt::Debug;
 #[cfg(feature = "mocks")]
 use std::num::NonZeroUsize;
+#[cfg(any(feature = "mocks", not(target_arch = "wasm32")))]
 use std::path::Path;
 #[cfg(feature = "mocks")]
 use std::path::PathBuf;
@@ -48,9 +48,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{atomic, Arc};
 #[cfg(feature = "mocks")]
 use tokio::sync::{Mutex, MutexGuard};
+#[cfg(all(feature = "mocks", not(target_arch = "wasm32")))]
+use tokio::task::coop::unconstrained;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use zeroize::Zeroizing;
 
+#[cfg(all(test, feature = "mocks"))]
+mod block_query_tests;
 #[cfg(all(test, feature = "mocks"))]
 mod document_query_shape_tests;
 #[cfg(all(test, feature = "mocks"))]
@@ -58,9 +62,13 @@ mod identity_discovery_tests;
 mod protocol_gate;
 #[cfg(all(test, feature = "mocks"))]
 mod protocol_gate_tests;
-mod quorum_key;
+#[cfg(all(test, feature = "mocks"))]
+pub(crate) mod put_test_support;
+pub(crate) mod quorum_key;
 #[cfg(all(test, feature = "mocks"))]
 mod signed_version_tests;
+#[cfg(all(test, feature = "mocks"))]
+mod verified_provider_tests;
 
 /// A local view of the authenticated network observation and this SDK's version tables.
 /// This is informational: a newer network version does not disable operations.
@@ -90,6 +98,26 @@ impl<T: VersionedGrpcResponse> ProofResponseMetadata for T {
                 error: error.to_string(),
             })
     }
+}
+
+/// Whether a verifier error is a failure to read what a proof holds: its envelope, its
+/// GroveDB proof, the state it proves, or an object decoded from it. A build older than the
+/// network's protocol version fails this way on forms that version introduced. An answer
+/// without a proof, one whose signature is refused, or one whose response around the proof
+/// does not decode, does not: that is its node's fault whatever the network runs.
+///
+/// A GroveDB proof that does not verify counts whatever the reason GroveDB gives, a hash
+/// that does not match included. Each protocol version selects its GroveDB version, which
+/// decides the proof layout and what a node's hash covers, so an honest proof of a newer
+/// version can fail this build's hash check as a forged one does, and this build cannot
+/// tell the two apart.
+fn may_be_an_unreadable_format(error: &drive_proof_verifier::Error) -> bool {
+    matches!(
+        error,
+        drive_proof_verifier::Error::DriveError { .. }
+            | drive_proof_verifier::Error::GroveDBError { .. }
+            | drive_proof_verifier::Error::ProtocolError { .. }
+    ) || error.is_undecodable_grovedb_proof_envelope()
 }
 
 /// Select proof rules without weakening the SDK's stored version.
@@ -133,11 +161,19 @@ pub const DEFAULT_QUORUM_PUBLIC_KEYS_CACHE_SIZE: usize = 100;
 /// Per-network *default* seed used only when an unpinned SDK has no explicit
 /// initial version.
 ///
-/// Mainnet, testnet and regtest seed at protocol version 13, the lowest version
-/// any of those networks still runs. Devnets seed at 14: they are cut from the
-/// current development line. Proved reads can use a newer version named in
-/// their signed response metadata even when the SDK starts with a lower seed;
-/// the stored version ratchets only after proof and signature verification.
+/// Every network seeds at protocol version 14, the version mainnet and testnet
+/// run and the lowest a development network may still run. A lower seed has the
+/// SDK build state transitions in a version those networks no longer accept
+/// until a proved read has ratcheted it. Proved reads can use a newer version
+/// named in their signed response metadata even when the SDK starts with a lower
+/// seed; the stored version ratchets only after proof and signature verification.
+///
+/// This is a startup default, not the oldest version a chain can run: a local
+/// chain can still be at protocol version 13. The stored version is never
+/// lowered, so against such a chain an SDK left at this default fails proved
+/// document reads with [`Error::Config`], their answers being signed below it.
+/// Seed it with [`SdkBuilder::with_initial_version`] at 13 to keep auto-detect,
+/// or pin it with [`SdkBuilder::with_version`].
 ///
 /// Not a runtime clamp: [`SdkBuilder::with_initial_version`] can seed an unpinned
 /// SDK *below* this value (no construction-time floor), and auto-detect
@@ -145,10 +181,9 @@ pub const DEFAULT_QUORUM_PUBLIC_KEYS_CACHE_SIZE: usize = 100;
 /// *upward* via `fetch_max` when the network reports a newer one.
 pub const fn min_protocol_version(network: Network) -> u32 {
     match network {
-        Network::Mainnet => dpp::version::v13::PROTOCOL_VERSION_13,
-        Network::Testnet => dpp::version::v13::PROTOCOL_VERSION_13,
-        Network::Devnet => dpp::version::v14::PROTOCOL_VERSION_14,
-        Network::Regtest => dpp::version::v13::PROTOCOL_VERSION_13,
+        Network::Mainnet | Network::Testnet | Network::Devnet | Network::Regtest => {
+            dpp::version::v14::PROTOCOL_VERSION_14
+        }
     }
 }
 
@@ -166,6 +201,7 @@ const DEFAULT_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     retries: Some(3),
     timeout: None,
     ban_failed_address: None,
+    ban_busy_address: None,
     connect_timeout: None,
     max_decoding_message_size: None,
 };
@@ -302,12 +338,9 @@ pub struct Sdk {
     /// Nonce cache managed exclusively by the SDK.
     nonce_cache: Arc<NonceCache>,
 
-    /// Context provider used by the SDK.
-    ///
-    /// ## Panics
-    ///
-    /// Note that setting this to None can panic.
-    context_provider: ArcSwapOption<Box<dyn ContextProvider>>,
+    /// Context provider used by the SDK. All clones share it, so
+    /// [`Sdk::set_context_provider`] on any clone replaces it for every one.
+    context_provider: Arc<ArcSwap<Arc<dyn ContextProvider>>>,
 
     /// Protocol version number detected from the network. Shared between clones.
     protocol_version: Arc<atomic::AtomicU32>,
@@ -327,6 +360,16 @@ pub struct Sdk {
     /// Notified each time auto-detect ratchets the protocol version upward, so a
     /// host can persist the learned version and seed the next SDK with it.
     protocol_version_observer: Option<ProtocolVersionObserver>,
+
+    /// What the last probe of the network's protocol version proved about the epoch it ran
+    /// in, so that the gate does not ask again before that epoch can end, and the probe
+    /// running, so that calls made meanwhile wait for its answer. Shared between clones.
+    probe_hold: Arc<protocol_gate::SharedProbeHold>,
+
+    /// Whether this clone runs a probe of the network's protocol version. An answer to the
+    /// probe that cannot be read is classified without asking the network again, which
+    /// would wait for the probe it belongs to.
+    inside_version_probe: bool,
 
     /// Enforce the protocol version gate on a mock SDK, as on a network one.
     #[cfg(all(test, feature = "mocks"))]
@@ -363,12 +406,14 @@ impl Clone for Sdk {
             inner: self.inner.clone(),
             proofs: self.proofs,
             nonce_cache: Arc::clone(&self.nonce_cache),
-            context_provider: ArcSwapOption::new(self.context_provider.load_full()),
+            context_provider: Arc::clone(&self.context_provider),
             cancel_token: self.cancel_token.clone(),
             protocol_version: Arc::clone(&self.protocol_version),
             version_pinned: self.version_pinned,
             verified_protocol_version: Arc::clone(&self.verified_protocol_version),
             protocol_version_observer: self.protocol_version_observer.clone(),
+            probe_hold: Arc::clone(&self.probe_hold),
+            inside_version_probe: self.inside_version_probe,
             #[cfg(all(test, feature = "mocks"))]
             enforce_protocol_gate_on_mock: self.enforce_protocol_gate_on_mock,
             metadata_last_seen_height: Arc::clone(&self.metadata_last_seen_height),
@@ -486,6 +531,7 @@ impl Sdk {
     /// Check the freshness of `metadata` ([`Self::verify_response_metadata`]), with
     /// optional arrival-time height and clock anchors, and learn its protocol version
     /// as the stored one, without recording it as verified.
+    #[cfg(any(test, feature = "mocks"))]
     pub(crate) fn verify_response_metadata_as_of(
         &self,
         method_name: &str,
@@ -603,6 +649,10 @@ impl Sdk {
     /// An answer naming no protocol version is malformed, whatever the network runs: it stays
     /// [`Error::Proof`] and its node is banned.
     ///
+    /// An answer this build could not read is classified by whether it can be expected to
+    /// read it ([`Self::classify_unverified_answer`]): on a network proven to run a protocol
+    /// version newer than this build knows, its node is not banned.
+    ///
     /// `metadata` is the response's, not yet verified, and `arrival` the SDK's anchors when
     /// it arrived.
     fn classify_verifier_error(
@@ -650,7 +700,84 @@ impl Sdk {
                 .into();
             }
         }
-        error.into()
+        match error.into() {
+            Error::Proof(error) => {
+                self.classify_unverified_answer(error, method_name, metadata, arrival)
+            }
+            error => error,
+        }
+    }
+
+    /// Classify an answer that failed verification by whether this build can be expected to
+    /// read it.
+    ///
+    /// A protocol upgrade can store and prove state in forms an older build cannot read: a
+    /// new stored contract format, a new GroveDB element type, a new proof layout. On a
+    /// network running a protocol version newer than this build knows, such an answer fails
+    /// alike from every node, and banning them would empty the pool for the requests this
+    /// build still reads. So once a verified answer has shown the network running a version
+    /// this build does not know, an answer naming such a version that this build could not
+    /// read ([`may_be_an_unreadable_format`]) is [`StaleNodeError::NewerProtocolVersion`]:
+    /// the request moves to another node and none is banned, and a request whose every
+    /// attempt ends so fails with [`Error::Config`].
+    ///
+    /// The answer's metadata is not verified, so it does not decide alone: before a verified
+    /// answer has shown the newer version, a node naming one is banned as for any unusable
+    /// proof ([`Self::classify_refused_answer`] asks the network first). An answer naming a
+    /// version this build knows comes from a node behind that network, or is unusable for
+    /// another reason, and an answer outside the height or time tolerance is stale: their
+    /// nodes are banned. So is the node of an answer that fails in any other way, such as
+    /// one without a proof or with a refused signature, whatever the network runs.
+    fn classify_unverified_answer(
+        &self,
+        error: drive_proof_verifier::Error,
+        method_name: &str,
+        metadata: Option<&ResponseMetadata>,
+        arrival: MetadataArrival,
+    ) -> Error {
+        let supported = PlatformVersion::latest().protocol_version;
+        let network = self.verified_protocol_version.load(Ordering::Relaxed);
+        let Some(metadata) = metadata.filter(|metadata| {
+            may_be_an_unreadable_format(&error)
+                && metadata.protocol_version > supported
+                && network > supported
+        }) else {
+            return Error::Proof(error);
+        };
+        if let Err(stale) = self.check_unverified_freshness(method_name, metadata, arrival) {
+            return stale;
+        }
+        StaleNodeError::NewerProtocolVersion {
+            supported_protocol_version: supported,
+            network_protocol_version: network,
+            error: Box::new(error),
+        }
+        .into()
+    }
+
+    /// Turn a proof verifier error into an SDK error ([`Self::classify_verifier_error`]),
+    /// asking the network for its protocol version first when the answer could not be read
+    /// and names a version newer than this build knows, while no verified answer has shown
+    /// such a version ([`Self::probe_for_newer_network`]).
+    ///
+    /// The version an unverified answer names is a reason to ask, not evidence. Without the
+    /// question, an SDK whose first request meets a form it cannot read would ban each node
+    /// it asks, and might have none left to learn the network's version from.
+    pub(crate) async fn classify_refused_answer(
+        &self,
+        error: drive_proof_verifier::Error,
+        method_name: &str,
+        metadata: Option<&ResponseMetadata>,
+        arrival: MetadataArrival,
+    ) -> Error {
+        let supported = PlatformVersion::latest().protocol_version;
+        if may_be_an_unreadable_format(&error)
+            && metadata.is_some_and(|metadata| metadata.protocol_version > supported)
+            && self.verified_protocol_version.load(Ordering::Relaxed) <= supported
+        {
+            self.probe_for_newer_network().await;
+        }
+        self.classify_verifier_error(error, method_name, metadata, arrival)
     }
 
     /// Check that metadata whose proof was not verified is fresh as of `arrival`, without
@@ -754,12 +881,24 @@ impl Sdk {
     /// Returns the SDK's protocol version number after the (possible) ratchet.
     ///
     /// [`SdkBuilder::with_version`]: SdkBuilder::with_version
+    /// [`ExtendedEpochInfo::fetch_current`]: crate::platform::fetch_current_no_parameters::FetchCurrent::fetch_current
     pub async fn refresh_protocol_version(&self) -> Result<u32, Error> {
+        Ok(self.refresh_protocol_version_or_failure(None).await.0)
+    }
+
+    /// [`Self::refresh_protocol_version`], under the caller's request `settings` (the SDK's
+    /// own when `None`), with the fetch's failure when it failed: why the version it leaves
+    /// may not show the network's, for a caller that refuses on it.
+    pub(crate) async fn refresh_protocol_version_or_failure(
+        &self,
+        settings: Option<RequestSettings>,
+    ) -> (u32, Option<Error>) {
         if !self.prove() {
-            return Ok(self.protocol_version_number());
+            return (self.protocol_version_number(), None);
         }
+        let mut failure = None;
         if !self.version_pinned {
-            if let Err(error) = ExtendedEpochInfo::fetch_current(self).await {
+            if let Err(error) = resolve_current_epoch(self, settings).await {
                 tracing::warn!(
                     target: "dash_sdk::protocol_version",
                     %error,
@@ -768,9 +907,10 @@ impl Sdk {
                      proof-verified version learned so far (never falling back to \
                      an unverified one)"
                 );
+                failure = Some(error);
             }
         }
-        Ok(self.protocol_version_number())
+        (self.protocol_version_number(), failure)
     }
 
     /// Retrieve object `O` from proof contained in `request` (of type `R`) and `response`.
@@ -820,13 +960,21 @@ impl Sdk {
             SdkInstance::Mock { ref mock, .. } => {
                 let metadata = response.response_metadata().ok().cloned();
                 let arrival = self.metadata_arrival();
-                let (verified, from_expectation) = mock
-                    .lock()
-                    .await
-                    .parse_proof_with_metadata(request, response, self.version())
-                    .map_err(|error| {
-                        self.classify_verifier_error(error, method_name, metadata.as_ref(), arrival)
-                    })?;
+                // The mock is released before the error is classified, which may ask it
+                // for the network's version.
+                let parsed = lock_mock(mock).await.parse_proof_with_metadata(
+                    request,
+                    response,
+                    self.version(),
+                );
+                let (verified, from_expectation) = match parsed {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return Err(self
+                            .classify_refused_answer(error, method_name, metadata.as_ref(), arrival)
+                            .await)
+                    }
+                };
                 if from_expectation {
                     // An expectation's metadata is made up, not verified: it moves
                     // the stored version as a real answer would, but is no evidence
@@ -845,11 +993,17 @@ impl Sdk {
     }
 
     /// Return [ContextProvider] used by the SDK.
+    ///
+    /// This is the provider installed when called; a later
+    /// [`Sdk::set_context_provider`] does not change it.
     pub fn context_provider(&self) -> Option<impl ContextProvider> {
-        let provider_guard = self.context_provider.load();
-        let provider = provider_guard.as_ref().map(Arc::clone);
+        Some(Arc::clone(&**self.context_provider.load()))
+    }
 
-        provider
+    /// The installed [ContextProvider] as its shared pointer, so a caller can
+    /// tell whether [`Sdk::set_context_provider`] replaced it since.
+    pub fn context_provider_arc(&self) -> Arc<dyn ContextProvider> {
+        Arc::clone(&**self.context_provider.load())
     }
 
     /// Returns a mutable reference to the `MockDashPlatformSdk` instance.
@@ -874,6 +1028,16 @@ impl Sdk {
         } else {
             panic!("not a mock")
         }
+    }
+
+    /// The mock DAPI client, for tests that answer a request with an error, which
+    /// [`MockDashPlatformSdk`] expectations cannot express.
+    #[cfg(all(test, feature = "mocks"))]
+    pub(crate) fn mock_dapi(&self) -> &Arc<Mutex<MockDapiClient>> {
+        let SdkInstance::Mock { dapi, .. } = &self.inner else {
+            panic!("not a mock")
+        };
+        dapi
     }
 
     /// Get or fetch identity nonce, querying Platform when stale or absent.
@@ -990,16 +1154,39 @@ impl Sdk {
         }
     }
 
-    // TODO: If we remove this setter we don't need to use ArcSwap.
-    //   It's good enough to set Context once when you initialize the SDK.
     /// Set the [ContextProvider] to use.
     ///
     /// [ContextProvider] is used to access state information, like data contracts and quorum public keys.
     ///
-    /// Note that this will overwrite any previous context provider.
-    pub fn set_context_provider<C: ContextProvider + 'static>(&self, context_provider: C) {
+    /// Note that this will overwrite any previous context provider. All
+    /// clones of this SDK share it, so this replaces it for every clone,
+    /// including clones made before the call. A proof verification already
+    /// under way, including a quorum-key fetch it waits on, finishes with the
+    /// provider it started with; an operation that sends several requests may
+    /// use the new provider from its next request on. The new provider has
+    /// only its own caches: data contracts registered with the one it
+    /// replaces are not carried over.
+    ///
+    /// A provider that routes between sources, such as
+    /// [`AdaptiveContextProvider`](dash_context_provider::AdaptiveContextProvider),
+    /// routes inside itself, not in the SDK: once it is replaced, changing its
+    /// mode or what is published into its SPV source slot no longer affects
+    /// this SDK.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`], leaving the current provider in place, when the
+    /// provider serves another network than this SDK's, or requires proofs
+    /// and this SDK has them turned off (see [`ContextProvider::network`]
+    /// and [`ContextProvider::requires_proofs`]).
+    pub fn set_context_provider<C: ContextProvider + 'static>(
+        &self,
+        context_provider: C,
+    ) -> Result<(), Error> {
+        check_context_provider(&context_provider, self.network, self.proofs)?;
         self.context_provider
-            .swap(Some(Arc::new(Box::new(context_provider))));
+            .store(Arc::new(Arc::new(context_provider)));
+        Ok(())
     }
 
     /// Returns a future that resolves when the Sdk is cancelled (e.g. shutdown was requested).
@@ -1122,11 +1309,24 @@ impl DapiRequestExecutor for Sdk {
             SdkInstance::Dapi { ref dapi, .. } => dapi.execute(request, settings).await,
             #[cfg(feature = "mocks")]
             SdkInstance::Mock { ref dapi, .. } => {
-                let dapi_guard = dapi.lock().await;
+                let dapi_guard = lock_mock(dapi).await;
                 dapi_guard.execute(request, settings).await
             }
         }
     }
+}
+
+/// Lock a mock's mutex without yielding for coop budget once it holds the lock: a call
+/// left unpolled there would keep the lock from every other call (tokio#8772).
+#[cfg(all(feature = "mocks", not(target_arch = "wasm32")))]
+async fn lock_mock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    unconstrained(mutex.lock()).await
+}
+
+/// Without a tokio runtime there is no coop budget to yield for.
+#[cfg(all(feature = "mocks", target_arch = "wasm32"))]
+async fn lock_mock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().await
 }
 
 /// Dash Platform SDK Builder, used to configure and [`SdkBuilder::build()`] the [Sdk].
@@ -1183,7 +1383,7 @@ pub struct SdkBuilder {
     quorum_public_keys_cache_size: NonZeroUsize,
 
     /// Context provider used by the SDK.
-    context_provider: Option<Box<dyn ContextProvider>>,
+    context_provider: Option<Arc<dyn ContextProvider>>,
 
     /// How many blocks difference is allowed between the last seen metadata height and the height received in response
     /// metadata.
@@ -1457,8 +1657,15 @@ impl SdkBuilder {
         mut self,
         context_provider: C,
     ) -> Self {
-        self.context_provider = Some(Box::new(context_provider));
+        self.context_provider = Some(Arc::new(context_provider));
 
+        self
+    }
+
+    /// Configure an already-shared context provider without adding another
+    /// allocation around it.
+    pub fn with_context_provider_arc(mut self, context_provider: Arc<dyn ContextProvider>) -> Self {
+        self.context_provider = Some(context_provider);
         self
     }
 
@@ -1559,6 +1766,9 @@ impl SdkBuilder {
     ///
     /// This method will return an error if the Sdk cannot be created.
     pub fn build(self) -> Result<Sdk, Error> {
+        if let Some(context_provider) = &self.context_provider {
+            check_context_provider(context_provider.as_ref(), self.network, self.proofs)?;
+        }
         let is_network_sdk = self.addresses.is_some();
         let has_height_anchor = self
             .trusted_initial_height
@@ -1602,13 +1812,44 @@ impl SdkBuilder {
                 #[cfg(feature = "mocks")]
                 let dapi = dapi.dump_dir(self.dump_dir.clone());
 
-                #[allow(unused_mut)] // needs to be mutable for #[cfg(feature = "mocks")]
-                let mut sdk= Sdk{
+                #[cfg(feature = "mocks")]
+                let mut generated_grpc_provider = None;
+                let context_provider = match self.context_provider {
+                    Some(provider) => provider,
+                    None => {
+                        #[cfg(feature = "mocks")]
+                        if !self.core_ip.is_empty() {
+                            tracing::warn!(
+                                "ContextProvider not set, falling back to a mock one; use SdkBuilder::with_context_provider() to set it up");
+                            let mut provider = GrpcContextProvider::new(None,
+                                &self.core_ip, self.core_port, &self.core_user, &self.core_password,
+                                self.data_contract_cache_size, self.token_config_cache_size, self.quorum_public_keys_cache_size)?;
+                            if self.dump_dir.is_some() {
+                                provider.set_dump_dir(self.dump_dir.clone());
+                            }
+                            let provider = Arc::new(provider);
+                            generated_grpc_provider = Some(Arc::clone(&provider));
+                            provider as Arc<dyn ContextProvider>
+                        } else {
+                            return Err(Error::Config(concat!(
+                                "context provider is not set, configure it with SdkBuilder::with_context_provider() ",
+                                "or configure Core access with SdkBuilder::with_core() to use mock context provider")
+                                .to_string()));
+                        }
+                        #[cfg(not(feature = "mocks"))]
+                        return Err(Error::Config(concat!(
+                            "context provider is not set, configure it with SdkBuilder::with_context_provider() ",
+                            "or enable `mocks` feature to use mock context provider")
+                            .to_string()));
+                    }
+                };
+
+                let sdk= Sdk{
                     network: self.network,
                     dapi_client_settings,
                     inner:SdkInstance::Dapi { dapi },
                     proofs:self.proofs,
-                    context_provider: ArcSwapOption::new( self.context_provider.map(Arc::new)),
+                    context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     nonce_cache: Default::default(),
                     // Seed atomic with the initial version; whether the version is
@@ -1616,6 +1857,8 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    probe_hold: Arc::default(),
+                    inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
                     #[cfg(all(test, feature = "mocks"))]
                     enforce_protocol_gate_on_mock: false,
@@ -1627,36 +1870,10 @@ impl SdkBuilder {
                     #[cfg(feature = "mocks")]
                     dump_dir: self.dump_dir,
                 };
-                // if context provider is not set correctly (is None), it means we need to fall back to core wallet
-                if  sdk.context_provider.load().is_none() {
-                    #[cfg(feature = "mocks")]
-                    if !self.core_ip.is_empty() {
-                        tracing::warn!(
-                            "ContextProvider not set, falling back to a mock one; use SdkBuilder::with_context_provider() to set it up");
-                        let mut context_provider = GrpcContextProvider::new(None,
-                            &self.core_ip, self.core_port, &self.core_user, &self.core_password,
-                            self.data_contract_cache_size, self.token_config_cache_size, self.quorum_public_keys_cache_size)?;
-                        #[cfg(feature = "mocks")]
-                        if sdk.dump_dir.is_some() {
-                            context_provider.set_dump_dir(sdk.dump_dir.clone());
-                        }
-                        // We have cyclical dependency Sdk <-> GrpcContextProvider, so we just do some
-                        // workaround using additional Arc.
-                        let context_provider= Arc::new(context_provider);
-                        sdk.context_provider.swap(Some(Arc::new(Box::new(context_provider.clone()))));
-                        context_provider.set_sdk(Some(sdk.clone()));
-                    } else{
-                        return Err(Error::Config(concat!(
-                            "context provider is not set, configure it with SdkBuilder::with_context_provider() ",
-                            "or configure Core access with SdkBuilder::with_core() to use mock context provider")
-                            .to_string()));
-                    }
-                    #[cfg(not(feature = "mocks"))]
-                    return Err(Error::Config(concat!(
-                        "context provider is not set, configure it with SdkBuilder::with_context_provider() ",
-                        "or enable `mocks` feature to use mock context provider")
-                        .to_string()));
-                };
+                #[cfg(feature = "mocks")]
+                if let Some(provider) = generated_grpc_provider {
+                    provider.set_sdk(Some(sdk.clone()));
+                }
 
                 sdk
             },
@@ -1670,7 +1887,7 @@ impl SdkBuilder {
                     if let Some(ref dump_dir) = self.dump_dir {
                         cp.quorum_keys_dir(Some(dump_dir.clone()));
                     }
-                    Box::new(cp)
+                    Arc::new(cp)
                 }
                 );
                 let mock_sdk = MockDashPlatformSdk::new(Arc::clone(&dapi));
@@ -1689,10 +1906,12 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    probe_hold: Arc::default(),
+                    inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
                     #[cfg(all(test, feature = "mocks"))]
                     enforce_protocol_gate_on_mock: false,
-                    context_provider: ArcSwapOption::new(Some(Arc::new(context_provider))),
+                    context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     metadata_last_seen_height: Arc::new(atomic::AtomicU64::new(
                         self.trusted_initial_height.unwrap_or(0),
@@ -1714,6 +1933,29 @@ impl SdkBuilder {
 
         Ok(sdk)
     }
+}
+
+/// Refuse a context provider whose requirements an SDK on `network`, with
+/// proofs on or off, cannot meet.
+fn check_context_provider(
+    context_provider: &dyn ContextProvider,
+    network: Network,
+    proofs: bool,
+) -> Result<(), Error> {
+    if let Some(provider_network) = context_provider.network() {
+        if provider_network != network {
+            return Err(Error::Config(format!(
+                "the context provider serves {provider_network:?} quorums, but the SDK targets {network:?}"
+            )));
+        }
+    }
+    if !proofs && context_provider.requires_proofs() {
+        return Err(Error::Config(
+            "the context provider requires proofs, but they are turned off with with_proofs(false)"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn prettify_proof(proof: &Proof) -> String {
@@ -1757,6 +1999,10 @@ pub(crate) mod test {
     use crate::SdkBuilder;
 
     use super::{min_protocol_version, Network};
+    use dash_context_provider::{ContextProvider, ContextProviderError};
+    use dpp::data_contract::TokenConfiguration;
+    use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
+    use dpp::version::PlatformVersion;
 
     #[test_matrix(["get_addresses_infos", "get_address_info"], [Some(1), Some(20)])]
     #[tokio::test]
@@ -1807,6 +2053,7 @@ pub(crate) mod test {
                         address: node.clone(),
                     })
                     .map_err(|inner| ExecutionError {
+                        possibly_accepted: false,
                         inner,
                         retries: 0,
                         address: Some(node.clone()),
@@ -2079,6 +2326,227 @@ pub(crate) mod test {
         assert!(
             matches!(error, crate::Error::Config(message) if message.contains("trusted initial height"))
         );
+    }
+
+    /// A provider that states requirements and serves nothing.
+    struct Requiring {
+        network: Option<Network>,
+        proofs: bool,
+    }
+
+    impl ContextProvider for Requiring {
+        fn get_data_contract(
+            &self,
+            _id: &Identifier,
+            _platform_version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _token_id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            _quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            Err(ContextProviderError::Config("serves nothing".to_string()))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+
+        fn network(&self) -> Option<Network> {
+            self.network
+        }
+
+        fn requires_proofs(&self) -> bool {
+            self.proofs
+        }
+    }
+
+    fn is_config_error(error: crate::Error, needle: &str) -> bool {
+        matches!(error, crate::Error::Config(message) if message.contains(needle))
+    }
+
+    /// A provider that requires proofs is refused with proofs turned off,
+    /// whichever of the two the caller configured first, and by
+    /// `set_context_provider` on an SDK built without proofs.
+    #[test]
+    fn should_refuse_a_provider_that_requires_proofs_with_proofs_off() {
+        let requiring = || Requiring {
+            network: Some(Network::Testnet),
+            proofs: true,
+        };
+        let before = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_proofs(false)
+            .with_context_provider(requiring());
+        let after = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_context_provider(requiring())
+            .with_proofs(false);
+        for builder in [before, after] {
+            let error = builder.build().expect_err("refused");
+            assert!(is_config_error(error, "requires proofs"));
+        }
+
+        let unproved = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_proofs(false)
+            .with_context_provider(Requiring {
+                network: Some(Network::Testnet),
+                proofs: false,
+            })
+            .build()
+            .expect("an SDK without proofs");
+        let error = unproved
+            .set_context_provider(requiring())
+            .expect_err("refused");
+        assert!(is_config_error(error, "requires proofs"));
+        assert!(
+            !unproved.context_provider().expect("kept").requires_proofs(),
+            "the refused provider replaced the one the SDK had"
+        );
+
+        SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_proofs(false)
+            .with_proofs(true)
+            .with_context_provider(requiring())
+            .build()
+            .expect("proofs turned back on");
+        SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_proofs(false)
+            .with_context_provider(Requiring {
+                network: None,
+                proofs: false,
+            })
+            .build()
+            .expect("a provider that does not require proofs");
+    }
+
+    /// A provider that serves one network is refused by an SDK for another,
+    /// in the builder and in `set_context_provider`, which keeps the provider
+    /// it had.
+    #[test]
+    fn should_refuse_a_provider_for_another_network() {
+        let mainnet = || Requiring {
+            network: Some(Network::Mainnet),
+            proofs: false,
+        };
+        let error = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_context_provider(mainnet())
+            .build()
+            .expect_err("refused");
+        assert!(is_config_error(error, "Mainnet"));
+
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_context_provider(Requiring {
+                network: Some(Network::Testnet),
+                proofs: false,
+            })
+            .build()
+            .expect("the same network is accepted");
+        let error = sdk.set_context_provider(mainnet()).expect_err("refused");
+        assert!(is_config_error(error, "Mainnet"));
+        assert_eq!(
+            sdk.context_provider().expect("kept").network(),
+            Some(Network::Testnet)
+        );
+        sdk.set_context_provider(Requiring {
+            network: None,
+            proofs: false,
+        })
+        .expect("a provider that names no network");
+    }
+
+    /// A provider handed to the builder as an `Arc` is checked like any other.
+    #[test]
+    fn should_check_a_provider_given_as_an_arc_like_any_other() {
+        for (provider, needle) in [
+            (
+                Requiring {
+                    network: Some(Network::Mainnet),
+                    proofs: false,
+                },
+                "Mainnet",
+            ),
+            (
+                Requiring {
+                    network: Some(Network::Testnet),
+                    proofs: true,
+                },
+                "requires proofs",
+            ),
+        ] {
+            let error = SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .with_proofs(false)
+                .with_context_provider_arc(Arc::new(provider))
+                .build()
+                .expect_err("refused");
+            assert!(is_config_error(error, needle));
+        }
+    }
+
+    /// Every clone of an SDK reads the provider set last on any of them,
+    /// whether it was cloned before or after: a wallet manager holding a
+    /// clone follows the provider the application installs later.
+    #[test]
+    fn should_share_a_provider_set_on_one_clone_with_every_clone() {
+        let naming = |network| Requiring {
+            network,
+            proofs: false,
+        };
+        let network_of = |sdk: &super::Sdk| sdk.context_provider().expect("installed").network();
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_context_provider(naming(Some(Network::Testnet)))
+            .build()
+            .expect("a mock SDK");
+        let earlier = sdk.clone();
+        let held = sdk.context_provider().expect("installed");
+
+        earlier
+            .set_context_provider(naming(None))
+            .expect("a provider that names no network");
+        assert_eq!(
+            held.network(),
+            Some(Network::Testnet),
+            "a provider taken before the change is still the one taken"
+        );
+        let later = sdk.clone();
+        for (clone, which) in [(&sdk, "original"), (&earlier, "setter"), (&later, "later")] {
+            assert_eq!(
+                network_of(clone),
+                None,
+                "the {which} SDK does not use the provider set last"
+            );
+        }
+
+        sdk.set_context_provider(naming(Some(Network::Testnet)))
+            .expect("a provider for the SDK's network");
+        later
+            .set_context_provider(naming(Some(Network::Mainnet)))
+            .expect_err("a provider for another network");
+        for (clone, which) in [(&sdk, "setter"), (&earlier, "earlier"), (&later, "later")] {
+            assert_eq!(
+                network_of(clone),
+                Some(Network::Testnet),
+                "the {which} SDK does not use the provider set last"
+            );
+        }
     }
 
     #[test]
@@ -2482,9 +2950,14 @@ pub(crate) mod test {
         assert_eq!(sdk.protocol_version_number(), pinned.protocol_version);
         assert!(sdk.version_pinned);
 
-        // Network reports version 14 (> pinned) — should be ignored because version is pinned
+        // Network reports version 15 (> pinned) — should be ignored because version is pinned
+        let newer = dpp::version::v15::PROTOCOL_VERSION_15;
+        assert!(
+            newer > pinned.protocol_version,
+            "reported version must exceed the pin"
+        );
         let metadata = ResponseMetadata {
-            protocol_version: dpp::version::v14::PROTOCOL_VERSION_14,
+            protocol_version: newer,
             height: 1,
             ..Default::default()
         };
@@ -2535,7 +3008,7 @@ pub(crate) mod test {
         assert_eq!(sdk.protocol_version_number(), floor);
 
         // And a newer network version still ratchets upward.
-        let newer = dpp::version::v14::PROTOCOL_VERSION_14;
+        let newer = dpp::version::v15::PROTOCOL_VERSION_15;
         assert!(newer > floor, "ratchet target must exceed the floor");
         let metadata = ResponseMetadata {
             protocol_version: newer,
@@ -2671,12 +3144,12 @@ pub(crate) mod test {
         let floor = min_protocol_version(Network::Mainnet);
         assert_eq!(sdk.protocol_version_number(), floor);
 
-        // Ratchet to a fixed known target (PV14), not `floor + N`: stays valid as the
+        // Ratchet to a fixed known target (PV15), not `floor + N`: stays valid as the
         // floor advances, and `maybe_update_protocol_version` only accepts known versions.
-        let target = dpp::version::v14::PROTOCOL_VERSION_14;
+        let target = dpp::version::v15::PROTOCOL_VERSION_15;
         assert!(
             target > floor,
-            "ratchet test target must exceed the floor; bump it if the floor reaches v14"
+            "ratchet test target must exceed the floor; bump it if the floor reaches v15"
         );
         sdk.maybe_update_protocol_version(target);
         assert_eq!(
@@ -2787,21 +3260,20 @@ pub(crate) mod test {
         assert!(!sdk.version_pinned);
     }
 
-    /// Devnets are cut from the current development line and their contracts use
-    /// index grammar older versions cannot deserialize, so the devnet floor is the
-    /// current version while the public networks keep the lowest version they run.
+    /// Every network's startup default is protocol version 14. It is a default,
+    /// not the oldest version a chain can run.
     #[test]
     fn test_per_network_floors() {
-        assert_eq!(
-            min_protocol_version(Network::Devnet),
-            dpp::version::v14::PROTOCOL_VERSION_14,
-            "devnet floor must be the current development version"
-        );
-        for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Devnet,
+            Network::Regtest,
+        ] {
             assert_eq!(
                 min_protocol_version(network),
-                dpp::version::v13::PROTOCOL_VERSION_13,
-                "{network} floor must be the lowest version the network runs"
+                dpp::version::v14::PROTOCOL_VERSION_14,
+                "{network} must start at protocol version 14 by default"
             );
         }
         let sdk = SdkBuilder::new_mock()
@@ -2813,6 +3285,34 @@ pub(crate) mod test {
             min_protocol_version(Network::Devnet)
         );
         assert!(!sdk.version_pinned);
+    }
+
+    /// Protocol version 14 refuses `ShieldFromAssetLock` version 0. An unpinned SDK
+    /// that has verified no answer yet must already select version 1, the version
+    /// the transition's builders read from this table, or a transfer built before
+    /// the first proved read is refused by the network.
+    #[test]
+    fn should_select_shield_from_asset_lock_version_1_before_any_proved_read() {
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Devnet,
+            Network::Regtest,
+        ] {
+            let sdk = SdkBuilder::new_mock()
+                .with_network(network)
+                .build()
+                .expect("mock Sdk should be created");
+            assert_eq!(
+                sdk.version()
+                    .dpp
+                    .state_transition_serialization_versions
+                    .shield_from_asset_lock_state_transition
+                    .default_current_version,
+                1,
+                "a fresh {network} SDK must select the version the network accepts"
+            );
+        }
     }
 
     /// The observer fires once per upward ratchet with the new version, and stays
@@ -2833,7 +3333,7 @@ pub(crate) mod test {
             .build()
             .expect("mock Sdk should be created");
         let floor = min_protocol_version(Network::Mainnet);
-        let target = dpp::version::v14::PROTOCOL_VERSION_14;
+        let target = dpp::version::v15::PROTOCOL_VERSION_15;
         assert!(target > floor, "ratchet target must exceed the floor");
 
         sdk.maybe_update_protocol_version(floor);

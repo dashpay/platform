@@ -1,3 +1,5 @@
+const rewireStream = require('../../../../lib/utils/rewireStream');
+
 const { PlatformClient } = require('./platform_pb_service');
 
 // Inline promisify shim — avoids requiring Node's `util` module so this file
@@ -295,6 +297,113 @@ class PlatformPromiseClient {
       getMasternodeYesNoVoteRequest,
       metadata,
     );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchesRequest} getEmergencySwitchesRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetEmergencySwitchesResponse>}
+   */
+  getEmergencySwitches(getEmergencySwitchesRequest, metadata = {}) {
+    return promisify(
+      this.client.getEmergencySwitches.bind(this.client),
+    )(
+      getEmergencySwitchesRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetEmergencySwitchFlipsResponse>}
+   */
+  getEmergencySwitchFlips(getEmergencySwitchFlipsRequest, metadata = {}) {
+    return promisify(
+      this.client.getEmergencySwitchFlips.bind(this.client),
+    )(
+      getEmergencySwitchFlipsRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * @param {!GetPrivateDocumentEntriesRequest} getPrivateDocumentEntriesRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetPrivateDocumentEntriesResponse>}
+   */
+  getPrivateDocumentEntries(getPrivateDocumentEntriesRequest, metadata = {}) {
+    return promisify(
+      this.client.getPrivateDocumentEntries.bind(this.client),
+    )(
+      getPrivateDocumentEntriesRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * @param {!GetOwnerTransactionsInBlockRequest} getOwnerTransactionsInBlockRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetOwnerTransactionsInBlockResponse>}
+   */
+  getOwnerTransactionsInBlock(getOwnerTransactionsInBlockRequest, metadata = {}) {
+    return promisify(
+      this.client.getOwnerTransactionsInBlock.bind(this.client),
+    )(
+      getOwnerTransactionsInBlockRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * @param {!GetBlocksRequest} getBlocksRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetBlocksResponse>}
+   */
+  getBlocks(getBlocksRequest, metadata = {}) {
+    return promisify(
+      this.client.getBlocks.bind(this.client),
+    )(
+      getBlocksRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * What the answering node knows of a state transition, by hash, without waiting: committed,
+   * pending in its mempool, or unknown. Unproved and per node: use it to decide whether waiting
+   * longer makes sense, never to decide that a transition cannot execute.
+   *
+   * @param {!GetRecentStateTransitionStatusRequest} getRecentStateTransitionStatusRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetRecentStateTransitionStatusResponse>}
+   */
+  getRecentStateTransitionStatus(getRecentStateTransitionStatusRequest, metadata = {}) {
+    return promisify(
+      this.client.getRecentStateTransitionStatus.bind(this.client),
+    )(
+      getRecentStateTransitionStatusRequest,
+      metadata,
+    );
+  }
+
+  /**
+   * Committed state transitions matching the request's filters, block by block, with
+   * checkpoints to resume from. The node asserts what it sends and does not prove it.
+   *
+   * @param {!SubscribeToStateTransitionsRequest} subscribeToStateTransitionsRequest
+   * @param {?Object<string, string>} metadata
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToStateTransitionsResponse>|undefined}
+   */
+  subscribeToStateTransitions(subscribeToStateTransitionsRequest, metadata = {}) {
+    const stream = this.client.subscribeToStateTransitions(
+      subscribeToStateTransitionsRequest,
+      metadata,
+    );
+
+    rewireStream(stream);
+
+    return stream;
   }
 
   /**

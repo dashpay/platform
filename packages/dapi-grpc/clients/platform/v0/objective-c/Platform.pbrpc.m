@@ -723,6 +723,45 @@
              responseClass:[WaitForStateTransitionResultResponse class]];
 }
 
+#pragma mark getRecentStateTransitionStatus(GetRecentStateTransitionStatusRequest) returns (GetRecentStateTransitionStatusResponse)
+
+/**
+ * What the node answering knows of a state transition, by hash, without
+ * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+ * (protocol version 15 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getRecentStateTransitionStatusWithRequest:(GetRecentStateTransitionStatusRequest *)request handler:(void(^)(GetRecentStateTransitionStatusResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetRecentStateTransitionStatusWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * What the node answering knows of a state transition, by hash, without
+ * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+ * (protocol version 15 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetRecentStateTransitionStatusWithRequest:(GetRecentStateTransitionStatusRequest *)request handler:(void(^)(GetRecentStateTransitionStatusResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getRecentStateTransitionStatus"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetRecentStateTransitionStatusResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * What the node answering knows of a state transition, by hash, without
+ * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+ * (protocol version 15 and later)
+ */
+- (GRPCUnaryProtoCall *)getRecentStateTransitionStatusWithMessage:(GetRecentStateTransitionStatusRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getRecentStateTransitionStatus"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetRecentStateTransitionStatusResponse class]];
+}
+
 #pragma mark getConsensusParams(GetConsensusParamsRequest) returns (GetConsensusParamsResponse)
 
 /**
@@ -1071,6 +1110,81 @@
            responseHandler:handler
                callOptions:callOptions
              responseClass:[GetMasternodeYesNoVoteResponse class]];
+}
+
+#pragma mark getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse)
+
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getEmergencySwitchesWithRequest:(GetEmergencySwitchesRequest *)request handler:(void(^)(GetEmergencySwitchesResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetEmergencySwitchesWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetEmergencySwitchesWithRequest:(GetEmergencySwitchesRequest *)request handler:(void(^)(GetEmergencySwitchesResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getEmergencySwitches"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetEmergencySwitchesResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * Where does each emergency switch stand: how many evonodes have it flipped,
+ * until when the feature it gates is paused, and whether the feature is off
+ * (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getEmergencySwitchesWithMessage:(GetEmergencySwitchesRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getEmergencySwitches"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetEmergencySwitchesResponse class]];
+}
+
+#pragma mark getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest) returns (GetEmergencySwitchFlipsResponse)
+
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetEmergencySwitchFlipsWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetEmergencySwitchFlipsWithRequest:(GetEmergencySwitchFlipsRequest *)request handler:(void(^)(GetEmergencySwitchFlipsResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getEmergencySwitchFlips"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetEmergencySwitchFlipsResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * Which evonodes voted on an emergency switch, and how? (protocol version 16
+ * and later)
+ */
+- (GRPCUnaryProtoCall *)getEmergencySwitchFlipsWithMessage:(GetEmergencySwitchFlipsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getEmergencySwitchFlips"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetEmergencySwitchFlipsResponse class]];
 }
 
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)
@@ -1691,6 +1805,143 @@
            responseHandler:handler
                callOptions:callOptions
              responseClass:[GetShieldedNullifiersResponse class]];
+}
+
+#pragma mark getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse)
+
+- (void)getPrivateDocumentEntriesWithRequest:(GetPrivateDocumentEntriesRequest *)request handler:(void(^)(GetPrivateDocumentEntriesResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetPrivateDocumentEntriesWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+- (GRPCProtoCall *)RPCTogetPrivateDocumentEntriesWithRequest:(GetPrivateDocumentEntriesRequest *)request handler:(void(^)(GetPrivateDocumentEntriesResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getPrivateDocumentEntries"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetPrivateDocumentEntriesResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+- (GRPCUnaryProtoCall *)getPrivateDocumentEntriesWithMessage:(GetPrivateDocumentEntriesRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getPrivateDocumentEntries"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetPrivateDocumentEntriesResponse class]];
+}
+
+#pragma mark getOwnerTransactionsInBlock(GetOwnerTransactionsInBlockRequest) returns (GetOwnerTransactionsInBlockResponse)
+
+/**
+ * The state transitions one owner has in the Tenderdash block at a height.
+ * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getOwnerTransactionsInBlockWithRequest:(GetOwnerTransactionsInBlockRequest *)request handler:(void(^)(GetOwnerTransactionsInBlockResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetOwnerTransactionsInBlockWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * The state transitions one owner has in the Tenderdash block at a height.
+ * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetOwnerTransactionsInBlockWithRequest:(GetOwnerTransactionsInBlockRequest *)request handler:(void(^)(GetOwnerTransactionsInBlockResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getOwnerTransactionsInBlock"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetOwnerTransactionsInBlockResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * The state transitions one owner has in the Tenderdash block at a height.
+ * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+ */
+- (GRPCUnaryProtoCall *)getOwnerTransactionsInBlockWithMessage:(GetOwnerTransactionsInBlockRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getOwnerTransactionsInBlock"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetOwnerTransactionsInBlockResponse class]];
+}
+
+#pragma mark getBlocks(GetBlocksRequest) returns (GetBlocksResponse)
+
+/**
+ * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+ * `prove` the client trusts the node. This is for looking blocks up, not for
+ * syncing a chain: the gateway allows each IP very few of these requests.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetBlocksWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+ * `prove` the client trusts the node. This is for looking blocks up, not for
+ * syncing a chain: the gateway allows each IP very few of these requests.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getBlocks"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetBlocksResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+ * `prove` the client trusts the node. This is for looking blocks up, not for
+ * syncing a chain: the gateway allows each IP very few of these requests.
+ */
+- (GRPCUnaryProtoCall *)getBlocksWithMessage:(GetBlocksRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getBlocks"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetBlocksResponse class]];
+}
+
+#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  [[self RPCTosubscribeToStateTransitionsWithRequest:request eventHandler:eventHandler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  return [self RPCToMethod:@"subscribeToStateTransitions"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[SubscribeToStateTransitionsResponse class]
+        responsesWriteable:[GRXWriteable writeableWithEventHandler:eventHandler]];
+}
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ */
+- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"subscribeToStateTransitions"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[SubscribeToStateTransitionsResponse class]];
 }
 
 @end

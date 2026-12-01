@@ -6,6 +6,7 @@ use std::time::Duration;
 use dashcore::{BlockHash, OutPoint, Txid};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
+use key_wallet::transaction_checking::TransactionContext;
 
 use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
@@ -295,8 +296,23 @@ pub(in crate::wallet::asset_lock) fn funding_tx_record(
     account_index: u32,
     txid: &Txid,
 ) -> Option<TransactionRecord> {
-    funding_accounts(accounts, account_index)
-        .find_map(|account| account.transactions().get(txid).cloned())
+    let mut record = funding_accounts(accounts, account_index)
+        .find_map(|account| account.transactions().get(txid).cloned())?;
+    // An InstantSend lock finalizes the transaction, not one account's record,
+    // and a spend with no change can leave the lock only on the credit
+    // output's account.
+    if !record.is_confirmed() && !matches!(record.context, TransactionContext::InstantSend(_)) {
+        let lock = accounts.all_accounts().into_iter().find_map(|account| {
+            match &account.transactions().get(txid)?.context {
+                TransactionContext::InstantSend(lock) => Some(lock.clone()),
+                _ => None,
+            }
+        });
+        if let Some(lock) = lock {
+            record.update_context(TransactionContext::InstantSend(lock));
+        }
+    }
+    Some(record)
 }
 
 /// The account families a lock funded from `account_index` can have filed
@@ -687,6 +703,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
+            // Reconstruction attaches a chain proof to the tracked lock from a
+            // chain-locked record that the funding accounts may no longer hold.
+            if let Some(h) = self.tracked_chain_proof_height(out_point).await {
+                tracing::info!(
+                    "ChainLock wait for tx {} resolved from the tracked lock's chain proof ({})",
+                    out_point.txid,
+                    h,
+                );
+                return Ok(h);
+            }
+
             // Check — might have been updated by SPV sync. Falls back
             // to the persister so a chainlock that arrived between
             // polls (and was evicted from the in-memory map) is still
@@ -774,6 +801,21 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     }
                 }
             }
+        }
+    }
+
+    /// Returns the height of the ChainLock proof the tracked lock already carries.
+    async fn tracked_chain_proof_height(&self, out_point: &OutPoint) -> Option<u32> {
+        let wm = self.wallet_manager.read().await;
+        let lock = wm
+            .get_wallet_info(&self.wallet_id)?
+            .tracked_asset_locks
+            .get(out_point)?;
+        match &lock.proof {
+            Some(dpp::prelude::AssetLockProof::Chain(proof)) => {
+                Some(proof.core_chain_locked_height)
+            }
+            _ => None,
         }
     }
 
@@ -1314,6 +1356,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use dashcore::blockdata::transaction::Transaction;
+    use dashcore::ephemerealdata::instant_lock::InstantLock;
     use dashcore::TxIn;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
@@ -1374,6 +1417,41 @@ mod tests {
         let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
             .expect("BIP44-family record must be found by the shared lookup");
         assert_eq!(found.txid, txid);
+    }
+
+    /// A spend with no change can leave the InstantSend lock only on the
+    /// account its credit output pays; the funding record must still carry it.
+    #[test]
+    fn should_take_the_instant_send_lock_from_any_account_holding_the_txid() {
+        use key_wallet::test_utils::TestWalletContext;
+
+        let mut ctx = TestWalletContext::new_random();
+        let record = record_with_txid(0x43);
+        let txid = record.txid;
+        let mut locked = record.clone();
+        locked.update_context(TransactionContext::InstantSend(InstantLock::default()));
+        ctx.managed_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&0)
+            .expect("default wallet has BIP44 account 0")
+            .transactions_mut()
+            .insert(txid, record);
+        ctx.managed_wallet
+            .accounts
+            .asset_lock_shielded_address_topup
+            .as_mut()
+            .expect("default wallet has the shielded top-up account")
+            .transactions_mut()
+            .insert(txid, locked);
+
+        let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
+            .expect("BIP44-family record must be found by the shared lookup");
+        assert!(
+            matches!(found.context, TransactionContext::InstantSend(_)),
+            "got {:?}",
+            found.context
+        );
     }
 
     /// BIP32-family regression for [`funding_tx_record`]: a POOLED asset
@@ -1875,7 +1953,6 @@ mod chain_lock_wait_tests {
     use async_trait::async_trait;
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::ephemerealdata::chain_lock::ChainLock;
-    use dashcore::hashes::Hash;
     use dashcore::{BlockHash, InstantLock, Network, OutPoint, Transaction, TxIn, Txid};
     use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
@@ -2165,6 +2242,7 @@ mod chain_lock_wait_tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -2269,6 +2347,7 @@ mod chain_lock_wait_tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    shielded_recipient: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -2437,6 +2516,20 @@ mod chain_lock_wait_tests {
         type Outcome = Result<(Result<u32, dash_sdk::Error>, AssetLockProof), PlatformWalletError>;
 
         async fn run(script: Vec<Result<u32, dash_sdk::Error>>) -> (Ctx, Outcome, Vec<Call>) {
+            run_within(script, Duration::from_secs(5), |ctx| {
+                ctx.instant_proof.clone()
+            })
+            .await
+        }
+
+        /// [`run`] with `bound` on the (paused) time the call may take (the
+        /// ChainLock height retry sleeps between its attempts), starting from
+        /// the proof `first` gives for the tracked outpoint.
+        async fn run_within(
+            script: Vec<Result<u32, dash_sdk::Error>>,
+            bound: Duration,
+            first: impl FnOnce(&Ctx) -> AssetLockProof,
+        ) -> (Ctx, Outcome, Vec<Call>) {
             let locator = ScriptedLocator::new(vec![mined(100)]);
             let store = Arc::new(FakeRecordStore::with_records([]));
             let ctx = ctx_with_persister(
@@ -2455,6 +2548,7 @@ mod chain_lock_wait_tests {
             let script = Mutex::new(VecDeque::from(script));
             let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
             let out_point = ctx.out_point;
+            let first = first(&ctx);
             let submit = |proof: AssetLockProof, _settings: Option<PutSettings>| {
                 let stored_chain_locked = store
                     .stored
@@ -2473,14 +2567,9 @@ mod chain_lock_wait_tests {
                 async move { result }
             };
             let result = tokio::time::timeout(
-                Duration::from_secs(5),
-                ctx.manager.submit_with_chain_lock_fallback(
-                    ctx.instant_proof.clone(),
-                    None,
-                    None,
-                    "test",
-                    submit,
-                ),
+                bound,
+                ctx.manager
+                    .submit_with_chain_lock_fallback(first, None, None, "test", submit),
             )
             .await
             .expect("resolves without waiting");
@@ -2510,6 +2599,121 @@ mod chain_lock_wait_tests {
             assert_eq!(effective, calls[1].0);
         }
 
+        /// After the InstantSend attempt, a resubmit the SDK refuses as never
+        /// sent (the signer's key missing) is reported as the unconfirmed
+        /// outcome of the earlier attempt: `MaybeSent`, so the funded-lock
+        /// seam names no held lock for a lock that attempt may have spent.
+        #[tokio::test(start_paused = true)]
+        async fn should_report_a_never_sent_resubmit_as_the_earlier_attempts_unconfirmed_outcome() {
+            let key_unavailable = || {
+                dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
+                    "{}no key",
+                    crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX
+                )))
+            };
+            assert_eq!(
+                PlatformWalletError::Sdk(key_unavailable()).payment_delivery(),
+                crate::PaymentDelivery::NotSent
+            );
+            let (_ctx, result, calls) = run(vec![Err(oversized()), Err(key_unavailable())]).await;
+
+            assert_eq!(calls.len(), 2);
+            let (submitted, _) = result.expect("no local error");
+            let error = submitted.expect_err("the resubmit is refused");
+            assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+            let error = PlatformWalletError::Sdk(error);
+            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+            let out_point =
+                crate::wallet::asset_lock::orchestration::out_point_from_proof(&calls[0].0);
+            assert_eq!(
+                crate::wallet::asset_lock::orchestration::hold_resumable_lock(
+                    error,
+                    Some(out_point)
+                )
+                .held_asset_lock(),
+                None
+            );
+        }
+
+        fn key_unavailable() -> dash_sdk::Error {
+            dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
+                "{}no key",
+                crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX
+            )))
+        }
+
+        /// Platform's refusal of the proof's ChainLock height (10506), which
+        /// the SDK retries re-signed.
+        fn cl_height_too_low() -> dash_sdk::Error {
+            use dpp::consensus::basic::identity::InvalidAssetLockProofCoreChainHeightError;
+            use dpp::consensus::basic::BasicError;
+            dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
+                ConsensusError::BasicError(BasicError::InvalidAssetLockProofCoreChainHeightError(
+                    InvalidAssetLockProofCoreChainHeightError::new(100, 99),
+                )),
+            )))
+        }
+
+        /// The held lock a funded flow would report for `error`.
+        fn held_lock(error: dash_sdk::Error, calls: &[Call]) -> Option<OutPoint> {
+            let out_point =
+                crate::wallet::asset_lock::orchestration::out_point_from_proof(&calls[0].0);
+            crate::wallet::asset_lock::orchestration::hold_resumable_lock(
+                PlatformWalletError::Sdk(error),
+                Some(out_point),
+            )
+            .held_asset_lock()
+        }
+
+        /// The rule holds for the ChainLock height retry as for the fallback:
+        /// after Platform refused one signed attempt (10506), a re-signed
+        /// attempt the signer refuses is that attempt's unconfirmed outcome,
+        /// and no held lock is named. Platform raises 10506 for a ChainLock
+        /// proof above its committed Core height, so the funding starts from
+        /// one, and the retry resubmits that same proof.
+        #[tokio::test(start_paused = true)]
+        async fn should_report_a_never_sent_height_retry_as_the_refused_attempts_unconfirmed_outcome(
+        ) {
+            let (ctx, result, calls) = run_within(
+                vec![Err(cl_height_too_low()), Err(key_unavailable())],
+                Duration::from_secs(600),
+                |ctx| chain_proof_at(ctx, 140),
+            )
+            .await;
+
+            assert_eq!(calls.len(), 2);
+            let chain_proof = chain_proof_at(&ctx, 140);
+            assert_eq!(
+                calls[0].0, chain_proof,
+                "the first attempt carries the ChainLock proof"
+            );
+            assert_eq!(calls[1].0, chain_proof, "the height retry resubmits it");
+            let error = result
+                .expect("no local error")
+                .0
+                .expect_err("the re-signed attempt is refused");
+            assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+            assert_eq!(held_lock(error, &calls), None);
+        }
+
+        /// A call whose only attempt the SDK refused as never sent keeps that
+        /// class, so the funded-lock seam still names the lock as held.
+        #[tokio::test(start_paused = true)]
+        async fn should_keep_a_never_sent_first_attempt_resumable() {
+            let (_ctx, result, calls) = run(vec![Err(key_unavailable())]).await;
+
+            assert_eq!(calls.len(), 1);
+            let error = result
+                .expect("no local error")
+                .0
+                .expect_err("the attempt is refused");
+            assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
+            assert_eq!(
+                held_lock(error, &calls),
+                Some(crate::wallet::asset_lock::orchestration::out_point_from_proof(&calls[0].0))
+            );
+        }
+
         /// A failed resubmit leaves the lock tracked at `ChainLocked` with the
         /// ChainLock proof, so a resume submits that proof rather than the
         /// refused InstantSend one.
@@ -2528,6 +2732,28 @@ mod chain_lock_wait_tests {
             assert_eq!(row.status, AssetLockStatus::ChainLocked);
             assert_eq!(row.proof, Some(effective));
         }
+    }
+
+    /// A chain proof already on the tracked row resolves the wait even when the
+    /// funding record never leaves the mempool and nothing can locate it.
+    #[tokio::test(start_paused = true)]
+    async fn should_resolve_the_chain_lock_wait_from_the_tracked_rows_chain_proof() {
+        let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+        ctx.manager
+            .advance_asset_lock_status(
+                &ctx.out_point,
+                AssetLockStatus::RecoveredFromChain,
+                Some(chain_proof_at(&ctx, 120)),
+            )
+            .await
+            .expect("advance");
+
+        let proof = ctx
+            .manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
+            .await
+            .expect("the row's chain proof resolves the wait");
+        assert_eq!(chain_proof_height(proof), 120);
     }
 
     /// The record shape a promotion wait can never satisfy: without a
@@ -3454,7 +3680,9 @@ mod chain_lock_wait_tests {
                 },
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
                 0,
+                None,
                 &ctx.signer,
+                None,
             ),
         )
         .await
@@ -3490,7 +3718,9 @@ mod chain_lock_wait_tests {
                 },
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
                 0,
+                None,
                 &ctx.signer,
+                None,
             ),
         )
         .await
@@ -3728,7 +3958,9 @@ mod chain_lock_wait_tests {
                 },
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
                 0,
+                None,
                 &ctx.signer,
+                None,
             ),
         )
         .await

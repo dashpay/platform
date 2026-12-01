@@ -5,12 +5,10 @@
 use super::*;
 
 impl ValidationSchema {
-    /// Generation 0 of the builder: [`Self::try_from_root`], with every `pattern` the schema
-    /// holds compiled as the builder compiled it to check it, for the native validator to
-    /// reuse.
-    pub(super) fn try_from_root_v0(
-        root: &Value,
-    ) -> Result<(Self, BTreeMap<String, regex::Regex>), DataContractError> {
+    /// Generation 0 of the builder: [`Self::try_from_root`]. It reads each `pattern`'s syntax
+    /// and compiles none: the native validator compiles a pattern the first time a value
+    /// reaches it.
+    pub(super) fn try_from_root_v0(root: &Value) -> Result<Self, DataContractError> {
         // The document validator converts the whole schema before it compiles it, so a value
         // JSON cannot hold anywhere, even one the validator would then ignore or drop as a
         // shadowed entry of a repeated key, leaves it nothing to compile
@@ -49,18 +47,24 @@ impl ValidationSchema {
                     .or_insert_with(|| Arc::clone(node));
             }
         }
-        Ok((
-            Self {
-                root: root_node,
-                references,
-            },
-            reached.patterns,
-        ))
+        Ok(Self {
+            root: root_node,
+            references,
+        })
     }
 }
 
+/// The refusal of `pattern`, which the JSON Schema validator does not compile: the builder's
+/// of one that does not parse, and registration's of one that parses but does not compile.
+pub(super) fn pattern_refusal(pattern: &str) -> DataContractError {
+    structure_error(format!(
+        "the JSON Schema validator compiles no `pattern` `{pattern}`, so it refuses every value \
+         reaching it"
+    ))
+}
+
 /// `error`, raised building the schema `reference` reaches, saying so.
-fn reached_through(error: DataContractError, reference: &str) -> DataContractError {
+pub(super) fn reached_through(error: DataContractError, reference: &str) -> DataContractError {
     match error {
         DataContractError::InvalidContractStructure(message) => {
             structure_error(format!("{message} (reached through `$ref` `{reference}`)"))
@@ -85,24 +89,6 @@ static URI_REFERENCE: Lazy<regex::Regex> = Lazy::new(|| {
 struct Reached {
     /// Every `$ref` met, with the reading of the schema it reaches, to build.
     pending: VecDeque<(String, Reading)>,
-    /// Every `pattern` met, compiled ([`validator_regex`]).
-    patterns: BTreeMap<String, regex::Regex>,
-}
-
-impl Reached {
-    /// Whether the JSON Schema validator compiles `pattern`, keeping it compiled.
-    fn compile_pattern(&mut self, pattern: &str) -> bool {
-        if self.patterns.contains_key(pattern) {
-            return true;
-        }
-        match validator_regex(pattern) {
-            Some(regex) => {
-                self.patterns.insert(pattern.to_string(), regex);
-                true
-            }
-            None => false,
-        }
-    }
 }
 
 /// How consensus reads a schema node, for the three keywords the module documentation says
@@ -727,12 +713,11 @@ fn build_node(
                     StringKeyword::MaxLength => string.max_length = Some(count(value, name)?),
                     StringKeyword::MaxBytes => string.max_bytes = Some(count(value, name)?),
                     StringKeyword::Pattern => {
+                        // Its syntax only: a pattern that does not parse is one the `regex`
+                        // crate never compiles
                         let pattern = text(value, name)?;
-                        if !reached.compile_pattern(pattern) {
-                            return Err(structure_error(format!(
-                                "the JSON Schema validator compiles no `{name}` `{pattern}`, so \
-                                 it refuses every value reaching it"
-                            )));
+                        if !validator_regex_parses(pattern) {
+                            return Err(pattern_refusal(pattern));
                         }
                         string.pattern = Some(pattern.to_string())
                     }
@@ -808,53 +793,18 @@ fn validator_format(name: &str) -> Option<ValidatorFormat> {
 /// or leading zero, and a segment naming a repeated map key reaches its last entry, as
 /// [`last_wins`] reads the map.
 fn resolve_reference<'a>(root: &'a Value, reference: &str) -> Result<&'a Value, DataContractError> {
-    let pointer = reference
-        .strip_prefix('#')
-        .filter(|pointer| pointer.is_empty() || pointer.starts_with('/'))
-        .filter(|pointer| {
-            !pointer.contains(|c: char| c == '%' || c.is_whitespace() || c.is_control())
-        })
-        .ok_or_else(|| {
-            structure_error(format!(
-                "`$ref` `{reference}` is not a JSON pointer into the document schema (`#` or \
-                 `#/...`, without `%`, whitespace or control characters), which the validation \
-                 schema does not represent"
-            ))
-        })?;
-    let unresolved = || {
+    let pointer = json_pointer_of(reference).ok_or_else(|| {
+        structure_error(format!(
+            "`$ref` `{reference}` is not a JSON pointer into the document schema (`#` or \
+             `#/...`, without `%`, whitespace or control characters), which the validation \
+             schema does not represent"
+        ))
+    })?;
+    follow_json_pointer(root, pointer).ok_or_else(|| {
         structure_error(format!(
             "`$ref` `{reference}` does not resolve within the document schema"
         ))
-    };
-    let mut target = root;
-    let Some(pointer) = pointer.strip_prefix('/') else {
-        return Ok(target);
-    };
-    for segment in pointer.split('/') {
-        let segment = if segment.contains('~') {
-            Cow::Owned(segment.replace("~1", "/").replace("~0", "~"))
-        } else {
-            Cow::Borrowed(segment)
-        };
-        target = match target {
-            Value::Map(map) => last_value(map, &segment).ok_or_else(unresolved)?,
-            Value::Array(elements) => array_index(&segment)
-                .and_then(|index| elements.get(index))
-                .ok_or_else(unresolved)?,
-            _ => return Err(unresolved()),
-        };
-    }
-    Ok(target)
-}
-
-/// An array index in a JSON pointer segment, as the JSON Schema validator reads one: decimal
-/// digits with no sign and no leading zero.
-fn array_index(segment: &str) -> Option<usize> {
-    if segment.starts_with('+') || (segment.starts_with('0') && segment.len() != 1) {
-        None
-    } else {
-        segment.parse().ok()
-    }
+    })
 }
 
 #[cfg(test)]

@@ -92,6 +92,14 @@ use dpp::consensus::state::document::referenced_document_removed_error::Referenc
 use dpp::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use dpp::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
 use dpp::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
+use dpp::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
+use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
+use dpp::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use dpp::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
+use dpp::consensus::basic::document::{
+    DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
+    InvalidPrivateDocumentEntrySizeError,
+};
 use dpp::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use dpp::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
 use dpp::consensus::state::document::referenced_document_preceded_error::ReferencedDocumentPrecededError;
@@ -153,6 +161,7 @@ use dpp::consensus::basic::identity::{
 };
 use dpp::consensus::signature::{
     PublicKeyBudgetExhaustedError, PublicKeyExpiredError,
+    PublicKeyWithLimitsCannotSignDataContractTransitionError,
     PublicKeyWithLimitsCannotUpdateKeyLimitsError,
 };
 use dpp::consensus::state::identity::identity_public_key_already_expired_error::IdentityPublicKeyAlreadyExpiredError;
@@ -203,6 +212,13 @@ use dpp::consensus::state::voting::vote_choice_not_allowed_for_vote_poll_error::
 use dpp::consensus::state::voting::vote_poll_not_found_error::VotePollNotFoundError;
 use dpp::consensus::state::voting::yes_no_vote_poll_not_available_for_voting_error::YesNoVotePollNotAvailableForVotingError;
 use dpp::consensus::state::decision_proposal::DecisionProposalEndDateOutOfRangeError;
+use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+use dpp::consensus::state::emergency_switch::emergency_switch_does_not_exist_error::EmergencySwitchDoesNotExistError;
+use dpp::consensus::state::emergency_switch::emergency_switch_voter_not_evonode_error::EmergencySwitchVoterNotEvonodeError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_error::EmergencySwitchFlipUnchangedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
 };
@@ -852,6 +868,39 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         StateError::ReferencedDocumentTypePrivateError(e) => {
             generic_consensus_error!(ReferencedDocumentTypePrivateError, e).into()
         }
+        StateError::DocumentTypeNotPrivateError(e) => {
+            generic_consensus_error!(DocumentTypeNotPrivateError, e).into()
+        }
+        StateError::PrivateDocumentEntrySizeMismatchError(e) => {
+            generic_consensus_error!(PrivateDocumentEntrySizeMismatchError, e).into()
+        }
+        StateError::ReferencedDocumentTypeRequirementNotMetError(e) => {
+            generic_consensus_error!(ReferencedDocumentTypeRequirementNotMetError, e).into()
+        }
+        StateError::DocumentSumOverflowError(e) => {
+            generic_consensus_error!(DocumentSumOverflowError, e).into()
+        }
+        StateError::StateTransitionRefusedByEmergencySwitchError(e) => {
+            generic_consensus_error!(StateTransitionRefusedByEmergencySwitchError, e).into()
+        }
+        StateError::EmergencySwitchDoesNotExistError(e) => {
+            generic_consensus_error!(EmergencySwitchDoesNotExistError, e).into()
+        }
+        StateError::EmergencySwitchVoterNotEvonodeError(e) => {
+            generic_consensus_error!(EmergencySwitchVoterNotEvonodeError, e).into()
+        }
+        StateError::EmergencySwitchFlipUnchangedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipUnchangedError, e).into()
+        }
+        StateError::EmergencySwitchFlipChangeLimitReachedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipChangeLimitReachedError, e).into()
+        }
+        StateError::EmergencySwitchFlipWithdrawalWhilePausedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipWithdrawalWhilePausedError, e).into()
+        }
+        StateError::EmergencySwitchAlreadyOffError(e) => {
+            generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
+        }
     }
 }
 
@@ -1480,6 +1529,15 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::DocumentTypePrivateError(e) => {
             generic_consensus_error!(DocumentTypePrivateError, e).into()
         }
+        BasicError::InvalidPrivateDocumentEntryCountError(e) => {
+            generic_consensus_error!(InvalidPrivateDocumentEntryCountError, e).into()
+        }
+        BasicError::InvalidPrivateDocumentEntrySizeError(e) => {
+            generic_consensus_error!(InvalidPrivateDocumentEntrySizeError, e).into()
+        }
+        BasicError::DuplicatePrivateDocumentEntryError(e) => {
+            generic_consensus_error!(DuplicatePrivateDocumentEntryError, e).into()
+        }
         BasicError::InvalidTokenOrderPriceError(e) => {
             generic_consensus_error!(InvalidTokenOrderPriceError, e).into()
         }
@@ -1539,6 +1597,10 @@ fn from_signature_error(signature_error: &SignatureError) -> JsValue {
         }
         SignatureError::PublicKeyWithLimitsCannotUpdateKeyLimitsError(e) => {
             generic_consensus_error!(PublicKeyWithLimitsCannotUpdateKeyLimitsError, e).into()
+        }
+        SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(e) => {
+            generic_consensus_error!(PublicKeyWithLimitsCannotSignDataContractTransitionError, e)
+                .into()
         }
     }
 }

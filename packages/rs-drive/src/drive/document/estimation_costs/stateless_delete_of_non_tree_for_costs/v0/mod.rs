@@ -37,6 +37,9 @@ impl Drive {
     /// # Errors
     /// Returns an `Error::Fee(FeeError::CorruptedEstimatedLayerInfoMissing)` if the required layer
     /// information is missing in the provided estimated costs.
+    ///
+    /// v0 gives height `s` the description of the path's first `s` keys, a layer above the one
+    /// GroveDB prices at that height (v1 corrects it from protocol version 15).
     #[inline(always)]
     pub(super) fn stateless_delete_of_non_tree_for_costs_v0(
         element_estimated_sizes: EstimatedLayerSizes,

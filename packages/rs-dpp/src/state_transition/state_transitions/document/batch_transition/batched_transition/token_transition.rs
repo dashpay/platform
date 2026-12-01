@@ -1,3 +1,4 @@
+use crate::state_transition::batch_transition::batched_transition::DocumentEraseTransition;
 use derive_more::{Display, From};
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
@@ -134,23 +135,23 @@ pub enum TokenTransition {
     #[display("TokenDirectPurchaseToPoolTransition({})", "_0")]
     DirectPurchaseToPool(TokenDirectPurchaseToPoolTransition),
 
-    /// Lists a tradeable token for sale (the token marketplace, protocol version 15).
+    /// Lists a tradeable token for sale (the token marketplace, protocol version 16).
     #[display("TokenPlaceAskTransition({})", "_0")]
     PlaceAsk(TokenPlaceAskTransition),
 
-    /// Buys from an open listing (the token marketplace, protocol version 15).
+    /// Buys from an open listing (the token marketplace, protocol version 16).
     #[display("TokenFillAskTransition({})", "_0")]
     FillAsk(TokenFillAskTransition),
 
-    /// Cancels one of the signer's open orders (the token marketplace, protocol version 15).
+    /// Cancels one of the signer's open orders (the token marketplace, protocol version 16).
     #[display("TokenCancelOrderTransition({})", "_0")]
     CancelOrder(TokenCancelOrderTransition),
 
-    /// Offers credits for a tradeable token (the token marketplace, protocol version 15).
+    /// Offers credits for a tradeable token (the token marketplace, protocol version 16).
     #[display("TokenPlaceBidTransition({})", "_0")]
     PlaceBid(TokenPlaceBidTransition),
 
-    /// Sells into an open offer (the token marketplace, protocol version 15).
+    /// Sells into an open offer (the token marketplace, protocol version 16).
     #[display("TokenFillBidTransition({})", "_0")]
     FillBid(TokenFillBidTransition),
 }
@@ -355,6 +356,10 @@ impl BatchTransitionResolversV0 for TokenTransition {
         None
     }
 
+    fn as_transition_erase(&self) -> Option<&DocumentEraseTransition> {
+        None
+    }
+
     fn as_transition_token_burn(&self) -> Option<&TokenBurnTransition> {
         if let Self::Burn(ref t) = self {
             Some(t)
@@ -544,7 +549,7 @@ pub trait TokenTransitionV0Methods {
     fn shielded_pool_actions(&self) -> Option<&[SerializedAction]>;
 
     /// Whether this transition places, fills or cancels a token marketplace order, the kinds
-    /// protocol version 15 introduces. The match names all kinds, so a new kind has to declare
+    /// protocol version 16 introduces. The match names all kinds, so a new kind has to declare
     /// which side it is on before it compiles, and the batch's activation gate follows from it.
     fn is_marketplace_order(&self) -> bool;
 

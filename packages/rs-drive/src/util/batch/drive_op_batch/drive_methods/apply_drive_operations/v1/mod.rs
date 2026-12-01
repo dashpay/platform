@@ -17,7 +17,6 @@ use grovedb_costs::storage_cost::removal::StorageRemovedBytes;
 use crate::util::batch::drive_op_batch::finalize_task::{
     DriveOperationFinalizationTasks, DriveOperationFinalizeTask,
 };
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 
 impl Drive {
     /// Applies a list of high level DriveOperations to the drive, and calculates the fee for them.
@@ -85,7 +84,6 @@ impl Drive {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
         DriveOperation::refuse_repeated_token_balance_writes(&operations)?;
         self.refuse_repeated_counter_moves(&operations, block_info, transaction, platform_version)?;
@@ -141,11 +139,7 @@ impl Drive {
             )?;
         }
         let mut low_level_operations = vec![];
-        let mut estimated_costs_only_with_layer_info = if apply {
-            None::<EstimatedLayers>
-        } else {
-            Some(EstimatedLayers::new())
-        };
+        let mut estimated_costs_only_with_layer_info = (!apply).then(EstimatedLayers::new);
 
         // The document operations of a moderator's deletion, whose removals refund nobody
         let mut forfeited_low_level_operations = vec![];
@@ -162,6 +156,7 @@ impl Drive {
             let mut converted = drive_op.into_low_level_drive_operations_after_ttl_drain(
                 self,
                 &mut estimated_costs_only_with_layer_info,
+                None,
                 block_info,
                 transaction,
                 platform_version,
@@ -245,13 +240,11 @@ impl Drive {
             }
         }
 
-        Drive::calculate_fee(
+        self.calculate_fee(
             None,
             Some(cost_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            previous_fee_versions,
         )
     }
 }
@@ -388,7 +381,6 @@ mod tests {
                     &block_info,
                     Some(&transaction),
                     platform_version,
-                    None,
                 )
                 .unwrap();
             assert_eq!(
@@ -421,7 +413,6 @@ mod tests {
                     &block_info,
                     None,
                     platform_version,
-                    None,
                 )
                 .unwrap();
             assert_eq!(processing_pool(&drive, platform_version), 31);
@@ -448,7 +439,7 @@ mod tests {
                 DriveOperation::GroveDBOpBatch(GroveDbOpBatch::from_operations(vec![pool_write])),
             ];
             drive
-                .apply_drive_operations(batch, true, &block_info, None, platform_version, None)
+                .apply_drive_operations(batch, true, &block_info, None, platform_version)
                 .unwrap();
             assert_eq!(balance(&drive, recipient, platform_version), 13);
             assert_eq!(debt(&drive, recipient, platform_version), 0);
@@ -492,7 +483,6 @@ mod tests {
                     &block_info,
                     None,
                     platform_version,
-                    None,
                 )
                 .unwrap();
             let actual = drive
@@ -502,7 +492,6 @@ mod tests {
                     &block_info,
                     None,
                     platform_version,
-                    None,
                 )
                 .unwrap();
             assert_eq!(actual, expected);
@@ -513,8 +502,7 @@ mod tests {
                         false,
                         &block_info,
                         None,
-                        platform_version,
-                        None
+                        platform_version
                     )
                     .unwrap(),
                 FeeResult::default()
@@ -526,8 +514,7 @@ mod tests {
                         true,
                         &block_info,
                         None,
-                        platform_version,
-                        None
+                        platform_version
                     )
                     .unwrap(),
                 FeeResult::default()
@@ -571,7 +558,6 @@ mod tests {
                     &debt_test_block_info(),
                     None,
                     platform_version,
-                    None,
                 );
                 assert!(matches!(result, Err(Error::Fee(FeeError::Overflow(_)))));
                 assert_eq!(
@@ -631,7 +617,6 @@ mod tests {
                     &block_info,
                     None,
                     platform_version,
-                    None,
                 );
                 if corrupted {
                     assert!(matches!(
@@ -658,8 +643,7 @@ mod tests {
                         true,
                         &block_info,
                         Some(&transaction),
-                        platform_version,
-                        None
+                        platform_version
                     )
                     .is_err());
                 assert_eq!(
@@ -695,13 +679,12 @@ mod tests {
                         apply,
                         &block_info,
                         None,
-                        legacy,
-                        None
+                        legacy
                     ),
                     Err(Error::Drive(DriveError::NotSupported(_)))
                 ));
             }
-            for version in [legacy, platform_version] {
+            for version in [legacy, PlatformVersion::get(14).unwrap(), platform_version] {
                 assert!(matches!(
                     drive.convert_drive_operations_to_grove_operations(
                         vec![pool_credit(amount)],

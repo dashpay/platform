@@ -18,7 +18,7 @@ pub mod property_names {
     pub const DECIMALS: &str = "decimals";
 }
 
-/// An open order of the token marketplace (protocol version 15), as the token market contract
+/// An open order of the token marketplace (protocol version 16), as the token market contract
 /// stores it: a listing (`Ask`) of tokens for sale, or an offer (`Bid`) to buy them.
 ///
 /// The price is in credits per whole token: 10 to the power of `decimals` base units, the token's

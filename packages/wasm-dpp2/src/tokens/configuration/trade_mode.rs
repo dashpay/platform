@@ -27,7 +27,7 @@ impl TokenTradeModeWasm {
         TokenTradeModeWasm(TokenTradeMode::NotTradeable)
     }
 
-    /// Holders may list the token and make offers for it (protocol version 15), each fill taking
+    /// Holders may list the token and make offers for it (protocol version 16), each fill taking
     /// at least `minFill` base units unless it takes everything an order has left.
     #[wasm_bindgen(js_name = "Tradeable")]
     pub fn tradeable(
