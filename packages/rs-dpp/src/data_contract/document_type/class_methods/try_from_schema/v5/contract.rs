@@ -376,7 +376,7 @@ pub enum RoleWhereEntry {
     /// writes it: a property of the acted-on document, or `$actorId`, the acting identity (which
     /// the role keeps in the slot a `refersTo` keeps for the writer, `$ownerId`).
     Equality(String),
-    /// Any other condition, as written.
+    /// Any other condition, as the role writes it: `$actorId` for the acting identity.
     Condition(String),
 }
 
@@ -465,7 +465,7 @@ pub fn role_where_referenced_side_error(
         }
     }
     for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
-        let entry = RoleWhereEntry::Condition(condition.to_string());
+        let entry = RoleWhereEntry::Condition(condition.to_string_naming_writer(ACTOR_ID));
         if let Some(reason) =
             where_referenced_side_unread_error(source, referenced, source_records_creator_id)
         {

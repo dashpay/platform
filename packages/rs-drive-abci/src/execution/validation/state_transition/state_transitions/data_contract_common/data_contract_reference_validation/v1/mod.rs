@@ -888,8 +888,8 @@ fn referenced_where_error_v1(
 /// declaration states is not compared with the referenced type's: for a role
 /// leaf in another contract judged again on an update, whose type may since
 /// have withdrawn deletion. `writer` is how the declaration names the writer the errors report
-/// on the referring side of an equality: `$ownerId` in a `refersTo`, `$actorId` in a role, which
-/// keeps the acting identity in the `$ownerId` slot.
+/// on the referring side of an equality or in a condition's bound: `$ownerId` in a `refersTo`,
+/// `$actorId` in a role, which keeps the acting identity in the `$ownerId` slot.
 #[allow(clippy::too_many_arguments)]
 fn validate_reference_target_declaration_v1(
     contract: &DataContract,
@@ -1389,7 +1389,7 @@ fn validate_reference_target_declaration_v1(
             SimpleConsensusValidationResult::new_with_error(
                 ReferencedDocumentPropertyAgreementInvalidError::new(
                     declaration_path.clone(),
-                    condition.to_string(),
+                    condition.to_string_naming_writer(writer),
                     referenced_property.clone(),
                     reason.to_string(),
                 )

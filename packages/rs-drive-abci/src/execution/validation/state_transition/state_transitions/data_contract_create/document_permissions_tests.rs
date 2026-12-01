@@ -1308,3 +1308,76 @@ async fn should_refuse_a_create_carrying_a_role_integer_json_cannot_write() {
     );
     assert_structure_error_code(&outcome);
 }
+
+/// A role's condition bounded by the actor is named as the role writes it, `"$actorId"`, in the
+/// structured refusal of a where entry another contract's type cannot hold, whether a type names
+/// the role or not; a `refersTo` keeps naming the writer `$ownerId`.
+#[tokio::test]
+async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let refused_referring = |outcome: &Outcome, what: &str| match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError {
+            error:
+                ConsensusError::StateError(StateError::ReferencedDocumentPropertyAgreementInvalidError(
+                    error,
+                )),
+            ..
+        } => {
+            assert_eq!(error.referenced_property(), "ghost", "{what}");
+            error.referring_property().to_string()
+        }
+        result => panic!("{what}: expected a refused where entry, got {result:?}"),
+    };
+    let mut nonce = 2u64;
+    for (condition, written) in [
+        (
+            json!({ "notEqual": "$actorId" }),
+            r#"{ "notEqual": "$actorId" }"#,
+        ),
+        (
+            json!({ "contains": "$actorId" }),
+            r#"{ "contains": "$actorId" }"#,
+        ),
+    ] {
+        for named in [true, false] {
+            let mut leaf = profile_by_owner();
+            leaf["where"] = json!({ "ghost": condition.clone() });
+            let mut contract = club_naming(registry, leaf);
+            if !named {
+                if let Some(permissions) =
+                    contract["documentSchemas"]["event"]["permissions"].as_object_mut()
+                {
+                    permissions.remove("registeredPost");
+                }
+            }
+            let (state_transition, _) =
+                create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
+            nonce += 1;
+            let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+            let what = format!("{written}, named: {named}");
+            assert_eq!(refused_referring(&outcome, &what), written, "{what}");
+        }
+    }
+
+    // A refersTo names the writer as it writes it
+    let mut contract = club();
+    let event = &mut contract["documentSchemas"]["event"];
+    event["properties"]["sponsorId"] = json!({
+        "type": "identifier",
+        "position": 2,
+        "refersTo": {
+            "type": "deletableDocument",
+            "contractId": registry.to_string(dpp::platform_value::string_encoding::Encoding::Base58),
+            "documentType": "profile",
+            "where": { "ghost": { "notEqual": "$ownerId" } }
+        }
+    });
+    let (state_transition, _) =
+        create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    assert_eq!(
+        refused_referring(&outcome, "a refersTo"),
+        r#"{ "notEqual": "$ownerId" }"#
+    );
+}

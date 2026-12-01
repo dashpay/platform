@@ -929,3 +929,51 @@ fn should_refuse_a_stored_contract_whose_role_integer_json_cannot_write() {
         .expect("the contract is stored");
     assert!(DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5).is_ok());
 }
+
+/// A role's condition bounded by the actor is named as the role writes it, `"$actorId"`, in a
+/// refusal of the side it reads, named by a type or not; the role keeps the actor in the slot a
+/// `refersTo` keeps for the writer, `$ownerId`, which the author never wrote. A condition on the
+/// found document's creator or owner is no role's at all: the grammar refuses it first.
+#[test]
+fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
+    refused(
+        &club_with_senior(json!({ "$creatorId": { "notEqual": "$actorId" } }), true),
+        "bounds the found document's \"$creatorId\" by a condition",
+    );
+    // Transient, so no stored member carries them
+    let with_transient = |where_entries: Value, named: bool| {
+        let mut contract = club_with_senior(where_entries, named);
+        let member = &mut contract["documentSchemas"]["member"];
+        member["properties"]["sponsor"] = json!({ "type": "identifier", "position": 2 });
+        member["properties"]["sponsors"] = json!({
+            "type": "array",
+            "items": { "type": "identifier" },
+            "maxItems": 8,
+            "position": 3
+        });
+        member["transient"] = json!(["sponsor", "sponsors"]);
+        contract
+    };
+    for (referenced, condition, written) in [
+        (
+            "sponsor",
+            json!({ "notEqual": "$actorId" }),
+            r#"{ "notEqual": "$actorId" }"#,
+        ),
+        (
+            "sponsors",
+            json!({ "contains": "$actorId" }),
+            r#"{ "contains": "$actorId" }"#,
+        ),
+    ] {
+        for named in [false, true] {
+            refused(
+                &with_transient(json!({ referenced: condition.clone() }), named),
+                &format!(
+                    "config.roles role \"senior\" compares where \"{referenced}\" with {written} \
+                     on \"member\": the referenced property is transient"
+                ),
+            );
+        }
+    }
+}
