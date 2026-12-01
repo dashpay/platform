@@ -590,12 +590,8 @@ fn parse_generation_3(
     // refused as such. In place in this generation, which protocol version 14 selects too: the
     // function's own gate, `parse_private_document`, is `None` there, so it reads nothing and
     // answers `false`.
-    let declares_private_document = match definition {
-        Some(definition) => {
-            typed_keywords::declares_private_document(definition, name, platform_version)?
-        }
-        None => common::declares_private_document(&schema, name, platform_version)?,
-    };
+    let declares_private_document =
+        common::declares_private_document(&schema, definition, name, platform_version)?;
 
     // Read the doctype-level keywords before the core parser consumes
     // `schema`. Each is read wherever it appears, and its shape is enforced on

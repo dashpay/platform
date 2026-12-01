@@ -2284,13 +2284,9 @@ fn token_costs_from_definition(
         let target_contract_id = declared
             .contract_id
             .map(|contract_id| Identifier::new(contract_id.0));
+        // The error the reader of a schema gives for a position past a token position's
         let token_contract_position = TokenContractPosition::try_from(declared.token_position)
-            .map_err(|_| {
-                ProtocolError::DataContractError(DataContractError::ValueWrongType(format!(
-                    "tokenCost.{key}.tokenPosition {} is not a token position",
-                    declared.token_position
-                )))
-            })?;
+            .map_err(|_| platform_value::Error::IntegerSizeError)?;
         let effect = declared
             .effect
             .map(|effect| u64::from(effect.code()).try_into())
@@ -3082,25 +3078,20 @@ pub(super) fn parse_moderator_abilities_keyword(
                 )));
             }
             let leader = Value::inner_optional_bool_value(settled_map, delete_settled::LEADER)
-                .map_err(consensus_or_protocol_value_error)?
-                .unwrap_or(false);
+                .map_err(consensus_or_protocol_value_error)?;
             let approvals =
                 Value::inner_optional_integer_value::<u16>(settled_map, delete_settled::APPROVALS)
-                    .map_err(consensus_or_protocol_value_error)?
-                    .unwrap_or(1);
+                    .map_err(consensus_or_protocol_value_error)?;
             let approvers_predate_document = Value::inner_optional_bool_value(
                 settled_map,
                 delete_settled::APPROVERS_PREDATE_DOCUMENT,
             )
-            .map_err(consensus_or_protocol_value_error)?
-            // On by default only where it protects something: a rule one approval meets, the
-            // leader meets alone, so the members it adds give it nothing.
-            .unwrap_or(approvals > 1);
-            Some(SettledDeletionRule {
+            .map_err(consensus_or_protocol_value_error)?;
+            Some(settled_deletion_rule(
                 leader,
                 approvals,
                 approvers_predate_document,
-            })
+            ))
         }
     };
     let delete_keeps_fields = match Value::get_optional_from_map(abilities_map, DELETE_KEEPS_FIELDS)
@@ -3256,6 +3247,23 @@ pub(super) fn parse_moderator_abilities_keyword(
 /// not skipped when a stored contract is read back. Runs after
 /// `apply_index_only`, `apply_immutable_fields` and the parse of the
 /// references and generated properties, which it reads.
+/// The rule of a `deleteSettled` from what it declares, each left out where `None`: the
+/// leader's approval is not asked for, one approval is, and the approvers must predate the
+/// document only where that protects something. A rule one approval meets, the leader meets
+/// alone, so the members it adds give it nothing: it is on by default from two approvals.
+pub(super) fn settled_deletion_rule(
+    leader: Option<bool>,
+    approvals: Option<u16>,
+    approvers_predate_document: Option<bool>,
+) -> SettledDeletionRule {
+    let approvals = approvals.unwrap_or(1);
+    SettledDeletionRule {
+        leader: leader.unwrap_or(false),
+        approvals,
+        approvers_predate_document: approvers_predate_document.unwrap_or(approvals > 1),
+    }
+}
+
 pub(super) fn apply_moderator_abilities(
     document_type: &mut DocumentTypeV2,
     abilities: ModeratorAbilitiesKeyword,
@@ -3820,6 +3828,7 @@ pub(super) fn apply_documents_ttl(
 /// core parse ([`parse_private_document_keyword`]).
 pub(super) fn declares_private_document(
     schema: &Value,
+    definition: Option<&DocumentTypeDefinitionV0>,
     name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<bool, ProtocolError> {
@@ -3831,7 +3840,10 @@ pub(super) fn declares_private_document(
         .parse_private_document
     {
         None => Ok(false),
-        Some(0) => declares_private_document_v0(schema, name),
+        Some(0) => match definition {
+            Some(definition) => typed_keywords::declares_private_document_v0(definition, name),
+            None => declares_private_document_v0(schema, name),
+        },
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::parse_private_document".to_string(),
             known_versions: vec![0],

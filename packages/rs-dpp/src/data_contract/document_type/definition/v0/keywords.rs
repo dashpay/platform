@@ -59,7 +59,8 @@ macro_rules! keywords {
         impl $name {
             /// The keywords the group declares, in the order of the grammar: those it always
             /// holds, then each optional one it holds.
-            pub fn declared_keywords(&self) -> Vec<&'static str> {
+            #[allow(dead_code)]
+            pub(crate) fn declared_keywords(&self) -> Vec<&'static str> {
                 #[allow(unused_mut)]
                 let mut keywords = vec![$($( $always_key, )*)?];
                 $(

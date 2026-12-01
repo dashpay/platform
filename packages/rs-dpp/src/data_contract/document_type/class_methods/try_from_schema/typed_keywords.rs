@@ -11,10 +11,9 @@
 //! once. The tests of `try_from_definition` hold each to its reader.
 
 use super::common::{
-    desugar_doctype_aggregates, DeclaredDoctypeAggregates, DoctypeAggregates, DocumentTypeFlags,
-    ImmutableKeyword, ModeratorAbilitiesKeyword,
+    desugar_doctype_aggregates, settled_deletion_rule, DeclaredDoctypeAggregates,
+    DoctypeAggregates, DocumentTypeFlags, ImmutableKeyword, ModeratorAbilitiesKeyword,
 };
-use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
@@ -31,7 +30,6 @@ use crate::data_contract::storage_requirements::keys_for_document_type::StorageK
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
 use platform_value::Value;
-use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
@@ -104,9 +102,8 @@ pub(super) fn aggregates(
     )
 }
 
-/// `moderatorAbilities`, with the defaults `parse_moderator_abilities_keyword` fills in: a
-/// `deleteSettled` that names no number of approvals asks for one, and one that does not say
-/// whether its approvers must predate the document asks for it when more than one approves.
+/// `moderatorAbilities`, a `deleteSettled` with the defaults `parse_moderator_abilities_keyword`
+/// fills in, by the function it fills them in with (`settled_deletion_rule`).
 ///
 /// The reader of the schema refuses an object or a list that says nothing, which a definition
 /// can hold: an empty `deleteSettled`, a `deleteKeepsFields` or a `changeFields` that lists no
@@ -139,14 +136,11 @@ pub(super) fn moderator_abilities(
                      its deletion (`approversPredateDocument`), or any of them"
                 )));
             }
-            let approvals = settled.approvals.map(u16::from).unwrap_or(1);
-            Some(SettledDeletionRule {
-                leader: settled.leader.unwrap_or(false),
-                approvals,
-                approvers_predate_document: settled
-                    .approvers_predate_document
-                    .unwrap_or(approvals > 1),
-            })
+            Some(settled_deletion_rule(
+                settled.leader,
+                settled.approvals.map(u16::from),
+                settled.approvers_predate_document,
+            ))
         }
     };
     let listed = |fields: &Option<Vec<String>>, keyword: &str, when_left_out: &str| match fields {
@@ -336,48 +330,32 @@ pub(super) fn bounded_key_requirement(
         .transpose()
 }
 
-/// Whether the definition declares a private document type (`private`), where the protocol
-/// version has them, as `declares_private_document` answers for a schema. A private type is
-/// held to the keywords it may declare before any of them is read: one it may not declare is
-/// refused as such.
-pub(super) fn declares_private_document(
+/// Whether the definition declares a private document type (`private`), as
+/// `declares_private_document_v0` answers for a schema; `common::declares_private_document`
+/// calls one or the other where the protocol version has private document types. A private
+/// type is held to the keywords it may declare before any of them is read: one it may not
+/// declare is refused as such.
+pub(super) fn declares_private_document_v0(
     definition: &DocumentTypeDefinitionV0,
     name: &str,
-    platform_version: &PlatformVersion,
 ) -> Result<bool, ProtocolError> {
-    match platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .parse_private_document
+    if definition.private.is_none() {
+        return Ok(false);
+    }
+    match definition
+        .declared_keywords()
+        .into_iter()
+        .find(|keyword| !PRIVATE_DOCUMENT_TYPE_KEYWORDS.contains(keyword))
     {
-        None => Ok(false),
-        Some(0) => {
-            if definition.private.is_none() {
-                return Ok(false);
-            }
-            match definition
-                .declared_keywords()
-                .into_iter()
-                .find(|keyword| !PRIVATE_DOCUMENT_TYPE_KEYWORDS.contains(keyword))
-            {
-                None => Ok(true),
-                Some(keyword) => Err(consensus_or_protocol_data_contract_error(
-                    DataContractError::InvalidContractStructure(format!(
-                        "private document type \"{name}\" declares `{keyword}`: the chain never \
-                         reads a private entry, so it could keep no promise about one; a private \
-                         type declares only {}",
-                        PRIVATE_DOCUMENT_TYPE_KEYWORDS.join(", "),
-                    )),
-                )),
-            }
-        }
-        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
-            method: "DocumentType::parse_private_document".to_string(),
-            known_versions: vec![0],
-            received: version,
-        }),
+        None => Ok(true),
+        Some(keyword) => Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "private document type \"{name}\" declares `{keyword}`: the chain never reads a \
+                 private entry, so it could keep no promise about one; a private type declares \
+                 only {}",
+                PRIVATE_DOCUMENT_TYPE_KEYWORDS.join(", "),
+            )),
+        )),
     }
 }
 
