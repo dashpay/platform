@@ -619,9 +619,11 @@ Three fields of an established contact have no column, because the wallet
 derives them and does not need them stored: `contact_account_label`,
 `external_account_reference` and `contact_shielded_address` (the shielded
 address decrypted from the incoming request's
-`encrypted_shielded_address`). A load restores all three as absent. The next
-contact sweep rebuilds the contact's external account, which needs the
-signer, and sets them again; until then a reloaded contact reports no
+`encrypted_shielded_address`). A load restores all three as absent. A
+contact sweep that has the signer rebuilds the external account of a contact
+it is eligible to rebuild (not one whose payment channel is marked broken)
+and derives them again; the shielded address comes back only if the request
+carries one the wallet accepts. Until then a reloaded contact reports no
 shielded address.
 
 `outgoing_request` and `incoming_request` are retired: before V024 they held

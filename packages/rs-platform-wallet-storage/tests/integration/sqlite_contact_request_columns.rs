@@ -203,7 +203,8 @@ fn should_undo_the_requests_it_moved_when_a_later_record_cannot_be_read() {
     let request_columns: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('contacts') \
-             WHERE name LIKE 'outgoing\\_%' ESCAPE '\\' AND name <> 'outgoing_request'",
+             WHERE (name LIKE 'outgoing\\_%' ESCAPE '\\' OR name LIKE 'incoming\\_%' ESCAPE '\\') \
+               AND name NOT IN ('outgoing_request', 'incoming_request')",
             [],
             |row| row.get(0),
         )
