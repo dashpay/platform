@@ -1605,6 +1605,29 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 "additionalProperties": false,
             });
         }),
+        changed(named("profile"), "an object two down", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            target["schema"]["properties"]["deep"] = json!({
+                "type": "object",
+                "properties": {
+                    "inner": {
+                        "type": "object",
+                        "properties": {
+                            "leaf": { "type": "string", "maxLength": 10, "position": 0 },
+                            "other": { "type": "string", "maxLength": 10, "position": 1 },
+                        },
+                        "required": ["leaf"],
+                        "additionalProperties": false,
+                        "position": 0,
+                    },
+                },
+                "required": ["inner"],
+                "additionalProperties": false,
+                "position": next,
+            });
+        }),
         changed(named("constrained"), "two conditions", |target| {
             target["schema"]["immutable"] = json!([
                 { "property": "text", "when": { "absent": "locked" } },
@@ -1862,6 +1885,51 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 .is_some_and(|costs| costs.len() == 6)
         }),
         ("private", |schema| schema["private"]["entrySize"].is_u64()),
+        ("required", |schema| {
+            schema["required"]
+                .as_array()
+                .is_some_and(|required| !required.is_empty())
+        }),
+        ("required, of an object's members", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["required"]
+                        .as_array()
+                        .is_some_and(|required| !required.is_empty())
+                })
+            })
+        }),
+        ("required, two objects down", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["properties"].as_object().is_some_and(|members| {
+                        members.values().any(|member| {
+                            member["required"]
+                                .as_array()
+                                .is_some_and(|required| !required.is_empty())
+                        })
+                    })
+                })
+            })
+        }),
+        ("transient", |schema| {
+            schema["transient"]
+                .as_array()
+                .is_some_and(|transient| !transient.is_empty())
+        }),
+        (
+            "properties declared out of the order of their positions",
+            |schema| {
+                schema["properties"].as_object().is_some_and(|properties| {
+                    let positions: Vec<u64> = properties
+                        .values()
+                        .filter_map(|property| property["position"].as_u64())
+                        .collect();
+                    positions.len() == properties.len()
+                        && positions.windows(2).any(|pair| pair[0] > pair[1])
+                })
+            },
+        ),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);

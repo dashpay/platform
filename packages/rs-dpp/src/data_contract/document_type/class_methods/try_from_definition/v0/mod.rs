@@ -19,10 +19,12 @@
 //!   `rangeSummable`, `documentsAverageable`, `rangeAverageable`;
 //! * `indexOnly`, `entryPayload`, `ttl`, `private`, `actionFees`, `tokenCost`,
 //!   `moderatorAbilities`;
-//! * `immutable`, its conditions still handed on as the written-back schema holds them.
+//! * `immutable`, its conditions still handed on as the written-back schema holds them;
+//! * of the properties (`try_from_schema/typed_properties.rs`): which the type has and the
+//!   order of their positions, and which are required, at any depth, or transient.
 //!
-//! Still read from the written-back schema: the properties with `required` and `transient`,
-//! the indexes, `ownerRefersTo` and `creatorRefersTo`, and the rules (`propertyConstraints`,
+//! Still read from the written-back schema: each property itself (its type, its bounds and
+//! what it refers to, is generated from or is encrypted for), the indexes, `ownerRefersTo` and `creatorRefersTo`, and the rules (`propertyConstraints`,
 //! `deleteConstraints`, `retractedWhen`); the schema check of registration and the validator
 //! of documents are built from it too.
 

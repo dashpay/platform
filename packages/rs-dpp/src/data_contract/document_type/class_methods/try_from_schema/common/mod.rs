@@ -89,6 +89,7 @@ use indexmap::IndexMap;
 #[cfg(feature = "validation")]
 use super::native_schema;
 use super::typed_keywords;
+use super::typed_properties;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -1014,13 +1015,30 @@ fn parse_document_properties(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<ParsedProperties, ProtocolError> {
     // Extract the properties
-    let property_values = Value::inner_optional_index_map::<u64>(
-        schema_map,
-        property_names::PROPERTIES,
-        property_names::POSITION,
-    )
-    .map_err(consensus_or_protocol_value_error)?
-    .unwrap_or_default();
+    // From a definition, the positions it declares: in the order of `property_values`
+    let (property_values, declared_positions): (IndexMap<String, &Value>, Option<Vec<u64>>) =
+        match ctx.definition {
+            Some(definition) => {
+                let ordered = typed_properties::in_position_order(definition, schema_map)?;
+                (
+                    ordered
+                        .iter()
+                        .map(|(name, _, written)| (name.clone(), *written))
+                        .collect(),
+                    Some(ordered.iter().map(|(_, position, _)| *position).collect()),
+                )
+            }
+            None => (
+                Value::inner_optional_index_map::<u64>(
+                    schema_map,
+                    property_names::PROPERTIES,
+                    property_names::POSITION,
+                )
+                .map_err(consensus_or_protocol_value_error)?
+                .unwrap_or_default(),
+                None,
+            ),
+        };
 
     #[cfg(feature = "validation")]
     if ctx.full_validation {
@@ -1032,7 +1050,16 @@ fn parse_document_properties(
 
         // We should validate that the positions are continuous
         for (pos, value) in property_values.values().enumerate() {
-            if value.get_integer::<u32>(property_names::POSITION)? != pos as u32 {
+            let declared_position = match declared_positions
+                .as_ref()
+                .and_then(|positions| positions.get(pos))
+            {
+                Some(position) => {
+                    u32::try_from(*position).map_err(|_| platform_value::Error::IntegerSizeError)?
+                }
+                None => value.get_integer::<u32>(property_names::POSITION)?,
+            };
+            if declared_position != pos as u32 {
                 return Err(ConsensusError::BasicError(
                     BasicError::MissingPositionsInDocumentTypePropertiesError(
                         MissingPositionsInDocumentTypePropertiesError::new(
@@ -1051,19 +1078,25 @@ fn parse_document_properties(
     let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
     let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
 
-    let required_fields = Value::inner_recursive_optional_array_of_strings(
-        schema_map,
-        "".to_string(),
-        property_names::PROPERTIES,
-        property_names::REQUIRED,
-    );
+    let required_fields = match ctx.definition {
+        Some(definition) => typed_properties::required_fields(definition),
+        None => Value::inner_recursive_optional_array_of_strings(
+            schema_map,
+            "".to_string(),
+            property_names::PROPERTIES,
+            property_names::REQUIRED,
+        ),
+    };
 
-    let transient_fields = Value::inner_recursive_optional_array_of_strings(
-        schema_map,
-        "".to_string(),
-        property_names::PROPERTIES,
-        property_names::TRANSIENT,
-    );
+    let transient_fields = match ctx.definition {
+        Some(definition) => typed_properties::transient_fields(definition),
+        None => Value::inner_recursive_optional_array_of_strings(
+            schema_map,
+            "".to_string(),
+            property_names::PROPERTIES,
+            property_names::TRANSIENT,
+        ),
+    };
 
     // Based on the property name, determine the type
     for (property_key, property_value) in property_values {

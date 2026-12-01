@@ -1,0 +1,101 @@
+//! The properties of a document type read from its typed definition.
+//!
+//! What stands here stands where `parse_document_properties` reads the schema: which
+//! properties the type has and in what order, and which of them, at any depth, are required or
+//! transient. Each property is still built from the schema the definition writes back for it,
+//! which the first function here hands over beside the property's name.
+
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::property_names;
+use crate::ProtocolError;
+use platform_value::Value;
+use std::collections::BTreeSet;
+
+/// A top-level property in the order of the positions: its name, the position it declares, and
+/// the schema the definition writes back for it.
+pub(super) type PositionedProperty<'a> = (String, u64, &'a Value);
+
+/// The top-level properties in the order of their positions, those at the same position in the
+/// order they are declared, as `Value::inner_optional_index_map` orders the properties of a
+/// schema. `schema_map` is the schema the definition writes back.
+///
+/// A property without a position is refused with the error the reader of a schema gives, in the
+/// order it meets them: the first one declared.
+pub(super) fn in_position_order<'a>(
+    definition: &DocumentTypeDefinitionV0,
+    schema_map: &'a [(Value, Value)],
+) -> Result<Vec<PositionedProperty<'a>>, ProtocolError> {
+    let written_properties = Value::get_optional_from_map(schema_map, property_names::PROPERTIES)
+        .and_then(Value::as_map);
+    let mut ordered = Vec::with_capacity(definition.properties.len());
+    for (name, property) in definition.properties.iter() {
+        let written = written_property(written_properties, name)?;
+        let position = match property.position {
+            Some(position) => position,
+            // The schema written back holds no position either: its reader's refusal
+            None => written
+                .get_integer::<u64>(property_names::POSITION)
+                .map_err(consensus_or_protocol_value_error)?,
+        };
+        ordered.push((name.to_string(), position, written));
+    }
+    // Stable, as the reader's sort of a schema's properties is
+    ordered.sort_by_key(|(_, position, _)| *position);
+    Ok(ordered)
+}
+
+/// The schema written back for the property `name`, among those of the document type.
+fn written_property<'a>(
+    written_properties: Option<&'a Vec<(Value, Value)>>,
+    name: &str,
+) -> Result<&'a Value, ProtocolError> {
+    written_properties
+        .and_then(|written| {
+            written
+                .iter()
+                .find(|(key, _)| key.as_text() == Some(name))
+                .map(|(_, schema)| schema)
+        })
+        .ok_or_else(|| {
+            ProtocolError::CorruptedCodeExecution(format!(
+                "the schema written from a definition holds no property \"{name}\""
+            ))
+        })
+}
+
+/// The properties the type requires, at any depth: the names its `required` lists, and those
+/// the `required` of each object lists, written `object.member`. As
+/// `Value::inner_recursive_optional_array_of_strings` collects them from a schema, an object
+/// reached through a `$ref` or held by a list is not looked into.
+pub(super) fn required_fields(definition: &DocumentTypeDefinitionV0) -> BTreeSet<String> {
+    let mut required: BTreeSet<String> = definition.required.iter().flatten().cloned().collect();
+    for (name, property) in definition.properties.iter() {
+        required_members(&format!("{name}."), property, &mut required);
+    }
+    required
+}
+
+fn required_members(prefix: &str, property: &Property, required: &mut BTreeSet<String>) {
+    required.extend(
+        property
+            .required
+            .iter()
+            .flatten()
+            .map(|name| format!("{prefix}{name}")),
+    );
+    for (name, member) in property
+        .properties
+        .iter()
+        .flat_map(|members| members.iter())
+    {
+        required_members(&format!("{prefix}{name}."), &member.0, required);
+    }
+}
+
+/// The properties the type does not store with a document (`transient`). Only the document
+/// type lists any: an object of a definition has no such keyword.
+pub(super) fn transient_fields(definition: &DocumentTypeDefinitionV0) -> BTreeSet<String> {
+    definition.transient.iter().flatten().cloned().collect()
+}
