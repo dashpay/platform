@@ -161,10 +161,14 @@ and, for a pause, the block time it ends at. The refusal is not charged: check
 tx gives it, and a block never contains the transition.
 
 When a transition is first sent, check tx reads the switches after it has
-checked the transition's structure, nonces, address inputs and signature. A
-gated transition that fails one of those gets that error, not 41400. Neither
-is charged, and neither uses an asset lock. A block reads the switches right
-after the signature.
+checked the transition's structure, nonces and address inputs, and the
+signature of the identity key when one signs it. A gated transition that fails
+one of those gets that error, not 41400. What is verified later is not reached
+while a switch refuses: the proof of a shielded bundle, and an asset lock's
+proof with the signature of its one-time key. So a top up with a bad one-time
+signature gets 41400 during a pause, and its own error after it. No refusal
+here is charged, and none uses an asset lock. A block reads the switches right
+after the identity key's signature.
 
 Two queries read the switches, both with proofs:
 
