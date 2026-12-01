@@ -9,7 +9,8 @@
 //! ([`SubscriptionConfig::sources`]): each is a stream, resumed on its own. A source that opens
 //! on a node another source reads from opens again, up to 4 times in a row, and then shares
 //! that node, so the sources read from distinct nodes as far as the opens find them. After a
-//! node refused its place to resume from, it opens again only once before it shares: that
+//! node refused its place to resume from, it opens again only once more until that place
+//! moves, and not when one more refusal would end the subscription, before it shares: that
 //! node serves the place, and the next may not. The place moving lets it look for a node of
 //! its own as before. A node can
 //! leave a match out, and no proof shows it, so a transition is delivered whichever source
@@ -163,8 +164,9 @@ const MAX_REMEMBERED_TRANSITIONS: usize = 10_000;
 const MAX_SHARED_NODE_OPENS: u32 = 4;
 
 /// [`MAX_SHARED_NODE_OPENS`] for a source a node refused at its place to resume from: it
-/// tries another node once more, and then shares the node another source reads from, which
-/// serves that place where the next may not. The refusals of a node it shares count toward
+/// tries another node once more until that place moves, and not when one more refusal would
+/// end it, and then shares the node another source reads from, which serves that place where
+/// the next may not. The refusals of a node it shares count toward
 /// [`MAX_NODES_PASSED_OVER_IN_A_ROW`] too.
 const MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL: u32 = 1;
 
@@ -384,8 +386,8 @@ pub struct StateTransitionSubscription {
 
 /// One stream of a subscription at a time, from one node at a time: it opens, verifies and
 /// resumes on its own. It opens again when it lands on a node another source reads from, up
-/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node; once, when a node
-/// was passed over at its place to resume from.
+/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node; once until its place
+/// to resume from moves, when a node was passed over there.
 struct Source {
     sdk: Sdk,
     filters: Vec<StateTransitionFilter>,
@@ -422,6 +424,9 @@ struct Source {
     nodes: NodesInUse,
     /// Opens in a row that landed on a node another source reads from.
     shared_node_opens: u32,
+    /// Of those, the ones dropped since a node was passed over, at this place to resume from.
+    /// Keeping a stream does not reset it: only the place moving does.
+    shared_opens_dropped_since_refused: u32,
 }
 
 /// Notices a stream that sent nothing for a whole window, with one timer however many messages
@@ -715,6 +720,7 @@ impl Source {
             slot,
             nodes,
             shared_node_opens: 0,
+            shared_opens_dropped_since_refused: 0,
         }
     }
 
@@ -914,15 +920,22 @@ impl Source {
             Ok((messages, address)) => {
                 // Another source reads from this node, and a node that leaves a match out
                 // would leave it out of both: open again, on the next node of the rotation.
-                // Once a node was passed over at this place to resume from, only once more:
-                // this node serves the place, the next may not, and a refusal of this node
-                // then counts too.
-                let drops = match self.passed_over_in_a_row {
-                    0 => MAX_SHARED_NODE_OPENS,
-                    _ => MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL,
+                // Once a node was passed over at this place to resume from, this node serves
+                // the place and the next may not: open again only once more until the place
+                // moves, and not when one more refusal would end the source. A refusal of this
+                // node then counts too.
+                let refused = self.passed_over_in_a_row;
+                let look_on = if refused == 0 {
+                    self.shared_node_opens < MAX_SHARED_NODE_OPENS
+                } else {
+                    self.shared_opens_dropped_since_refused < MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL
+                        && refused + 1 < MAX_NODES_PASSED_OVER_IN_A_ROW
                 };
-                if self.shared_node_opens < drops && self.read_by_another(&address) {
+                if look_on && self.read_by_another(&address) {
                     self.shared_node_opens += 1;
+                    if refused > 0 {
+                        self.shared_opens_dropped_since_refused += 1;
+                    }
                     return Ok(());
                 }
                 self.shared_node_opens = 0;
@@ -1061,6 +1074,7 @@ impl Source {
         if resume_from != self.resume_from {
             self.retry_delay = FIRST_RETRY_DELAY;
             self.passed_over_in_a_row = 0;
+            self.shared_opens_dropped_since_refused = 0;
         }
         self.resume_from = resume_from;
         Ok(Some(SubscriptionEvent::Checkpoint { block_height }))
@@ -2196,6 +2210,48 @@ mod tests {
         assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
     }
 
+    /// A node that opens the stream and then lacks a block at the place to resume from, kept
+    /// as a node of the source's own, does not renew the source's one more try at another
+    /// node: after it refused once, the source shares the node another source reads from,
+    /// which serves the place, rather than dropping it for that node again and again.
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_a_taken_node_that_serves_over_one_that_keeps_lacking_the_block() {
+        let lacking = || {
+            let stream = ending(vec![
+                checkpoint(41),
+                Err(Status::failed_precondition("block 42 is pruned")),
+            ]);
+            Ok((stream, node_at(2)))
+        };
+        let opens = vec![busy(), lacking(), taken(), lacking(), taken()];
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        assert_eq!(self::opens(&opened), vec![Some(42); 5]);
+        assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
+    }
+
+    /// A source one refusal short of the end keeps an open on the node another source reads
+    /// from, which serves its place to resume from, rather than drop it and risk the refusal
+    /// that would end the subscription.
+    #[tokio::test(start_paused = true)]
+    async fn should_keep_a_taken_node_rather_than_risk_the_last_refusal() {
+        let refused = || Err(Status::out_of_range("behind the replay window"));
+        let mut opens = vec![busy()];
+        opens.extend((1..MAX_NODES_PASSED_OVER_IN_A_ROW).map(|_| refused()));
+        opens.push(taken());
+        let opens_in_all = opens.len();
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
+        assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
+    }
+
     /// A node refusing a source's place to resume from leaves the source one more try at a
     /// node of its own: an open on the node another source reads from is dropped once more,
     /// and the next node, which serves the place, is read from.
@@ -2230,13 +2286,14 @@ mod tests {
             ]);
             Ok((stream, node_at(1)))
         };
-        // 4 opens on the taken node dropped and the next read, lacking the block; then, 7
-        // times, 1 dropped and the next read, lacking it too.
-        let after_a_refusal = MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL as usize + 1;
+        // 4 opens on the taken node dropped and the next read, lacking the block; 1 more
+        // dropped after that refusal; then 7 read, lacking it too: a stream kept at the same
+        // place does not renew the try at another node.
         let opens_in_all = 1
             + MAX_SHARED_NODE_OPENS as usize
             + 1
-            + (MAX_NODES_PASSED_OVER_IN_A_ROW as usize - 1) * after_a_refusal;
+            + MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL as usize
+            + (MAX_NODES_PASSED_OVER_IN_A_ROW as usize - 1);
         let mut opens = vec![busy()];
         opens.extend((1..opens_in_all).map(|_| lacking()));
         let (mut subscription, opened) = merged_with(2, 42, opens);
