@@ -140161,7 +140161,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
     stateTransitionHash: msg.getStateTransitionHash_asB64(),
     stateTransition: msg.getStateTransition_asB64(),
     matchedFiltersList: (f = jspb.Message.getRepeatedField(msg, 6)) == null ? undefined : f,
-    matchedBatchPositionsList: (f = jspb.Message.getRepeatedField(msg, 7)) == null ? undefined : f
+    matchedBatchPositionsList: (f = jspb.Message.getRepeatedField(msg, 7)) == null ? undefined : f,
+    resultData: msg.getResultData_asB64(),
+    gasUsed: jspb.Message.getFieldWithDefault(msg, 9, "0"),
+    blockProof: (f = msg.getBlockProof()) && proto.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(includeInstance, f),
+    transactionProof: (f = msg.getTransactionProof()) && proto.org.dash.platform.dapi.v0.TenderdashTransactionProof.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -140229,6 +140233,24 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
       for (var i = 0; i < values.length; i++) {
         msg.addMatchedBatchPositions(values[i]);
       }
+      break;
+    case 8:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setResultData(value);
+      break;
+    case 9:
+      var value = /** @type {string} */ (reader.readInt64String());
+      msg.setGasUsed(value);
+      break;
+    case 10:
+      var value = new proto.org.dash.platform.dapi.v0.TenderdashBlockProof;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.TenderdashBlockProof.deserializeBinaryFromReader);
+      msg.setBlockProof(value);
+      break;
+    case 11:
+      var value = new proto.org.dash.platform.dapi.v0.TenderdashTransactionProof;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.TenderdashTransactionProof.deserializeBinaryFromReader);
+      msg.setTransactionProof(value);
       break;
     default:
       reader.skipField();
@@ -140306,6 +140328,36 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
     writer.writePackedUint32(
       7,
       f
+    );
+  }
+  f = message.getResultData_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      8,
+      f
+    );
+  }
+  f = message.getGasUsed();
+  if (parseInt(f, 10) !== 0) {
+    writer.writeInt64String(
+      9,
+      f
+    );
+  }
+  f = message.getBlockProof();
+  if (f != null) {
+    writer.writeMessage(
+      10,
+      f,
+      proto.org.dash.platform.dapi.v0.TenderdashBlockProof.serializeBinaryToWriter
+    );
+  }
+  f = message.getTransactionProof();
+  if (f != null) {
+    writer.writeMessage(
+      11,
+      f,
+      proto.org.dash.platform.dapi.v0.TenderdashTransactionProof.serializeBinaryToWriter
     );
   }
 };
@@ -140523,6 +140575,140 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 };
 
 
+/**
+ * optional bytes result_data = 8;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getResultData = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 8, ""));
+};
+
+
+/**
+ * optional bytes result_data = 8;
+ * This is a type-conversion wrapper around `getResultData()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getResultData_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getResultData()));
+};
+
+
+/**
+ * optional bytes result_data = 8;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getResultData()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getResultData_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getResultData()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setResultData = function(value) {
+  return jspb.Message.setProto3BytesField(this, 8, value);
+};
+
+
+/**
+ * optional int64 gas_used = 9;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getGasUsed = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 9, "0"));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setGasUsed = function(value) {
+  return jspb.Message.setProto3StringIntField(this, 9, value);
+};
+
+
+/**
+ * optional TenderdashBlockProof block_proof = 10;
+ * @return {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getBlockProof = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.TenderdashBlockProof} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.TenderdashBlockProof, 10));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+*/
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setBlockProof = function(value) {
+  return jspb.Message.setWrapperField(this, 10, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.clearBlockProof = function() {
+  return this.setBlockProof(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.hasBlockProof = function() {
+  return jspb.Message.getField(this, 10) != null;
+};
+
+
+/**
+ * optional TenderdashTransactionProof transaction_proof = 11;
+ * @return {?proto.org.dash.platform.dapi.v0.TenderdashTransactionProof}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getTransactionProof = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.TenderdashTransactionProof} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.TenderdashTransactionProof, 11));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.TenderdashTransactionProof|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+*/
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setTransactionProof = function(value) {
+  return jspb.Message.setWrapperField(this, 11, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.clearTransactionProof = function() {
+  return this.setTransactionProof(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.hasTransactionProof = function() {
+  return jspb.Message.getField(this, 11) != null;
+};
+
+
 
 
 
@@ -140555,7 +140741,8 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  */
 proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.toObject = function(includeInstance, msg) {
   var f, obj = {
-    blockHeight: jspb.Message.getFieldWithDefault(msg, 1, "0")
+    blockHeight: jspb.Message.getFieldWithDefault(msg, 1, "0"),
+    blockProof: (f = msg.getBlockProof()) && proto.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -140596,6 +140783,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
       var value = /** @type {string} */ (reader.readUint64String());
       msg.setBlockHeight(value);
       break;
+    case 2:
+      var value = new proto.org.dash.platform.dapi.v0.TenderdashBlockProof;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.TenderdashBlockProof.deserializeBinaryFromReader);
+      msg.setBlockProof(value);
+      break;
     default:
       reader.skipField();
       break;
@@ -140632,6 +140824,14 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
       f
     );
   }
+  f = message.getBlockProof();
+  if (f != null) {
+    writer.writeMessage(
+      2,
+      f,
+      proto.org.dash.platform.dapi.v0.TenderdashBlockProof.serializeBinaryToWriter
+    );
+  }
 };
 
 
@@ -140650,6 +140850,43 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  */
 proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.setBlockHeight = function(value) {
   return jspb.Message.setProto3StringIntField(this, 1, value);
+};
+
+
+/**
+ * optional TenderdashBlockProof block_proof = 2;
+ * @return {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.getBlockProof = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.TenderdashBlockProof} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.TenderdashBlockProof, 2));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} returns this
+*/
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.setBlockProof = function(value) {
+  return jspb.Message.setWrapperField(this, 2, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} returns this
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.clearBlockProof = function() {
+  return this.setBlockProof(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.hasBlockProof = function() {
+  return jspb.Message.getField(this, 2) != null;
 };
 
 

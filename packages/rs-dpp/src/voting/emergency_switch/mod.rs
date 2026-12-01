@@ -70,10 +70,16 @@ pub enum EmergencySwitch {
     /// action on a token's pool or a document paid for from one. Reading a pool stays
     /// allowed, and nothing already in a pool is changed.
     ShieldedPools = 7,
+    /// Funding from Dash Core: a state transition that carries an asset lock proof is refused,
+    /// so no asset lock creates an identity, tops one up, funds platform addresses or is
+    /// shielded. A refused asset lock is not used: it funds a transition once the switch
+    /// allows one again. Credits already on Platform are not touched, and what Core pays
+    /// Platform in a block is consensus and is not gated.
+    AssetLockFunding = 8,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 8] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 9] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -82,6 +88,7 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 8] = [
     EmergencySwitch::KeyTypeBip13ScriptHash,
     EmergencySwitch::KeyTypeEddsa25519Hash160,
     EmergencySwitch::ShieldedPools,
+    EmergencySwitch::AssetLockFunding,
 ];
 
 impl EmergencySwitch {
@@ -150,6 +157,7 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeBip13ScriptHash => "KeyTypeBip13ScriptHash",
             EmergencySwitch::KeyTypeEddsa25519Hash160 => "KeyTypeEddsa25519Hash160",
             EmergencySwitch::ShieldedPools => "ShieldedPools",
+            EmergencySwitch::AssetLockFunding => "AssetLockFunding",
         };
         write!(f, "{}", name)
     }
