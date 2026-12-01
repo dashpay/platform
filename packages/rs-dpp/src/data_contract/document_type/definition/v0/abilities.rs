@@ -3,27 +3,25 @@
 
 use super::keywords::keywords;
 use super::rule::Rule;
-use bincode::{Decode, DecodeUntrusted, Encode};
-use serde::{Deserialize, Serialize};
+use super::shapes::{names, shapes};
 
-/// `canBeDeleted`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum CanBeDeleted {
-    /// Written as `true` or `false`: whether the owner may delete a document.
-    Flag(bool),
-    /// Written by name.
-    Mode(DeletionMode),
+shapes! {
+    /// `canBeDeleted`.
+    "a boolean or a way of deleting"
+    pub enum CanBeDeleted {
+        /// Written as `true` or `false`: whether the owner may delete a document.
+        bool => Flag(bool),
+        /// Written by name.
+        str => Mode(DeletionMode),
+    }
 }
 
-/// A way documents are deleted other than by their owner.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum DeletionMode {
-    /// Only by a write that consumes them (a reference with `consume`).
-    OnlyWhenConsumed,
+names! {
+    /// A way documents are deleted other than by their owner.
+    pub enum DeletionMode {
+        /// Only by a write that consumes them (a reference with `consume`).
+        "onlyWhenConsumed" => OnlyWhenConsumed,
+    }
 }
 
 keywords! {
@@ -127,14 +125,15 @@ keywords! {
     }
 }
 
-/// An entry of `immutable`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum Immutable {
-    /// A property that never changes.
-    Property(String),
-    /// A property that does not change while a condition holds.
-    When(ImmutableWhen),
+shapes! {
+    /// An entry of `immutable`.
+    "a property or an object with its condition"
+    pub enum Immutable {
+        /// A property that never changes.
+        str => Property(String),
+        /// A property that does not change while a condition holds.
+        map => When(ImmutableWhen),
+    }
 }
 
 keywords! {

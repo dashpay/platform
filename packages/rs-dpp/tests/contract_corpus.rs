@@ -445,7 +445,7 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
 
             // The schema written back holds the keywords of the one read, shorthands expanded
             let written = definition
-                .to_schema()
+                .to_schema(platform_version)
                 .unwrap_or_else(|error| panic!("{origin} {name} does not write: {error}"));
             let expanded =
                 DocumentType::expand_property_type_shorthands(schema, false, platform_version)
@@ -485,7 +485,11 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
                             definitions,
                             "{origin} `$defs` changed through their bytes"
                         );
-                        Some(definitions.to_schema_defs().expect("writes"))
+                        Some(
+                            definitions
+                                .to_schema_defs(platform_version)
+                                .expect("writes"),
+                        )
                     }
                     Err(error) => {
                         refusals

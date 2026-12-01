@@ -8,14 +8,22 @@
 //! * [`DocumentTypeDefinition::try_from_schema`] reads a document schema into it. This is the
 //!   translation a client does. It holds a schema to the shape of the grammar only: every
 //!   keyword it knows, each with a value of the kind the keyword takes. Whether the document
-//!   type the keywords describe is one a network admits is not decided here.
+//!   type the keywords describe is one a network admits is not decided here. A schema reads
+//!   only as a definition that writes it back: the reading ends by writing the definition and
+//!   comparing, so no schema is ever read as a definition that says something else.
 //! * [`DocumentTypeDefinition::to_schema`] writes the document schema back, keyword for
 //!   keyword.
 //! * Its bytes ([`PlatformSerializable`], [`PlatformDeserializableUntrusted`]) are those of the
 //!   platform bincode configuration. A keyword left out takes one bit, and a definition has one
 //!   form as bytes: a name is never written twice, an integer and a number are written one way
 //!   ([`v0::support`]), and nesting is bounded ([`v0::nested`]). What does not decode does not
-//!   encode either, and is neither read from a schema nor written as one.
+//!   encode either, and is neither read from a schema nor written as one. Decoding takes the
+//!   bytes a definition encodes to and no others: the platform bincode configuration also reads
+//!   a small integer from a longer form, which decoding here refuses.
+//!
+//! Read a schema through [`DocumentTypeDefinition::try_from_schema`], which bounds how deep it
+//! nests before reading it. The types also read from any `serde` source, as their keywords say;
+//! that reading visits a value as deep as it nests, so it is for values of a known depth.
 //!
 //! The definition says only what the author wrote. It keeps the order of every map of names, a
 //! property's `position`, and each keyword as it was given, defaults not filled in: two
@@ -33,12 +41,14 @@ use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::DefinitionName;
+use crate::serialization::PlatformDeserializableUntrusted;
 #[cfg(doc)]
-use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
+use crate::serialization::PlatformSerializable;
 use crate::ProtocolError;
-use bincode::{Decode, DecodeUntrusted, Encode};
+use bincode::{BorrowDecodeUntrusted, Decode, DecodeUntrusted, Encode};
 use derive_more::From;
-use platform_serialization_derive::{PlatformDeserializeUntrusted, PlatformSerialize};
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
+use platform_serialization_derive::PlatformSerialize;
 #[cfg(feature = "json-conversion")]
 use platform_value::Value;
 #[cfg(feature = "json-conversion")]
@@ -52,17 +62,7 @@ use v0::support::SortedMap;
 pub use v0::DocumentTypeDefinitionV0;
 
 /// A document type as its author declares it. See the module documentation.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Encode,
-    Decode,
-    DecodeUntrusted,
-    From,
-    PlatformSerialize,
-    PlatformDeserializeUntrusted,
-)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
 #[platform_serialize(unversioned)]
 pub enum DocumentTypeDefinition {
     /// Generation 0.
@@ -71,21 +71,68 @@ pub enum DocumentTypeDefinition {
 
 /// The definitions of a contract (`$defs`) as their author declares them: the property schemas
 /// its document types refer to by name.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Encode,
-    Decode,
-    DecodeUntrusted,
-    From,
-    PlatformSerialize,
-    PlatformDeserializeUntrusted,
-)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
 #[platform_serialize(unversioned)]
 pub enum SchemaDefinitions {
     /// Generation 0.
     V0(SortedMap<Property>),
+}
+
+/// Decodes a `T` from the start of `data` with the untrusted decoder, and holds the bytes read
+/// to the one form `T` is written in: those it encodes to. The platform bincode configuration
+/// reads an integer below 251 from one byte and from longer forms alike (a generation, a
+/// length, a mask of keywords), so bytes can decode that no definition encodes to; a caller
+/// that compares, hashes or signs the bytes must not be handed a definition they are not the
+/// bytes of.
+fn decode_in_one_form<T>(data: &[u8]) -> Result<(T, usize), ProtocolError>
+where
+    T: Encode + for<'de> BorrowDecodeUntrusted<'de, ()>,
+{
+    let name = std::any::type_name::<T>();
+    let (value, consumed) =
+        bincode::borrow_decode_from_slice_untrusted::<T, _>(data, PLATFORM_BINCODE_CONFIG)
+            .map_err(|error| {
+                ProtocolError::PlatformDeserializationError(format!(
+                    "unable to deserialize {name}: {error}"
+                ))
+            })?;
+    let encoded = bincode::encode_to_vec(&value, PLATFORM_BINCODE_CONFIG).map_err(|error| {
+        ProtocolError::PlatformSerializationError(format!("unable to serialize {name}: {error}"))
+    })?;
+    if data.get(..consumed) != Some(encoded.as_slice()) {
+        return Err(ProtocolError::PlatformDeserializationError(format!(
+            "unable to deserialize {name}: its bytes are not the ones it is written as"
+        )));
+    }
+    Ok((value, consumed))
+}
+
+impl PlatformDeserializableUntrusted for DocumentTypeDefinition {
+    fn deserialize_from_bytes_untrusted_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        decode_in_one_form(data)
+    }
+
+    fn deserialize_from_bytes_untrusted_no_limit_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        decode_in_one_form(data)
+    }
+}
+
+impl PlatformDeserializableUntrusted for SchemaDefinitions {
+    fn deserialize_from_bytes_untrusted_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        decode_in_one_form(data)
+    }
+
+    fn deserialize_from_bytes_untrusted_no_limit_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        decode_in_one_form(data)
+    }
 }
 
 /// The error of a schema that does not read as a definition.
@@ -106,19 +153,8 @@ fn definition_json(
     schema: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<serde_json::Value, ProtocolError> {
-    let max_depth = usize::from(
-        platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .schema
-            .max_depth,
-    );
-    if let Some(depth) = schema.first_depth_exceeding(max_depth) {
-        return Err(shape_error(
-            what,
-            format!("it nests {depth} values deep, past the maximum of {max_depth}"),
-        ));
+    if let Some(deeper) = deeper_than_a_schema_registers(schema, platform_version) {
+        return Err(shape_error(what, deeper));
     }
     if let Some(repeated) = schema.first_repeated_text_key() {
         return Err(shape_error(
@@ -131,16 +167,110 @@ fn definition_json(
         .map_err(|error| shape_error(what, error))
 }
 
-/// `definition` as the schema it was read from.
+/// How `schema` nests deeper than a schema `platform_version` registers may (`max_depth`), if it
+/// does. Found without recursion.
 #[cfg(feature = "json-conversion")]
-fn definition_schema<T: Serialize>(what: &str, definition: &T) -> Result<Value, ProtocolError> {
-    serde_json::to_value(definition)
+fn deeper_than_a_schema_registers(
+    schema: &Value,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let max_depth = usize::from(
+        platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .max_depth,
+    );
+    schema
+        .first_depth_exceeding(max_depth)
+        .map(|depth| format!("it nests {depth} values deep, past the maximum of {max_depth}"))
+}
+
+/// The error of a definition that does not write as a schema.
+#[cfg(feature = "json-conversion")]
+fn write_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
+    ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
+        "{what} does not write as a schema: {error}"
+    )))
+}
+
+/// `definition` as the schema it declares. Refused when the schema nests deeper than a schema
+/// `platform_version` registers may, so that what is written can be read back: a definition
+/// built in Rust can nest within its own bound and past that one.
+#[cfg(feature = "json-conversion")]
+fn definition_schema<T: Serialize>(
+    what: &str,
+    definition: &T,
+    platform_version: &PlatformVersion,
+) -> Result<Value, ProtocolError> {
+    let schema = serde_json::to_value(definition)
         .map(Value::from)
-        .map_err(|error| {
-            ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
-                "{what} does not write as a schema: {error}"
-            )))
-        })
+        .map_err(|error| write_error(what, error))?;
+    match deeper_than_a_schema_registers(&schema, platform_version) {
+        Some(deeper) => Err(write_error(what, deeper)),
+        None => Ok(schema),
+    }
+}
+
+/// Where two schemas first differ, as a path of keys and positions: at their root when empty.
+/// Both nest no deeper than a schema registers, which bounds the walk.
+#[cfg(feature = "json-conversion")]
+fn first_difference(read: &serde_json::Value, written: &serde_json::Value) -> Option<String> {
+    use serde_json::Value as Json;
+    let below = |key: String, difference: String| {
+        if difference.is_empty() {
+            key
+        } else {
+            format!("{key}.{difference}")
+        }
+    };
+    match (read, written) {
+        (Json::Object(read), Json::Object(written)) => {
+            read.iter()
+                .find_map(|(key, value)| match written.get(key) {
+                    Some(other) => first_difference(value, other)
+                        .map(|difference| below(key.clone(), difference)),
+                    None => Some(key.clone()),
+                })
+                .or_else(|| written.keys().find(|key| !read.contains_key(*key)).cloned())
+        }
+        (Json::Array(read), Json::Array(written)) => read
+            .iter()
+            .zip(written)
+            .enumerate()
+            .find_map(|(index, (value, other))| {
+                first_difference(value, other)
+                    .map(|difference| below(index.to_string(), difference))
+            })
+            .or_else(|| {
+                (read.len() != written.len()).then(|| read.len().min(written.len()).to_string())
+            }),
+        (read, written) => (read != written).then(String::new),
+    }
+}
+
+/// Holds `definition`, read from the schema `json`, to writing that schema back. Each reader of
+/// the grammar takes one shape, so this finds nothing; it is what makes "the definition says
+/// what the schema says" a property of every definition read, whatever a reader is later made
+/// to accept.
+#[cfg(feature = "json-conversion")]
+fn written_back<T: Serialize>(
+    what: &str,
+    definition: &T,
+    json: &serde_json::Value,
+) -> Result<(), ProtocolError> {
+    let written = serde_json::to_value(definition).map_err(|error| shape_error(what, error))?;
+    match first_difference(json, &written) {
+        None => Ok(()),
+        Some(place) => Err(shape_error(
+            what,
+            format!(
+                "it would be written back as another schema, differing at `{}`",
+                if place.is_empty() { "its root" } else { &place }
+            ),
+        )),
+    }
 }
 
 #[cfg(feature = "json-conversion")]
@@ -154,7 +284,9 @@ impl DocumentTypeDefinition {
     /// grammar does not have, a keyword whose value is not of the kind it takes (a `null`
     /// where it takes none, a list where it takes an object), and a schema nested deeper than
     /// `platform_version` registers or than a definition holds
-    /// ([`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH)).
+    /// ([`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH)): a `contains` inside a
+    /// `contains`, or a list inside a list of literals, more than that many levels deep, which
+    /// registration admits and no registered document type holds.
     pub fn try_from_schema(
         schema: &Value,
         platform_version: &PlatformVersion,
@@ -165,16 +297,20 @@ impl DocumentTypeDefinition {
         let expanded =
             DocumentType::expand_property_type_shorthands(schema, false, platform_version)?;
         let json = definition_json(what, expanded.as_ref().unwrap_or(schema), platform_version)?;
-        DocumentTypeDefinitionV0::deserialize(json)
-            .map(DocumentTypeDefinition::V0)
-            .map_err(|error| shape_error(what, error))
+        let definition = DocumentTypeDefinitionV0::deserialize(&json)
+            .map_err(|error| shape_error(what, error))?;
+        written_back(what, &definition, &json)?;
+        Ok(DocumentTypeDefinition::V0(definition))
     }
 
     /// The document schema the definition declares: every keyword it holds, written as a
-    /// document schema writes it. Refuses a definition nested deeper than one holds.
-    pub fn to_schema(&self) -> Result<Value, ProtocolError> {
+    /// document schema writes it. Refuses a definition nested deeper than one holds, and one
+    /// whose schema would nest deeper than `platform_version` registers.
+    pub fn to_schema(&self, platform_version: &PlatformVersion) -> Result<Value, ProtocolError> {
         match self {
-            DocumentTypeDefinition::V0(v0) => definition_schema("the definition", v0),
+            DocumentTypeDefinition::V0(v0) => {
+                definition_schema("the definition", v0, platform_version)
+            }
         }
     }
 }
@@ -206,24 +342,119 @@ impl SchemaDefinitions {
             .map(|(name, schema)| {
                 let what = format!("the definition `{name}`");
                 let json = definition_json(&what, schema, platform_version)?;
-                Property::deserialize(json)
-                    .map(|property| (name.clone(), property))
-                    .map_err(|error| shape_error(&what, error))
+                let property =
+                    Property::deserialize(&json).map_err(|error| shape_error(&what, error))?;
+                written_back(&what, &property, &json)?;
+                Ok((name.clone(), property))
             })
-            .collect::<Result<BTreeMap<_, _>, _>>()
+            .collect::<Result<BTreeMap<_, _>, ProtocolError>>()
             .map(|definitions| SchemaDefinitions::V0(definitions.into()))
     }
 
-    /// The `$defs` the definitions declare.
-    pub fn to_schema_defs(&self) -> Result<BTreeMap<DefinitionName, Value>, ProtocolError> {
+    /// The `$defs` the definitions declare, written as
+    /// [`DocumentTypeDefinition::to_schema`] writes a document schema.
+    pub fn to_schema_defs(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<BTreeMap<DefinitionName, Value>, ProtocolError> {
         match self {
             SchemaDefinitions::V0(definitions) => definitions
                 .iter()
                 .map(|(name, property)| {
-                    definition_schema(&format!("the definition `{name}`"), property)
-                        .map(|schema| (name.to_string(), schema))
+                    definition_schema(
+                        &format!("the definition `{name}`"),
+                        property,
+                        platform_version,
+                    )
+                    .map(|schema| (name.to_string(), schema))
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(all(test, feature = "json-conversion"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn should_say_where_two_schemas_first_differ() {
+        let read = json!({
+            "type": "object",
+            "properties": { "a": { "type": "string", "enum": ["x", "y"], "position": 0 } }
+        });
+        assert_eq!(first_difference(&read, &read), None);
+        // Keywords in another order are the same schema
+        assert_eq!(
+            first_difference(&json!({ "a": 1, "b": 2 }), &json!({ "b": 2, "a": 1 })),
+            None
+        );
+        for (written, place) in [
+            // A keyword dropped, one added, a value changed, a list shortened
+            (json!({ "type": "object" }), "properties"),
+            (
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string", "enum": ["x", "y"], "position": 0 } },
+                    "required": []
+                }),
+                "required",
+            ),
+            (
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string", "enum": ["x", "z"], "position": 0 } }
+                }),
+                "properties.a.enum.1",
+            ),
+            (
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string", "enum": ["x"], "position": 0 } }
+                }),
+                "properties.a.enum.1",
+            ),
+            // A whole number is not the integer it equals
+            (
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string", "enum": ["x", "y"], "position": 0.0 } }
+                }),
+                "properties.a.position",
+            ),
+        ] {
+            assert_eq!(
+                first_difference(&read, &written).as_deref(),
+                Some(place),
+                "{written}"
+            );
+        }
+        assert_eq!(first_difference(&json!(1), &json!(2)).as_deref(), Some(""));
+    }
+
+    /// The reading of a schema ends here: a definition that does not write the schema back is
+    /// refused, whatever read it.
+    #[test]
+    fn should_refuse_a_definition_that_does_not_write_back_the_schema_it_was_read_from() {
+        let schema = json!({ "type": "string", "maxLength": 5 });
+        let property = Property::deserialize(&schema).expect("expected the property to read");
+        written_back("the property", &property, &schema).expect("expected it to write back");
+
+        let error = written_back(
+            "the property",
+            &property,
+            &json!({ "type": "string", "maxLength": 5, "minLength": null }),
+        )
+        .expect_err("expected the dropped keyword to be refused")
+        .to_string();
+        assert!(
+            error.contains("written back as another schema, differing at `minLength`"),
+            "{error}"
+        );
+        let error = written_back("the property", &property, &json!(["string", 5]))
+            .expect_err("expected the other shape to be refused")
+            .to_string();
+        assert!(error.contains("differing at `its root`"), "{error}");
     }
 }

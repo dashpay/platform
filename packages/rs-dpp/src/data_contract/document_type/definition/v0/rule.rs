@@ -8,9 +8,13 @@
 
 use super::keywords::keywords;
 use super::nested::Nested;
-use super::support::{Constant, Integer, IntegerOrText, OrderedMap};
+use super::shapes::shapes;
+use super::support::{Constant, Integer, IntegerOrText, OrderedMap, Single};
 use bincode::{Decode, DecodeUntrusted, Encode};
-use serde::{Deserialize, Serialize};
+use serde::de::value::{F64Deserializer, I64Deserializer, MapAccessDeserializer, U64Deserializer};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 
 /// One condition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
@@ -54,27 +58,29 @@ pub enum Rule {
     IfThenElse(Box<Nested<Rule>>, Box<Nested<Rule>>, Box<Nested<Rule>>),
 }
 
-/// A value a rule computes: an integer, a property, or an operation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum Expression {
-    /// An integer literal.
-    Integer(Integer),
-    /// A property of the document, of its stored version (`$old.`), or a system value.
-    Property(String),
-    /// An operation, written as an object of one key.
-    Operation(Operation),
+shapes! {
+    /// A value a rule computes: an integer, a property, or an operation.
+    "an integer, a property or an operation"
+    pub enum Expression {
+        /// An integer literal.
+        number => Integer(Integer),
+        /// A property of the document, of its stored version (`$old.`), or a system value.
+        str => Property(String),
+        /// An operation, written as an object of one key.
+        map => Operation(Operation),
+    }
 }
 
-/// A property a rule reads: a path of the document, maybe of its stored version, or a property
-/// of the document a reference finds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum RulePath {
-    /// A path of the document.
-    Property(String),
-    /// `{ "referenced": [reference, property] }`.
-    Referenced(ReferencedRead),
+shapes! {
+    /// A property a rule reads: a path of the document, maybe of its stored version, or a property
+    /// of the document a reference finds.
+    "a property or a referenced property"
+    pub enum RulePath {
+        /// A path of the document.
+        str => Property(String),
+        /// `{ "referenced": [reference, property] }`.
+        map => Referenced(ReferencedRead),
+    }
 }
 
 keywords! {
@@ -122,7 +128,7 @@ pub enum Operation {
     /// `{ "countPresent": [properties] }`.
     CountPresent(Vec<RulePath>),
     /// `{ "byteAt": [property, index] }`.
-    ByteAt(RulePath, u64),
+    ByteAt(RulePath, Integer),
     /// `{ "countOf": [document type] }` or `{ "countOf": [document type, filter] }`.
     CountOf(CountOf),
     /// `{ "sumOf": [document type, property] }`, with a filter or without.
@@ -132,7 +138,7 @@ pub enum Operation {
 }
 
 /// The operands of `countOf`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum CountOf {
     /// Every document of the type.
@@ -142,7 +148,7 @@ pub enum CountOf {
 }
 
 /// The operands of `sumOf`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum SumOf {
     /// The property summed over every document of the type.
@@ -151,11 +157,79 @@ pub enum SumOf {
     Filtered(String, String, AggregateFilter),
 }
 
+/// Reads the operands of an aggregate: `names` names, then a filter or nothing, then the end.
+fn aggregate_operands<'de, A: SeqAccess<'de>, const NAMES: usize>(
+    mut access: A,
+) -> Result<([String; NAMES], Option<AggregateFilter>), A::Error> {
+    let mut names: [String; NAMES] = std::array::from_fn(|_| String::new());
+    for (index, name) in names.iter_mut().enumerate() {
+        *name = access
+            .next_element()?
+            .ok_or_else(|| serde::de::Error::invalid_length(index, &"more operands"))?;
+    }
+    let filter = access.next_element()?;
+    if access.next_element::<serde::de::IgnoredAny>()?.is_some() {
+        return Err(serde::de::Error::invalid_length(
+            NAMES + 2,
+            &"no operand after the filter",
+        ));
+    }
+    Ok((names, filter))
+}
+
+impl<'de> Deserialize<'de> for CountOf {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CountOfVisitor;
+
+        impl<'de> Visitor<'de> for CountOfVisitor {
+            type Value = CountOf;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a document type, then a filter or nothing")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, access: A) -> Result<CountOf, A::Error> {
+                let ([document_type], filter) = aggregate_operands(access)?;
+                Ok(match filter {
+                    None => CountOf::Every((document_type,)),
+                    Some(filter) => CountOf::Filtered(document_type, filter),
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(CountOfVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for SumOf {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SumOfVisitor;
+
+        impl<'de> Visitor<'de> for SumOfVisitor {
+            type Value = SumOf;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a document type and a property, then a filter or nothing")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, access: A) -> Result<SumOf, A::Error> {
+                let ([document_type, property], filter) = aggregate_operands(access)?;
+                Ok(match filter {
+                    None => SumOf::Every(document_type, property),
+                    Some(filter) => SumOf::Filtered(document_type, property, filter),
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(SumOfVisitor)
+    }
+}
+
 /// The filter of a `countOf` or `sumOf`: properties of the counted type, each bound to a value.
 pub type AggregateFilter = OrderedMap<AggregateBinding>;
 
 /// What a filter binds a property of the counted type to.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum AggregateBinding {
     /// An integer literal.
@@ -166,6 +240,51 @@ pub enum AggregateBinding {
     Elements(ElementsOf),
     /// `{ "const": text }`.
     Constant(Constant<String>),
+}
+
+impl<'de> Deserialize<'de> for AggregateBinding {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BindingVisitor;
+
+        impl<'de> Visitor<'de> for BindingVisitor {
+            type Value = AggregateBinding;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str(
+                    "an integer, a property, `{ \"in\": property }` or `{ \"const\": text }`",
+                )
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, integer: u64) -> Result<AggregateBinding, E> {
+                Integer::deserialize(U64Deserializer::new(integer)).map(AggregateBinding::Integer)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, integer: i64) -> Result<AggregateBinding, E> {
+                Integer::deserialize(I64Deserializer::new(integer)).map(AggregateBinding::Integer)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<AggregateBinding, E> {
+                Integer::deserialize(F64Deserializer::new(number)).map(AggregateBinding::Integer)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<AggregateBinding, E> {
+                Ok(AggregateBinding::Property(name.to_string()))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, access: A) -> Result<AggregateBinding, A::Error> {
+                // Both objects hold one entry, a text: its key says which it is
+                let Single { name, value } =
+                    Single::<String>::deserialize(MapAccessDeserializer::new(access))?;
+                match name.as_str() {
+                    "in" => Ok(AggregateBinding::Elements(ElementsOf { array: value })),
+                    "const" => Ok(AggregateBinding::Constant(Constant { constant: value })),
+                    other => Err(serde::de::Error::unknown_field(other, &["in", "const"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(BindingVisitor)
+    }
 }
 
 keywords! {

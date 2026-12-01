@@ -3,6 +3,7 @@
 
 use super::keywords::keywords;
 use super::nested::Nested;
+use super::shapes::{names, shapes};
 use super::support::{Always, Integer, NameOrConstant, OneOrMany, OrderedMap, Scalar, Single};
 use bincode::{Decode, DecodeUntrusted, Encode};
 use serde::{Deserialize, Serialize};
@@ -48,47 +49,47 @@ keywords! {
     }
 }
 
-/// What a reference refers to.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum ReferenceTarget {
-    /// An identity.
-    Identity,
-    /// A contract.
-    Contract,
-    /// A token.
-    Token,
-    /// A document of a type whose documents are never deleted.
-    PermanentDocument,
-    /// A key of an identity.
-    IdentityPublicKey,
-    /// A document of a type whose documents can be deleted.
-    DeletableDocument,
-    /// A document of a type its contract's moderators can delete.
-    ModeratedDocument,
+names! {
+    /// What a reference refers to.
+    pub enum ReferenceTarget {
+        /// An identity.
+        "identity" => Identity,
+        /// A contract.
+        "contract" => Contract,
+        /// A token.
+        "token" => Token,
+        /// A document of a type whose documents are never deleted.
+        "permanentDocument" => PermanentDocument,
+        /// A key of an identity.
+        "identityPublicKey" => IdentityPublicKey,
+        /// A document of a type whose documents can be deleted.
+        "deletableDocument" => DeletableDocument,
+        /// A document of a type its contract's moderators can delete.
+        "moderatedDocument" => ModeratedDocument,
+    }
 }
 
-/// The id of a contract, as a reference writes it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum ContractId {
-    /// The id in base58, or `$self.<property>`.
-    Text(String),
-    /// The id's 32 bytes.
-    Bytes(Vec<u8>),
+shapes! {
+    /// The id of a contract, as a reference writes it.
+    "a contract id as a string or as its bytes"
+    pub enum ContractId {
+        /// The id in base58, or `$self.<property>`.
+        str => Text(String),
+        /// The id's 32 bytes.
+        seq => Bytes(Vec<u8>),
+    }
 }
 
-/// Where the value of a `findBy` property comes from.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum LookupSource {
-    /// A property of the referring document, `.` for the referring value itself, or
-    /// `$ownerId`.
-    Property(String),
-    /// A function of them.
-    Function(LookupFunction),
+shapes! {
+    /// Where the value of a `findBy` property comes from.
+    "a property or a function"
+    pub enum LookupSource {
+        /// A property of the referring document, `.` for the referring value itself, or
+        /// `$ownerId`.
+        str => Property(String),
+        /// A function of them.
+        map => Function(LookupFunction),
+    }
 }
 
 keywords! {
@@ -104,24 +105,23 @@ keywords! {
     }
 }
 
-/// The functions a lookup key is computed with.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-pub enum LookupFunctionName {
-    /// SHA-256 applied twice.
-    #[serde(rename = "sys.hash.sha256d")]
-    Sha256d,
+names! {
+    /// The functions a lookup key is computed with.
+    pub enum LookupFunctionName {
+        /// SHA-256 applied twice.
+        "sys.hash.sha256d" => Sha256d,
+    }
 }
 
-/// A condition on a property of the document referred to.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum WhereCondition {
-    /// It equals a property of the referring document, or `$ownerId`.
-    Property(String),
-    /// A comparison, written as an object of one key.
-    Comparison(WhereComparison),
+shapes! {
+    /// A condition on a property of the document referred to.
+    "a property or a comparison"
+    pub enum WhereCondition {
+        /// It equals a property of the referring document, or `$ownerId`.
+        str => Property(String),
+        /// A comparison, written as an object of one key.
+        map => Comparison(WhereComparison),
+    }
 }
 
 /// A comparison of a `where`. The order of the variants is their encoding.
@@ -172,14 +172,15 @@ keywords! {
     }
 }
 
-/// One step of a `chooseFirst` ordering.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum ChooseFirstOrder {
-    /// A property, ascending.
-    Property(String),
-    /// A property with its direction: `asc` or `desc`.
-    Directed(Single<String>),
+shapes! {
+    /// One step of a `chooseFirst` ordering.
+    "a property or a property with its direction"
+    pub enum ChooseFirstOrder {
+        /// A property, ascending.
+        str => Property(String),
+        /// A property with its direction: `asc` or `desc`.
+        map => Directed(Single<String>),
+    }
 }
 
 keywords! {
@@ -248,14 +249,15 @@ keywords! {
     }
 }
 
-/// `require`: which of a requirement's properties a document type must declare.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum RequiredProperties {
-    /// The one named.
-    One(String),
-    /// A combination of them.
-    Combination(RequiredCombination),
+shapes! {
+    /// `require`: which of a requirement's properties a document type must declare.
+    "a property or a combination"
+    pub enum RequiredProperties {
+        /// The one named.
+        str => One(String),
+        /// A combination of them.
+        map => Combination(RequiredCombination),
+    }
 }
 
 /// A combination of a requirement's properties.
@@ -268,14 +270,15 @@ pub enum RequiredCombination {
     AllOf(Vec<RequiredTerm>),
 }
 
-/// A term of a combination: a property, or a combination inside it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum RequiredTerm {
-    /// A property of the requirement.
-    Property(String),
-    /// A combination.
-    Combination(Nested<RequiredCombination>),
+shapes! {
+    /// A term of a combination: a property, or a combination inside it.
+    "a property or a combination"
+    pub enum RequiredTerm {
+        /// A property of the requirement.
+        str => Property(String),
+        /// A combination.
+        map => Combination(Nested<RequiredCombination>),
+    }
 }
 
 /// A condition on a document type, or on a property of it, that a reference reads from the

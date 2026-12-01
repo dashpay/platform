@@ -16,6 +16,7 @@ pub mod nested;
 pub mod property;
 pub mod reference;
 pub mod rule;
+mod shapes;
 pub mod support;
 
 use abilities::{

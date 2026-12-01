@@ -1,9 +1,8 @@
 //! An index of a document type.
 
 use super::keywords::keywords;
+use super::shapes::{names, shapes};
 use super::support::{OneOrMany, Single};
-use bincode::{Decode, DecodeUntrusted, Encode};
-use serde::{Deserialize, Serialize};
 
 keywords! {
     /// The keywords of an index.
@@ -55,15 +54,13 @@ keywords! {
     }
 }
 
-/// The order an index keeps a property in. An index keeps every property ascending: a query
-/// reads it in either direction.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum SortOrder {
-    /// Ascending.
-    Asc,
+names! {
+    /// The order an index keeps a property in. An index keeps every property ascending: a query
+    /// reads it in either direction.
+    pub enum SortOrder {
+        /// Ascending.
+        "asc" => Asc,
+    }
 }
 
 keywords! {
@@ -94,38 +91,38 @@ keywords! {
     }
 }
 
-/// `countable`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum Countable {
-    /// Written as `true` or `false`.
-    Flag(bool),
-    /// Written by name.
-    Mode(CountableMode),
+shapes! {
+    /// `countable`.
+    "a boolean or a way of counting"
+    pub enum Countable {
+        /// Written as `true` or `false`.
+        bool => Flag(bool),
+        /// Written by name.
+        str => Mode(CountableMode),
+    }
 }
 
-/// How an index counts.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum CountableMode {
-    /// It does not.
-    NotCountable,
-    /// It keeps a count.
-    Countable,
-    /// It keeps a count at every node, so a count can start at an offset.
-    CountableAllowingOffset,
+names! {
+    /// How an index counts.
+    pub enum CountableMode {
+        /// It does not.
+        "notCountable" => NotCountable,
+        /// It keeps a count.
+        "countable" => Countable,
+        /// It keeps a count at every node, so a count can start at an offset.
+        "countableAllowingOffset" => CountableAllowingOffset,
+    }
 }
 
-/// A ranking keyword.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum Ranked {
-    /// Written as `true` or `false`: at the index's last level.
-    Flag(bool),
-    /// At the levels named.
-    At(RankedAt),
+shapes! {
+    /// A ranking keyword.
+    "a boolean or an object naming levels"
+    pub enum Ranked {
+        /// Written as `true` or `false`: at the index's last level.
+        bool => Flag(bool),
+        /// At the levels named.
+        map => At(RankedAt),
+    }
 }
 
 keywords! {
@@ -172,12 +169,13 @@ keywords! {
     }
 }
 
-/// `skipIfAbsent`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum SkipIfAbsent {
-    /// Written as `true` or `false`: any of the index's properties.
-    Flag(bool),
-    /// The properties named.
-    Properties(Vec<String>),
+shapes! {
+    /// `skipIfAbsent`.
+    "a boolean or a list of properties"
+    pub enum SkipIfAbsent {
+        /// Written as `true` or `false`: any of the index's properties.
+        bool => Flag(bool),
+        /// The properties named.
+        seq => Properties(Vec<String>),
+    }
 }

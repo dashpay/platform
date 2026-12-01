@@ -5,9 +5,11 @@
 //! below zero is the only one written signed, and a number written with a fraction is finite.
 //! Each is held to that where it is built, read from JSON or decoded.
 
+use super::shapes::shapes;
 use bincode::error::DecodeError;
 use bincode::{Decode, DecodeUntrusted, Encode};
-use serde::de::{Error as _, MapAccess, Visitor};
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer, StrDeserializer};
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -223,7 +225,7 @@ checked_decoders!(SortedMap<T>, Vec<(String, T)>, decoded_sorted_map, T);
 
 /// One value, or a list of them: the keywords that take a name or several
 /// (`"terminal": "a"`, `"terminal": ["a", "b"]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum OneOrMany<T> {
     /// One value, written on its own.
@@ -239,6 +241,30 @@ impl<T> OneOrMany<T> {
             OneOrMany::One(value) => std::slice::from_ref(value),
             OneOrMany::Many(values) => values,
         }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for OneOrMany<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OneOrManyVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OneOrManyVisitor<T> {
+            type Value = OneOrMany<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a name or a list of names")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                T::deserialize(StrDeserializer::new(name)).map(OneOrMany::One)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, access: A) -> Result<Self::Value, A::Error> {
+                Vec::<T>::deserialize(SeqAccessDeserializer::new(access)).map(OneOrMany::Many)
+            }
+        }
+
+        deserializer.deserialize_any(OneOrManyVisitor(PhantomData))
     }
 }
 
@@ -279,10 +305,18 @@ impl<'de> Deserialize<'de> for Negative {
     }
 }
 
-/// A number written with a fraction or an exponent. It is finite: JSON writes no other.
-#[derive(Debug, Clone, Copy, PartialEq, Encode, Serialize)]
+/// A number written with a fraction or an exponent. It is finite: JSON writes no other. Two are
+/// equal when they are written the same, so `0.0` and `-0.0`, which a schema can tell apart and
+/// whose bytes differ, are two numbers.
+#[derive(Debug, Clone, Copy, Encode, Serialize)]
 #[serde(transparent)]
 pub struct Finite(f64);
+
+impl PartialEq for Finite {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
 
 impl Finite {
     /// `number`, when it is finite.
@@ -311,22 +345,82 @@ impl<'de> Deserialize<'de> for Finite {
     }
 }
 
-/// An integer a keyword takes as a literal, of either sign.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
+/// A whole number written with a fraction of zero or an exponent (`3.0`, `1e3`), which the
+/// rule language reads as the integer it equals. Kept as written, so the schema written back
+/// says what the author wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Serialize)]
+#[serde(transparent)]
+pub struct Whole(Finite);
+
+impl Whole {
+    /// `number`, when it is finite and has no fraction.
+    pub fn new(number: f64) -> Option<Self> {
+        Finite::new(number)
+            .filter(|_| number.fract() == 0.0)
+            .map(Whole)
+    }
+
+    /// The number.
+    pub fn get(self) -> f64 {
+        self.0.get()
+    }
+}
+
+/// The whole number decoded `number` is.
+fn decoded_whole(number: f64) -> Result<Whole, DecodeError> {
+    Whole::new(number).ok_or_else(|| other_form(format!("{number} is not a whole number")))
+}
+
+checked_decoders!(Whole, f64, decoded_whole);
+
+/// An integer a rule or a condition takes as a literal: an integer of either sign, or a whole
+/// number written as a float, which they read as the integer it equals.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum Integer {
     /// Zero or more.
     Unsigned(u64),
     /// Below zero.
     Signed(Negative),
+    /// A whole number written with a fraction of zero or an exponent.
+    Whole(Whole),
+}
+
+impl<'de> Deserialize<'de> for Integer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct IntegerVisitor;
+
+        impl Visitor<'_> for IntegerVisitor {
+            type Value = Integer;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("an integer, or a number with no fraction")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, integer: u64) -> Result<Integer, E> {
+                Ok(Integer::Unsigned(integer))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, integer: i64) -> Result<Integer, E> {
+                Ok(match Negative::new(integer) {
+                    Some(negative) => Integer::Signed(negative),
+                    None => Integer::Unsigned(integer.unsigned_abs()),
+                })
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<Integer, E> {
+                Whole::new(number)
+                    .map(Integer::Whole)
+                    .ok_or_else(|| E::custom(format!("{number} is not a whole number")))
+            }
+        }
+
+        deserializer.deserialize_any(IntegerVisitor)
+    }
 }
 
 /// A number a keyword takes as a literal: a bound, a divisor.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum Number {
     /// An integer of zero or more.
@@ -337,26 +431,61 @@ pub enum Number {
     Float(Finite),
 }
 
-/// A literal a comparison takes: a boolean, an integer or a text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum Scalar {
-    /// `true` or `false`.
-    Boolean(bool),
-    /// An integer.
-    Integer(Integer),
-    /// A text.
-    Text(String),
+impl<'de> Deserialize<'de> for Number {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NumberVisitor;
+
+        impl Visitor<'_> for NumberVisitor {
+            type Value = Number;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a number")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, integer: u64) -> Result<Number, E> {
+                Ok(Number::Unsigned(integer))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, integer: i64) -> Result<Number, E> {
+                Ok(match Negative::new(integer) {
+                    Some(negative) => Number::Signed(negative),
+                    None => Number::Unsigned(integer.unsigned_abs()),
+                })
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<Number, E> {
+                Finite::new(number)
+                    .map(Number::Float)
+                    .ok_or_else(|| E::custom(format!("{number} is not a finite number")))
+            }
+        }
+
+        deserializer.deserialize_any(NumberVisitor)
+    }
 }
 
-/// A literal a rule lists a value among: an integer or a text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum IntegerOrText {
-    /// An integer.
-    Integer(Integer),
-    /// A text.
-    Text(String),
+shapes! {
+    /// A literal a comparison takes: a boolean, an integer or a text.
+    "a boolean, an integer or a text"
+    pub enum Scalar {
+        /// `true` or `false`.
+        bool => Boolean(bool),
+        /// An integer.
+        number => Integer(Integer),
+        /// A text.
+        str => Text(String),
+    }
+}
+
+shapes! {
+    /// A literal a rule lists a value among: an integer or a text.
+    "an integer or a text"
+    pub enum IntegerOrText {
+        /// An integer.
+        number => Integer(Integer),
+        /// A text.
+        str => Text(String),
+    }
 }
 
 /// A value written as `{ "const": ... }`, which sets a literal apart from the name of a property
@@ -385,13 +514,39 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Constant<T> {
 
 /// A value where a keyword takes the name of a property or a literal written as
 /// `{ "const": ... }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum NameOrConstant<T> {
     /// The name of a property, or of a system value such as `$ownerId`.
     Name(String),
     /// A literal.
     Constant(Constant<T>),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for NameOrConstant<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NameOrConstantVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for NameOrConstantVisitor<T> {
+            type Value = NameOrConstant<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a name, or a literal written as `{ \"const\": ... }`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(NameOrConstant::Name(name.to_string()))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, access: A) -> Result<Self::Value, A::Error> {
+                // Read whole: a constant takes its one entry and refuses any other
+                Constant::<T>::deserialize(MapAccessDeserializer::new(access))
+                    .map(NameOrConstant::Constant)
+            }
+        }
+
+        deserializer.deserialize_any(NameOrConstantVisitor(PhantomData))
+    }
 }
 
 /// A keyword whose only value is `true`: it is written to say so, and never to deny it
@@ -566,6 +721,25 @@ mod tests {
             decoded::<Negative>(&encoded(-5i64)).expect("decodes").get(),
             -5
         );
+
+        // A whole number written as a float stays one, and is no other integer's form
+        assert_eq!(
+            serde_json::from_value::<Integer>(json!(3.0)).expect("reads"),
+            Integer::Whole(Whole::new(3.0).expect("whole"))
+        );
+        assert_eq!(
+            serde_json::to_value(Integer::Whole(Whole::new(3.0).expect("whole"))).expect("writes"),
+            json!(3.0)
+        );
+        assert!(serde_json::from_value::<Integer>(json!(3.5)).is_err());
+        assert_eq!(Whole::new(3.5), None);
+        let error = decoded::<Whole>(&encoded(3.5f64)).expect_err("expected 3.5 to be refused");
+        assert!(error.to_string().contains("not a whole number"), "{error}");
+
+        // Two numbers are equal when they are written the same
+        assert_eq!(Finite::new(0.0), Finite::new(0.0));
+        assert_ne!(Finite::new(0.0), Finite::new(-0.0));
+        assert_ne!(encoded(Finite::new(0.0)), encoded(Finite::new(-0.0)));
 
         // A number with a fraction is finite
         assert_eq!(Finite::new(f64::INFINITY), None);

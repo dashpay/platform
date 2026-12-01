@@ -6,9 +6,13 @@
 use super::keywords::keywords;
 use super::nested::Nested;
 use super::reference::Reference;
+use super::shapes::{names, shapes};
 use super::support::{Always, Finite, Negative, Number, OrderedMap};
 use bincode::{Decode, DecodeUntrusted, Encode};
-use serde::{Deserialize, Serialize};
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 
 keywords! {
     /// The keywords of a property.
@@ -92,77 +96,65 @@ keywords! {
     }
 }
 
-/// The value of `type`: one kind of value, or a list of kinds, any of which a value may be.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(untagged)]
-pub enum ValueTypes {
-    /// One kind.
-    One(ValueType),
-    /// Any of several kinds.
-    AnyOf(Vec<ValueType>),
+shapes! {
+    /// The value of `type`: one kind of value, or a list of kinds, any of which a value may be.
+    "a kind of value or a list of them"
+    pub enum ValueTypes {
+        /// One kind.
+        str => One(ValueType),
+        /// Any of several kinds.
+        seq => AnyOf(Vec<ValueType>),
+    }
 }
 
-/// A kind of value.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum ValueType {
-    /// Text.
-    String,
-    /// A whole number.
-    Integer,
-    /// A number.
-    Number,
-    /// `true` or `false`.
-    Boolean,
-    /// A list: bytes, or the elements of a typed array.
-    Array,
-    /// A group of named members.
-    Object,
-    /// Nothing.
-    Null,
+names! {
+    /// A kind of value.
+    pub enum ValueType {
+        /// Text.
+        "string" => String,
+        /// A whole number.
+        "integer" => Integer,
+        /// A number.
+        "number" => Number,
+        /// `true` or `false`.
+        "boolean" => Boolean,
+        /// A list: bytes, or the elements of a typed array.
+        "array" => Array,
+        /// A group of named members.
+        "object" => Object,
+        /// Nothing.
+        "null" => Null,
+    }
 }
 
-/// A named format a string follows.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-pub enum Format {
-    /// A calendar date.
-    #[serde(rename = "date")]
-    Date,
-    /// A date and a time.
-    #[serde(rename = "date-time")]
-    DateTime,
-    /// An email address.
-    #[serde(rename = "email")]
-    Email,
-    /// A host name.
-    #[serde(rename = "hostname")]
-    Hostname,
-    /// An email address that may hold characters beyond ASCII.
-    #[serde(rename = "idn-email")]
-    IdnEmail,
-    /// An IPv4 address.
-    #[serde(rename = "ipv4")]
-    Ipv4,
-    /// An IPv6 address.
-    #[serde(rename = "ipv6")]
-    Ipv6,
-    /// A regular expression.
-    #[serde(rename = "regex")]
-    Regex,
-    /// A time of day.
-    #[serde(rename = "time")]
-    Time,
-    /// A URI.
-    #[serde(rename = "uri")]
-    Uri,
+names! {
+    /// A named format a string follows.
+    pub enum Format {
+        /// A calendar date.
+        "date" => Date,
+        /// A date and a time.
+        "date-time" => DateTime,
+        /// An email address.
+        "email" => Email,
+        /// A host name.
+        "hostname" => Hostname,
+        /// An email address that may hold characters beyond ASCII.
+        "idn-email" => IdnEmail,
+        /// An IPv4 address.
+        "ipv4" => Ipv4,
+        /// An IPv6 address.
+        "ipv6" => Ipv6,
+        /// A regular expression.
+        "regex" => Regex,
+        /// A time of day.
+        "time" => Time,
+        /// A URI.
+        "uri" => Uri,
+    }
 }
 
 /// A value written out in a definition: a member of an `enum`, a `const`, an example.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
+#[derive(Debug, Clone, PartialEq, Serialize, Encode, Decode, DecodeUntrusted)]
 #[serde(untagged)]
 pub enum Literal {
     /// `null`.
@@ -183,6 +175,61 @@ pub enum Literal {
     Map(OrderedMap<Nested<Literal>>),
 }
 
+impl<'de> Deserialize<'de> for Literal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LiteralVisitor;
+
+        impl<'de> Visitor<'de> for LiteralVisitor {
+            type Value = Literal;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Literal, E> {
+                Ok(Literal::Null)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, flag: bool) -> Result<Literal, E> {
+                Ok(Literal::Boolean(flag))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, integer: u64) -> Result<Literal, E> {
+                Ok(Literal::Unsigned(integer))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, integer: i64) -> Result<Literal, E> {
+                Ok(match Negative::new(integer) {
+                    Some(negative) => Literal::Signed(negative),
+                    None => Literal::Unsigned(integer.unsigned_abs()),
+                })
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<Literal, E> {
+                Finite::new(number)
+                    .map(Literal::Float)
+                    .ok_or_else(|| E::custom(format!("{number} is not a finite number")))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Literal, E> {
+                Ok(Literal::Text(text.to_string()))
+            }
+
+            // A list and a group are read as they are visited, each value in them counted
+            // against the nesting bound before it is entered
+            fn visit_seq<A: SeqAccess<'de>>(self, access: A) -> Result<Literal, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(access)).map(Literal::List)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, access: A) -> Result<Literal, A::Error> {
+                OrderedMap::deserialize(MapAccessDeserializer::new(access)).map(Literal::Map)
+            }
+        }
+
+        deserializer.deserialize_any(LiteralVisitor)
+    }
+}
+
 keywords! {
     /// `generatedFrom`: the platform sets the property's value itself.
     pub struct GeneratedFrom {
@@ -195,32 +242,24 @@ keywords! {
     }
 }
 
-/// A function the platform generates a value with.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-pub enum SystemFunction {
-    /// The text in camel case.
-    #[serde(rename = "sys.stringTransformations.camelCase")]
-    CamelCase,
-    /// The text with its first letter in upper case.
-    #[serde(rename = "sys.stringTransformations.capitalize")]
-    Capitalize,
-    /// The text in lower case with the letters that look alike made one.
-    #[serde(rename = "sys.stringTransformations.homographSafeASCII")]
-    HomographSafeAscii,
-    /// The text in lower case.
-    #[serde(rename = "sys.stringTransformations.lowercase")]
-    Lowercase,
-    /// The text in snake case.
-    #[serde(rename = "sys.stringTransformations.snakeCase")]
-    SnakeCase,
-    /// The text in upper case.
-    #[serde(rename = "sys.stringTransformations.uppercase")]
-    Uppercase,
-    /// The decimals of the token a property names.
-    #[serde(rename = "sys.tokens.decimals")]
-    TokenDecimals,
+names! {
+    /// A function the platform generates a value with.
+    pub enum SystemFunction {
+        /// The text in camel case.
+        "sys.stringTransformations.camelCase" => CamelCase,
+        /// The text with its first letter in upper case.
+        "sys.stringTransformations.capitalize" => Capitalize,
+        /// The text in lower case with the letters that look alike made one.
+        "sys.stringTransformations.homographSafeASCII" => HomographSafeAscii,
+        /// The text in lower case.
+        "sys.stringTransformations.lowercase" => Lowercase,
+        /// The text in snake case.
+        "sys.stringTransformations.snakeCase" => SnakeCase,
+        /// The text in upper case.
+        "sys.stringTransformations.uppercase" => Uppercase,
+        /// The decimals of the token a property names.
+        "sys.tokens.decimals" => TokenDecimals,
+    }
 }
 
 keywords! {
@@ -239,12 +278,10 @@ keywords! {
     }
 }
 
-/// How bytes were encrypted.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
-)]
-pub enum EncryptionScheme {
-    /// A key shared by ECDH over secp256k1, then AES-256 in CBC mode.
-    #[serde(rename = "ecdh-secp256k1-aes256-cbc")]
-    EcdhSecp256k1Aes256Cbc,
+names! {
+    /// How bytes were encrypted.
+    pub enum EncryptionScheme {
+        /// A key shared by ECDH over secp256k1, then AES-256 in CBC mode.
+        "ecdh-secp256k1-aes256-cbc" => EcdhSecp256k1Aes256Cbc,
+    }
 }

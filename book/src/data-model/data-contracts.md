@@ -222,7 +222,7 @@ An author writes a document type as a document schema, a JSON object. `DocumentT
 ```rust
 let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)?;
 let bytes = definition.serialize_to_bytes()?;
-let schema_again = definition.to_schema()?;
+let schema_again = definition.to_schema(platform_version)?;
 ```
 
 - **Reading a schema is a translation, not a registration.** `try_from_schema` holds a schema to the shape of the grammar: every keyword it knows, each with a value of the kind the keyword takes. A keyword the grammar does not have, a value of another kind and a key named twice in one object are refused. Whether the document type the keywords describe is one a network admits is decided elsewhere.

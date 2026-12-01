@@ -22,9 +22,21 @@ use std::cell::Cell;
 ///
 /// A schema registration admits is at most 256 values deep (`max_depth`), and a property
 /// nested in an object sits two values deeper than the object (under its `properties`, then
-/// under its own name), so every nesting of properties a schema can register stays within the
-/// bound. A literal nests one value a level: a list of an `enum`, a `const` or an `examples`
-/// nested deeper than the bound has no definition.
+/// under its own name), so every nesting of objects a schema can register stays within the
+/// bound. Two things nest one value a level, and so can be registered deeper than a definition
+/// holds them: a `contains` inside a `contains`, and a list inside a list among the literals of
+/// an `enum`, a `const` or an `examples`. A schema nesting either past the bound has no
+/// definition, and is refused when it is read. No document type registered on mainnet or
+/// testnet nests anywhere near it (the contract corpus test reads every one of them).
+///
+/// The bound is what keeps the recursion that reads, writes, encodes and decodes a definition
+/// within a thread's stack, on bytes anyone can send. The deepest objects registration admits
+/// take under 1 MiB of it in an optimized build and under 4 MiB in an unoptimized one, each way.
+/// A node's workers have 8 MiB (`drive-abci`, `rs-dapi`). A client on a smaller stack, such as
+/// a WebAssembly one of 1 MiB, has less to spare at such a depth.
+///
+/// The bound is part of what generation 0 decodes: it can be raised in a later generation, and
+/// never lowered in this one.
 pub const MAX_DEFINITION_DEPTH: usize = 128;
 
 std::thread_local! {
@@ -175,7 +187,7 @@ mod tests {
     /// An unoptimized build nests to the bound in more stack than a test thread has.
     fn on_a_large_stack(checks: impl FnOnce() + Send + 'static) {
         std::thread::Builder::new()
-            .stack_size(64 * 1024 * 1024)
+            .stack_size(8 * 1024 * 1024)
             .spawn(checks)
             .expect("expected the thread to start")
             .join()
