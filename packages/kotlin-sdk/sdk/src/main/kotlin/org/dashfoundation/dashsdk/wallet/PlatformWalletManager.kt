@@ -1667,6 +1667,47 @@ class PlatformWalletManager(
     }
 
     /**
+     * Run one platform-address sync pass across all registered wallets now —
+     * port of Swift's `syncPlatformAddressNow()`
+     * (`PlatformWalletManagerAddressSync.swift`). Independent of the
+     * background loop: it never starts or stops it, so it is safe to call
+     * while the loop runs. Returns once the pass ends (network-bound,
+     * seconds); returns without doing anything when a pass is already in
+     * flight. Per-wallet failures do not throw; they arrive on [syncEvents]
+     * like the loop's, and the pass updates [lastPlatformAddressSyncUnixSeconds].
+     *
+     * Cancelling the caller does not interrupt a pass already started in
+     * native code; it finishes in the background.
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure
+     *   (for example after [close]).
+     */
+    suspend fun syncPlatformAddressNow() = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncNow(managerHandle) }
+    }
+
+    /**
+     * Whether a platform-address sync pass is in flight right now (from the
+     * loop or [syncPlatformAddressNow]) — port of Swift's
+     * `isPlatformAddressSyncing()` (`PlatformWalletManagerAddressSync.swift`).
+     * Distinct from
+     * [isPlatformAddressSyncRunning], which reports whether the loop is alive.
+     */
+    suspend fun isPlatformAddressSyncing(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncIsSyncing(managerHandle) }
+    }
+
+    /**
+     * Unix seconds of the last completed platform-address sync pass, or 0
+     * when none has run on this manager — port of Swift's
+     * `lastPlatformAddressSyncUnixSeconds()`
+     * (`PlatformWalletManagerAddressSync.swift`).
+     */
+    suspend fun lastPlatformAddressSyncUnixSeconds(): Long = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.platformAddressSyncLastSyncUnixSeconds(managerHandle) }
+    }
+
+    /**
      * Whether the native manager has frozen its durable sync watermark this
      * session (dashpay/platform#4069). `true` means the wallet-event adapter
      * had a persistence `store()` rejected — the one remaining fault trigger;
