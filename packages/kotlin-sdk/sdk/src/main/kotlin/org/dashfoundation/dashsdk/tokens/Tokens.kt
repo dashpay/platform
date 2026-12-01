@@ -357,7 +357,8 @@ enum class TokenDistributionType(val value: Int) {
  * MaxSupply (tag 0), MarketplaceTradeMode (tag 1),
  * NewTokensDestinationIdentity (tag 2), MintingAllowChoosingDestination
  * (tag 3), MainControlGroup (tag 4), MinimumPoolNotesForOutgoing (tag 5)
- * and the 26 items that name who may do something (tags 6 to 31);
+ * the 26 items that name who may do something (tags 6 to 31),
+ * Conventions (tag 32) and PerpetualDistribution (tag 33);
  * this type offers only MaxSupply so far, and the other variants are a
  * follow-up here, not on the Rust side.
  */

@@ -2,7 +2,7 @@ import XCTest
 import SwiftDashSDK
 @testable import SwiftExampleApp
 
-/// What the mint destination, main control group and permissions forms turn their
+/// What the mint destination, main control group, permissions and conventions forms turn their
 /// controls into: the `TokenConfigChange` they submit, or nil while the
 /// text field does not hold a value of the item's type.
 final class TokenConfigChangeInputTests: XCTestCase {
@@ -132,5 +132,132 @@ final class TokenConfigChangeInputTests: XCTestCase {
                 groupText
             )
         }
+    }
+
+    func testShouldSubmitTheConventionsTheRowsAndTheDecimalsFieldHold() {
+        let rows = [
+            TokenLocalizationRow(
+                languageCode: " en ", singularForm: "Token ", pluralForm: " Tokens", shouldCapitalize: true
+            ),
+            TokenLocalizationRow(
+                languageCode: "pl", singularForm: "żeton", pluralForm: "żetony", shouldCapitalize: false
+            ),
+        ]
+        XCTAssertEqual(
+            TokenUpdateConventionsActionView.change(rows: rows, decimalsText: " 2\n"),
+            .conventions(
+                TokenConventions(
+                    localizations: [
+                        "en": TokenNameLocalization(
+                            shouldCapitalize: true, singularForm: "Token", pluralForm: "Tokens"
+                        ),
+                        "pl": TokenNameLocalization(
+                            shouldCapitalize: false, singularForm: "żeton", pluralForm: "żetony"
+                        ),
+                    ],
+                    decimals: 2
+                )
+            )
+        )
+    }
+
+    /// Which names and decimals a token may have is not the form's decision.
+    func testShouldSubmitConventionsWithoutCheckingTheNames() {
+        XCTAssertEqual(
+            TokenUpdateConventionsActionView.change(rows: [], decimalsText: "255"),
+            .conventions(TokenConventions(localizations: [:], decimals: 255))
+        )
+        XCTAssertEqual(
+            TokenUpdateConventionsActionView.change(
+                rows: [TokenLocalizationRow(languageCode: "de")],
+                decimalsText: "0"
+            ),
+            .conventions(
+                TokenConventions(
+                    localizations: [
+                        "de": TokenNameLocalization(
+                            shouldCapitalize: false, singularForm: "", pluralForm: ""
+                        ),
+                    ],
+                    decimals: 0
+                )
+            )
+        )
+    }
+
+    func testShouldSubmitNothingWhileTheDecimalsFieldIsNotANumberFrom0To255() {
+        for text in ["", "256", "-1", "eight", "1.5"] {
+            XCTAssertNil(
+                TokenUpdateConventionsActionView.change(rows: [], decimalsText: text),
+                text
+            )
+        }
+    }
+
+    func testShouldSubmitNothingWhileTwoRowsNameTheSameLanguageCode() {
+        let rows = [
+            TokenLocalizationRow(languageCode: "en", singularForm: "Token", pluralForm: "Tokens"),
+            TokenLocalizationRow(languageCode: " en", singularForm: "Coin", pluralForm: "Coins"),
+        ]
+        XCTAssertNil(TokenUpdateConventionsActionView.change(rows: rows, decimalsText: "8"))
+    }
+
+    func testShouldStartFromTheConventionsTheStoredContractHolds() throws {
+        let json = #"{"tokens":{"0":{"conventions":{"$formatVersion":"0","localizations":{"pl":{"$formatVersion":"0","shouldCapitalize":false,"singularForm":"żeton","pluralForm":"żetony"},"en":{"$formatVersion":"0","shouldCapitalize":true,"singularForm":"Token","pluralForm":"Tokens"}},"decimals":2}}}}"#
+        let contract = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        let conventions = TokenUpdateConventionsActionView.storedConventions(
+            contract: contract, position: 0
+        )
+        XCTAssertEqual(
+            conventions,
+            TokenConventions(
+                localizations: [
+                    "en": TokenNameLocalization(
+                        shouldCapitalize: true, singularForm: "Token", pluralForm: "Tokens"
+                    ),
+                    "pl": TokenNameLocalization(
+                        shouldCapitalize: false, singularForm: "żeton", pluralForm: "żetony"
+                    ),
+                ],
+                decimals: 2
+            )
+        )
+        let rows = TokenUpdateConventionsActionView.rows(of: conventions)
+        XCTAssertEqual(rows.map(\.languageCode), ["en", "pl"])
+        XCTAssertEqual(rows.map(\.shouldCapitalize), [true, false])
+        // Submitting the rows unchanged sends the conventions the contract holds.
+        XCTAssertEqual(
+            TokenUpdateConventionsActionView.change(rows: rows, decimalsText: "2"),
+            conventions.map(TokenConfigChange.conventions)
+        )
+        XCTAssertEqual(
+            TokenUpdateConventionsActionView.summary(of: conventions),
+            "en: Token / Tokens, pl: żeton / żetony; 2 decimals"
+        )
+    }
+
+    /// The form starts empty instead of from conventions it could only guess.
+    func testShouldReadNoConventionsFromAContractThatDoesNotHoldThemInRsDppsForm() throws {
+        XCTAssertNil(TokenUpdateConventionsActionView.storedConventions(contract: nil, position: 0))
+        for json in [
+            #"{}"#,
+            #"{"tokens":{"1":{"conventions":{"localizations":{},"decimals":8}}}}"#,
+            #"{"tokens":{"0":{}}}"#,
+            #"{"tokens":{"0":{"conventions":{"localizations":{}}}}}"#,
+            #"{"tokens":{"0":{"conventions":{"localizations":{},"decimals":256}}}}"#,
+            #"{"tokens":{"0":{"conventions":{"localizations":{"en":{"singularForm":"Token","pluralForm":"Tokens"}},"decimals":8}}}}"#,
+        ] {
+            let contract = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            )
+            XCTAssertNil(
+                TokenUpdateConventionsActionView.storedConventions(contract: contract, position: 0),
+                json
+            )
+        }
+        XCTAssertEqual(TokenUpdateConventionsActionView.rows(of: nil), [])
+        XCTAssertEqual(TokenUpdateConventionsActionView.summary(of: nil), "Not stored")
     }
 }

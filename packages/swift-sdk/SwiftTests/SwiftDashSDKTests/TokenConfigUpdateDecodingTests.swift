@@ -21,6 +21,61 @@ final class TokenConfigUpdateDecodingTests: XCTestCase {
         XCTAssertEqual(TokenConfigChange.mintingAllowChoosingDestination(true).ffiTag, 3)
         XCTAssertEqual(TokenConfigChange.mainControlGroup(position: nil).ffiTag, 4)
         XCTAssertEqual(TokenConfigChange.minimumPoolNotesForOutgoing(1).ffiTag, 5)
+        XCTAssertEqual(
+            TokenConfigChange.conventions(TokenConventions(localizations: [:], decimals: 8)).ffiTag,
+            32
+        )
+    }
+
+    /// The payload is the one the FFI's `should_decode_conventions_under_tag_32`
+    /// test decodes, character for character.
+    func testShouldRenderTheConventionsPayloadInRsDppsJsonForm() {
+        let conventions = TokenConventions(
+            localizations: [
+                "pl": TokenNameLocalization(
+                    shouldCapitalize: false, singularForm: "żeton", pluralForm: "żetony"
+                ),
+                "en": TokenNameLocalization(
+                    shouldCapitalize: true, singularForm: "Token", pluralForm: "Tokens"
+                ),
+            ],
+            decimals: 2
+        )
+        XCTAssertEqual(
+            TokenConfigChange.conventions(conventions).payloadJSON(),
+            #"{"conventions":{"$formatVersion":"0","decimals":2,"localizations":{"en":{"$formatVersion":"0","pluralForm":"Tokens","shouldCapitalize":true,"singularForm":"Token"},"pl":{"$formatVersion":"0","pluralForm":"żetony","shouldCapitalize":false,"singularForm":"żeton"}}}}"#
+        )
+    }
+
+    /// A name is JSON text whatever the user typed into it.
+    func testShouldEscapeTheNamesOfTheConventionsPayload() throws {
+        let singular = #"a "quoted" \ name / with"# + "\na line break"
+        let conventions = TokenConventions(
+            localizations: [
+                "en": TokenNameLocalization(
+                    shouldCapitalize: false, singularForm: singular, pluralForm: "names"
+                ),
+            ],
+            decimals: 0
+        )
+        let payload = TokenConfigChange.conventions(conventions).payloadJSON()
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+        )
+        let sent = try XCTUnwrap(object["conventions"] as? [String: Any])
+        let localizations = try XCTUnwrap(sent["localizations"] as? [String: [String: Any]])
+        XCTAssertEqual(localizations["en"]?["singularForm"] as? String, singular)
+        XCTAssertEqual(sent["decimals"] as? Int, 0)
+    }
+
+    /// No localizations and the largest decimals are still sent as they are:
+    /// whether a token may have them is not this SDK's decision.
+    func testShouldRenderConventionsWithoutLocalizations() {
+        XCTAssertEqual(
+            TokenConfigChange.conventions(TokenConventions(localizations: [:], decimals: 255))
+                .payloadJSON(),
+            #"{"conventions":{"$formatVersion":"0","decimals":255,"localizations":{}}}"#
+        )
     }
 
     /// The 26 rule items take tags 6 to 31 in the order of the FFI's

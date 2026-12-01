@@ -517,16 +517,12 @@ enum TokenActionResolver {
             ))
         }
 
-        // Conventions
+        // Conventions. Not gated on the cached rule: the wallet builds the
+        // update from the live contract and Platform decides whether this
+        // identity may make the change.
         rows.append(ResolvedTokenAction(
             kind: .setConventions,
-            permission: TokenActionEvaluator.evaluate(
-                rule: token.conventionsChangeRules,
-                feature: "Conventions change",
-                identity: identity,
-                contract: contract,
-                token: token
-            )
+            permission: .allowed
         ))
 
         // Max supply
@@ -1269,12 +1265,12 @@ struct TokenActionPermissionsView: View {
             TokenUpdateMainControlGroupActionView(token: token, identity: identity)
         case .updatePermissions:
             TokenUpdateActionTakersActionView(token: token, identity: identity)
-        case .setConventions, .changeDistribution:
-            // Set Conventions / Change Distribution editors are out of
-            // scope for the current wave — full localization tables
-            // and distribution-schedule editors aren't ready yet.
-            // Surface that explicitly so the row doesn't read like a
-            // bug.
+        case .setConventions:
+            TokenUpdateConventionsActionView(token: token, identity: identity)
+        case .changeDistribution:
+            // No editor: Platform refuses a change of the perpetual
+            // distribution as an unsupported feature, and there is no
+            // configuration item for the pre-programmed one.
             TokenActionPlaceholderView(kind: row.kind, status: .deferredToFutureRelease)
         }
     }

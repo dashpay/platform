@@ -1017,6 +1017,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
 ///   `{"actionTakers":<takers>}`, where `<takers>` is one of `{"$type":"noOne"}`,
 ///   `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
 ///   `{"$type":"identity","identity":"<base58>"}` or `{"$type":"group","position":<u16>}`.
+/// - `32` (Conventions): `{"conventions":<conventions>}`, where `<conventions>` is rs-dpp's
+///   JSON form of a `TokenConfigurationConvention`, e.g.
+///   `{"conventions":{"$formatVersion":"0","localizations":{"en":{"$formatVersion":"0","shouldCapitalize":true,"singularForm":"Token","pluralForm":"Tokens"}},"decimals":8}}`.
+/// - `33` (PerpetualDistribution): `{"perpetualDistribution":<distribution>}`, where
+///   `<distribution>` is rs-dpp's JSON form of a `TokenPerpetualDistribution`, or
+///   `{"perpetualDistribution":null}` to remove it. At protocol version 16 Platform refuses
+///   every change of this item (consensus code 10006).
 ///
 /// Returns the outcome JSON of `platform_wallet_token_update_config_and_refresh`
 /// (pending, applied with the refreshed contract, or applied but not
