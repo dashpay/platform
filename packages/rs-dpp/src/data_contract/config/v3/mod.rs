@@ -1,32 +1,17 @@
 use crate::data_contract::config;
 use crate::data_contract::config::moderation::ContractModerationConfig;
+use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
-use crate::serialization::{json_safe_fields, JsonSafeFields};
+use crate::serialization::json_safe_fields;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::Value;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
-
-/// The declaration of one shared role, as the contract writes it: the grammar a document
-/// type's `ownerRefersTo` takes, limited to what an identity can be found by in the same
-/// contract. It is parsed with each document type that names it as the declaring type, so
-/// the config keeps it as written.
-#[derive(Serialize, Deserialize, Encode, Decode, Debug, Clone, PartialEq, DecodeUntrusted)]
-#[serde(transparent)]
-pub struct ContractRoleDeclaration(pub Value);
-
-// The config derives `Eq`. A value decoded from bytes may hold a NaN, for which this equality is
-// not reflexive. Nothing decides by it: an update compares the roles as the role grammar reads
-// them (`validate_update` 3), and registration refuses a role the grammar does not read.
-impl Eq for ContractRoleDeclaration {}
-
-// Its JSON is the declaration's own, as the contract writes it.
-#[cfg(feature = "json-conversion")]
-impl JsonSafeFields for ContractRoleDeclaration {}
 
 /// Config V3: V2 plus the contract's shared roles.
 ///
@@ -66,15 +51,43 @@ pub struct DataContractConfigV3 {
     pub moderation: Option<ContractModerationConfig>,
     /// The contract's shared roles, by name, which the `permissions` rules of its document
     /// types name as `@<name>`.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub roles: BTreeMap<String, ContractRoleDeclaration>,
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_roles"
+    )]
+    pub roles: BTreeMap<String, ContractRole>,
+}
+
+/// The roles of a config, by name, each read on its own so that a refusal names the role.
+fn deserialize_roles<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ContractRole>, D::Error> {
+    read_roles(BTreeMap::<String, Value>::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
+/// `declared`, each role read from its declaration; the refusal of one names it.
+fn read_roles(declared: BTreeMap<String, Value>) -> Result<BTreeMap<String, ContractRole>, String> {
+    declared
+        .into_iter()
+        .map(|(name, declaration)| {
+            let role =
+                platform_value::from_value::<ContractRole>(declaration).map_err(|error| {
+                    let reason = match error {
+                        platform_value::Error::SerdeDeserializationError(reason) => reason,
+                        error => error.to_string(),
+                    };
+                    format!("config.roles role \"{name}\" {reason}")
+                })?;
+            Ok((name, role))
+        })
+        .collect()
 }
 
 /// Trait representing getters for `DataContractConfigV3`
 pub trait DataContractConfigGettersV3: DataContractConfigGettersV2 {
     /// The contract's shared roles, by name: `None` for every config below V3, which cannot
     /// declare any, so that a config sent without them is told apart from one keeping none.
-    fn roles(&self) -> Option<&BTreeMap<String, ContractRoleDeclaration>>;
+    fn roles(&self) -> Option<&BTreeMap<String, ContractRole>>;
 }
 
 impl Default for DataContractConfigV3 {
@@ -99,8 +112,11 @@ impl DataContractConfigV3 {
             .get(config::property::ROLES)
             .filter(|value| !value.is_null())
             .map(|value| {
-                platform_value::from_value::<BTreeMap<String, ContractRoleDeclaration>>(
-                    value.clone(),
+                platform_value::from_value::<BTreeMap<String, Value>>(value.clone()).and_then(
+                    |declared| {
+                        read_roles(declared)
+                            .map_err(platform_value::Error::SerdeDeserializationError)
+                    },
                 )
             })
             .transpose()?
@@ -164,22 +180,26 @@ mod tests {
         DataContractConfig::V3(DataContractConfigV3 {
             roles: BTreeMap::from([(
                 "member".to_string(),
-                ContractRoleDeclaration(platform_value!({
+                platform_value::from_value::<ContractRole>(platform_value!({
+                    "$formatVersion": "0",
                     "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." },
-                })),
+                }))
+                .expect("the role reads"),
             )]),
             ..DataContractConfigV3::default()
         })
     }
 
-    /// A config V3 is tagged `"3"`, and its roles travel by name.
+    /// A config V3 is tagged `"3"`, and its roles travel by name, each with its own format
+    /// version.
     #[test]
     fn should_round_trip_a_config_v3_through_json() {
         let config = with_a_role();
         let json = serde_json::to_value(&config).expect("the config serializes");
         assert_eq!(json["$formatVersion"], "3");
+        assert_eq!(json["roles"]["member"]["$formatVersion"], "0");
         assert_eq!(json["roles"]["member"]["documentType"], "member");
         let read_back: DataContractConfig =
             serde_json::from_value(json).expect("the config deserializes");
@@ -219,6 +239,39 @@ mod tests {
                 .config_valid_for_platform_version(&TEST_PLATFORM_V5)
                 .version(),
             3
+        );
+    }
+
+    /// A role refused as it is read names itself, whichever way the config is read.
+    #[test]
+    fn should_name_the_role_a_config_read_refuses() {
+        let declaration = platform_value!({
+            "$formatVersion": "0",
+            "type": "deletableDocument",
+            "documentType": "member",
+            "findBy": { "identityId": "$ownerId" },
+        });
+        let config = platform_value!({
+            "$formatVersion": "3",
+            "roles": { "member": declaration.clone() },
+        });
+        let read = platform_value::from_value::<DataContractConfig>(config);
+        assert!(
+            read.as_ref().is_err_and(|error| error.to_string().contains(
+                "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\""
+            )),
+            "{read:?}"
+        );
+        let contract = BTreeMap::from([(
+            config::property::ROLES.to_string(),
+            platform_value!({ "member": declaration }),
+        )]);
+        let read = DataContractConfigV3::get_contract_configuration_properties_v3(&contract);
+        assert!(
+            read.as_ref().is_err_and(|error| error.to_string().contains(
+                "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\""
+            )),
+            "{read:?}"
         );
     }
 

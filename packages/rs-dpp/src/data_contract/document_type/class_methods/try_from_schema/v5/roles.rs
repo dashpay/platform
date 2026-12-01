@@ -106,31 +106,6 @@ fn is_creation_time(property: SystemProperty) -> bool {
     )
 }
 
-/// The role declared as `declaration`, read in the role grammar, without the declaring type:
-/// what its leaves find, and how, judged as registration judges a role
-/// ([`role_target_refusal`]). The refusal is the rest of a message naming the role.
-pub(super) fn parse_role_target(
-    declaration: &Value,
-    platform_version: &PlatformVersion,
-) -> Result<RoleTarget, String> {
-    let target = read_role_declaration(declaration)?;
-    match role_target_refusal(&target, platform_version) {
-        Some(refusal) => Err(refusal),
-        None => Ok(target),
-    }
-}
-
-/// The role `declaration` as the role grammar reads it, `None` for a declaration the grammar
-/// refuses: what a contract update compares the roles it keeps by, so that the order of a
-/// declaration's keys or the integer type of a value makes no difference, and what contract
-/// create state validation reads the leaves naming another contract from.
-pub fn parsed_role_declaration(
-    declaration: &Value,
-    platform_version: &PlatformVersion,
-) -> Option<RoleTarget> {
-    parse_role_target(declaration, platform_version).ok()
-}
-
 /// The role `declaration` as the role grammar reads it, whatever the protocol version: the
 /// form a role's JSON and platform value take, read back ([`RoleTarget`]'s `Deserialize`). It
 /// refuses what has no place in the grammar (see the module documentation): a declaration of
@@ -152,7 +127,7 @@ pub fn read_role_declaration(declaration: &Value) -> Result<RoleTarget, String> 
 /// property of the acted-on document for two keys; a by-id leaf naming no actor; a `where`
 /// bounding by a system time that changes with every write. The refusal is the rest of a
 /// message naming the role.
-pub(super) fn role_target_refusal(
+pub(in crate::data_contract) fn role_target_refusal(
     target: &RoleTarget,
     platform_version: &PlatformVersion,
 ) -> Option<String> {
@@ -632,16 +607,16 @@ fn document_reads<'a>(leaf: RoleLeaf<'a>) -> Vec<&'a str> {
     reads
 }
 
-/// The role `role`, declared as `declaration`, as the document type `declaring`, named
-/// `type_name`, reads it: its target ([`parse_role_target`]); every value it reads of the
-/// acted-on document a stored (not transient), required single value of the type, frozen once
-/// written and not under a field the type's moderators change; the id property of a by-id leaf an identifier;
-/// a creation time a `where` bounds by one the type records.
+/// The role `role`, `target` as the config holds it, as the document type `declaring`, named
+/// `type_name`, reads it: a role registration takes ([`role_target_refusal`]); every value it
+/// reads of the acted-on document a stored (not transient), required single value of the type,
+/// frozen once written and not under a field the type's moderators change; the id property of a
+/// by-id leaf an identifier; a creation time a `where` bounds by one the type records.
 pub(super) fn parse_role(
     declaring: &DocumentTypeV2,
     type_name: &str,
     role: &str,
-    declaration: &Value,
+    target: &RoleTarget,
     platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, DataContractError> {
     let error = |message: String| {
@@ -649,7 +624,9 @@ pub(super) fn parse_role(
             "document type \"{type_name}\" names the role \"@{role}\", which {message}"
         ))
     };
-    let target = parse_role_target(declaration, platform_version).map_err(error)?;
+    if let Some(refusal) = role_target_refusal(target, platform_version) {
+        return Err(error(refusal));
+    }
     let declaring_ref = DocumentTypeRef::V2(declaring);
     for (leaf_path, leaf) in target.leaves_with_paths() {
         let at = located(&leaf_path);
@@ -729,5 +706,5 @@ pub(super) fn parse_role(
             }
         }
     }
-    Ok(target)
+    Ok(target.clone())
 }

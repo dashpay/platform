@@ -19,9 +19,9 @@ pub use contract::{
     role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
     RoleWhereEntry, RoleWhereRefusal,
 };
-pub use roles::parsed_role_declaration;
 pub(crate) use roles::read_role_declaration;
 
+use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -259,7 +259,7 @@ pub(super) fn parse_permissions(
             document_type,
             type_name,
             &role,
-            &declaration.0,
+            declaration.target(),
             platform_version,
         )?;
         parsed_roles.insert(role, target);

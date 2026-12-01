@@ -93,12 +93,12 @@ fn should_open_staff_not_bound_to_the_scope() {
 #[test]
 fn should_open_staff_appointed_through_another_key_of_the_source() {
     let mut contract = forge();
-    contract["config"]["roles"]["otherOwner"] = json!({
+    contract["config"]["roles"]["otherOwner"] = versioned_role(json!({
         "type": "permanentDocument",
         "documentType": "repository",
         "findBy": { "$id": "upstreamId" },
         "where": { "$ownerId": "$actorId" }
-    });
+    }));
     let maintainer = &mut contract["documentSchemas"]["maintainer"];
     maintainer["properties"]["upstreamId"] = json!({ "type": "identifier", "position": 2 });
     maintainer["required"] = json!(["repositoryId", "identityId", "upstreamId"]);
@@ -112,11 +112,11 @@ fn should_open_staff_appointed_through_another_key_of_the_source() {
 fn should_open_a_scope_owner_leaf_on_a_reusable_key_or_a_scope_that_may_go() {
     // By a unique name: a global leaf on a type anyone creates
     let mut by_name = forge();
-    by_name["config"]["roles"]["repoOwner"] = json!({
+    by_name["config"]["roles"]["repoOwner"] = versioned_role(json!({
         "type": "permanentDocument",
         "documentType": "repository",
         "findBy": { "$ownerId": ".", "name": "repositoryName" }
-    });
+    }));
     let repository = &mut by_name["documentSchemas"]["repository"];
     repository["properties"]["name"]["maxLength"] = json!(63);
     repository["indices"] = json!([{
@@ -170,7 +170,7 @@ fn should_open_staff_appointing_their_own_role() {
 
     // Two staff roles appointing each other
     let mut contract = forge();
-    contract["config"]["roles"]["reviewer"] = staff_leaf("reviewer");
+    contract["config"]["roles"]["reviewer"] = versioned_role(staff_leaf("reviewer"));
     contract["documentSchemas"]["reviewer"] = staff_type(json!("@maintainer"));
     contract["documentSchemas"]["maintainer"]["permissions"]["repoOwnerAppoints"]["roles"] =
         json!("@reviewer");
@@ -190,7 +190,7 @@ fn should_close_a_staff_chain_through_at_most_four_roles() {
             } else {
                 format!("@lead{}", level - 1)
             };
-            contract["config"]["roles"][&name] = staff_leaf(&name);
+            contract["config"]["roles"][&name] = versioned_role(staff_leaf(&name));
             contract["documentSchemas"][&name] = staff_type(json!(creator));
         }
         with_issue_triage(contract, "deepTriage", &format!("lead{leads}"))
@@ -264,7 +264,7 @@ fn should_root_a_scope_only_through_its_owner() {
 #[test]
 fn should_keep_a_scope_closed_role_open_inside_a_global_roles_source() {
     let mut contract = forge();
-    contract["config"]["roles"]["contributor"] = find_by_identity("contributor");
+    contract["config"]["roles"]["contributor"] = versioned_role(find_by_identity("contributor"));
     contract["documentSchemas"]["contributor"] = json!({
         "type": "object",
         "documentsMutable": false,
@@ -294,7 +294,8 @@ fn should_trust_a_staff_owner_only_when_the_scope_owner_alone_appoints() {
     let with_creators = |creators: Value| {
         let mut contract = forge();
         contract["config"]["roles"]["maintainer"]["where"] = json!({ "active": { "const": true } });
-        contract["config"]["roles"]["leadMaintainer"] = staff_leaf("leadMaintainer");
+        contract["config"]["roles"]["leadMaintainer"] =
+            versioned_role(staff_leaf("leadMaintainer"));
         contract["documentSchemas"]["leadMaintainer"] = staff_type(json!("@repoOwner"));
         let maintainer = &mut contract["documentSchemas"]["maintainer"];
         maintainer["documentsMutable"] = json!(true);
@@ -326,13 +327,13 @@ fn should_open_a_staff_seat_that_changes_hands() {
 #[test]
 fn should_open_an_any_of_across_scopes_or_with_an_open_leaf() {
     let mut contract = forge();
-    contract["config"]["roles"]["orgOwner"] = json!({
+    contract["config"]["roles"]["orgOwner"] = versioned_role(json!({
         "type": "permanentDocument",
         "documentType": "organisation",
         "findBy": { "$id": "orgId" },
         "where": { "$ownerId": "$actorId" }
-    });
-    contract["config"]["roles"]["staff"] = json!({
+    }));
+    contract["config"]["roles"]["staff"] = versioned_role(json!({
         "anyOf": [
             staff_leaf("maintainer"),
             {
@@ -341,7 +342,7 @@ fn should_open_an_any_of_across_scopes_or_with_an_open_leaf() {
                 "findBy": { "orgId": "orgId", "identityId": "." }
             }
         ]
-    });
+    }));
     contract["documentSchemas"]["organisation"] = json!({
         "type": "object",
         "documentsMutable": false,
@@ -386,9 +387,9 @@ fn should_open_an_any_of_across_scopes_or_with_an_open_leaf() {
 
     // A staff leaf beside a leaf anyone may hold
     let mut contract = forge();
-    contract["config"]["roles"]["staffOrProfile"] = json!({
+    contract["config"]["roles"]["staffOrProfile"] = versioned_role(json!({
         "anyOf": [staff_leaf("maintainer"), find_by_identity("profile")]
-    });
+    }));
     contract["documentSchemas"]["profile"] = membership_type(
         json!({}),
         json!({
@@ -466,13 +467,14 @@ fn should_refuse_a_role_find_by_reading_one_property_for_two_keys() {
 /// a staff seat that can be traded moves its role with it.
 #[test]
 fn should_open_a_scope_root_inside_an_expression_or_elsewhere_and_a_traded_seat() {
-    let repo_owner = forge()["config"]["roles"]["repoOwner"].clone();
+    let repo_owner = as_operand(forge()["config"]["roles"]["repoOwner"].clone());
 
     // Inside an expression, beside another leaf
     let mut in_expression = forge();
     let mut named = repo_owner.clone();
     named["where"] = json!({ "$ownerId": "$actorId", "name": { "const": "core" } });
-    in_expression["config"]["roles"]["repoOwner"] = json!({ "anyOf": [repo_owner.clone(), named] });
+    in_expression["config"]["roles"]["repoOwner"] =
+        versioned_role(json!({ "anyOf": [repo_owner.clone(), named] }));
     refused_in_staff_triage(&in_expression, "repoOwner");
 
     // In another contract

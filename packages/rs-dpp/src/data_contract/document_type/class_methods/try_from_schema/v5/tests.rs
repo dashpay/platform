@@ -13,8 +13,8 @@ use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use crate::tests::fixtures::document_permissions::{
-    base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
-    membership_type, tasks,
+    as_operand, base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
+    membership_type, tasks, versioned_role,
 };
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::util::hash::hash_single;
@@ -598,7 +598,7 @@ fn should_read_the_actor_as_an_identifier_only() {
 
 fn club_with_member_role(role: Value) -> Value {
     let mut contract = club();
-    contract["config"]["roles"]["member"] = role;
+    contract["config"]["roles"]["member"] = versioned_role(role);
     contract
 }
 
@@ -628,11 +628,12 @@ fn should_refuse_a_role_outside_the_role_grammar() {
 #[test]
 fn should_refuse_a_role_name_outside_the_role_name_grammar_or_too_many_roles() {
     let mut contract = club();
-    contract["config"]["roles"]["9lives"] = find_by_identity("member");
+    contract["config"]["roles"]["9lives"] = versioned_role(find_by_identity("member"));
     refused(&contract, "a role name is a letter");
     let mut contract = club();
     for index in 0..15 {
-        contract["config"]["roles"][format!("spare{index}")] = find_by_identity("member");
+        contract["config"]["roles"][format!("spare{index}")] =
+            versioned_role(find_by_identity("member"));
     }
     refused(&contract, "above the maximum of 16");
 }
@@ -689,7 +690,7 @@ fn should_close_a_role_through_the_contract_owner_and_through_a_closed_role() {
 /// check.
 fn with_open_profile_role(rule: Value) -> Value {
     let mut contract = club();
-    contract["config"]["roles"]["hasProfile"] = find_by_identity("profile");
+    contract["config"]["roles"]["hasProfile"] = versioned_role(find_by_identity("profile"));
     contract["documentSchemas"]["profile"] = membership_type(
         json!({}),
         json!({
@@ -767,11 +768,11 @@ fn should_hold_an_open_role_to_the_owner_check_outside_create() {
 #[test]
 fn should_take_the_transfer_and_purchase_rows_of_the_owner_check() {
     let mut contract = dpns_like();
-    contract["config"]["roles"]["hasPreorder"] = json!({
+    contract["config"]["roles"]["hasPreorder"] = versioned_role(json!({
         "type": "deletableDocument",
         "documentType": "preorder",
         "findBy": { "$ownerId": ".", "nameHash": "nameHash" }
-    });
+    }));
     let with_rule = |rule: Value| {
         let mut contract = contract.clone();
         let position = contract["documentSchemas"]["domain"]["properties"]
@@ -830,7 +831,7 @@ fn should_close_a_role_through_at_most_four_roles() {
         let mut schemas = serde_json::Map::new();
         for level in 1..=levels {
             let name = format!("level{level}");
-            roles.insert(name.clone(), find_by_identity(&name));
+            roles.insert(name.clone(), versioned_role(find_by_identity(&name)));
             let creator = if level == 1 {
                 json!("$contractOwner")
             } else {
@@ -896,12 +897,12 @@ fn should_decide_closedness_per_leaf() {
         "membersPost": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
         "listed": { "roles": "@listed", "actions": ["delete"] }
     });
-    contract["config"]["roles"]["listed"] = json!({
+    contract["config"]["roles"]["listed"] = versioned_role(json!({
         "type": "permanentDocument",
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "inList": "members"
-    });
+    }));
     refused(&contract, "open role");
     // Only the contract owner lists members: closed
     contract["documentSchemas"]["roster"]["permissions"]["anyoneCreates"]["roles"] =
@@ -910,9 +911,9 @@ fn should_decide_closedness_per_leaf() {
 
     // An `anyOf` of a closed and an open leaf is open
     let mut contract = with_open_profile_role(json!({ "roles": "@either", "actions": ["delete"] }));
-    contract["config"]["roles"]["either"] = json!({
+    contract["config"]["roles"]["either"] = versioned_role(json!({
         "anyOf": [find_by_identity("admin"), find_by_identity("profile")]
-    });
+    }));
     refused(&contract, "open role");
 }
 
@@ -1205,24 +1206,24 @@ fn should_hold_every_declared_role_to_the_limits_of_a_reference_expression() {
     );
     // Named by a rule
     let mut contract = club();
-    contract["config"]["roles"]["many"] = json!({ "anyOf": many });
+    contract["config"]["roles"]["many"] = versioned_role(json!({ "anyOf": many }));
     contract["documentSchemas"]["event"]["permissions"]["many"] =
         json!({ "roles": "@many", "actions": ["delete"] });
     refused(&contract, &too_many);
     // Named by none
     let mut contract = club();
-    contract["config"]["roles"]["many"] = json!({ "anyOf": many });
+    contract["config"]["roles"]["many"] = versioned_role(json!({ "anyOf": many }));
     refused(&contract, &too_many);
     // A list repeating an operand
     let mut contract = club();
-    contract["config"]["roles"]["twice"] = json!({ "anyOf": [leaf(1), leaf(1)] });
+    contract["config"]["roles"]["twice"] = versioned_role(json!({ "anyOf": [leaf(1), leaf(1)] }));
     refused(
         &contract,
         "config.roles role \"twice\" declares a reference anyOf whose operand 1 repeats an earlier one",
     );
     // Within the limits
     let mut contract = club();
-    contract["config"]["roles"]["either"] = json!({ "anyOf": [leaf(1), leaf(2)] });
+    contract["config"]["roles"]["either"] = versioned_role(json!({ "anyOf": [leaf(1), leaf(2)] }));
     accepted(&contract);
 }
 
@@ -1380,12 +1381,12 @@ fn should_refuse_the_creator_on_a_type_changing_hands_without_recorded_creators(
 fn should_trust_the_owner_of_a_source_only_the_contract_owner_creates() {
     let with_badge_creator = |creator: Value| {
         let mut contract = club();
-        contract["config"]["roles"]["champion"] = json!({
+        contract["config"]["roles"]["champion"] = versioned_role(json!({
             "type": "deletableDocument",
             "documentType": "badge",
             "findBy": { "identityId": "." },
             "where": { "level": { "const": "gold" } }
-        });
+        }));
         contract["documentSchemas"]["badge"] = json!({
             "type": "object",
             "documentsMutable": true,

@@ -59,7 +59,7 @@ fn layered_contract() -> Value {
     };
     let mut roles = serde_json::Map::new();
     let mut schemas = serde_json::Map::new();
-    roles.insert("a".to_string(), sixty_four("sa"));
+    roles.insert("a".to_string(), versioned_role(sixty_four("sa")));
     let layer_roles =
         |layer: &str| -> Vec<String> { (1..=5).map(|index| format!("{layer}{index}")).collect() };
     let at = |roles: &[String]| {
@@ -76,7 +76,7 @@ fn layered_contract() -> Value {
     ] {
         for (index, role) in layer_roles(layer).iter().enumerate() {
             let offset = u16::try_from(index).unwrap_or_default() * 13;
-            roles.insert(role.clone(), thirteen(layer_source, offset));
+            roles.insert(role.clone(), versioned_role(thirteen(layer_source, offset)));
         }
         let creators = match next {
             Some(next) => at(&layer_roles(next)),
@@ -193,7 +193,7 @@ fn panel_named_by(types: usize) -> Value {
         );
     }
     contract_json(
-        json!({ "panel": { "anyOf": outer } }),
+        json!({ "panel": versioned_role(json!({ "anyOf": outer })) }),
         Value::Null,
         Value::Object(schemas),
     )

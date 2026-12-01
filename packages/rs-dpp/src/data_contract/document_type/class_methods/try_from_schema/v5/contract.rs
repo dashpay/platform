@@ -25,11 +25,12 @@
 //!   the commitment answers who may commit.
 
 use super::super::where_condition_literal_error;
-use super::roles::{is_role_name, parse_role_target};
+use super::roles::{is_role_name, role_target_refusal};
 use super::{
     carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
     system_value_is_frozen,
 };
+use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
@@ -129,15 +130,17 @@ fn validate_contract_permissions_v0(
                      to 63 letters, digits, underscores or hyphens"
                 )));
             }
-            let target = parse_role_target(&declaration.0, platform_version)
-                .map_err(|message| structure(format!("config.roles role \"{name}\" {message}")))?;
+            let target = declaration.target();
+            if let Some(refusal) = role_target_refusal(target, platform_version) {
+                return Err(structure(format!("config.roles role \"{name}\" {refusal}")));
+            }
             budget.charge(target.leaf_count())?;
             // Every declared role, named by a rule or not, is a reference expression the
             // contract keeps, held to the limits of any, as the references are where the
             // build validates
             #[cfg(feature = "validation")]
             if let Some(reason) = role_expression_error(
-                &target,
+                target,
                 data_contract_id,
                 limits.max_reference_expression_depth,
                 limits.max_reference_operands,
@@ -146,7 +149,7 @@ fn validate_contract_permissions_v0(
                     "config.roles role \"{name}\" declares a reference {reason}"
                 )));
             }
-            roles.insert(name.clone(), target);
+            roles.insert(name.clone(), target.clone());
         }
     }
 

@@ -3615,7 +3615,8 @@ mod tests {
 
     #[test]
     fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version() {
-        use crate::data_contract::config::v3::{ContractRoleDeclaration, DataContractConfigV3};
+        use crate::data_contract::config::role::ContractRole;
+        use crate::data_contract::config::v3::DataContractConfigV3;
         use crate::serialization::PlatformSerializable;
         use crate::version::TryIntoPlatformVersioned;
         let carried: DataContractInSerializationFormat = sample_data_contract()
@@ -3627,11 +3628,13 @@ mod tests {
         carried.config = DataContractConfig::V3(DataContractConfigV3 {
             roles: [(
                 "member".to_string(),
-                ContractRoleDeclaration(platform_value::platform_value!({
+                platform_value::from_value::<ContractRole>(platform_value::platform_value!({
+                    "$formatVersion": "0",
                     "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." }
-                })),
+                }))
+                .expect("the role reads"),
             )]
             .into(),
             ..DataContractConfigV3::default()

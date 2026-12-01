@@ -130,7 +130,7 @@ fn should_refuse_changing_the_roles_or_lowering_the_config() {
     let old = club();
     // A role added to a contract
     let mut new = updated(old.clone());
-    new["config"]["roles"]["guest"] = find_by_identity("member");
+    new["config"]["roles"]["guest"] = versioned_role(find_by_identity("member"));
     assert_eq!(update_errors(&old, &new), vec![40002]);
     // A role changed
     let mut new = updated(old.clone());

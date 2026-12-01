@@ -21,10 +21,9 @@ pub(in crate::data_contract) use try_from_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
 };
 pub use try_from_schema::{
-    parsed_role_declaration, referenced_peer_kind_error, referenced_peer_kind_mismatch,
-    referenced_reads_error, role_source_error, role_where_referenced_side_error,
-    where_condition_literal_error, where_referenced_side_unread_error, RoleWhereEntry,
-    RoleWhereRefusal,
+    referenced_peer_kind_error, referenced_peer_kind_mismatch, referenced_reads_error,
+    role_source_error, role_where_referenced_side_error, where_condition_literal_error,
+    where_referenced_side_unread_error, RoleWhereEntry, RoleWhereRefusal,
 };
 pub(in crate::data_contract) use try_from_schema::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,

@@ -8,7 +8,7 @@ use crate::data_contract::document_type::permissions::MAX_ROLE_EXPRESSION_DECODE
 /// The club with its `admin` role declared as `role`.
 fn club_with_admin_role(role: Value) -> Value {
     let mut contract = club();
-    contract["config"]["roles"]["admin"] = role;
+    contract["config"]["roles"]["admin"] = versioned_role(role);
     contract
 }
 
@@ -16,7 +16,7 @@ fn club_with_admin_role(role: Value) -> Value {
 /// one in a required, frozen `projectId`, and a `projectOwner` role declared as `role`.
 fn tasks_with_project_role(role: Value) -> Value {
     let mut contract = tasks();
-    contract["config"]["roles"]["projectOwner"] = role;
+    contract["config"]["roles"]["projectOwner"] = versioned_role(role);
     contract["documentSchemas"]["project"] = json!({
         "type": "object",
         "documentsMutable": false,
@@ -61,31 +61,31 @@ fn with_task_rule(mut contract: Value, rule: Value) -> Value {
 #[test]
 fn should_accept_a_role_leaf_naming_another_contract() {
     let mut contract = club();
-    contract["config"]["roles"]["hasProfile"] = json!({
+    contract["config"]["roles"]["hasProfile"] = versioned_role(json!({
         "type": "deletableDocument",
         "contractId": base58(3),
         "documentType": "profile",
         "findBy": { "$ownerId": "." }
-    });
+    }));
     contract["documentSchemas"]["event"]["permissions"]["profilesPost"] =
         json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] });
     accepted(&contract);
     // An inList and a by-id leaf, in a role no type names yet
     let mut contract = club();
-    contract["config"]["roles"]["listed"] = json!({
+    contract["config"]["roles"]["listed"] = versioned_role(json!({
         "type": "permanentDocument",
         "contractId": base58(3),
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "inList": "members"
-    });
-    contract["config"]["roles"]["rosterOwner"] = json!({
+    }));
+    contract["config"]["roles"]["rosterOwner"] = versioned_role(json!({
         "type": "permanentDocument",
         "contractId": base58(3),
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "where": { "$ownerId": "$actorId" }
-    });
+    }));
     accepted(&contract);
 }
 
@@ -133,12 +133,12 @@ fn should_make_a_role_with_a_leaf_in_another_contract_open() {
 fn should_admit_a_foreign_role_in_create_and_owner_checked_rules_only() {
     let with_profile_rule = |rule: Value| {
         let mut contract = club();
-        contract["config"]["roles"]["hasProfile"] = json!({
+        contract["config"]["roles"]["hasProfile"] = versioned_role(json!({
             "type": "deletableDocument",
             "contractId": base58(3),
             "documentType": "profile",
             "findBy": { "$ownerId": "." }
-        });
+        }));
         contract["documentSchemas"]["event"]["permissions"]["profiles"] = rule;
         contract
     };
@@ -206,12 +206,12 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
     // The found document's creator, on a type that records it: one that changes hands, which
     // leaves the role open, so a create rule names it
     let mut by_creator = club();
-    by_creator["config"]["roles"]["badgeCreator"] = json!({
+    by_creator["config"]["roles"]["badgeCreator"] = versioned_role(json!({
         "type": "deletableDocument",
         "documentType": "badge",
         "findBy": { "holderId": "." },
         "where": { "$creatorId": "$actorId" }
-    });
+    }));
     by_creator["documentSchemas"]["badge"] = json!({
         "type": "object",
         "documentsMutable": false,
@@ -454,7 +454,7 @@ fn should_refuse_a_role_reading_a_transient_property_of_the_acted_on_document() 
         let mut admin = find_by_identity("admin");
         admin["where"] = json!({ "identityId": { "notEqual": "excludedId" } });
         let mut contract = club();
-        contract["config"]["roles"]["reviewer"] = admin;
+        contract["config"]["roles"]["reviewer"] = versioned_role(admin);
         contract["documentSchemas"]["note"] = json!({
             "type": "object",
             "documentsMutable": false,
@@ -538,13 +538,13 @@ fn should_hold_the_actor_to_identifiers_in_every_where_position() {
 
     // An inList leaf, which finds the document holding the list
     let mut contract = club();
-    contract["config"]["roles"]["listed"] = json!({
+    contract["config"]["roles"]["listed"] = versioned_role(json!({
         "type": "permanentDocument",
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "inList": "members",
         "where": { "label": "$actorId" }
-    });
+    }));
     contract["documentSchemas"]["roster"] = json!({
         "type": "object",
         "documentsMutable": false,
@@ -587,7 +587,7 @@ fn role_nested(levels: usize) -> Value {
 #[test]
 fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
     let mut contract = club();
-    contract["config"]["roles"]["deep"] = role_nested(200);
+    contract["config"]["roles"]["deep"] = versioned_role(role_nested(200));
     let outcome = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
@@ -620,7 +620,7 @@ fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
         .max_reference_expression_depth;
     assert!(usize::from(max_depth) < MAX_ROLE_EXPRESSION_DECODE_DEPTH);
     let mut contract = club();
-    contract["config"]["roles"]["deep"] = role_nested(usize::from(max_depth) + 1);
+    contract["config"]["roles"]["deep"] = versioned_role(role_nested(usize::from(max_depth) + 1));
     refused(
         &contract,
         &format!(
@@ -635,12 +635,12 @@ fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
 /// named by an event create rule when `named`.
 fn club_with_senior(where_entries: Value, named: bool) -> Value {
     let mut contract = club();
-    contract["config"]["roles"]["senior"] = json!({
+    contract["config"]["roles"]["senior"] = versioned_role(json!({
         "type": "deletableDocument",
         "documentType": "member",
         "findBy": { "identityId": "." },
         "where": where_entries
-    });
+    }));
     if named {
         contract["documentSchemas"]["event"]["permissions"]["seniorsPost"] =
             json!({ "roles": "@senior", "actions": ["create"], "fields": ["*"] });
@@ -676,12 +676,12 @@ fn should_refuse_a_role_where_its_source_cannot_hold_under_full_validation() {
 #[test]
 fn should_refuse_a_role_equating_an_array_of_floats() {
     let mut contract = club();
-    contract["config"]["roles"]["weighted"] = json!({
+    contract["config"]["roles"]["weighted"] = versioned_role(json!({
         "type": "deletableDocument",
         "documentType": "admin",
         "findBy": { "identityId": "." },
         "where": { "weights": "expectedWeights" }
-    });
+    }));
     contract["documentSchemas"]["admin"] = membership_type(
         json!({
             "weights": { "type": "array", "items": { "type": "number" }, "maxItems": 4, "position": 1 }
@@ -715,4 +715,48 @@ fn should_refuse_a_role_where_reading_a_transient_property_of_its_source() {
              property is transient or inside a transient object",
         );
     }
+}
+
+/// Bytes may carry a role in a form no declaration writes, here an `anyOf` of one operand:
+/// registration reads the role's declaration back and refuses it as the declaration would be,
+/// so a role is the same whichever form a contract arrives in.
+#[test]
+fn should_refuse_a_role_decoded_from_bytes_in_a_form_no_declaration_writes() {
+    use crate::data_contract::accessors::v0::DataContractV0Setters;
+    use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
+    use crate::data_contract::config::role::v0::ContractRoleV0;
+    use crate::data_contract::config::role::ContractRole;
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::permissions::{RoleOperands, RoleTarget};
+    use crate::serialization::{
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+        PlatformSerializableWithPlatformVersion,
+    };
+
+    let mut contract = accepted(&club());
+    let DataContractConfig::V3(mut config) = contract.config().clone() else {
+        panic!("the club's config is a V3");
+    };
+    let admin = config.roles["admin"].target().clone();
+    config.roles.insert(
+        "admin".to_string(),
+        ContractRole::V0(ContractRoleV0 {
+            target: RoleTarget::AnyOf(RoleOperands::new(vec![admin])),
+        }),
+    );
+    contract.set_config(DataContractConfig::V3(config));
+    // The form a contract create transition carries: the schemas, no compiled types
+    let bytes = contract
+        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .expect("the contract encodes");
+    let refusal = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5)
+        .expect_err("the one-operand anyOf is refused")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "names the role \"@admin\", which at anyOf must list at least two operands: a single \
+             one is declared on its own"
+        ),
+        "{refusal}"
+    );
 }

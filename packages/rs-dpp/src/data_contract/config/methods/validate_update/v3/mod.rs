@@ -1,10 +1,8 @@
 use crate::consensus::state::data_contract::data_contract_config_update_error::DataContractConfigUpdateError;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::class_methods::parsed_role_declaration;
-use crate::data_contract::document_type::permissions::RoleTarget;
 use crate::validation::SimpleConsensusValidationResult;
-use platform_value::{Identifier, Value};
+use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
 
@@ -42,10 +40,11 @@ impl DataContractConfig {
             return v2_result;
         }
 
-        // A config below V3 declares no roles, as a V3 with none does. Each role is compared as
-        // the role grammar reads it, so the same declaration written in another key order is
-        // the same role; one the grammar refuses is compared as written
-        if parsed_roles(self, platform_version) != parsed_roles(new_config, platform_version) {
+        // A config below V3 declares no roles, as a V3 with none does. A role is held as the
+        // role grammar reads its declaration, so the same declaration written in another key
+        // order or with another integer type is the same role
+        let no_roles = BTreeMap::new();
+        if self.roles().unwrap_or(&no_roles) != new_config.roles().unwrap_or(&no_roles) {
             return SimpleConsensusValidationResult::new_with_error(
                 DataContractConfigUpdateError::new(
                     contract_id,
@@ -58,35 +57,19 @@ impl DataContractConfig {
     }
 }
 
-/// The roles `config` declares, by name, each as the role grammar reads it, or as written when
-/// the grammar refuses it.
-fn parsed_roles<'a>(
-    config: &'a DataContractConfig,
-    platform_version: &PlatformVersion,
-) -> BTreeMap<&'a String, Result<RoleTarget, &'a Value>> {
-    config
-        .roles()
-        .into_iter()
-        .flatten()
-        .map(|(name, declaration)| {
-            let parsed =
-                parsed_role_declaration(&declaration.0, platform_version).ok_or(&declaration.0);
-            (name, parsed)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::consensus::codes::ErrorWithCode;
+    use crate::data_contract::config::role::ContractRole;
     use crate::data_contract::config::v2::DataContractConfigV2;
-    use crate::data_contract::config::v3::{ContractRoleDeclaration, DataContractConfigV3};
-    use platform_value::platform_value;
+    use crate::data_contract::config::v3::DataContractConfigV3;
+    use platform_value::{platform_value, Value};
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     fn member_by_identity() -> Value {
         platform_value!({
+            "$formatVersion": "0",
             "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "." },
@@ -97,7 +80,11 @@ mod tests {
         DataContractConfig::V3(DataContractConfigV3 {
             roles: roles
                 .into_iter()
-                .map(|(name, declaration)| (name.to_string(), ContractRoleDeclaration(declaration)))
+                .map(|(name, declaration)| {
+                    let role = platform_value::from_value::<ContractRole>(declaration)
+                        .expect("the role reads");
+                    (name.to_string(), role)
+                })
                 .collect(),
             ..DataContractConfigV3::default()
         })
@@ -130,23 +117,39 @@ mod tests {
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
-    /// The same roles, each declaration written with its keys in another order, are the
-    /// same roles.
+    /// The same roles, each declaration written with its keys in another order and its
+    /// integers in another type, are the same roles.
     #[test]
     fn should_accept_the_same_roles_written_in_another_key_order() {
         let contract_id = Identifier::new([1u8; 32]);
-        let stored = with_roles(&["member"]);
+        let written = |rank: Value| {
+            platform_value!({
+                "$formatVersion": "0",
+                "type": "deletableDocument",
+                "documentType": "member",
+                "findBy": { "identityId": "." },
+                "where": { "rank": { "greaterThan": { "const": rank } } },
+            })
+        };
+        let stored = with_declared(vec![("member", written(Value::U64(2)))]);
         let reordered = with_declared(vec![(
             "member",
             platform_value!({
+                "where": { "rank": { "greaterThan": { "const": Value::I8(2) } } },
                 "findBy": { "identityId": "." },
                 "documentType": "member",
                 "type": "deletableDocument",
+                "$formatVersion": "0",
             }),
         )]);
-        assert_ne!(stored, reordered, "the declarations differ as written");
+        assert_eq!(stored, reordered);
         let result = stored.validate_update_v3(&reordered, contract_id, &TEST_PLATFORM_V5);
         assert!(result.is_valid(), "{:?}", result.errors);
+        let changed = with_declared(vec![("member", written(Value::U64(3)))]);
+        assert_refused(
+            stored.validate_update_v3(&changed, contract_id, &TEST_PLATFORM_V5),
+            ROLE_CHANGE,
+        );
     }
 
     #[test]
@@ -155,6 +158,7 @@ mod tests {
         let changed = with_declared(vec![(
             "member",
             platform_value!({
+                "$formatVersion": "0",
                 "type": "deletableDocument",
                 "documentType": "member",
                 "findBy": { "memberId": "." },

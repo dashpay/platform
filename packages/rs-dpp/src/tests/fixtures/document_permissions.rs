@@ -12,6 +12,24 @@ pub fn base58(byte: u8) -> String {
     Identifier::from([byte; 32]).to_string(Encoding::Base58)
 }
 
+/// A role as a config declares it: `declaration`, in the role grammar, with the role's
+/// `$formatVersion` beside its keys. A role's operands carry none.
+pub fn versioned_role(mut declaration: Value) -> Value {
+    if let Value::Object(entries) = &mut declaration {
+        entries.insert("$formatVersion".to_string(), json!("0"));
+    }
+    declaration
+}
+
+/// The role `role`, as a config declares it, written as an operand of another role: without
+/// its `$formatVersion`.
+pub fn as_operand(mut role: Value) -> Value {
+    if let Value::Object(entries) = &mut role {
+        entries.remove("$formatVersion");
+    }
+    role
+}
+
 /// A contract of `document_schemas` whose config V3 declares `roles` (and, when it is not
 /// null, `moderation`).
 pub fn contract_json(roles: Value, moderation: Value, document_schemas: Value) -> Value {
@@ -57,8 +75,9 @@ pub fn find_by_identity(document_type: &str) -> Value {
 pub fn forum() -> Value {
     contract_json(
         json!({
-            "member": find_by_identity("members"),
+            "member": versioned_role(find_by_identity("members")),
             "tagEditor": {
+                "$formatVersion": "0",
                 "type": "deletableDocument",
                 "documentType": "members",
                 "findBy": { "identityId": "." },
@@ -131,7 +150,7 @@ pub fn forum() -> Value {
 /// Public grants: a closed board, and awards any board member corrects or removes.
 pub fn grants() -> Value {
     contract_json(
-        json!({ "board": find_by_identity("boardMember") }),
+        json!({ "board": versioned_role(find_by_identity("boardMember")) }),
         Value::Null,
         json!({
             "boardMember": membership_type(json!({}), json!({
@@ -177,6 +196,7 @@ pub fn tasks() -> Value {
     contract_json(
         json!({
             "teamMember": {
+                "$formatVersion": "0",
                 "type": "deletableDocument",
                 "documentType": "membership",
                 "findBy": { "teamId": "teamId", "memberId": "." }
@@ -237,7 +257,10 @@ pub fn tasks() -> Value {
 /// admins cancel any member's event.
 pub fn club() -> Value {
     contract_json(
-        json!({ "admin": find_by_identity("admin"), "member": find_by_identity("member") }),
+        json!({
+            "admin": versioned_role(find_by_identity("admin")),
+            "member": versioned_role(find_by_identity("member"))
+        }),
         Value::Null,
         json!({
             "admin": membership_type(json!({}), json!({
@@ -292,12 +315,14 @@ pub fn forge() -> Value {
     contract_json(
         json!({
             "repoOwner": {
+                "$formatVersion": "0",
                 "type": "permanentDocument",
                 "documentType": "repository",
                 "findBy": { "$id": "repositoryId" },
                 "where": { "$ownerId": "$actorId" }
             },
             "maintainer": {
+                "$formatVersion": "0",
                 "type": "deletableDocument",
                 "documentType": "maintainer",
                 "findBy": { "repositoryId": "repositoryId", "identityId": "." }
@@ -394,7 +419,7 @@ pub fn dpns_like() -> Value {
         "additionalProperties": false
     });
     contract_json(
-        json!({ "registrar": find_by_identity("registrar") }),
+        json!({ "registrar": versioned_role(find_by_identity("registrar")) }),
         Value::Null,
         documents,
     )

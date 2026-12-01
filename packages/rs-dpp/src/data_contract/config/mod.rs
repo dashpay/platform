@@ -1,19 +1,19 @@
 mod fields;
 mod methods;
 pub mod moderation;
+pub mod role;
 pub mod v0;
 pub mod v1;
 pub mod v2;
 pub mod v3;
 
 use crate::data_contract::config::moderation::ContractModerationConfig;
+use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v1::{
     DataContractConfigGettersV1, DataContractConfigSettersV1, DataContractConfigV1,
 };
 use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
-use crate::data_contract::config::v3::{
-    ContractRoleDeclaration, DataContractConfigGettersV3, DataContractConfigV3,
-};
+use crate::data_contract::config::v3::{DataContractConfigGettersV3, DataContractConfigV3};
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonConvertible;
@@ -530,7 +530,7 @@ impl DataContractConfigGettersV2 for DataContractConfig {
 }
 
 impl DataContractConfigGettersV3 for DataContractConfig {
-    fn roles(&self) -> Option<&BTreeMap<String, ContractRoleDeclaration>> {
+    fn roles(&self) -> Option<&BTreeMap<String, ContractRole>> {
         match self {
             DataContractConfig::V0(_) | DataContractConfig::V1(_) | DataContractConfig::V2(_) => {
                 None

@@ -1,11 +1,12 @@
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::array::TypedArrayProperty;
 use dpp::data_contract::document_type::class_methods::{
-    parsed_role_declaration, referenced_peer_kind_mismatch, referenced_reads_error,
-    role_source_error, role_where_referenced_side_error, where_condition_literal_error,
+    referenced_peer_kind_mismatch, referenced_reads_error, role_source_error,
+    role_where_referenced_side_error, where_condition_literal_error,
     where_referenced_side_unread_error,
 };
 use dpp::data_contract::document_type::permissions::{
@@ -702,12 +703,7 @@ fn validate_role_leaves_v1(
         return Ok(SimpleConsensusValidationResult::new());
     };
     for (role, declaration) in declared {
-        // State validation runs in the block only, after the contract was parsed with full
-        // validation, which refuses a declaration the role grammar does not read: one never
-        // reaches here, and is skipped rather than judged should it
-        let Some(target) = parsed_role_declaration(&declaration.0, platform_version) else {
-            continue;
-        };
+        let target = declaration.target();
         let naming_types: Vec<DocumentTypeRef> = contract
             .document_types()
             .values()

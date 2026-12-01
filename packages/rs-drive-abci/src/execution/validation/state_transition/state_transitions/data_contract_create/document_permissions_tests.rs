@@ -36,7 +36,9 @@ use dpp::state_transition::data_contract_create_transition::DataContractCreateTr
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
-use dpp::tests::fixtures::document_permissions::{club, dpns_like, forum, grants};
+use dpp::tests::fixtures::document_permissions::{
+    as_operand, club, dpns_like, forum, grants, versioned_role,
+};
 use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
 use platform_version::version::PlatformVersion;
 use platform_version::DefaultForPlatformVersion;
@@ -434,7 +436,7 @@ fn club_naming(registry: Identifier, mut leaf: Value) -> Value {
     leaf["contractId"] =
         json!(registry.to_string(dpp::platform_value::string_encoding::Encoding::Base58));
     let mut contract = club();
-    contract["config"]["roles"]["registered"] = leaf;
+    contract["config"]["roles"]["registered"] = versioned_role(leaf);
     contract["documentSchemas"]["event"]["permissions"]["registeredPost"] =
         json!({ "roles": "@registered", "actions": ["create"], "fields": ["*"] });
     contract
@@ -701,12 +703,12 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
 /// integer `minLevel` and a frozen string `alias` the role may read.
 fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
     let mut contract = club();
-    contract["config"]["roles"]["senior"] = json!({
+    contract["config"]["roles"]["senior"] = versioned_role(json!({
         "type": "deletableDocument",
         "documentType": "member",
         "findBy": { "identityId": "." },
         "where": where_entries
-    });
+    }));
     let event = &mut contract["documentSchemas"]["event"];
     event["properties"]["minLevel"] = json!({ "type": "integer", "minimum": 0, "position": 2 });
     event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 3 });
@@ -869,8 +871,9 @@ async fn should_bill_one_fetch_of_another_contract_role_leaves_name() {
     let mut card_by_owner = json!({ "type": "deletableDocument", "documentType": "card", "findBy": { "$ownerId": "." } });
     card_by_owner["contractId"] = json!(registry_text);
     let mut two_leaves = club_naming(registry, profile_by_owner());
-    let profile = two_leaves["config"]["roles"]["registered"].clone();
-    two_leaves["config"]["roles"]["registered"] = json!({ "anyOf": [profile, card_by_owner] });
+    let profile = as_operand(two_leaves["config"]["roles"]["registered"].clone());
+    two_leaves["config"]["roles"]["registered"] =
+        versioned_role(json!({ "anyOf": [profile, card_by_owner] }));
     two_leaves["documentSchemas"]["event"]["properties"]["sponsorProfile"] = json!({
         "type": "identifier",
         "position": 2,
