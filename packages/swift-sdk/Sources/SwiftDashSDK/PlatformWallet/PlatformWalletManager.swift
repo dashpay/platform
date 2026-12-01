@@ -137,9 +137,13 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// a row that cannot be read fails the load. Required before Rust builds
     /// a top-up lock for an identity this wallet does not manage
     /// (`ManagedPlatformWallet.topUpExternalIdentityWithFunding`) or assigns
-    /// a lock a recipient (`assignTopUpRecipient`). Mirrors
+    /// a lock a recipient (`assignTopUpRecipient`), together with atomic
+    /// changesets and asset-lock funding indices. An assignment arrives in a
+    /// round of its own, with no upsert of the row: it is refused for a
+    /// missing or consumed row. Mirrors
     /// `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS`; Rust only
-    /// honours the declaration when both recipient slots are wired.
+    /// honours the declaration when both recipient slots, the asset-lock
+    /// persist callback and the wallet-list restore pair are wired.
     public static let assetLockIdentityRecipients: UInt64 = 1 << 17
 
     public let version: UInt32

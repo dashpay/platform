@@ -70,7 +70,7 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
         let container = try DashModelContainer.createInMemory()
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
         try round(handler, status: 1, recipient: recipient)
-        // An assignment retried with the same identity stores again.
+        // A later snapshot carrying the recorded recipient stores again.
         try round(handler, status: 1, recipient: recipient)
 
         handler.beginChangeset(walletId: walletId)
@@ -127,6 +127,61 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
 
         let row = try handler.loadCachedAssetLocks(walletId: walletId).first
         XCTAssertEqual(row?.statusRaw, 1, "the live row is not consumed")
+        XCTAssertEqual(
+            try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
+    }
+
+    /// An assignment is a round of its own with no upsert of the row: it
+    /// fills or repeats a live row's recipient and changes nothing else.
+    func testShouldAssignARecipientToALiveRowInARoundOfItsOwn() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        for status in [0, 1, 2, 3, 5] {
+            try round(handler, status: status)
+            for _ in 0..<2 {
+                handler.beginChangeset(walletId: walletId)
+                try handler.persistAssetLockIdentityRecipient(
+                    walletId: walletId, outPoint: rawOutPoint, identityId: recipient)
+                XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+            }
+            let row = try handler.loadCachedAssetLocks(walletId: walletId).first
+            XCTAssertEqual(row?.identityRecipient, recipient)
+            XCTAssertEqual(row?.statusRaw, status)
+        }
+    }
+
+    /// A terminal row is never assigned: not a first recipient, another one,
+    /// nor the one it records. An upsert in an earlier round does not count.
+    func testShouldRefuseAnAssignmentOnAConsumedRow() throws {
+        for terminal in [4, 6] {
+            for recorded in [nil, recipient] {
+                for assigned in [recipient, otherRecipient] {
+                    let container = try DashModelContainer.createInMemory()
+                    let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+                    try round(handler, status: 1, recipient: recorded)
+                    try round(handler, status: terminal)
+                    handler.beginChangeset(walletId: walletId)
+                    XCTAssertThrowsError(try handler.persistAssetLockIdentityRecipient(
+                        walletId: walletId, outPoint: rawOutPoint, identityId: assigned))
+                    XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
+                    XCTAssertEqual(
+                        try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint),
+                        recorded)
+                }
+            }
+        }
+    }
+
+    /// A live snapshot dropped on a consumed row takes its recipient with it,
+    /// as the SQLite upsert's terminal guard does; one that applies (a row
+    /// consumed again) keeps it.
+    func testShouldDropTheRecipientOfAStaleSnapshotOnAConsumedRow() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        try round(handler, status: 4)
+        try round(handler, status: 1, recipient: recipient)
+        XCTAssertNil(try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint))
+        try round(handler, status: 4, recipient: recipient)
         XCTAssertEqual(
             try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
     }

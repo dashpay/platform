@@ -89,13 +89,13 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// (`ManagedPlatformWallet.resumeTopUpToRecordedRecipient`) pays it
         /// and refuses another. `nil` when the lock records none.
         public let identityRecipient: Data?
-        /// An unbound identity top-up that records no identity and that the
-        /// wallet knows is not consumed (status `built` through
-        /// `chainLocked`). No resume pays it: list it for the user, who
-        /// assigns it a recipient (`ManagedPlatformWallet.assignTopUpRecipient`).
-        /// `false` for a recipient-less `recoveredFromChain` lock, which
-        /// Platform may have used long ago; assigning one is refused with
-        /// `assetLockAlreadyConsumed`. Rust decides it; this only carries it.
+        /// An unbound identity top-up at a live status (`built` through
+        /// `chainLocked`) that records no identity. No resume pays it: list it
+        /// for the user, who assigns it a recipient
+        /// (`ManagedPlatformWallet.assignTopUpRecipient`), acknowledging that
+        /// Platform may already have used it. `false` for a recipient-less
+        /// `recoveredFromChain` lock, which is assigned the same way. Rust
+        /// decides it; this only carries it.
         public let identityRecipientUnassigned: Bool
     }
 

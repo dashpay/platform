@@ -409,12 +409,15 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
     /// An unbound identity top-up lock records no identity to pay (it was
-    /// rebuilt from the chain, for example after a restore from the seed),
-    /// so no resume pays it. Nothing was submitted or paid. Not retryable as
-    /// is: assign it a recipient the user chooses, then resume it.
+    /// rebuilt from the chain, for example after a restore from the seed, or
+    /// recovered from a host's record), so no resume pays it. Nothing was
+    /// submitted or paid. Not retryable as is: assign it a recipient the user
+    /// chooses, acknowledging that Platform may already have used it, then
+    /// resume it.
     case errorAssetLockRecipientUnknown = 89
-    /// A lock rebuilt from the chain may already have been used on Platform,
-    /// which the wallet cannot tell, so it was not assigned a recipient.
+    /// An unbound identity top-up lock that records no identity may already
+    /// have been used on Platform, which the wallet cannot tell, so it was
+    /// not assigned a recipient.
     /// Nothing was stored or paid. Assign it again only after telling the
     /// user, with `acknowledgeUnknownConsumption`.
     case errorAssetLockConsumptionUnknown = 90
@@ -810,19 +813,19 @@ public enum PlatformWalletError: LocalizedError {
     case assetLockRecipientMismatch(String)
     /// Code 89: an unbound identity top-up lock records no identity to pay,
     /// so no resume pays it; it may have been meant for someone else's
-    /// identity. Nothing was submitted or paid. Not retryable as is: a lock
-    /// flagged `identityRecipientUnassigned` on the tracked-lock lists can be
-    /// assigned a recipient the user chooses
-    /// (`ManagedPlatformWallet.assignTopUpRecipient`) and then resumed. A
-    /// lock rebuilt from the chain (`RecoveredFromChain`, for example after a
-    /// restore from the seed) is not flagged: Platform may have consumed it
-    /// already, so assigning it is refused with
-    /// `assetLockConsumptionUnknown` unless the user was told so and the
-    /// assignment passes `acknowledgeUnknownConsumption`.
+    /// identity. Nothing was submitted or paid. Not retryable as is: the
+    /// user can assign it a recipient
+    /// (`ManagedPlatformWallet.assignTopUpRecipient`) and then resume it.
+    /// Platform may have consumed such a lock already, so assigning it is
+    /// refused with `assetLockConsumptionUnknown` unless the user was told so
+    /// and the assignment passes `acknowledgeUnknownConsumption`. The
+    /// tracked-lock lists flag the likely candidates
+    /// `identityRecipientUnassigned`; a `RecoveredFromChain` lock is not
+    /// flagged but is assigned the same way.
     case assetLockRecipientUnknown(String)
-    /// Code 90: the lock was rebuilt from the chain, so Platform may already
-    /// have used it, which the wallet cannot tell; it was not assigned a
-    /// recipient and nothing was stored or paid. Tell the user, then assign
+    /// Code 90: the lock records no identity to pay (it was rebuilt from the
+    /// chain or recovered from a host's record), so Platform may already have
+    /// used it, which the wallet cannot tell; it was not assigned a recipient and nothing was stored or paid. Tell the user, then assign
     /// it with `acknowledgeUnknownConsumption`: if Platform already used the
     /// outpoint, the resume is refused there (`assetLockAlreadyConsumed`) and
     /// nothing is paid twice.
