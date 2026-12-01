@@ -188,6 +188,8 @@ erDiagram
         BLOB owner_id PK "32-byte identity owned by this wallet"
         BLOB contact_id PK "32-byte counterparty identity"
         TEXT state "sent | received | established"
+        BLOB outgoing_request "retired by V024; a record it could not move"
+        BLOB incoming_request "retired by V024; a record it could not move"
         BLOB outgoing_sender_id "outgoing request; set for sent + established"
         BLOB outgoing_recipient_id
         INTEGER outgoing_sender_key_index
@@ -609,6 +611,12 @@ writes every column of its side. The optional fields
 `encrypted_shielded_address`) are NULL when the request has none. A field
 `ContactRequest` gains is a column a migration adds.
 
+`outgoing_request` and `incoming_request` are retired: before V024 they held
+each request as a bincode record. V024 moved every record it could decode
+into the columns and emptied these two; one is non-NULL only where a
+`Recovery` open skipped a record it could not decode. Nothing reads or writes
+them.
+
 - PK: `(wallet_id, owner_id, contact_id)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Trigger cleanup: `cascade_children_on_identity_delete` brooms by `owner_id` — there is no FK to `identities`.
@@ -925,5 +933,4 @@ table-rebuild migration, as V004 does.
 | V021 | `V021__profile_address_encoding.rs` | Adds the encoding stamps `identities.entry_format` and `dashpay_profiles.profile_format` (`INTEGER NOT NULL DEFAULT 1 CHECK IN (0, 1)`) and stamps every row present at migration time 0. `DashPayProfile` gained the core, platform and shielded payment addresses, which widens the positional bincode record embedded in both blobs; the stamp routes each row to the decoder for the shape it carries (`schema::identity_profile_encoding`). |
 | V022 | `V022__core_transaction_accounting.rs` | Adds the raw-input index and original-record archive. Backfills all decodable history and repairs accounting from retained TXOs, preserving coins, claims, checkpoints and unrelated wallet state. |
 | V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
-| V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then decodes the bincode records in `outgoing_request` / `incoming_request` into the columns; a record that does not decode fails the migration under `Strict` and is skipped under `Recovery`, leaving that side of the row without a request. |
-| V025 | `V025__drop_contact_request_blobs.rs` | Drops `contacts.outgoing_request` and `contacts.incoming_request`, the bincode records V024 moved into columns. |
+| V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |

@@ -145,20 +145,22 @@ fn should_move_contact_requests_stored_before_v024_into_columns() {
 }
 
 #[test]
-fn should_drop_the_request_record_columns_after_v024() {
-    let conn = migrated_database();
+fn should_empty_a_request_record_once_it_is_moved_into_columns() {
+    let mut conn = pre_v024_database(
+        encode_legacy_contact_request(&request(owner(), contact())).unwrap(),
+        encode_legacy_contact_request(&request(contact(), owner())).unwrap(),
+    );
 
-    let columns: Vec<String> = conn
-        .prepare("SELECT name FROM pragma_table_info('contacts')")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
+    migrations::run(&mut conn).unwrap();
+
+    let records: (Option<Vec<u8>>, Option<Vec<u8>>) = conn
+        .query_row(
+            "SELECT outgoing_request, incoming_request FROM contacts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .unwrap();
-
-    assert!(!columns.contains(&"outgoing_request".to_string()));
-    assert!(!columns.contains(&"incoming_request".to_string()));
-    assert!(columns.contains(&"incoming_encrypted_shielded_address".to_string()));
+    assert_eq!(records, (None, None));
 }
 
 #[test]

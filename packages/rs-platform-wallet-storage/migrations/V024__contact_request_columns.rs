@@ -11,8 +11,11 @@
 //! record has it.
 //!
 //! All columns are nullable: a pending row holds one request, not both. The
-//! typed step that follows this SQL (`migrations::v024`) decodes the stored
-//! records into the columns; V025 then drops the two record columns.
+//! typed step that follows this SQL (`migrations::v024`) moves each stored
+//! record into the columns and empties the record column it came from.
+//! `outgoing_request` and `incoming_request` stay in the table and hold only
+//! a record that step could not decode; nothing reads or writes them after
+//! this migration.
 pub fn migration() -> String {
     let mut sql = String::new();
     for side in ["outgoing", "incoming"] {

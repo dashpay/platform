@@ -12,7 +12,7 @@
 //! `outgoing_<field>` and `incoming_<field>` (V024). A field the type gains
 //! is a column a migration adds, so no stored row has to be decoded again.
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params, params_from_iter, Row, Transaction};
 
 use platform_wallet::changeset::ContactChangeSet;
@@ -47,7 +47,9 @@ const REQUEST_COLUMN_COUNT: usize = 11;
 
 impl RequestSide {
     /// The side's columns, in `ContactRequest` field order. [`request_values`]
-    /// and [`decode_request`] follow the same order.
+    /// and [`decode_request`] follow the same order. A migration must not
+    /// use this list: it grows with the type, and a migration names the
+    /// columns that existed when it was written.
     pub(crate) fn columns(self) -> &'static [&'static str; REQUEST_COLUMN_COUNT] {
         match self {
             Self::Outgoing => &[
@@ -124,7 +126,7 @@ fn optional_blob(bytes: &Option<Vec<u8>>) -> Value {
 ///
 /// The destructuring names every field, so a field added to `ContactRequest`
 /// fails to compile here until it is given a column.
-pub(crate) fn request_values(
+fn request_values(
     side: RequestSide,
     request: &ContactRequest,
 ) -> Result<[Value; REQUEST_COLUMN_COUNT], WalletStorageError> {
@@ -210,7 +212,17 @@ fn read_request_values(
 ) -> rusqlite::Result<[Value; REQUEST_COLUMN_COUNT]> {
     let mut values: [Value; REQUEST_COLUMN_COUNT] = std::array::from_fn(|_| Value::Null);
     for (offset, value) in values.iter_mut().enumerate() {
-        *value = row.get(first + offset)?;
+        // Read by storage class. No request column is TEXT or REAL, so such
+        // a value is carried as an empty marker for `decode_request` to
+        // refuse with the rest of the row; converting it would fail the
+        // whole load on text that is not UTF-8.
+        *value = match row.get_ref(first + offset)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(integer) => Value::Integer(integer),
+            ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
+            ValueRef::Real(real) => Value::Real(real),
+            ValueRef::Text(_) => Value::Text(String::new()),
+        };
     }
     Ok(values)
 }
