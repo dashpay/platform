@@ -205,9 +205,11 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                     self.submissionMayHaveLanded = true
                     self.outcomeAlert = .init(
                         kind: .notConfirmed,
-                        message: "The update was sent, but its confirmation did not arrive (\(detail)). "
-                            + "It may have taken effect. Refresh the contract and check the token's "
-                            + "\(itemName) before sending another update."
+                        message: "The update was sent, and its outcome is not proven. The last answer "
+                            + "from a node was: \(detail). If that answer is a refusal, the update "
+                            + "most likely did not take effect; if it is anything else, it may have. "
+                            + "Either way, refresh the contract and check the token's \(itemName) "
+                            + "before sending another update."
                     )
                 }
             } catch {
