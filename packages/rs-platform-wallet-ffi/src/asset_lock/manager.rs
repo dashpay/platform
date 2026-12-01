@@ -2,7 +2,7 @@
 
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::runtime;
+use crate::runtime::{ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return};
 
 /// C-compatible tracked asset lock entry.
@@ -192,13 +192,46 @@ pub unsafe extern "C" fn platform_wallet_get_asset_lock_platform_address_recipie
     out_recipients: *mut *mut AssetLockPlatformAddressRecipientFFI,
     out_count: *mut usize,
 ) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "asset-lock recipients read",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        "Nothing was changed.",
+        || unsafe {
+            read_recipients(
+                wallet_handle,
+                txid,
+                vout,
+                out_found,
+                out_recipients,
+                out_count,
+            )
+        },
+    )
+}
+
+unsafe fn read_recipients(
+    wallet_handle: Handle,
+    txid: *const [u8; 32],
+    vout: u32,
+    out_found: *mut bool,
+    out_recipients: *mut *mut AssetLockPlatformAddressRecipientFFI,
+    out_count: *mut usize,
+) -> PlatformWalletFFIResult {
     check_ptr!(txid);
     check_ptr!(out_found);
     check_ptr!(out_recipients);
     check_ptr!(out_count);
 
+    let txid = *txid;
+    *out_found = false;
+    *out_recipients = std::ptr::null_mut();
+    *out_count = 0;
+    // Blocking on the runtime panics on one of its own threads.
+    if let Err(result) = ensure_not_on_runtime("asset-lock recipients read") {
+        return result;
+    }
     let out_point = dashcore::OutPoint {
-        txid: dashcore::Txid::from_byte_array(*txid),
+        txid: dashcore::Txid::from_byte_array(txid),
         vout,
     };
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -208,8 +241,6 @@ pub unsafe extern "C" fn platform_wallet_get_asset_lock_platform_address_recipie
     let recorded = runtime().block_on(asset_locks.tracked_platform_address_recipients(&out_point));
 
     *out_found = recorded.is_some();
-    *out_recipients = std::ptr::null_mut();
-    *out_count = 0;
     if let Some(recorded) = recorded {
         let recipients: Vec<AssetLockPlatformAddressRecipientFFI> = recorded
             .as_map()

@@ -171,7 +171,8 @@ pub struct TrackedAssetLock {
     /// third party is never consumed into the wallet. `None` for every other
     /// funding, for an owned Platform-address funding, and for a
     /// Platform-address lock tracked before recipients were recorded or
-    /// rebuilt from the chain (those are treated as owned, as before).
+    /// rebuilt from the chain (the wallet cannot tell those
+    /// from an owned funding, so the caller names the payees).
     pub platform_address_recipients: Option<PlatformAddressRecipients>,
 }
 

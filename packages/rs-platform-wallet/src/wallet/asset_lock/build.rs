@@ -90,7 +90,7 @@ struct ReleasedFundingAddress {
 ///   fails, the lock is not tracked and is recovered by resuming the drain
 ///   with the same operation UUID, not by its outpoint.
 /// - For a lock whose row records its recipient durably (an unbound identity
-///   top-up, or a shielded funding on a backend that records shielded
+///   top-up, an external Platform-address funding, or a shielded funding on a backend that records shielded
 ///   recipients) the callback likewise runs before the row is stored and
 ///   flushed and before the lock is tracked. If that store fails, the row's
 ///   removal is stored behind it: once that removal is durable the inputs are
@@ -2223,19 +2223,21 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Converts an error met after the network accepted `out_point`.
     ///
-    /// `WalletNotFound` and `AssetLockProofWait` (the row is gone, or could
-    /// not be read) mean the wallet or its row was removed or unreadable while
+    /// `WalletNotFound`, `AssetLockNotTracked` and `AssetLockProofWait` (the
+    /// row is gone, or could not be read) mean the wallet or its row was removed or unreadable while
     /// the lock was already out, so they become the unknown outcome
     /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`]: a retry that
     /// funds another lock would pay twice. Every other error is kept.
-    fn after_acceptance(
+    pub(crate) fn after_acceptance(
         &self,
         out_point: &OutPoint,
         before: &str,
         error: PlatformWalletError,
     ) -> PlatformWalletError {
         match error {
-            PlatformWalletError::WalletNotFound(_) | PlatformWalletError::AssetLockProofWait(_) => {
+            PlatformWalletError::WalletNotFound(_)
+            | PlatformWalletError::AssetLockProofWait(_)
+            | PlatformWalletError::AssetLockNotTracked(_) => {
                 tracing::warn!(
                     %out_point,
                     %error,
@@ -3949,7 +3951,7 @@ mod tests {
             dpp::prelude::Identifier::from([0x64; 32]),
         ));
 
-        let refused = fund_unbound_top_up(&manager, &signer, recipient).await;
+        let refused = fund_unbound_top_up(&manager, &signer, recipient.clone()).await;
 
         assert!(
             matches!(refused, Err(PlatformWalletError::AssetLockTransaction(ref message))
@@ -4287,7 +4289,7 @@ mod tests {
                 .await;
 
             assert!(
-                matches!(&result, Err(PlatformWalletError::Persistence(message))
+                matches!(&result, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
                     if message.contains(&format!("{kind} recipient was not made durable"))),
                 "{kind}: {result:?}"
             );
