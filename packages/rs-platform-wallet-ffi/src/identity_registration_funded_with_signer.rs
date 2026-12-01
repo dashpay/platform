@@ -868,7 +868,7 @@ mod topup_existing_lock_guard_tests {
                 .to_string_lossy()
                 .into_owned();
             assert!(
-                message.contains("from inside a wallet callback"),
+                message.contains("outside any Tokio runtime"),
                 "{message}"
             );
             unsafe { platform_wallet_ffi_result_free(&mut result) };
