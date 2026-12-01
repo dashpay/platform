@@ -188,8 +188,28 @@ erDiagram
         BLOB owner_id PK "32-byte identity owned by this wallet"
         BLOB contact_id PK "32-byte counterparty identity"
         TEXT state "sent | received | established"
-        BLOB outgoing_request "ContactRequest; set for sent + established"
-        BLOB incoming_request "ContactRequest; set for received + established"
+        BLOB outgoing_sender_id "outgoing request; set for sent + established"
+        BLOB outgoing_recipient_id
+        INTEGER outgoing_sender_key_index
+        INTEGER outgoing_recipient_key_index
+        INTEGER outgoing_account_reference
+        BLOB outgoing_encrypted_account_label "NULL = none"
+        BLOB outgoing_encrypted_public_key
+        BLOB outgoing_auto_accept_proof "NULL = none"
+        INTEGER outgoing_core_height_created_at
+        INTEGER outgoing_created_at "milliseconds"
+        BLOB outgoing_encrypted_shielded_address "NULL = none"
+        BLOB incoming_sender_id "incoming request; set for received + established"
+        BLOB incoming_recipient_id
+        INTEGER incoming_sender_key_index
+        INTEGER incoming_recipient_key_index
+        INTEGER incoming_account_reference
+        BLOB incoming_encrypted_account_label "NULL = none"
+        BLOB incoming_encrypted_public_key
+        BLOB incoming_auto_accept_proof "NULL = none"
+        INTEGER incoming_core_height_created_at
+        INTEGER incoming_created_at "milliseconds"
+        BLOB incoming_encrypted_shielded_address "NULL = none"
         TEXT alias "established-only (NULL when pending)"
         TEXT note "established-only (NULL when pending)"
         INTEGER is_hidden "established-only (NULL when pending)"
@@ -202,8 +222,8 @@ erDiagram
 > Note: `owner_id` and `contact_id` are Platform identity identifiers stored as BLOBs; they
 > are NOT declared `FOREIGN KEY` columns. The relationship to `IDENTITIES` shown above is
 > logical — enforced at the application layer, not by SQLite constraints. A pending row is
-> `sent` XOR `received` and carries only the matching request blob; an `established` row sets
-> both request blobs plus the five metadata columns.
+> `sent` XOR `received` and carries only the matching request; an `established` row sets
+> both requests plus the five metadata columns.
 
 ## Diagram 4 — Platform addresses + Asset locks (Platform L2 funding)
 
@@ -572,21 +592,22 @@ trigger; an applied migration is never edited.
 All DashPay contact relationships in one table, keyed by lifecycle
 `state`. `owner_id` is always the wallet's identity; `contact_id` is the
 counterparty. A pending relationship is `sent` (we sent the request) XOR
-`received` (we received it) and carries only the matching request blob; an
-`established` relationship carries both `outgoing_request` and
-`incoming_request` plus the five metadata columns (`alias`, `note`,
-`is_hidden`, `accepted_accounts`, `payment_channel_broken`; NULL while
-pending). The request columns hold a bincode-encoded `ContactRequest`;
-`accepted_accounts` holds a bincode-encoded `Vec<u32>`.
+`received` (we received it) and carries only the matching request; an
+`established` relationship carries both requests plus the five metadata
+columns (`alias`, `note`, `is_hidden`, `accepted_accounts`,
+`payment_channel_broken`; NULL while pending). `accepted_accounts` holds a
+bincode-encoded `Vec<u32>`.
 `payment_channel_broken` is nullable and read as false when NULL; it is set
 when external-account registration permanently fails for a contact and
 cleared on a superseding rotation.
 
-`outgoing_request_format` and `incoming_request_format` (V024) stamp the
-encoding of the request blob beside them: 0 is the `ContactRequest` record
-written before it gained `encrypted_shielded_address`, 1 the current one.
-Each blob has its own stamp because the two are written at different times;
-every write of a blob stamps it 1.
+A request is stored one column per `ContactRequest` field, as
+`outgoing_<field>` and `incoming_<field>` (V024). All of a side's columns are
+NULL when the row holds no request on that side, and a write of a request
+writes every column of its side. The optional fields
+(`encrypted_account_label`, `auto_accept_proof`,
+`encrypted_shielded_address`) are NULL when the request has none. A field
+`ContactRequest` gains is a column a migration adds.
 
 - PK: `(wallet_id, owner_id, contact_id)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
@@ -904,4 +925,5 @@ table-rebuild migration, as V004 does.
 | V021 | `V021__profile_address_encoding.rs` | Adds the encoding stamps `identities.entry_format` and `dashpay_profiles.profile_format` (`INTEGER NOT NULL DEFAULT 1 CHECK IN (0, 1)`) and stamps every row present at migration time 0. `DashPayProfile` gained the core, platform and shielded payment addresses, which widens the positional bincode record embedded in both blobs; the stamp routes each row to the decoder for the shape it carries (`schema::identity_profile_encoding`). |
 | V022 | `V022__core_transaction_accounting.rs` | Adds the raw-input index and original-record archive. Backfills all decodable history and repairs accounting from retained TXOs, preserving coins, claims, checkpoints and unrelated wallet state. |
 | V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
-| V024 | `V024__contact_request_encoding.rs` | Adds the encoding stamps `contacts.outgoing_request_format` and `contacts.incoming_request_format` (`INTEGER NOT NULL DEFAULT 1 CHECK IN (0, 1)`) and stamps every row present at migration time 0. `ContactRequest` gained `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which widens the positional bincode record in both request blobs; the stamp routes each blob to the decoder of the shape it carries, and a write of a blob stamps it 1. |
+| V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then decodes the bincode records in `outgoing_request` / `incoming_request` into the columns; a record that does not decode fails the migration under `Strict` and is skipped under `Recovery`, leaving that side of the row without a request. |
+| V025 | `V025__drop_contact_request_blobs.rs` | Drops `contacts.outgoing_request` and `contacts.incoming_request`, the bincode records V024 moved into columns. |

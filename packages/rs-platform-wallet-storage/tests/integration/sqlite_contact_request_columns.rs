@@ -1,0 +1,281 @@
+//! A contact request is stored one column per field (V024). The migration
+//! moves the bincode records older databases hold into those columns, and a
+//! request written afterwards round-trips every field, including the
+//! `encrypted_shielded_address` no record had.
+
+use std::collections::BTreeMap;
+
+use dpp::prelude::Identifier;
+use platform_wallet::changeset::{
+    ContactChangeSet, ContactRequestEntry, ReceivedContactRequestKey, SentContactRequestKey,
+};
+use platform_wallet::wallet::identity::{ContactRequest, EstablishedContact};
+use platform_wallet_storage::sqlite::migrations::{self, encode_legacy_contact_request};
+use platform_wallet_storage::sqlite::schema::contacts::{self, ContactsRecords};
+use platform_wallet_storage::LoadCtx;
+use rusqlite::{params, Connection};
+
+const WALLET_ID: [u8; 32] = [0x63; 32];
+
+fn owner() -> Identifier {
+    Identifier::from([1; 32])
+}
+
+fn contact() -> Identifier {
+    Identifier::from([2; 32])
+}
+
+fn sent_key() -> SentContactRequestKey {
+    SentContactRequestKey {
+        owner_id: owner(),
+        recipient_id: contact(),
+    }
+}
+
+fn received_key() -> ReceivedContactRequestKey {
+    ReceivedContactRequestKey {
+        owner_id: owner(),
+        sender_id: contact(),
+    }
+}
+
+/// A request whose every field holds a distinct value, so a column bound or
+/// read in the wrong place misreads at least one of them.
+fn request(sender: Identifier, recipient: Identifier) -> ContactRequest {
+    ContactRequest {
+        sender_id: sender,
+        recipient_id: recipient,
+        sender_key_index: 3,
+        recipient_key_index: 4,
+        account_reference: 5,
+        encrypted_account_label: Some(vec![0x2a; 48]),
+        encrypted_public_key: vec![0x07; 96],
+        auto_accept_proof: Some(vec![0x09; 38]),
+        core_height_created_at: 200,
+        created_at: 1_700_000_000_000,
+        encrypted_shielded_address: None,
+    }
+}
+
+fn with_address(mut request: ContactRequest, fill: u8) -> ContactRequest {
+    request.encrypted_shielded_address = Some(vec![fill; 64]);
+    request
+}
+
+fn insert_wallet(conn: &Connection) {
+    conn.execute(
+        "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+        params![WALLET_ID.as_slice()],
+    )
+    .unwrap();
+}
+
+fn migrated_database() -> Connection {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrations::run(&mut conn).unwrap();
+    insert_wallet(&conn);
+    conn
+}
+
+/// A database at the schema before V024, holding one established contact
+/// whose two requests are the bincode records a writer of that schema stored.
+fn pre_v024_database(outgoing: Vec<u8>, incoming: Vec<u8>) -> Connection {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    migrations::runner()
+        .set_target(refinery::Target::Version(23))
+        .run(&mut conn)
+        .unwrap();
+    insert_wallet(&conn);
+    conn.execute(
+        "INSERT INTO contacts \
+             (wallet_id, owner_id, contact_id, state, outgoing_request, incoming_request) \
+         VALUES (?1, ?2, ?3, 'established', ?4, ?5)",
+        params![
+            WALLET_ID.as_slice(),
+            owner().as_slice(),
+            contact().as_slice(),
+            outgoing,
+            incoming,
+        ],
+    )
+    .unwrap();
+    conn
+}
+
+fn apply(conn: &mut Connection, changeset: &ContactChangeSet) {
+    let tx = conn.transaction().unwrap();
+    contacts::apply(&tx, &WALLET_ID, changeset).unwrap();
+    tx.commit().unwrap();
+}
+
+fn load(conn: &Connection) -> ContactsRecords {
+    contacts::load_state_for_test(conn, &WALLET_ID, &LoadCtx::strict()).unwrap()
+}
+
+fn established(outgoing: ContactRequest, incoming: ContactRequest) -> EstablishedContact {
+    EstablishedContact {
+        contact_identity_id: contact(),
+        outgoing_request: outgoing,
+        incoming_request: incoming,
+        alias: None,
+        note: None,
+        is_hidden: false,
+        accepted_accounts: Vec::new(),
+        payment_channel_broken: false,
+        contact_account_label: None,
+        external_account_reference: None,
+        contact_shielded_address: None,
+    }
+}
+
+#[test]
+fn should_move_contact_requests_stored_before_v024_into_columns() {
+    let mut conn = pre_v024_database(
+        encode_legacy_contact_request(&request(owner(), contact())).unwrap(),
+        encode_legacy_contact_request(&request(contact(), owner())).unwrap(),
+    );
+
+    migrations::run(&mut conn).unwrap();
+
+    let state = load(&conn);
+    let stored = &state.established[&sent_key()];
+    assert_eq!(stored.outgoing_request, request(owner(), contact()));
+    assert_eq!(stored.incoming_request, request(contact(), owner()));
+}
+
+#[test]
+fn should_drop_the_request_record_columns_after_v024() {
+    let conn = migrated_database();
+
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('contacts')")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+
+    assert!(!columns.contains(&"outgoing_request".to_string()));
+    assert!(!columns.contains(&"incoming_request".to_string()));
+    assert!(columns.contains(&"incoming_encrypted_shielded_address".to_string()));
+}
+
+#[test]
+fn should_refuse_to_migrate_a_contact_request_record_it_cannot_read() {
+    let mut conn = pre_v024_database(
+        vec![0x00],
+        encode_legacy_contact_request(&request(contact(), owner())).unwrap(),
+    );
+
+    migrations::run(&mut conn).unwrap_err();
+
+    let version: i64 = conn
+        .query_row(
+            "SELECT MAX(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 23, "the failed migration is rolled back");
+}
+
+#[test]
+fn should_keep_every_field_of_a_stored_contact_request() {
+    let outgoing = with_address(request(owner(), contact()), 0x3c);
+    let incoming = with_address(request(contact(), owner()), 0x4d);
+
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            sent_requests: BTreeMap::from([(
+                sent_key(),
+                ContactRequestEntry {
+                    request: outgoing.clone(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(load(&conn).sent_requests[&sent_key()].request, outgoing);
+
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            incoming_requests: BTreeMap::from([(
+                received_key(),
+                ContactRequestEntry {
+                    request: incoming.clone(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        load(&conn).incoming_requests[&received_key()].request,
+        incoming
+    );
+
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            established: BTreeMap::from([(
+                sent_key(),
+                established(outgoing.clone(), incoming.clone()),
+            )]),
+            ..Default::default()
+        },
+    );
+    let state = load(&conn);
+    let stored = &state.established[&sent_key()];
+    assert_eq!(stored.outgoing_request, outgoing);
+    assert_eq!(stored.incoming_request, incoming);
+}
+
+/// A request that replaces a stored one replaces every column of its side:
+/// the newer request has no optional fields, so none is left behind from the
+/// older one, and the other side is not touched.
+#[test]
+fn should_clear_the_optional_fields_a_replacing_contact_request_does_not_have() {
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            established: BTreeMap::from([(
+                sent_key(),
+                established(
+                    with_address(request(owner(), contact()), 0x3c),
+                    with_address(request(contact(), owner()), 0x4d),
+                ),
+            )]),
+            ..Default::default()
+        },
+    );
+
+    let mut bare = request(contact(), owner());
+    bare.encrypted_account_label = None;
+    bare.auto_accept_proof = None;
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            incoming_requests: BTreeMap::from([(
+                received_key(),
+                ContactRequestEntry {
+                    request: bare.clone(),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+
+    let state = load(&conn);
+    let stored = &state.established[&sent_key()];
+    assert_eq!(
+        stored.outgoing_request,
+        with_address(request(owner(), contact()), 0x3c)
+    );
+    assert_eq!(stored.incoming_request, bare);
+}

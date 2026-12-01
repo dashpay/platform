@@ -2005,7 +2005,7 @@ mod tests {
 
         assert_eq!(
             schema_version(&conn),
-            24,
+            25,
             "the upgrade runs on through the migrations after V022"
         );
     }
