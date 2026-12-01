@@ -1014,20 +1014,40 @@ fn definition_difference(case: &Case) -> Option<String> {
         Ok(written) => written,
         Err(error) => return Some(format!("{origin}: read, and not written: {error}")),
     };
-    let expanded = DocumentType::expand_property_type_shorthands(&schema, false, platform_version)
-        .ok()?
-        .unwrap_or(schema);
-    if written.try_to_validating_json().ok() != expanded.try_to_validating_json().ok() {
-        return Some(format!("{origin}: written back as another schema"));
+    // Every step past the reading is one a definition that read must take: a step that fails is
+    // a difference, never a case passed over
+    let failed = |step: &str, error: &dyn std::fmt::Display| {
+        Some(format!("{origin}: read, and {step} failed: {error}"))
+    };
+    let expanded =
+        match DocumentType::expand_property_type_shorthands(&schema, false, platform_version) {
+            Ok(expanded) => expanded.unwrap_or(schema),
+            Err(error) => return failed("expanding its shorthands", &error),
+        };
+    match (
+        written.try_to_validating_json(),
+        expanded.try_to_validating_json(),
+    ) {
+        (Ok(written), Ok(expanded)) if written == expanded => {}
+        (Ok(_), Ok(_)) => return Some(format!("{origin}: written back as another schema")),
+        (Err(error), _) | (_, Err(error)) => return failed("converting a schema to JSON", &error),
     }
-    let bytes = definition.serialize_to_bytes().ok()?;
-    if DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes).ok()
-        != Some(definition)
-    {
-        return Some(format!("{origin}: its bytes do not read back"));
+    let bytes = match definition.serialize_to_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => return failed("serializing it", &error),
+    };
+    match DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes) {
+        Ok(read_back) if read_back == definition => {}
+        Ok(_) => {
+            return Some(format!(
+                "{origin}: its bytes read back as another definition"
+            ))
+        }
+        Err(error) => return failed("reading its bytes back", &error),
     }
-    // The contract's `$defs`, which registration read for this type
-    let schema_defs = case.schema_defs()??;
+    // The contract's `$defs`, which registration read for this type: a case registration
+    // admitted has them as a map, or has none
+    let schema_defs = case.schema_defs().flatten()?;
     let definitions = match SchemaDefinitions::try_from_schema_defs(&schema_defs, platform_version)
     {
         Ok(definitions) => definitions,
@@ -1037,22 +1057,37 @@ fn definition_difference(case: &Case) -> Option<String> {
         Ok(written) => written,
         Err(error) => return Some(format!("{origin}: read, and not written: {error}")),
     };
-    let expanded = DocumentType::expand_schema_defs_property_type_shorthands(
+    let expanded = match DocumentType::expand_schema_defs_property_type_shorthands(
         &schema_defs,
         false,
         platform_version,
-    )
-    .ok()?
-    .unwrap_or(schema_defs);
-    let json = |defs: &BTreeMap<String, Value>| -> Option<Vec<(String, JsonValue)>> {
-        defs.iter()
-            .map(|(name, value)| Some((name.clone(), value.try_to_validating_json().ok()?)))
-            .collect()
+    ) {
+        Ok(expanded) => expanded.unwrap_or(schema_defs),
+        Err(error) => return failed("expanding the shorthands of its `$defs`", &error),
     };
-    if json(&written) != json(&expanded) {
-        return Some(format!("{origin}: `$defs` written back as others"));
+    let json = |defs: &BTreeMap<String, Value>| {
+        defs.iter()
+            .map(|(name, value)| Ok((name.clone(), value.try_to_validating_json()?)))
+            .collect::<Result<Vec<(String, JsonValue)>, platform_value::Error>>()
+    };
+    match (json(&written), json(&expanded)) {
+        (Ok(written), Ok(expanded)) if written == expanded => {}
+        (Ok(_), Ok(_)) => return Some(format!("{origin}: `$defs` written back as others")),
+        (Err(error), _) | (_, Err(error)) => {
+            return failed("converting its `$defs` to JSON", &error)
+        }
     }
-    None
+    let bytes = match definitions.serialize_to_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => return failed("serializing its `$defs`", &error),
+    };
+    match SchemaDefinitions::deserialize_from_bytes_untrusted_exact(&bytes) {
+        Ok(read_back) if read_back == definitions => None,
+        Ok(_) => Some(format!(
+            "{origin}: the bytes of its `$defs` read back as others"
+        )),
+        Err(error) => failed("reading the bytes of its `$defs` back", &error),
+    }
 }
 
 /// The differences of `cases`, each kind once with how many cases show it, and how many of
