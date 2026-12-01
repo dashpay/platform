@@ -95,13 +95,29 @@ fn unread_role_error(refusal: String) -> ProtocolError {
     consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(refusal))
 }
 
-/// Refuses `config`, a contract's config as written, when one of its roles does not read, with
-/// the error registration gives a role the role grammar refuses ([`unread_role_error`]) rather
-/// than the read's own. A config read from JSON or a platform value reads its roles before the
-/// contract is registered; bytes carry them read, and registration refuses the same roles with
-/// the same error. Every other refusal is left to the config's own read.
-pub(in crate::data_contract) fn refuse_unread_roles(config: &Value) -> Result<(), ProtocolError> {
-    let Ok(Some(Value::Map(roles))) = config.get_optional_value(config::property::ROLES) else {
+/// Refuses `config`, a contract's config as written in the format `format_version`, when it
+/// declares roles it cannot hold or one that does not read. A config below format 3 has no place
+/// for roles, and its own read would drop them in silence: a `roles` key there is refused as not
+/// supported, whatever it holds. In format 3 a role that does not read is refused with the error
+/// registration gives a role the role grammar refuses ([`unread_role_error`]) rather than the
+/// read's own. A config read from JSON or a platform value reads its roles before the contract is
+/// registered; bytes carry them read, and registration refuses the same roles with the same
+/// error. Every other refusal is left to the config's own read.
+pub(in crate::data_contract) fn refuse_unread_roles(
+    config: &Value,
+    format_version: u16,
+) -> Result<(), ProtocolError> {
+    let roles = match config.get_optional_value(config::property::ROLES) {
+        Ok(Some(roles)) if !roles.is_null() => roles,
+        _ => return Ok(()),
+    };
+    if format_version < 3 {
+        return Err(ProtocolError::NotSupported(format!(
+            "contract roles are not supported in config version {format_version}: config \
+             version 3 declares them"
+        )));
+    }
+    let Value::Map(roles) = roles else {
         return Ok(());
     };
     for (name, declaration) in roles {
@@ -111,6 +127,23 @@ pub(in crate::data_contract) fn refuse_unread_roles(config: &Value) -> Result<()
         read_role(name, declaration.clone()).map_err(unread_role_error)?;
     }
     Ok(())
+}
+
+/// [`refuse_unread_roles`] for a config tagged with its format version, as a contract writes
+/// it; one without a readable tag is left to the config's own read, which refuses it.
+pub(in crate::data_contract) fn refuse_unread_tagged_roles(
+    config: &Value,
+) -> Result<(), ProtocolError> {
+    let format_version = config
+        .get_optional_value("$formatVersion")
+        .ok()
+        .flatten()
+        .and_then(|tag| tag.as_text())
+        .and_then(|tag| tag.parse::<u16>().ok());
+    match format_version {
+        Some(format_version) => refuse_unread_roles(config, format_version),
+        None => Ok(()),
+    }
 }
 
 /// Trait representing getters for `DataContractConfigV3`

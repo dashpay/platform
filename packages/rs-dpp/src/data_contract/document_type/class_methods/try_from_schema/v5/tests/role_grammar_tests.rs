@@ -801,3 +801,57 @@ fn should_refuse_a_role_read_from_a_value_as_a_contract_structure_error() {
         }
     }
 }
+
+/// A config below version 3 declares no roles: one sent with a `roles` key is refused as not
+/// supported, whether its roles read or not, rather than refusing a malformed role and then,
+/// once corrected, dropping it in silence. A config of version 3 reads them.
+#[test]
+fn should_refuse_roles_in_a_config_below_version_3_whether_they_read_or_not() {
+    use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+
+    // No type names a role, so a dropped one would leave no trace
+    let mut without_permissions = club();
+    for schema in without_permissions["documentSchemas"]
+        .as_object_mut()
+        .expect("schemas are an object")
+        .values_mut()
+    {
+        schema
+            .as_object_mut()
+            .expect("a schema is an object")
+            .remove("permissions");
+    }
+    let with_config = |format_version: &str, role: Value| {
+        let mut contract = without_permissions.clone();
+        contract["config"] =
+            json!({ "$formatVersion": format_version, "roles": { "spare": role } });
+        contract
+    };
+    let valid = versioned_role(find_by_identity("member"));
+    let malformed = versioned_role(json!({ "anyOf": [find_by_identity("member")] }));
+    for role in [valid.clone(), malformed] {
+        let contract = with_config("2", role);
+        let from_value = register(&contract);
+        let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
+        for read in [from_value, from_json] {
+            assert!(
+                matches!(
+                    &read,
+                    Err(ProtocolError::NotSupported(message))
+                        if message.contains("config version 2")
+                ),
+                "{read:?}"
+            );
+        }
+    }
+    // The contract read of the first protocol version, structure 0, refuses them alike
+    let read = register_on(&with_config("0", valid.clone()), PlatformVersion::first());
+    assert!(
+        matches!(
+            &read,
+            Err(ProtocolError::NotSupported(message)) if message.contains("config version 0")
+        ),
+        "{read:?}"
+    );
+    accepted(&with_config("3", valid));
+}

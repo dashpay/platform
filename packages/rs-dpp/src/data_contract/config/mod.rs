@@ -248,7 +248,14 @@ impl DataContractConfig {
                 .iter()
                 .any(|(key, value)| key.as_text() == Some(property::ROLES) && !value.is_null());
             Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
-            v3::refuse_unread_roles(&value)?;
+            v3::refuse_unread_roles(
+                &value,
+                platform_version
+                    .dpp
+                    .contract_versions
+                    .config
+                    .default_current_version,
+            )?;
         }
         match platform_version
             .dpp
