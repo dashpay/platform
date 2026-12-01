@@ -21,6 +21,8 @@ impl DataContractValueConversionMethodsV0 for DataContractV0 {
             DATA_CONTRACT_IDENTIFIER_FIELDS_V0,
             ReplacementType::Identifier,
         )?;
+        // Acts only on a config declaring `roles`, which no shipped config version carries:
+        // this client read now refuses one below V3 instead of dropping it unread
         if let Ok(Some(config)) = value.get_optional_value(CONFIG) {
             refuse_unread_tagged_roles(config)?;
         }

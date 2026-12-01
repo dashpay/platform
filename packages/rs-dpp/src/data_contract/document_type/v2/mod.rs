@@ -288,6 +288,8 @@ pub struct DocumentTypeV2 {
     /// The type's `permissions` (parser generation 5): the rules granting each document
     /// action, and the shared roles they name. `None` for a type that declares none, whose
     /// access follows the shortcut keywords, and for every type an earlier generation parsed.
+    /// An in-memory field, never encoded itself (the compiled form 1 stores it): `None` on every
+    /// type a shipped protocol version parses, so it changes nothing there.
     pub(in crate::data_contract) permissions: Option<DocumentPermissions>,
 }
 
