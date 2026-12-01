@@ -11,15 +11,20 @@
 //! once. The tests of `try_from_definition` hold each to its reader.
 
 use super::common::{
-    desugar_doctype_aggregates, DeclaredDoctypeAggregates, DoctypeAggregates,
+    desugar_doctype_aggregates, DeclaredDoctypeAggregates, DoctypeAggregates, ImmutableKeyword,
     ModeratorAbilitiesKeyword,
 };
 use crate::data_contract::config::moderation::SettledDeletionRule;
+use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
-use crate::data_contract::document_type::definition::v0::abilities::{CanBeDeleted, DeletionMode};
+use crate::data_contract::document_type::definition::v0::abilities::{
+    CanBeDeleted, DeletionMode, Immutable,
+};
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::property_names;
 use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
+use platform_value::Value;
 use std::collections::BTreeSet;
 
 /// `indexOnly`, `false` when left out: what `parse_index_only_keyword` reads.
@@ -177,4 +182,76 @@ pub(super) fn moderator_abilities(
         delete_keeps_fields,
         change_fields,
     })
+}
+
+/// `immutable`: the properties listed by name, and those listed with a condition, each with
+/// its `when`. A property listed twice is refused, as `parse_immutable_keyword` refuses it.
+///
+/// A condition is kept as the stage that applies it takes it, as it is written: that stage
+/// parses the rule language from a schema, so the `when` of an entry is taken from `schema`,
+/// the schema the definition writes back, at the entry's place in the list.
+pub(super) fn immutable(
+    definition: &DocumentTypeDefinitionV0,
+    schema: &Value,
+    name: &str,
+) -> Result<ImmutableKeyword, ProtocolError> {
+    let keyword = property_names::IMMUTABLE;
+    let mut listed = ImmutableKeyword::default();
+    let Some(entries) = &definition.immutable else {
+        return Ok(listed);
+    };
+    let written_when = |position: usize| {
+        schema
+            .to_map()
+            .ok()
+            .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
+            .and_then(|written| written.as_array())
+            .and_then(|written| written.get(position))
+            .and_then(|entry| entry.to_map().ok())
+            .and_then(|entry| {
+                Value::get_optional_from_map(entry, property_names::immutable_entry::WHEN)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                ProtocolError::CorruptedCodeExecution(format!(
+                    "document type \"{name}\": the schema written from its definition holds no \
+                     `when` for entry {position} of `{keyword}`"
+                ))
+            })
+    };
+    for (position, entry) in entries.iter().enumerate() {
+        let (property, when) = match entry {
+            Immutable::Property(property) => (property, None),
+            Immutable::When(entry) => (&entry.property, Some(written_when(position)?)),
+        };
+        if listed.always.contains(property) || listed.conditional.contains_key(property) {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{name}\" lists \"{property}\" under `{keyword}` twice"
+                )),
+            ));
+        }
+        match when {
+            None => {
+                listed.always.insert(property.clone());
+            }
+            Some(when) => {
+                listed.conditional.insert(property.clone(), when);
+            }
+        }
+    }
+    Ok(listed)
+}
+
+/// `actionFees`, held to the rules `DocumentActionFees::try_from_document_schema` holds a
+/// schema's to.
+pub(super) fn action_fees(
+    definition: &DocumentTypeDefinitionV0,
+    name: &str,
+) -> Result<Option<DocumentActionFees>, ProtocolError> {
+    definition
+        .action_fees
+        .as_ref()
+        .map(|action_fees| DocumentActionFees::try_from_definition(action_fees, name))
+        .transpose()
 }

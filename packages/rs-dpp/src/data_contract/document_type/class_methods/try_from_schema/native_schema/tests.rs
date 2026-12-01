@@ -1561,6 +1561,27 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             schema.insert("documentsAverageable".to_string(), json!("amount"));
             schema.insert("rangeAverageable".to_string(), json!(true));
         }),
+        changed(named("constrained"), "two conditions", |target| {
+            target["schema"]["immutable"] = json!([
+                { "property": "text", "when": { "absent": "locked" } },
+                { "property": "price", "when": { "present": "locked" } },
+            ]);
+        }),
+        changed(named("fees"), "every action priced", |target| {
+            target["schema"]["documentsMutable"] = json!(true);
+            target["schema"]["canBeDeleted"] = json!(true);
+            target["schema"]["transferable"] = json!(1);
+            target["schema"]["tradeMode"] = json!(1);
+            target["schema"]["actionFees"] = json!({
+                "pricing": "fixed",
+                "create": { "owner": 1 },
+                "replace": { "owner": 2 },
+                "delete": { "owner": 3 },
+                "transfer": { "owner": 4 },
+                "update_price": { "owner": 5 },
+                "purchase": { "owner": 6 },
+            });
+        }),
         changed(named("moderated"), "keeping no record", |target| {
             let abilities = target["schema"]["moderatorAbilities"]
                 .as_object_mut()
@@ -1653,6 +1674,39 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         }),
         ("moderatorAbilities.changeFields", |schema| {
             schema["moderatorAbilities"]["changeFields"].is_array()
+        }),
+        ("immutable, by name", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(JsonValue::is_string))
+        }),
+        ("immutable, with a condition", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(JsonValue::is_object))
+        }),
+        ("immutable, with two conditions", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().filter(|entry| entry.is_object()).count() > 1)
+        }),
+        ("actionFees, every action", |schema| {
+            schema["actionFees"]
+                .as_object()
+                .is_some_and(|fees| fees.len() == 7)
+        }),
+        ("actionFees.pricing", |schema| {
+            schema["actionFees"]["pricing"] == json!("fixed")
+        }),
+        ("actionFees, an owner's part", |schema| {
+            schema["actionFees"]
+                .as_object()
+                .is_some_and(|fees| fees.values().any(|fee| fee["owner"].is_u64()))
+        }),
+        ("actionFees, the moderators' part", |schema| {
+            schema["actionFees"]
+                .as_object()
+                .is_some_and(|fees| fees.values().any(|fee| fee["moderators"].is_u64()))
         }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];

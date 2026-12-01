@@ -611,7 +611,10 @@ fn parse_generation_3(
             common::parse_property_name_list_keyword(&schema, name, property_names::ENTRY_PAYLOAD)?
         }
     };
-    let action_fees = DocumentActionFees::try_from_document_schema(&schema, name)?;
+    let action_fees = match definition {
+        Some(definition) => typed_keywords::action_fees(definition, name)?,
+        None => DocumentActionFees::try_from_document_schema(&schema, name)?,
+    };
     let moderator_abilities = match definition {
         Some(definition) => typed_keywords::moderator_abilities(definition, name)?,
         None => common::parse_moderator_abilities_keyword(&schema, name)?,
@@ -620,7 +623,10 @@ fn parse_generation_3(
         Some(definition) => typed_keywords::ttl(definition),
         None => common::parse_seconds_keyword(&schema, property_names::TTL)?,
     };
-    let immutable = common::parse_immutable_keyword(&schema, name)?;
+    let immutable = match definition {
+        Some(definition) => typed_keywords::immutable(definition, &schema, name)?,
+        None => common::parse_immutable_keyword(&schema, name)?,
+    };
     let deleted_only_when_consumed = match definition {
         Some(definition) => typed_keywords::deleted_only_when_consumed(definition),
         None => common::parse_can_be_deleted_only_when_consumed_keyword(&schema),
