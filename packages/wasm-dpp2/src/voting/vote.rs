@@ -40,6 +40,7 @@ export type EmergencySwitchName =
     | "keyTypeBip13ScriptHash"
     | "keyTypeEddsa25519Hash160"
     | "shieldedPools"
+    | "assetLockFunding"
     | "keyTypeMlDsa65";
 
 /**
