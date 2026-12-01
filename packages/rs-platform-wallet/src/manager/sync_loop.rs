@@ -56,8 +56,9 @@ pub(crate) struct SyncLoop {
 
 /// Shortest wait between the end of a pass and a pass a
 /// [`wake`](SyncLoop::wake) starts. Whoever causes the wakes — a peer
-/// writing to the network at every block — cannot make the loop run its
-/// passes back to back.
+/// writing to the network at every block — cannot make woken passes run
+/// back to back. The interval's own pass is not held to it: one that fell
+/// due while a woken pass ran starts as soon as that pass ends.
 pub(crate) const WOKEN_PASS_SPACING: Duration = Duration::from_secs(1);
 
 /// How soon a woken loop tries again when no pass started after the wake:
