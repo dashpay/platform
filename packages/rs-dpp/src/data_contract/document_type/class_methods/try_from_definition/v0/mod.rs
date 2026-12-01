@@ -8,9 +8,23 @@
 //! first is held to the parser by the tests beside this module, which build every document
 //! type both ways.
 //!
-//! Read from the definition's typed fields so far (`try_from_schema/typed_keywords.rs`):
-//! `indexOnly`, `entryPayload`, `ttl`, `canBeErased`, and whether `canBeDeleted` is
-//! `"onlyWhenConsumed"`.
+//! Read from the definition's typed fields so far, the type-level keywords
+//! (`try_from_schema/typed_keywords.rs`, and the readers it hands on to):
+//!
+//! * the flags: `documentsKeepHistory`, `keepsTransferHistory`, `keepsPurchaseHistory`,
+//!   `keepsPricingHistory`, `documentsMutable`, `canBeDeleted`, `canBeErased`, `transferable`,
+//!   `tradeMode`, `creationRestrictionMode`;
+//! * `signatureSecurityLevelRequirement` and the two bounded key requirements;
+//! * the aggregates: `documentsCountable`, `rangeCountable`, `documentsSummable`,
+//!   `rangeSummable`, `documentsAverageable`, `rangeAverageable`;
+//! * `indexOnly`, `entryPayload`, `ttl`, `private`, `actionFees`, `tokenCost`,
+//!   `moderatorAbilities`;
+//! * `immutable`, its conditions still handed on as the written-back schema holds them.
+//!
+//! Still read from the written-back schema: the properties with `required` and `transient`,
+//! the indexes, `ownerRefersTo` and `creatorRefersTo`, and the rules (`propertyConstraints`,
+//! `deleteConstraints`, `retractedWhen`); the schema check of registration and the validator
+//! of documents are built from it too.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
