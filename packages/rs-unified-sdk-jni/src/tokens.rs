@@ -1014,7 +1014,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
 /// - `5` (MinimumPoolNotesForOutgoing): `{"minimumPoolNotes":"<u64>"}`.
 /// - `6` to `31` (the 26 items that name who may do something, in the order of
 ///   `ACTION_TAKERS_ITEMS` in `rs-platform-wallet-ffi/src/tokens/update_config.rs`):
-///   `{"actionTakers":{"$type":"noOne"}}`, `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
+///   `{"actionTakers":<takers>}`, where `<takers>` is one of `{"$type":"noOne"}`,
+///   `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
 ///   `{"$type":"identity","identity":"<base58>"}` or `{"$type":"group","position":<u16>}`.
 ///
 /// Returns the outcome JSON of `platform_wallet_token_update_config_and_refresh`

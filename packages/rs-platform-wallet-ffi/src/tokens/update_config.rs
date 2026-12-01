@@ -421,8 +421,9 @@ fn outcome_json(
 ///   `{"groupPosition":null}` to remove it.
 /// - `5`, minimum pool notes for outgoing: `{"minimumPoolNotes":"<u64>"}`.
 /// - `6` to `31`, who may perform or change a thing and who may change that
-///   rule, in the order of `ACTION_TAKERS_ITEMS`:
-///   `{"actionTakers":{"$type":"noOne"}}`, `{"$type":"contractOwner"}`,
+///   rule, in the order of `ACTION_TAKERS_ITEMS`: pass
+///   `{"actionTakers":<takers>}`, where `<takers>` is one of
+///   `{"$type":"noOne"}`, `{"$type":"contractOwner"}`,
 ///   `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
 ///   or `{"$type":"group","position":<u16>}`.
 ///

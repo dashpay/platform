@@ -154,7 +154,7 @@ struct TokenUpdateActionTakersActionView: View {
             idPrefix: "tokenPermissions",
             currentValueLabel: "Current: \(setting.title), \(side.title.lowercased())",
             currentValue: currentValue,
-            explanation: "Each setting has a rule with two sides: who may do it, and who may change the rule. Platform refuses the change if this identity does not administer the rule, if the rule may not be set to no one, or if the identity or group named does not exist.",
+            explanation: "Each setting has a rule with two sides: who may do it, and who may change the rule. Platform refuses the change if this identity does not administer the rule, if the rule may not be set to no one, or if the identity or group named does not exist. It does not check that last point for the trade mode and perpetual distribution rules, so check the identity or group yourself there.",
             newValueSectionTitle: "Rule to change",
             change: change
         ) {

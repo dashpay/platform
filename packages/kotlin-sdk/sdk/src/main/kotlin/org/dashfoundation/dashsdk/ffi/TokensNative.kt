@@ -202,7 +202,8 @@ internal object TokensNative {
      * (`{"minimumPoolNotes":"<u64>"}`), 6 to 31 = the 26 items that name
      * who may do something, in the order of `ACTION_TAKERS_ITEMS` in
      * `rs-platform-wallet-ffi/src/tokens/update_config.rs`
-     * (`{"actionTakers":{"$type":"noOne"}}`, `{"$type":"contractOwner"}`,
+     * (`{"actionTakers":<takers>}`, where `<takers>` is one of
+     * `{"$type":"noOne"}`, `{"$type":"contractOwner"}`,
      * `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
      * or `{"$type":"group","position":<u16>}`). The typed `TokenConfigChange` offers
      * only MaxSupply so far. Group-gatable.
