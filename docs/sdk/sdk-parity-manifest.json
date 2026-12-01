@@ -166,6 +166,7 @@
     "platform_wallet_manager_shielded_identity_balance": "packages/rs-platform-wallet-ffi/src/shielded_tip.rs",
     "platform_wallet_manager_identity_sync_register_identity": "packages/rs-platform-wallet-ffi/src/identity_sync.rs",
     "platform_wallet_manager_identity_sync_sync_now": "packages/rs-platform-wallet-ffi/src/identity_sync.rs",
+    "platform_wallet_manager_masternode_cast_contested_resource_vote": "packages/rs-platform-wallet-ffi/src/masternode_vote.rs",
     "dash_sdk_emergency_switches_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_flips_get": "packages/rs-sdk-ffi/src/emergency_switch/queries.rs",
     "dash_sdk_emergency_switch_vote": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
@@ -3813,6 +3814,46 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "VOTE-21",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "voting.masternode_vote_wallet_key",
+      "title": "Cast a masternode vote signed inside the wallet with its own HD voting key",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_masternode_cast_contested_resource_vote"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote names the wallet, the masternode, the poll and the choice; Rust finds which ProviderVotingKeys key the masternode registered, derives it through the mnemonic resolver, signs and broadcasts, so no voting private key reaches Swift. The wrapper's input guards are unit-tested, and the key lookup, the signature and the locked-wallet refusal are unit-tested in platform-wallet. ContestDetailView offers it as Vote with a Wallet Masternode (WalletMasternodeVoteSheet.swift, TEST_PLAN VOTE-12). No gate recorded here casts such a vote against a network holding a masternode whose voting key is in the wallet. The vote is one call and nothing is stored for it, so there is nothing to resume."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for a vote signed with the wallet's own HD voting key; Kotlin votes with a stored key through MasternodeVotingSigner (voting.masternode_vote_stored_key). Port from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerMasternodeVote.swift and the SwiftExampleApp WalletMasternodeVoteSheet, reusing its walletMasternodeVote.* identifiers."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MasternodeWalletVoteTests.swift",
+          "id": "testProTxHashNot32BytesThrowsInvalidParameter",
+          "command": "swift test --package-path packages/swift-sdk --filter MasternodeWalletVoteTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "VOTE-12",
           "covers_restart": false
         }
       ]

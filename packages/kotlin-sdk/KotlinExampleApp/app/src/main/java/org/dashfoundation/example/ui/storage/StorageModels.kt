@@ -54,7 +54,11 @@ class StorageModel(
     val countFlow: (StorageCountsDao) -> Flow<Long>,
     val headline: (StorageRow) -> String,
     val subtitle: (StorageRow) -> String? = { null },
-)
+) {
+    // The Room balance column is retained for schema compatibility only.
+    fun detailColumns(row: StorageRow): Map<String, Any?> =
+        if (name == "coreAddresses") row.columns - "balance" else row.columns
+}
 
 private fun ByteArray.shortHex(bytes: Int = 8): String =
     copyOfRange(0, minOf(bytes, size)).toHex()
@@ -240,7 +244,6 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             buildString {
                 append("pool ${row.long("poolTypeTag") ?: 0} • #${row.long("addressIndex") ?: 0}")
                 if (row.bool("isUsed")) append(" • used")
-                row.long("balance")?.takeIf { it > 0 }?.let { append(" • $it") }
             }
         },
     ),
