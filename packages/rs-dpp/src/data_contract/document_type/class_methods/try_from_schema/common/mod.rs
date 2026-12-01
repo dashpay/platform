@@ -1109,6 +1109,19 @@ fn parse_document_properties(
 
     // Based on the property name, determine the type
     for (property_key, property_value) in property_values {
+        let typed_property = ctx
+            .definition
+            .map(|definition| {
+                typed_properties::TypedProperty::of_the_document_type(
+                    TypedSource {
+                        definition,
+                        definitions: ctx.definitions,
+                    },
+                    &property_key,
+                )
+            })
+            .transpose()
+            .map_err(consensus_or_protocol_data_contract_error)?;
         // TODO: It's very inefficient. It must be done in one iteration and flattened properties
         //  must keep a reference? We even could keep only one collection
         insert_values(
@@ -1118,6 +1131,7 @@ fn parse_document_properties(
             None,
             property_key.clone(),
             property_value,
+            typed_property,
             root_schema,
             ctx.data_contact_config,
             ctx.platform_version,
@@ -1131,6 +1145,7 @@ fn parse_document_properties(
             true,
             property_key,
             property_value,
+            typed_property,
             root_schema,
             &mut Vec::new(),
             ctx.data_contact_config,

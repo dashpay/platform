@@ -1628,6 +1628,72 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 "position": next,
             });
         }),
+        // `requiredSince` on a member, and on what a `$ref` refers to: a definition of the
+        // contract, a member of one, and another property of the type
+        changed(named("profile"), "a member required since", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            target["schema"]["properties"]["versioned"] = json!({
+                "type": "object",
+                "properties": {
+                    "since": {
+                        "type": "string",
+                        "maxLength": 10,
+                        "requiredSince": 2,
+                        "position": 0,
+                    },
+                },
+                "required": ["since"],
+                "additionalProperties": false,
+                "position": next,
+            });
+        }),
+        changed(named("profile"), "referring to definitions", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            if !target["defs"].is_object() {
+                target["defs"] = json!({});
+            }
+            target["defs"]["stamp"] =
+                json!({ "type": "string", "maxLength": 10, "requiredSince": 2 });
+            target["defs"]["box"] = json!({
+                "type": "object",
+                "properties": {
+                    "inner": {
+                        "type": "string",
+                        "maxLength": 10,
+                        "requiredSince": 3,
+                        "position": 0,
+                    },
+                },
+                "additionalProperties": false,
+            });
+            target["schema"]["properties"]["stamped"] =
+                json!({ "$ref": "#/$defs/stamp", "position": next });
+            target["schema"]["properties"]["boxed"] =
+                json!({ "$ref": "#/$defs/box/properties/inner", "position": next + 1 });
+            let mut required = target["schema"]["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            required.extend([json!("stamped"), json!("boxed")]);
+            target["schema"]["required"] = json!(required);
+        }),
+        changed(named("constrained"), "referring to a property", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            target["schema"]["properties"]["again"] =
+                json!({ "$ref": "#/properties/late", "position": next });
+            let mut required = target["schema"]["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            required.push(json!("again"));
+            target["schema"]["required"] = json!(required);
+        }),
         changed(named("constrained"), "two conditions", |target| {
             target["schema"]["immutable"] = json!([
                 { "property": "text", "when": { "absent": "locked" } },
@@ -1930,6 +1996,25 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 })
             },
         ),
+        ("requiredSince", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["requiredSince"].is_u64())
+            })
+        }),
+        ("requiredSince, on a member", |schema| {
+            schema["properties"]["versioned"]["properties"]["since"]["requiredSince"].is_u64()
+        }),
+        ("$ref, to a definition of the contract", |schema| {
+            schema["properties"]["stamped"]["$ref"] == json!("#/$defs/stamp")
+        }),
+        ("$ref, to a member of a definition", |schema| {
+            schema["properties"]["boxed"]["$ref"] == json!("#/$defs/box/properties/inner")
+        }),
+        ("$ref, to a property of the type", |schema| {
+            schema["properties"]["again"]["$ref"] == json!("#/properties/late")
+        }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);

@@ -5,11 +5,13 @@
 //! transient. Each property is still built from the schema the definition writes back for it,
 //! which the first function here hands over beside the property's name.
 
+use crate::data_contract::document_type::class_methods::apply_required_since::DeclaredRequiredSince;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property_names;
+use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 use platform_value::Value;
 use std::collections::BTreeSet;
@@ -24,6 +26,149 @@ pub(in crate::data_contract::document_type::class_methods) struct TypedSource<'a
     /// The definitions of the contract, by name.
     pub(in crate::data_contract::document_type::class_methods) definitions:
         Option<&'a SortedMap<Property>>,
+}
+
+/// A property of a definition as the walk of the properties carries it beside the schema
+/// written back for it: the property, and the source its `$ref`s are resolved in.
+#[derive(Clone, Copy)]
+pub(in crate::data_contract::document_type::class_methods) struct TypedProperty<'a> {
+    source: TypedSource<'a>,
+    property: &'a Property,
+}
+
+/// Where a `$ref` has got to in a definition, one component of its path at a time.
+enum Referred<'a> {
+    /// At the root: the document type, with the contract's definitions beside it.
+    Root,
+    /// Among the contract's definitions (`$defs`).
+    Definitions,
+    /// Among the properties of the document type.
+    PropertiesOfTheType,
+    /// At a property.
+    Property(&'a Property),
+    /// Among the members of an object.
+    Members(&'a Property),
+}
+
+impl<'a> TypedProperty<'a> {
+    /// The top-level property `name` of the document type.
+    pub(super) fn of_the_document_type(
+        source: TypedSource<'a>,
+        name: &str,
+    ) -> Result<Self, DataContractError> {
+        source
+            .definition
+            .properties
+            .get(name)
+            .map(|property| TypedProperty { source, property })
+            .ok_or_else(|| {
+                DataContractError::InvalidContractStructure(format!(
+                    "the definition holds no property \"{name}\" its written schema holds"
+                ))
+            })
+    }
+
+    /// The member `name` of this object, which the schema written back for it holds.
+    pub(super) fn member(self, name: &str) -> Result<Self, DataContractError> {
+        self.property
+            .properties
+            .as_ref()
+            .and_then(|members| members.get(name))
+            .map(|member| TypedProperty {
+                source: self.source,
+                property: &member.0,
+            })
+            .ok_or_else(|| {
+                DataContractError::InvalidContractStructure(format!(
+                    "the definition holds no member \"{name}\" its written schema holds"
+                ))
+            })
+    }
+
+    /// The property this one's `$ref` refers to. `schema_ref` is followed as
+    /// `resolve_uri` follows it in a schema, one component of its path at a time, from the
+    /// document type with the contract's definitions beside it: `#/$defs/<name>` is a
+    /// definition of the contract and `#/properties/<name>` a property of the type, and from a
+    /// property, `properties/<name>` is a member, `items` the elements and `contains` what a
+    /// list must contain.
+    ///
+    /// The caller has resolved `schema_ref` in the written schema first, so one that resolves
+    /// nowhere is refused there. A `$ref` that resolves in the schema to something that is not
+    /// a property of the definition (a literal of an `enum`, a keyword's value) is refused
+    /// here: a schema can spell a property schema in such a place, and a definition holds none
+    /// there.
+    pub(super) fn referred(self, schema_ref: &str) -> Result<Self, DataContractError> {
+        let not_a_property = || {
+            DataContractError::InvalidURI(format!(
+                "the ref '{schema_ref}' does not refer to a property schema"
+            ))
+        };
+        let path = schema_ref.strip_prefix("#/").ok_or_else(not_a_property)?;
+        let mut at = Referred::Root;
+        // As `resolve_uri` splits it: on `/`, and on a `.` within a component
+        for component in path.replace('/', ".").split('.') {
+            at = match at {
+                Referred::Root => match component {
+                    "$defs" => Referred::Definitions,
+                    property_names::PROPERTIES => Referred::PropertiesOfTheType,
+                    _ => return Err(not_a_property()),
+                },
+                Referred::Definitions => Referred::Property(
+                    self.source
+                        .definitions
+                        .and_then(|definitions| definitions.get(component))
+                        .ok_or_else(not_a_property)?,
+                ),
+                Referred::PropertiesOfTheType => Referred::Property(
+                    self.source
+                        .definition
+                        .properties
+                        .get(component)
+                        .ok_or_else(not_a_property)?,
+                ),
+                Referred::Property(property) => match component {
+                    property_names::PROPERTIES => Referred::Members(property),
+                    "items" => Referred::Property(
+                        property
+                            .items
+                            .as_ref()
+                            .map(|items| &items.0)
+                            .ok_or_else(not_a_property)?,
+                    ),
+                    "contains" => Referred::Property(
+                        property
+                            .contains
+                            .as_ref()
+                            .map(|contains| &contains.0)
+                            .ok_or_else(not_a_property)?,
+                    ),
+                    _ => return Err(not_a_property()),
+                },
+                Referred::Members(object) => Referred::Property(
+                    object
+                        .properties
+                        .as_ref()
+                        .and_then(|members| members.get(component))
+                        .map(|member| &member.0)
+                        .ok_or_else(not_a_property)?,
+                ),
+            };
+        }
+        match at {
+            Referred::Property(property) => Ok(TypedProperty {
+                source: self.source,
+                property,
+            }),
+            _ => Err(not_a_property()),
+        }
+    }
+
+    /// `requiredSince`, as the definition holds it.
+    pub(super) fn required_since(self) -> Option<DeclaredRequiredSince<'static>> {
+        self.property
+            .required_since
+            .map(DeclaredRequiredSince::Typed)
+    }
 }
 
 /// A top-level property in the order of the positions: its name, the position it declares, and

@@ -2,7 +2,9 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
-use crate::data_contract::document_type::class_methods::apply_required_since::apply_required_since;
+use crate::data_contract::document_type::class_methods::apply_required_since::{
+    apply_declared_required_since, apply_required_since,
+};
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
@@ -51,6 +53,7 @@ use platform_value::btreemap_extensions::BTreeValueMapHelper;
 use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
+use typed_properties::TypedProperty;
 
 mod common;
 mod dynamic_reference;
@@ -186,6 +189,17 @@ impl DocumentType {
     }
 }
 
+/// A property `insert_values` has yet to visit: the path of the object that holds it, its name,
+/// its schema, the property of the definition the schema was written from (for a document type
+/// built from one), and the `$ref` targets resolved on the way to it.
+type PropertyToVisit<'schema, 'definition> = (
+    Option<String>,
+    String,
+    &'schema Value,
+    Option<TypedProperty<'definition>>,
+    Vec<*const Value>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn insert_values(
     document_properties: &mut IndexMap<String, DocumentProperty>,
@@ -194,16 +208,20 @@ fn insert_values(
     prefix: Option<String>,
     property_key: String,
     property_value: &Value,
+    typed: Option<TypedProperty<'_>>,
     root_schema: &Value,
     config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     // Each item carries the `$ref` targets resolved on its path from the root,
-    // so a cyclic `$ref` errors instead of expanding forever.
-    let mut to_visit: Vec<(Option<String>, String, &Value, Vec<*const Value>)> =
-        vec![(prefix, property_key, property_value, Vec::new())];
+    // so a cyclic `$ref` errors instead of expanding forever. For a document type built
+    // from its definition, it carries the property of the definition beside the schema
+    // written back for it; `None` for one parsed from a schema.
+    let mut to_visit: Vec<PropertyToVisit<'_, '_>> =
+        vec![(prefix, property_key, property_value, typed, Vec::new())];
 
-    while let Some((prefix, property_key, property_value, mut ref_path)) = to_visit.pop() {
+    while let Some((prefix, property_key, property_value, mut typed, mut ref_path)) = to_visit.pop()
+    {
         let is_top_level = prefix.is_none();
         let prefixed_property_key = match prefix {
             None => property_key,
@@ -216,17 +234,27 @@ fn insert_values(
             let referenced_sub_schema = resolve_uri(root_schema, schema_ref)?;
             enter_ref(&mut ref_path, schema_ref, referenced_sub_schema)?;
 
-            inner_properties = referenced_sub_schema.to_btree_ref_string_map()?
+            let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
+            typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
+            inner_properties = referenced_properties;
         }
 
         let is_required = known_required.contains(&prefixed_property_key);
         let is_transient = known_transient.contains(&prefixed_property_key);
-        let required_since = apply_required_since(
-            &inner_properties,
-            is_required,
-            is_top_level,
-            platform_version,
-        )?;
+        let required_since = match typed {
+            Some(typed) => apply_declared_required_since(
+                typed.required_since(),
+                is_required,
+                is_top_level,
+                platform_version,
+            )?,
+            None => apply_required_since(
+                &inner_properties,
+                is_required,
+                is_top_level,
+                platform_version,
+            )?,
+        };
 
         let options: DocumentPropertyTypeParsingOptions = config.into();
         let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
@@ -253,10 +281,14 @@ fn insert_values(
                                 "property key must be a string".to_string(),
                             ))?
                             .to_string();
+                        let typed_member = typed
+                            .map(|typed| typed.member(&object_property_string))
+                            .transpose()?;
                         to_visit.push((
                             Some(prefixed_property_key.clone()),
                             object_property_string,
                             object_property_value,
+                            typed_member,
                             ref_path.clone(),
                         ));
                     }
@@ -330,6 +362,7 @@ fn insert_values_nested(
     is_top_level: bool,
     property_key: String,
     property_value: &Value,
+    mut typed: Option<TypedProperty<'_>>,
     root_schema: &Value,
     ref_path: &mut Vec<*const Value>,
     config: &DataContractConfig,
@@ -342,19 +375,29 @@ fn insert_values_nested(
         let referenced_sub_schema = resolve_uri(root_schema, schema_ref)?;
         enter_ref(ref_path, schema_ref, referenced_sub_schema)?;
 
-        inner_properties = referenced_sub_schema.to_btree_ref_string_map()?;
+        let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
+        typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
+        inner_properties = referenced_properties;
     }
 
     let is_required = known_required.contains(&property_key);
 
     let is_transient = known_transient.contains(&property_key);
 
-    let required_since = apply_required_since(
-        &inner_properties,
-        is_required,
-        is_top_level,
-        platform_version,
-    )?;
+    let required_since = match typed {
+        Some(typed) => apply_declared_required_since(
+            typed.required_since(),
+            is_required,
+            is_top_level,
+            platform_version,
+        )?,
+        None => apply_required_since(
+            &inner_properties,
+            is_required,
+            is_top_level,
+            platform_version,
+        )?,
+    };
 
     let options: DocumentPropertyTypeParsingOptions = config.into();
     let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
@@ -419,6 +462,9 @@ fn insert_values_nested(
                             "property key must be a string".to_string(),
                         ))?
                         .to_string();
+                    let typed_member = typed
+                        .map(|typed| typed.member(&object_property_string))
+                        .transpose()?;
 
                     insert_values_nested(
                         &mut nested_properties,
@@ -427,6 +473,7 @@ fn insert_values_nested(
                         false,
                         object_property_string,
                         object_property_value,
+                        typed_member,
                         root_schema,
                         ref_path,
                         config,
