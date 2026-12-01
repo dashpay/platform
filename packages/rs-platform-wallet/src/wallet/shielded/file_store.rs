@@ -44,6 +44,9 @@ const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielde
 /// the record's bytes ([`PrivatePaymentRecord::to_bytes`]).
 type JournalRow = ([u8; 32], Vec<u8>);
 
+// The coverage blob stores the format byte, ledger digest and spent nullifiers.
+const SCAN_LEDGER_FORMAT: u8 = 1;
+
 fn scan_ledger_digest(
     fvk: &[u8; 96],
     index: u64,
@@ -53,22 +56,28 @@ fn scan_ledger_digest(
     let receipts: BTreeSet<_> = notes
         .iter()
         .filter(|note| note.position < index)
-        .map(|note| (note.position, note.cmx, note.nullifier, note.is_spent))
+        .map(|note| (note.position, note.cmx, note.nullifier))
         .collect();
     let mut digest = Sha256::new();
     digest.update(fvk);
     digest.update((receipts.len() as u64).to_le_bytes());
-    for (position, cmx, nullifier, spent) in receipts {
+    for (position, cmx, nullifier) in receipts {
         digest.update(position.to_le_bytes());
         digest.update(cmx);
         digest.update(nullifier);
-        digest.update([u8::from(spent)]);
     }
     let outgoing: BTreeSet<_> = outgoing.iter().map(|note| note.cmx).collect();
     for cmx in outgoing {
         digest.update(cmx);
     }
     digest.finalize().into()
+}
+
+fn spent_nullifiers_below(notes: &[ShieldedNote], index: u64) -> impl Iterator<Item = &[u8; 32]> {
+    notes
+        .iter()
+        .filter(move |note| note.position < index && note.is_spent)
+        .map(|note| &note.nullifier)
 }
 
 /// Error type for [`FileBackedShieldedStore`].
@@ -589,12 +598,20 @@ impl FileBackedShieldedStore {
             )
             .optional()
             .map_err(|e| FileShieldedStoreError::Storage(format!("read scan coverage: {e}")))?;
-        Ok(coverage.and_then(|(index, digest)| {
+        Ok(coverage.and_then(|(index, ledger)| {
             let index = u64::from(index);
-            (index <= snapshot.last_synced_index
-                && digest.as_slice()
-                    == scan_ledger_digest(fvk, index, &snapshot.notes, &snapshot.outgoing_notes))
-            .then_some(index)
+            let payload = ledger.strip_prefix(&[SCAN_LEDGER_FORMAT])?;
+            let (digest, spent) = payload.split_at_checked(32)?;
+            let (spent, rest) = spent.as_chunks::<32>();
+            let host_digest =
+                scan_ledger_digest(fvk, index, &snapshot.notes, &snapshot.outgoing_notes);
+            if index > snapshot.last_synced_index || !rest.is_empty() || digest != host_digest {
+                return None;
+            }
+            // Host snapshots may contain additional spends made since the completed scan.
+            let host_spent: BTreeSet<_> = spent_nullifiers_below(&snapshot.notes, index).collect();
+            let spends_match = spent.iter().all(|nf| host_spent.contains(nf));
+            spends_match.then_some(index)
         }))
     }
 
@@ -2073,6 +2090,9 @@ impl ShieldedStore for FileBackedShieldedStore {
             return Ok(());
         };
         let digest = scan_ledger_digest(fvk, index, &state.notes, &state.outgoing_notes);
+        let mut ledger = vec![SCAN_LEDGER_FORMAT];
+        ledger.extend(digest);
+        ledger.extend(spent_nullifiers_below(&state.notes, index).flatten());
         let index = u32::try_from(index).map_err(|e| {
             FileShieldedStoreError::Storage(format!("scan coverage exceeds checkpoint range: {e}"))
         })?;
@@ -2087,7 +2107,7 @@ impl ShieldedStore for FileBackedShieldedStore {
                 id.wallet_id.as_slice(),
                 id.account_index,
                 index,
-                digest.as_slice()
+                ledger.as_slice()
             ],
         )
         .map_err(|e| FileShieldedStoreError::Storage(format!("write scan coverage: {e}")))?;

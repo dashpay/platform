@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use super::activity::ShieldedActivityEntry;
 use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
 use super::keys::AccountViewingKeys;
+use super::operations::mark_notes_spent;
 use super::{
     FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore, SubwalletId,
 };
@@ -658,6 +659,63 @@ async fn assert_rebuild_after_restart(missing_receipt: bool) {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_restore_completed_rebuild_cursor_after_local_spend() {
+    assert_completed_rebuild_cursor_on_restart(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_restore_completed_rebuild_cursor_without_local_spend() {
+    assert_completed_rebuild_cursor_on_restart(false).await;
+}
+
+async fn assert_completed_rebuild_cursor_on_restart(spend: bool) {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let first = owned_note(&keys, FIRST_VALUE);
+    let second = owned_note(&keys, SECOND_VALUE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, count) = two_chunk_pool(&first, &second).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator
+        .rebuild_shielded_tree()
+        .await
+        .expect("reset tree");
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1);
+    if spend {
+        let notes = coordinator.store().read().await.get_all_notes(sub).unwrap();
+        let note = notes
+            .into_iter()
+            .find(|note| note.value == FIRST_VALUE)
+            .unwrap();
+        let persister = WalletPersister::new(WALLET, host.clone());
+        mark_notes_spent(coordinator.store(), Some(&persister), WALLET, sub, &[note])
+            .await
+            .expect("mark spent");
+    }
+    let snapshot = host.start_state();
+    let state = &snapshot.per_subwallet[&sub];
+    assert_eq!(state.last_synced_index, count + 1);
+    let receipt = state
+        .notes
+        .iter()
+        .find(|note| note.value == FIRST_VALUE)
+        .unwrap();
+    assert_eq!(receipt.is_spent, spend);
+    drop(coordinator);
+
+    let coordinator = coordinator_at(sdk, &path, &keys, host).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .expect("restore");
+    let store = coordinator.store().read().await;
+    assert_eq!(store.last_synced_note_index(sub).unwrap(), count + 1);
+}
+
 /// The receipt is in chunk 0 and the action that spends it in chunk 1.
 /// Session 1 is cancelled after chunk 1 and session 2, after a restart,
 /// after chunk 0 — the one order in which a published prefix would have
@@ -681,6 +739,10 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     {
         let (sdk, count) = chunked_pool(&layout).await;
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        coordinator
+            .rebuild_shielded_tree()
+            .await
+            .expect("reset tree");
         cancelled_pass(&coordinator, 2).await;
         let store = coordinator.store().read().await;
         assert_eq!(store.tree_size().expect("tree"), 2 * count);
@@ -742,5 +804,18 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
         .nullifiers_spent
         .get(&sub)
         .is_some_and(|nfs| nfs.contains(&own_nullifier))));
+    let mut snapshot = host.start_state();
+    let state = snapshot.per_subwallet.get_mut(&sub).expect("host ledger");
+    let fvk = keys.to_fvk_bytes();
+    let store = coordinator.store().read().await;
+    assert_eq!(
+        store.verified_host_cursor(sub, &fvk, state).unwrap(),
+        Some(state.last_synced_index)
+    );
+    for note in &mut state.notes {
+        note.is_spent = false;
+    }
+    assert_eq!(store.verified_host_cursor(sub, &fvk, state).unwrap(), None);
+    drop(store);
     let _ = std::fs::remove_file(&path);
 }
