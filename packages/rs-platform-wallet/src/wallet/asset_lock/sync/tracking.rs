@@ -129,19 +129,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .and_then(|lock| lock.operation_id)
     }
 
-    /// The Orchard recipient a tracked shielded funding was built to pay, if
-    /// the row recorded one (see `TrackedAssetLock::shielded_recipient`).
-    #[cfg(feature = "shielded")]
-    pub(crate) async fn tracked_shielded_recipient(
-        &self,
-        out_point: &OutPoint,
-    ) -> Option<crate::changeset::ShieldedRecipientRaw> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .and_then(|lock| lock.shielded_recipient)
-    }
-
     /// Assign the identity an unbound identity top-up lock pays, for a lock
     /// that records none (see [`TrackedAssetLock::is_unassigned_identity_top_up`]):
     /// one rebuilt from the chain after a restore or recovered from a host's
@@ -958,3 +945,4 @@ impl TrackedResumeMetadata {
 /// ([`AssetLockManager::resume_authorized_asset_lock`]).
 pub(crate) type ResumeAuthorization<'a> =
     dyn Fn(&TrackedResumeMetadata) -> Result<(), PlatformWalletError> + Send + Sync + 'a;
+

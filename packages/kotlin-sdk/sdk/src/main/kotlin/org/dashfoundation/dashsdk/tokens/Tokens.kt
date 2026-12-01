@@ -354,9 +354,11 @@ enum class TokenDistributionType(val value: Int) {
  * A token-configuration change for [Tokens.updateConfig], rendered to the
  * flat `(tag, payloadJson)` the FFI decodes
  * (`rs-platform-wallet-ffi/src/tokens/update_config.rs`). The FFI decodes
- * MaxSupply (tag 0) and MarketplaceTradeMode (tag 1); this type offers only
- * MaxSupply so far, and the trade mode variant is a follow-up here, not on
- * the Rust side.
+ * MaxSupply (tag 0), MarketplaceTradeMode (tag 1),
+ * NewTokensDestinationIdentity (tag 2), MintingAllowChoosingDestination
+ * (tag 3), MainControlGroup (tag 4) and MinimumPoolNotesForOutgoing (tag 5);
+ * this type offers only MaxSupply so far, and the other variants are a
+ * follow-up here, not on the Rust side.
  */
 sealed class TokenConfigChange {
 
