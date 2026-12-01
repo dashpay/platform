@@ -25,12 +25,15 @@ use crate::data_contract::document_type::definition::v0::abilities::{
 use crate::data_contract::document_type::definition::v0::BoundedKeys;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property_names;
+use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
 use platform_value::Value;
+use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 
 /// `indexOnly`, `false` when left out: what `parse_index_only_keyword` reads.
 pub(super) fn index_only(definition: &DocumentTypeDefinitionV0) -> bool {
@@ -331,4 +334,71 @@ pub(super) fn bounded_key_requirement(
     declared
         .map(|keys| StorageKeyRequirements::try_from(keys.code()))
         .transpose()
+}
+
+/// Whether the definition declares a private document type (`private`), where the protocol
+/// version has them, as `declares_private_document` answers for a schema. A private type is
+/// held to the keywords it may declare before any of them is read: one it may not declare is
+/// refused as such.
+pub(super) fn declares_private_document(
+    definition: &DocumentTypeDefinitionV0,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<bool, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document
+    {
+        None => Ok(false),
+        Some(0) => {
+            if definition.private.is_none() {
+                return Ok(false);
+            }
+            match definition
+                .declared_keywords()
+                .into_iter()
+                .find(|keyword| !PRIVATE_DOCUMENT_TYPE_KEYWORDS.contains(keyword))
+            {
+                None => Ok(true),
+                Some(keyword) => Err(consensus_or_protocol_data_contract_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "private document type \"{name}\" declares `{keyword}`: the chain never \
+                         reads a private entry, so it could keep no promise about one; a private \
+                         type declares only {}",
+                        PRIVATE_DOCUMENT_TYPE_KEYWORDS.join(", "),
+                    )),
+                )),
+            }
+        }
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::parse_private_document".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// `private`: the bytes each entry of a private document type takes, refused at zero as
+/// `parse_private_document_keyword` refuses it.
+pub(super) fn private_document(
+    definition: &DocumentTypeDefinitionV0,
+    name: &str,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    let Some(declaration) = &definition.private else {
+        return Ok(None);
+    };
+    match NonZeroU32::new(declaration.entry_size) {
+        Some(entry_size) => Ok(Some(PrivateDocumentConfig::new(entry_size))),
+        None => Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "document type \"{name}\" declares `{}`, which must be an object holding only \
+                 `{}`, the bytes each entry takes, an integer from 1",
+                property_names::PRIVATE,
+                property_names::ENTRY_SIZE,
+            )),
+        )),
+    }
 }

@@ -1580,6 +1580,31 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             schema.insert("documentsAverageable".to_string(), json!("amount"));
             schema.insert("rangeAverageable".to_string(), json!(true));
         }),
+        changed(named("profile"), "private", |target| {
+            target["schema"] = json!({
+                "type": "object",
+                "private": { "entrySize": 704 },
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "properties": {
+                    "accountReference": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4_294_967_295u64,
+                        "position": 0,
+                    },
+                    "encryptedPublicKey": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 96,
+                        "maxItems": 96,
+                        "position": 1,
+                    },
+                },
+                "required": ["accountReference", "encryptedPublicKey"],
+                "additionalProperties": false,
+            });
+        }),
         changed(named("constrained"), "two conditions", |target| {
             target["schema"]["immutable"] = json!([
                 { "property": "text", "when": { "absent": "locked" } },
@@ -1660,6 +1685,16 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             target["schema"]["moderatorAbilities"]["changeFields"] = json!(["deleted"]);
         }),
     ]);
+
+    // A private type with a keyword it may not declare is refused both ways
+    let private = cases
+        .iter()
+        .find(|case| case.origin.ends_with("(private)"))
+        .expect("expected the private document type")
+        .clone();
+    cases.push(changed(&private, "with a security level", |target| {
+        target["schema"]["signatureSecurityLevelRequirement"] = json!(2);
+    }));
 
     // The keywords read from the definition's typed fields, and whether a case declares one
     type Declares = fn(&JsonValue) -> bool;
@@ -1826,6 +1861,7 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 .as_object()
                 .is_some_and(|costs| costs.len() == 6)
         }),
+        ("private", |schema| schema["private"]["entrySize"].is_u64()),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);
