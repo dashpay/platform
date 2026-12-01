@@ -2252,6 +2252,37 @@ mod tests {
         assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
     }
 
+    /// The one more try at a node of its own after a refusal is per place to resume from:
+    /// a source that spent it at 42, and then scanned to 45 on another node, has it again when
+    /// a node refuses it at 46, and reaches a free node rather than sharing.
+    #[tokio::test(start_paused = true)]
+    async fn should_look_for_a_node_of_its_own_again_once_its_place_moves() {
+        let opens = vec![
+            busy(),
+            Err(Status::not_found("unknown data contract")),
+            taken(),
+            Ok((ending(vec![checkpoint(41), checkpoint(45)]), node_at(3))),
+            Err(Status::out_of_range("behind the replay window")),
+            taken(),
+            Ok((silent(vec![checkpoint(45), checkpoint(50)]), node_at(4))),
+        ];
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        assert!(quiet(&mut subscription).await);
+        assert!(quiet(&mut subscription).await);
+        let at = |height| vec![Some(height); 3];
+        assert_eq!(
+            self::opens(&opened),
+            [vec![Some(42)], at(42), at(46)].concat()
+        );
+        let mut nodes = reading(&subscription);
+        nodes.sort_by_key(|node| node.as_ref().map(|address| address.uri().to_string()));
+        assert_eq!(nodes, [Some(node_at(1)), Some(node_at(4))]);
+    }
+
     /// A node refusing a source's place to resume from leaves the source one more try at a
     /// node of its own: an open on the node another source reads from is dropped once more,
     /// and the next node, which serves the place, is read from.
