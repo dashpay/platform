@@ -1,8 +1,22 @@
 //! An index of a document type.
 
 use super::keywords::keywords;
-use super::shapes::{names, shapes};
+use super::shapes::{codes, names, shapes};
 use super::support::{OneOrMany, Single};
+
+codes! {
+    /// `resolution` of a contested index, as
+    /// [`ContestedIndexResolution`](crate::data_contract::document_type::ContestedIndexResolution)
+    /// numbers it.
+    pub enum ContestResolution {
+        /// A masternode vote among the identities contending.
+        0 => MasternodeVote,
+        /// The same, without the choice to lock the value.
+        1 => MasternodeVoteNoLocking,
+        /// A masternode vote among the documents entered, each a contender of its own.
+        2 => MasternodeVoteOnDocuments,
+    }
+}
 
 keywords! {
     /// The keywords of an index.
@@ -68,10 +82,8 @@ keywords! {
     /// `contested`: how a contested key is decided.
     pub struct Contested {
         always {
-            /// How a contest is resolved: 0, a masternode vote among the identities contending;
-            /// 1, the same without the choice to lock the value; 2, a masternode vote among the
-            /// documents entered, each a contender of its own.
-            "resolution" => resolution: u8,
+            /// How a contest is resolved.
+            "resolution" => resolution: ContestResolution,
         }
         /// The values a contest applies to: a property and the pattern its value matches.
         "fieldMatches" => field_matches: Vec<FieldMatch>,

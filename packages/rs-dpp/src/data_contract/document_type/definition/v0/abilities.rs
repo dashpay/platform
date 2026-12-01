@@ -3,8 +3,46 @@
 
 use super::keywords::keywords;
 use super::rule::Rule;
-use super::shapes::{names, shapes};
+use super::shapes::{codes, names, shapes};
 use super::support::Bytes32;
+
+names! {
+    /// `actionFees.pricing`, as
+    /// [`ActionFeePricing`](crate::data_contract::document_type::action_fees::ActionFeePricing)
+    /// names it.
+    pub enum ActionFeePricing {
+        /// The amounts are scaled by the fee multiplier of the epoch the action executes in.
+        "feeMultiplier" => FeeMultiplier,
+        /// The amounts are charged as written.
+        "fixed" => Fixed,
+    }
+}
+
+codes! {
+    /// `effect` of a token cost, as
+    /// [`DocumentActionTokenEffect`](crate::tokens::token_amount_on_contract_token::DocumentActionTokenEffect)
+    /// numbers it.
+    pub enum TokenEffect {
+        /// The tokens go to the contract owner.
+        0 => TransferTokenToContractOwner,
+        /// The tokens are burned.
+        1 => BurnToken,
+    }
+}
+
+codes! {
+    /// `gasFeesPaidBy`, as [`GasFeesPaidBy`](crate::tokens::gas_fees_paid_by::GasFeesPaidBy)
+    /// numbers it.
+    pub enum GasFeesPaidBy {
+        /// The document's owner.
+        0 => DocumentOwner,
+        /// The contract owner.
+        1 => ContractOwner,
+        /// The contract owner when their balance covers the fees, the document's owner
+        /// otherwise.
+        2 => PreferContractOwner,
+    }
+}
 
 shapes! {
     /// `canBeDeleted`.
@@ -62,8 +100,8 @@ keywords! {
 keywords! {
     /// `actionFees`: what the type's actions cost beyond the network's fees, and who is paid.
     pub struct ActionFees {
-        /// How the amounts are read: `feeMultiplier` or `fixed`.
-        "pricing" => pricing: String,
+        /// How the amounts become the amounts charged.
+        "pricing" => pricing: ActionFeePricing,
         /// The fee of a create.
         "create" => create: ActionFee,
         /// The fee of a replace.
@@ -118,15 +156,13 @@ keywords! {
         }
         /// The contract of the token, when not this one: its id's 32 bytes.
         "contractId" => contract_id: Bytes32,
-        /// What becomes of the tokens: 0, transferred to the contract owner; 1, burned.
-        "effect" => effect: u8,
-        /// Who the contract owner offers to have pay the network's fees: 0, the document's
-        /// owner; 1, the contract owner; 2, the contract owner when their balance covers
-        /// them, the document's owner otherwise. It is an offer: a transition asks with the
-        /// same values, and
+        /// What becomes of the tokens.
+        "effect" => effect: TokenEffect,
+        /// Who the contract owner offers to have pay the network's fees. It is an offer: a
+        /// transition asks with the same values, and
         /// [`GasFeesPaidBy::resolve`](crate::tokens::gas_fees_paid_by::GasFeesPaidBy::resolve)
         /// names the payer from the two.
-        "gasFeesPaidBy" => gas_fees_paid_by: u8,
+        "gasFeesPaidBy" => gas_fees_paid_by: GasFeesPaidBy,
         /// Whether a transition may leave its token payment out, its signer then paying the
         /// fees in credits with no sponsorship. A transition that gives one is charged the
         /// tokens as for a cost that is not optional.

@@ -995,6 +995,25 @@ fn should_refuse_generated_corpus_schemas_as_the_meta_schema_check_does() {
 
 // ---- the typed definition ----
 
+/// Whether the registration of a contract refuses `case` for the order of its objects' members:
+/// the check registration makes on the contract's schemas, beside parsing each document type.
+/// It reads the `position` of every member of an object, which no document type compiles.
+fn member_order_refused(case: &Case) -> bool {
+    let Some(defs) = case.schema_defs() else {
+        return true;
+    };
+    let schema = Value::from(case.schema.clone());
+    MemberPositionOrder::new(None, defs.as_ref(), PlatformVersion::latest())
+        .first_error_of_registration([&schema])
+        .is_some()
+}
+
+/// Whether registration admits `case`: its document type parses, and the contract's check of
+/// its objects' member order passes.
+fn registers(case: &Case) -> bool {
+    matches!(case.parse(true), Some(Ok(_))) && !member_order_refused(case)
+}
+
 /// What the typed definition of `case` does that it may not, when registration admits the
 /// document type: it does not read, it writes back another schema than it read, or its bytes do
 /// not read back. `None` when registration refuses the type, which the definition's reader is
@@ -1002,9 +1021,9 @@ fn should_refuse_generated_corpus_schemas_as_the_meta_schema_check_does() {
 fn definition_difference(case: &Case) -> Option<String> {
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
-    let Some(Ok(_)) = case.parse(true) else {
+    if !registers(case) {
         return None;
-    };
+    }
     let schema = Value::from(case.schema.clone());
     let definition = match DocumentTypeDefinition::try_from_schema(&schema, platform_version) {
         Ok(definition) => definition,
@@ -1096,7 +1115,7 @@ fn definition_differences(cases: &[Case]) -> (usize, Vec<String>) {
     let mut registered = 0;
     let mut kinds: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for case in cases {
-        if matches!(case.parse(true), Some(Ok(_))) {
+        if registers(case) {
             registered += 1;
         }
         if let Some(difference) = definition_difference(case) {
@@ -1193,8 +1212,9 @@ fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case
     changed
 }
 
-/// The document type registration compiles `case` to, when it admits it: what registration read
-/// of the schema, and nothing it did not.
+/// The document type `case` compiles to, when it parses: what the parse made of the schema.
+/// Two schemas that compile alike are not thereby both registered: registration also checks
+/// the order of their objects' members ([`member_order_refused`]).
 fn compiled(case: &Case) -> Option<DocumentTypeInSerializationFormat> {
     let document_type = case.parse(true)?.ok()?;
     let schema_defs = case.schema_defs()?;
@@ -1294,13 +1314,17 @@ fn should_read_as_a_typed_definition_every_document_type_registration_admits() {
 /// their `$defs`, every integer written with a fraction of zero, every value replaced by `null`.
 ///
 /// Where registration admits the changed schema, the definition reads it and writes it back,
-/// with one exception: a change at a place registration does not read. An entry of a `$defs`
-/// no property refers to, a keyword beside a `$ref`, the `position` of an object's member:
-/// registration takes anything there, and the definition holds it to the grammar all the same,
-/// so that what it carries is the grammar and nothing else. Registration did not read a place
-/// when the document type compiles to what it compiled to before the change; for a number
-/// written in its other form, which compiles alike read or not, when the next integer at that
-/// place compiles to that too.
+/// with one exception: a change at a place registration checks for its shape and reads no
+/// further. An entry of a `$defs` no property refers to, a keyword beside a `$ref`: the schema
+/// check takes a value of the right kind there (any string for a `format`, a length written
+/// with a fraction), nothing compiles it, and the definition holds it to the grammar all the
+/// same, so that what it carries is the grammar and nothing else.
+///
+/// Registration read no further when nothing of it depends on the value: the document type
+/// compiles to what it compiled to before the change. A number written in its other form
+/// compiles alike read or not, so there the next integer at the same place decides: registration
+/// read the place when that one compiles to another document type, or is refused, by the parse
+/// or by the order of an object's members, which reads every member's `position`.
 #[test]
 fn should_read_as_a_typed_definition_every_change_registration_reads() {
     let mut registered = 0;
@@ -1313,13 +1337,18 @@ fn should_read_as_a_typed_definition_every_change_registration_reads() {
             let Some(after) = compiled(&changed) else {
                 continue;
             };
+            if member_order_refused(&changed) {
+                continue;
+            }
             registered += 1;
             let Some(difference) = definition_difference(&changed) else {
                 continue;
             };
             let read = match &telling {
                 None => after != before,
-                Some(telling) => compiled(telling).as_ref() != Some(&before),
+                Some(telling) => {
+                    compiled(telling).as_ref() != Some(&before) || member_order_refused(telling)
+                }
             };
             if !read {
                 unread += 1;
@@ -1391,6 +1420,255 @@ fn should_refuse_as_a_typed_definition_a_key_registration_passes_over() {
         .to_string();
         assert!(error.contains("unknown field `title`"), "{what}: {error}");
     }
+}
+
+/// A document schema with a value at every keyword that takes one of a few names or codes.
+fn closed_keywords_schema() -> JsonValue {
+    let mut contract = identifier_property(1);
+    contract["refersTo"] = json!({
+        "type": "contract",
+        "contractRequirements": { "moderation": "elected", "owner": "self" },
+    });
+    let mut target = identifier_property(3);
+    target["refersTo"] = json!({
+        "type": "permanentDocument",
+        "contractId": "$self.targetContract",
+        "documentType": "$self.targetType",
+        "documentTypeRequirements": {
+            "properties": {
+                "slot": {
+                    "name": "title",
+                    "type": "string",
+                    "when": { "equal": ["$kind", { "const": "permanentDocument" }] },
+                },
+            },
+            "when": {
+                "allOf": [
+                    { "in": ["$kind", ["permanentDocument", "moderatedDocument"]] },
+                    { "contains": ["$electedAbilities", "$property"] },
+                    { "present": "$moderatorAbilities.deleteWithin" },
+                ],
+            },
+        },
+    });
+    let hash = json!({ "function": "sys.hash.sha256d", "params": ["."] });
+    let mut found = identifier_property(6);
+    found["refersTo"] = json!({
+        "type": "deletableDocument",
+        "documentType": "commitment",
+        "findBy": { "hash": hash },
+        "constraints": {
+            "chooseFirst": {
+                "among": "hash",
+                "validWhen": { "hash": hash },
+                "by": [{ "$createdAt": "asc" }],
+            },
+        },
+    });
+    json!({
+        "type": "object",
+        "canBeDeleted": true,
+        "transferable": 0,
+        "tradeMode": 0,
+        "creationRestrictionMode": 0,
+        "signatureSecurityLevelRequirement": 2,
+        "requiresIdentityEncryptionBoundedKey": 0,
+        "requiresIdentityDecryptionBoundedKey": 0,
+        "actionFees": { "pricing": "fixed", "create": { "owner": 1 } },
+        "tokenCost": {
+            "create": { "tokenPosition": 0, "amount": 1, "effect": 0, "gasFeesPaidBy": 0 },
+        },
+        "indices": [{
+            "name": "byLabel",
+            "properties": [{ "label": "asc" }],
+            "unique": true,
+            "countable": "countable",
+            "contested": {
+                "resolution": 0,
+                "fieldMatches": [{ "field": "label", "regexPattern": "^a$" }],
+            },
+        }],
+        "properties": {
+            "label": { "type": "string", "maxLength": 20, "position": 0 },
+            "contract": contract,
+            "key": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295_u64,
+                "refersTo": {
+                    "type": "identityPublicKey",
+                    "identityProperty": "$ownerId",
+                    "keyRequirements": { "purpose": "authentication" },
+                },
+                "position": 2,
+            },
+            "target": target,
+            "secret": {
+                "type": "array",
+                "byteArray": true,
+                "maxItems": 64,
+                "encryptedFor": {
+                    "recipient": "$ownerId",
+                    "recipientKey": "key",
+                    "senderKey": "key",
+                    "scheme": "ecdh-secp256k1-aes256-cbc",
+                },
+                "position": 4,
+            },
+            "lower": {
+                "type": "string",
+                "maxLength": 20,
+                "generatedFrom": {
+                    "function": "sys.stringTransformations.lowercase",
+                    "params": ["label"],
+                },
+                "position": 5,
+            },
+            "found": found,
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// A keyword that takes one of a few names or codes takes, as a typed definition, the ones the
+/// schema check of registration takes there and no other. Each such keyword is tried with every
+/// name and code any of them takes, and with values none takes: where the check admits the
+/// schema the definition reads it, and where the definition reads it the check does not refuse
+/// the value, at its place or at what holds it.
+#[test]
+fn should_take_for_each_closed_keyword_the_values_the_schema_check_takes() {
+    let platform_version = PlatformVersion::latest();
+    let mut case = written_cases().swap_remove(0);
+    case.defs = None;
+    case.schema = closed_keywords_schema();
+    let verdicts = |case: &Case| {
+        let root = case
+            .validating_root(platform_version)
+            .expect("expected a root");
+        let read = DocumentTypeDefinition::try_from_schema(
+            &Value::from(case.schema.clone()),
+            platform_version,
+        );
+        (native_refusal(&root), read)
+    };
+    let (refusal, read) = verdicts(&case);
+    assert!(refusal.is_none(), "{refusal:?}");
+    read.expect("expected the schema to read as a definition");
+
+    let places = [
+        "/canBeDeleted",
+        "/transferable",
+        "/tradeMode",
+        "/creationRestrictionMode",
+        "/signatureSecurityLevelRequirement",
+        "/requiresIdentityEncryptionBoundedKey",
+        "/requiresIdentityDecryptionBoundedKey",
+        "/actionFees/pricing",
+        "/tokenCost/create/effect",
+        "/tokenCost/create/gasFeesPaidBy",
+        "/indices/0/contested/resolution",
+        "/indices/0/properties/0/label",
+        "/indices/0/countable",
+        "/properties/contract/refersTo/contractRequirements/moderation",
+        "/properties/contract/refersTo/contractRequirements/owner",
+        "/properties/key/refersTo/keyRequirements/purpose",
+        "/properties/target/refersTo/documentTypeRequirements/properties/slot/type",
+        "/properties/target/refersTo/documentTypeRequirements/properties/slot/when/equal/0",
+        "/properties/target/refersTo/documentTypeRequirements/when/allOf/0/in/0",
+        "/properties/target/refersTo/documentTypeRequirements/when/allOf/1/contains/0",
+        "/properties/target/refersTo/documentTypeRequirements/when/allOf/2/present",
+        "/properties/secret/encryptedFor/scheme",
+        "/properties/lower/generatedFrom/function",
+        "/properties/found/refersTo/findBy/hash/function",
+        "/properties/found/refersTo/constraints/chooseFirst/by/0/$createdAt",
+    ];
+    let mut candidates: Vec<JsonValue> = (0..=4).map(|code| json!(code)).collect();
+    candidates.extend([json!(255), json!(true), json!(false), json!(null)]);
+    candidates.extend(
+        [
+            "",
+            "asc",
+            "desc",
+            "sideways",
+            "fixed",
+            "feeMultiplier",
+            "elected",
+            "electionOpen",
+            "self",
+            "other",
+            "authentication",
+            "encryption",
+            "decryption",
+            "transfer",
+            "voting",
+            "owner",
+            "system",
+            "string",
+            "identifier",
+            "integer",
+            "boolean",
+            "array",
+            "object",
+            "$kind",
+            "$property",
+            "$id",
+            "$moderatorAbilities.deleteKeepsFields",
+            "$moderatorAbilities.changeFields",
+            "$electedAbilities",
+            "$moderatorAbilities.deleteWithin",
+            "$moderatorAbilities.deleteSettled",
+            "$moderatorAbilities.deleteSettled.approversPredateDocument",
+            "$moderatorAbilities.delete",
+            "ecdh-secp256k1-aes256-cbc",
+            "sys.stringTransformations.camelCase",
+            "sys.stringTransformations.capitalize",
+            "sys.stringTransformations.homographSafeASCII",
+            "sys.stringTransformations.lowercase",
+            "sys.stringTransformations.snakeCase",
+            "sys.stringTransformations.uppercase",
+            "sys.tokens.decimals",
+            "sys.hash.sha256d",
+            "sys.hash.sha256",
+            "notCountable",
+            "countable",
+            "countableAllowingOffset",
+            "onlyWhenConsumed",
+        ]
+        .map(|name| json!(name)),
+    );
+
+    let mut taken = 0;
+    for place in places {
+        for candidate in &candidates {
+            let mut changed = case.clone();
+            *changed
+                .schema
+                .pointer_mut(place)
+                .unwrap_or_else(|| panic!("expected a value at {place}")) = candidate.clone();
+            let (refusal, read) = verdicts(&changed);
+            match (&refusal, &read) {
+                (None, Ok(_)) => taken += 1,
+                (None, Err(error)) => {
+                    panic!("{place}: the check takes {candidate}, the definition does not: {error}")
+                }
+                (Some(refusal), Ok(_)) => {
+                    // Refused for something the value brings with it, somewhere else: the
+                    // definition applies no such rule
+                    let at = refusal.instance_path();
+                    assert!(
+                        at != place && !place.starts_with(&format!("{at}/")),
+                        "{place}: the definition takes {candidate}, the check refuses it at `{at}` \
+                         ({})",
+                        refusal.keyword()
+                    );
+                }
+                (Some(_), Err(_)) => {}
+            }
+        }
+    }
+    // Every place takes at least two values, and none takes them all
+    assert!(taken >= places.len() * 2, "{taken}");
+    assert!(taken < places.len() * 8, "{taken}");
 }
 
 /// The root of the `profile` document type with `change` applied.

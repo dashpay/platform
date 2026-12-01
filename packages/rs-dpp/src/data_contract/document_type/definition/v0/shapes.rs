@@ -1,5 +1,5 @@
 //! How the values of the grammar that are not groups of keywords are declared: a value that is
-//! one of a few names, and a value that is one of several shapes.
+//! one of a few names or of a few codes, and a value that is one of several shapes.
 //!
 //! Neither is read by a derived reader, which takes more than the grammar writes: a name
 //! written as an object of one key, a value held in memory whole before any of it is checked.
@@ -78,6 +78,85 @@ macro_rules! names {
                 }
 
                 deserializer.deserialize_str(NameVisitor)
+            }
+        }
+    };
+}
+
+/// Declares a value that is one of a few codes, written as an integer and read from an integer
+/// alone. As bytes it is the position of its code among those declared, so a code is added at
+/// the end, in a new generation of the definition.
+macro_rules! codes {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $code:literal => $variant:ident,
+            )+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(
+            Debug,
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            bincode::Encode,
+            bincode::Decode,
+            bincode::DecodeUntrusted,
+        )]
+        pub enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )+
+        }
+
+        impl $name {
+            /// The code as a schema writes it.
+            pub fn code(self) -> u8 {
+                match self {
+                    $( $name::$variant => $code, )+
+                }
+            }
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_u8(self.code())
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                struct CodeVisitor;
+
+                impl serde::de::Visitor<'_> for CodeVisitor {
+                    type Value = $name;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter,
+                    ) -> std::fmt::Result {
+                        formatter.write_str(concat!("one of", $(" ", stringify!($code),)+))
+                    }
+
+                    fn visit_u64<E: serde::de::Error>(self, code: u64) -> Result<$name, E> {
+                        match code {
+                            $( $code => Ok($name::$variant), )+
+                            other => Err(E::custom(format!(
+                                concat!("{} is not one of", $(" ", stringify!($code),)+),
+                                other
+                            ))),
+                        }
+                    }
+                }
+
+                deserializer.deserialize_u64(CodeVisitor)
             }
         }
     };
@@ -207,6 +286,7 @@ macro_rules! shapes {
     };
 }
 
+pub(super) use codes;
 pub(super) use names;
 pub(super) use shapes;
 
@@ -266,6 +346,45 @@ mod tests {
         ] {
             assert!(
                 serde_json::from_value::<Order>(written.clone()).is_err(),
+                "{written} is refused"
+            );
+        }
+    }
+
+    codes! {
+        /// A value of two codes.
+        pub enum Level {
+            /// The first.
+            1 => Low,
+            /// The second.
+            3 => High,
+        }
+    }
+
+    #[test]
+    fn should_read_a_code_from_an_integer_alone() {
+        assert_eq!(
+            serde_json::from_value::<Level>(json!(3)).expect("reads"),
+            Level::High
+        );
+        assert_eq!(serde_json::to_value(Level::High).expect("writes"), json!(3));
+        assert_eq!(
+            bincode::encode_to_vec(Level::High, PLATFORM_BINCODE_CONFIG).expect("encodes"),
+            [1]
+        );
+        for written in [
+            json!(0),
+            json!(2),
+            json!(-1),
+            json!(3.0),
+            json!("3"),
+            json!("High"),
+            json!({ "High": null }),
+            json!([3]),
+            json!(null),
+        ] {
+            assert!(
+                serde_json::from_value::<Level>(written.clone()).is_err(),
                 "{written} is refused"
             );
         }

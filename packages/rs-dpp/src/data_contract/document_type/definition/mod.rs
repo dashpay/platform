@@ -43,10 +43,14 @@
 //! given, and writes it back, with these exceptions, each a schema registration admits and a
 //! definition does not hold:
 //!
-//! * What registration does not read. An entry of `$defs` no property refers to, a keyword
-//!   beside a `$ref`, the `position` of an object's member: registration takes any value there
-//!   (a `format` it does not know, a length written with a fraction), and the definition holds
-//!   it to the grammar like the rest, since it carries the grammar and nothing else.
+//! * What registration checks for its shape and reads no further. An entry of `$defs` no
+//!   property refers to, a keyword beside a `$ref`: the schema check takes a value of the right
+//!   kind there (any string for a `format`, a length written with a fraction), no document type
+//!   compiles it, and the definition holds it to the grammar like the rest, since it carries the
+//!   grammar and nothing else. That a schema compiles to the same document type with or without
+//!   a value does not make it one registration admits: the `position` of an object's member is
+//!   compiled by none and read by registration's check of member order, and the definition
+//!   reads every position that check admits.
 //! * A key registration passes over, in the two places it reads a schema and skips what it
 //!   does not know: a `contains`, and the schema of a system property such as `$createdAt`.
 //! * A `contains` inside a `contains`, or a list inside a list of literals, nested deeper than
@@ -82,6 +86,8 @@ use crate::serialization::PlatformDeserializableUntrusted;
 #[cfg(doc)]
 use crate::serialization::PlatformSerializable;
 use crate::ProtocolError;
+use bincode::enc::write::Writer;
+use bincode::error::EncodeError;
 use bincode::{BorrowDecodeUntrusted, Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -133,15 +139,38 @@ where
                     "unable to deserialize {name}: {error}"
                 ))
             })?;
-    let encoded = bincode::encode_to_vec(&value, PLATFORM_BINCODE_CONFIG).map_err(|error| {
-        ProtocolError::PlatformSerializationError(format!("unable to serialize {name}: {error}"))
-    })?;
-    if data.get(..consumed) != Some(encoded.as_slice()) {
+    // Written again, against the bytes it was read from: nothing is sized or kept. What decoded
+    // encodes, so the writing fails only where a byte differs
+    let mut read = MatchingBytes {
+        left: data.get(..consumed).unwrap_or_default(),
+    };
+    let same = bincode::encode_into_writer(&value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
+        && read.left.is_empty();
+    if !same {
         return Err(ProtocolError::PlatformDeserializationError(format!(
             "unable to deserialize {name}: its bytes are not the ones it is written as"
         )));
     }
     Ok((value, consumed))
+}
+
+/// A writer that takes the bytes it holds, in order, and nothing else.
+struct MatchingBytes<'a> {
+    left: &'a [u8],
+}
+
+impl Writer for MatchingBytes<'_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), EncodeError> {
+        match self.left.strip_prefix(bytes) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => Err(EncodeError::Other(
+                "the bytes written are not the bytes read",
+            )),
+        }
+    }
 }
 
 impl PlatformDeserializableUntrusted for DocumentTypeDefinition {

@@ -5,7 +5,7 @@ use super::keywords::keywords;
 use super::nested::Nested;
 use super::shapes::{names, shapes};
 use super::support::{
-    Always, Bytes32, Integer, NameOrConstant, OneOrMany, OrderedMap, Scalar, Single,
+    Always, Bytes32, Constant, Integer, NameOrConstant, OneOrMany, OrderedMap, Scalar, Single,
 };
 use bincode::{Decode, DecodeUntrusted, Encode};
 use serde::{Deserialize, Serialize};
@@ -201,14 +201,14 @@ names! {
 keywords! {
     /// `contractRequirements`: what the contract referred to must be.
     pub struct ContractRequirements {
-        /// The state of its moderation: `elected` or `electionOpen`.
-        "moderation" => moderation: String,
+        /// The moderation it must declare.
+        "moderation" => moderation: RequiredModeration,
         /// How long ago it must have been registered.
         "minimumAgeSeconds" => minimum_age_seconds: u32,
         /// How long ago it must last have been updated.
         "minimumSecondsSinceUpdate" => minimum_seconds_since_update: u32,
-        /// Whose it must be: `self`, the writer's, or `other`.
-        "owner" => owner: String,
+        /// Whose it must be.
+        "owner" => owner: RequiredOwner,
         /// It must be read-only.
         "readonly" => readonly: Always,
         /// It must keep its history.
@@ -222,7 +222,7 @@ keywords! {
     /// `keyRequirements`: what the key referred to must be.
     pub struct KeyRequirements {
         /// What the key is for.
-        "purpose" => purpose: String,
+        "purpose" => purpose: KeyPurpose,
         /// The document type the key is bound to.
         "boundTo" => bound_to: String,
     }
@@ -251,7 +251,7 @@ keywords! {
             /// document.
             "name" => name: String,
             /// The kind of value it must hold.
-            "type" => value_type: String,
+            "type" => value_type: RequiredValueType,
         }
         /// It must hold bytes.
         "byteArray" => byte_array: Always,
@@ -296,25 +296,137 @@ shapes! {
     }
 }
 
+names! {
+    /// `contractRequirements.moderation`, as
+    /// [`ContractReferenceModeration`](crate::data_contract::document_type::ContractReferenceModeration)
+    /// names it.
+    pub enum RequiredModeration {
+        /// The contract declares an elected moderation team.
+        "elected" => Elected,
+        /// It declares one whose election delay has passed, or which declares none.
+        "electionOpen" => ElectionOpen,
+    }
+}
+
+names! {
+    /// `contractRequirements.owner`, as
+    /// [`ContractReferenceOwner`](crate::data_contract::document_type::ContractReferenceOwner)
+    /// names it.
+    pub enum RequiredOwner {
+        /// The writer of the referring document.
+        "self" => Writer,
+        /// Anyone but the writer.
+        "other" => Other,
+    }
+}
+
+names! {
+    /// `keyRequirements.purpose`: the purposes of a key a reference may require.
+    pub enum KeyPurpose {
+        /// `authentication`.
+        "authentication" => Authentication,
+        /// `encryption`.
+        "encryption" => Encryption,
+        /// `decryption`.
+        "decryption" => Decryption,
+        /// `transfer`.
+        "transfer" => Transfer,
+        /// `voting`.
+        "voting" => Voting,
+        /// `owner`.
+        "owner" => Owner,
+    }
+}
+
+names! {
+    /// The `type` a requirement asks of a property. A byte array is an `array` asked beside
+    /// `"byteArray": true`.
+    pub enum RequiredValueType {
+        /// `string`.
+        "string" => String,
+        /// `identifier`.
+        "identifier" => Identifier,
+        /// `integer`.
+        "integer" => Integer,
+        /// `boolean`.
+        "boolean" => Boolean,
+        /// `array`.
+        "array" => Array,
+    }
+}
+
+names! {
+    /// A string of the document type a condition compares, as
+    /// [`SlotConditionValue`](crate::data_contract::document_type::SlotConditionValue) names
+    /// it.
+    pub enum ConditionSubject {
+        /// How the type's documents leave state: `permanentDocument`, `moderatedDocument` or
+        /// `deletableDocument`.
+        "$kind" => Kind,
+        /// The name of the property tried for the requirement.
+        "$property" => PropertyName,
+    }
+}
+
+shapes! {
+    /// A string a condition compares: one of the document type's, or a literal.
+    "`$kind`, `$property` or a literal written as an object"
+    pub enum ConditionValue {
+        /// A string of the document type.
+        str => Subject(ConditionSubject),
+        /// `{ "const": text }`.
+        map => Constant(Constant<String>),
+    }
+}
+
+names! {
+    /// A list of the document type a condition looks into, as
+    /// [`SlotConditionList`](crate::data_contract::document_type::SlotConditionList) names it.
+    pub enum ConditionList {
+        /// What a moderator's removal keeps public.
+        "$moderatorAbilities.deleteKeepsFields" => DeletionKeptFields,
+        /// What only moderators write.
+        "$moderatorAbilities.changeFields" => ModeratorChangeableFields,
+        /// The abilities the type's contract gives its elected moderation team on the type.
+        "$electedAbilities" => ElectedAbilities,
+    }
+}
+
+names! {
+    /// A setting of the document type a `present` or an `absent` tests, as
+    /// [`SlotConditionSetting`](crate::data_contract::document_type::SlotConditionSetting)
+    /// names it.
+    pub enum ConditionSetting {
+        /// The type gives moderators a window after a document's last change to delete it in.
+        "$moderatorAbilities.deleteWithin" => DeleteWithin,
+        /// The type says who of a seated team may delete a document past that window.
+        "$moderatorAbilities.deleteSettled" => DeleteSettled,
+        /// That rule counts a member the team's leader added only for documents created after
+        /// its addition.
+        "$moderatorAbilities.deleteSettled.approversPredateDocument" =>
+            SettledApproversPredateDocument,
+    }
+}
+
 /// A condition on a document type, or on a property of it, that a reference reads from the
 /// referring document. The order of the variants is their encoding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
 #[serde(rename_all = "camelCase")]
 pub enum TypeCondition {
     /// `{ "equal": [a, b] }`.
-    Equal(NameOrConstant<String>, NameOrConstant<String>),
+    Equal(ConditionValue, ConditionValue),
     /// `{ "notEqual": [a, b] }`.
-    NotEqual(NameOrConstant<String>, NameOrConstant<String>),
+    NotEqual(ConditionValue, ConditionValue),
     /// `{ "in": [a, [texts]] }`.
-    In(String, Vec<String>),
+    In(ConditionSubject, Vec<String>),
     /// `{ "notIn": [a, [texts]] }`.
-    NotIn(String, Vec<String>),
+    NotIn(ConditionSubject, Vec<String>),
     /// `{ "contains": [list, a] }`.
-    Contains(String, NameOrConstant<String>),
+    Contains(ConditionList, ConditionValue),
     /// `{ "present": setting }`.
-    Present(String),
+    Present(ConditionSetting),
     /// `{ "absent": setting }`.
-    Absent(String),
+    Absent(ConditionSetting),
     /// `{ "not": condition }`.
     Not(Box<Nested<TypeCondition>>),
     /// `{ "anyOf": [conditions] }`.

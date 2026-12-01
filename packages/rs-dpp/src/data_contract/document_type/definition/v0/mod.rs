@@ -2,9 +2,11 @@
 //! declare, each of the type its value takes.
 //!
 //! The modules below hold the parts of the grammar: [`property`] a property and what its values
-//! may be, [`index`] an index, [`reference`] what a value, an owner or a creator refers to,
+//! may be, [`index`] an index, [`mod@reference`] what a value, an owner or a creator refers to,
 //! [`rule`] the rule language, and [`abilities`] the keywords that are objects of their own.
-//! [`keywords`] says how each group of keywords is written, as JSON and as bytes.
+//! Four macros declare them, each giving a type its JSON form and its bytes from one
+//! declaration: `keywords!` an object of keywords, and `names!`, `codes!` and `shapes!` (in
+//! `shapes`) a value that is one of a few names, of a few codes, or of several shapes.
 //!
 //! This module is frozen once a released protocol version carries it: a keyword added, or one
 //! whose value changes shape, is a new generation.
@@ -27,7 +29,70 @@ use keywords::keywords;
 use property::Property;
 use reference::Reference;
 use rule::Rule;
+use shapes::codes;
 use support::{Never, ObjectType, OrderedMap};
+
+codes! {
+    /// `transferable`, as [`Transferable`](crate::document::transfer::Transferable) numbers it.
+    pub enum Transferable {
+        /// Never.
+        0 => Never,
+        /// Always.
+        1 => Always,
+    }
+}
+
+codes! {
+    /// `tradeMode`, as [`TradeMode`](crate::nft::TradeMode) numbers it.
+    pub enum TradeMode {
+        /// Not traded.
+        0 => None,
+        /// By direct purchase.
+        1 => DirectPurchase,
+    }
+}
+
+codes! {
+    /// `creationRestrictionMode`, as
+    /// [`CreationRestrictionMode`](crate::data_contract::document_type::restricted_creation::CreationRestrictionMode)
+    /// numbers it.
+    pub enum CreationRestriction {
+        /// Anyone creates a document.
+        0 => NoRestrictions,
+        /// Only the contract owner does.
+        1 => OwnerOnly,
+        /// Nobody does.
+        2 => NoCreationAllowed,
+    }
+}
+
+codes! {
+    /// `signatureSecurityLevelRequirement`, as
+    /// [`SecurityLevel`](crate::identity::SecurityLevel) numbers the levels a document type
+    /// may name.
+    pub enum SecurityLevelRequirement {
+        /// Critical.
+        1 => Critical,
+        /// High.
+        2 => High,
+        /// Medium.
+        3 => Medium,
+    }
+}
+
+codes! {
+    /// `requiresIdentityEncryptionBoundedKey` and `requiresIdentityDecryptionBoundedKey`, as
+    /// [`StorageKeyRequirements`](crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements)
+    /// numbers them.
+    pub enum BoundedKeys {
+        /// One key.
+        0 => Unique,
+        /// Several keys.
+        1 => Multiple,
+        /// Several keys, the latest the one referred to.
+        2 => MultipleReferenceToLatest,
+    }
+}
 
 keywords! {
     /// A document type, as its author declares it.
@@ -50,24 +115,26 @@ keywords! {
         "canBeDeleted" => can_be_deleted: CanBeDeleted,
         /// Whether every revision of a document is kept.
         "documentsKeepHistory" => documents_keep_history: bool,
-        /// Whether a document can be transferred: 0, never; 1, always.
-        "transferable" => transferable: u8,
-        /// How a document is traded: 0, not at all; 1, by direct purchase.
-        "tradeMode" => trade_mode: u8,
-        /// Who may create a document: 0, anyone; 1, only the contract owner; 2, nobody.
-        "creationRestrictionMode" => creation_restriction_mode: u8,
-        /// The weakest security level a key may have to sign a write of the type: 1,
-        /// critical; 2, high; 3, medium. A master key signs none.
-        "signatureSecurityLevelRequirement" => signature_security_level_requirement: u8,
+        /// Whether a document can be transferred.
+        "transferable" => transferable: Transferable,
+        /// How a document is traded.
+        "tradeMode" => trade_mode: TradeMode,
+        /// Who may create a document.
+        "creationRestrictionMode" => creation_restriction_mode: CreationRestriction,
+        /// The weakest security level a key may have to sign a write of the type. A master key
+        /// signs none.
+        "signatureSecurityLevelRequirement" =>
+            signature_security_level_requirement: SecurityLevelRequirement,
         /// What the type is for.
         "description" => description: String,
         /// The properties not stored with the document.
         "transient" => transient: Vec<String>,
-        /// The encryption keys an identity keeps for the type: 0, one; 1, several; 2,
-        /// several, of which the latest is the one referred to.
-        "requiresIdentityEncryptionBoundedKey" => requires_identity_encryption_bounded_key: u8,
-        /// The decryption keys an identity keeps for the type, as above.
-        "requiresIdentityDecryptionBoundedKey" => requires_identity_decryption_bounded_key: u8,
+        /// The encryption keys an identity keeps for the type.
+        "requiresIdentityEncryptionBoundedKey" =>
+            requires_identity_encryption_bounded_key: BoundedKeys,
+        /// The decryption keys an identity keeps for the type.
+        "requiresIdentityDecryptionBoundedKey" =>
+            requires_identity_decryption_bounded_key: BoundedKeys,
         /// The tokens the type's actions cost.
         "tokenCost" => token_cost: TokenCosts,
         /// Whether the type's documents are counted.
