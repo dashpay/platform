@@ -482,6 +482,31 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((chain_proof, path))
     }
 
+    /// [`Self::resolve_chain_proof_after_is_timeout`] for an identity top-up
+    /// paying `identity`. The resume that hands back the credit-output path
+    /// re-checks the row under its claim, as the first resume did before the
+    /// InstantSend wait timed out: the unbounded ChainLock wait in between
+    /// is long, and an unbound lock must still record `identity` (and not be
+    /// consumed) when its proof is returned for submission. See
+    /// [`authorize_top_up_resume`].
+    pub(crate) async fn resolve_top_up_chain_proof_after_is_timeout(
+        &self,
+        out_point: &OutPoint,
+        cl_wait: Option<Duration>,
+        identity: Identifier,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+        let chain_proof = self
+            .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
+            .await?;
+        let authorize = |current: &TrackedResumeMetadata| {
+            authorize_top_up_resume(*out_point, identity, current)
+        };
+        let (_, path) = self
+            .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
+            .await?;
+        Ok((chain_proof, path))
+    }
+
     /// Resolve an [`AssetLockFunding`] to a concrete proof + path +
     /// (optional) tracked outpoint, capturing the IS-lock timeout case
     /// as a structured outcome so the caller can drive a CL retry.
@@ -735,6 +760,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     status,
                     identity_recipient: recorded_identity,
                     platform_address_recipients: recorded_platform_addresses,
+                    ..
                 } = self
                     .tracked_resume_metadata(&out_point)
                     .await
@@ -840,6 +866,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
         }
+    }
+}
+
+/// Whether the tracked row a top-up of `identity` resumes may still pay it: a
+/// consumed lock pays no one, and an unbound lock pays only the identity it
+/// records (none recorded is [`PlatformWalletError::AssetLockRecipientUnknown`],
+/// another is [`PlatformWalletError::AssetLockIdentityRecipientMismatch`]). A
+/// bound or other lock was matched to the operation before its first resume.
+fn authorize_top_up_resume(
+    out_point: OutPoint,
+    identity: Identifier,
+    current: &TrackedResumeMetadata,
+) -> Result<(), PlatformWalletError> {
+    if current.status.is_consumed() {
+        return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+    }
+    if current.funding_type != AssetLockFundingType::IdentityTopUpNotBound {
+        return Ok(());
+    }
+    match current.identity_recipient {
+        None => Err(PlatformWalletError::AssetLockRecipientUnknown(out_point)),
+        Some(recorded) if recorded == identity => Ok(()),
+        Some(recorded) => Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
+            out_point,
+            recorded,
+            requested: identity,
+        }),
     }
 }
 
@@ -968,6 +1021,63 @@ fn validate_existing_asset_lock_role(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
+        use crate::wallet::asset_lock::tracked::AssetLockStatus;
+        let out_point = OutPoint::null();
+        let identity = Identifier::from([7u8; 32]);
+        let other = Identifier::from([8u8; 32]);
+        let row = |funding_type, status, identity_recipient| TrackedResumeMetadata {
+            funding_type,
+            identity_index: 0,
+            status,
+            identity_recipient,
+            shielded_recipient: None,
+        };
+        let unbound = AssetLockFundingType::IdentityTopUpNotBound;
+
+        assert!(authorize_top_up_resume(
+            out_point,
+            identity,
+            &row(unbound, AssetLockStatus::ChainLocked, Some(identity))
+        )
+        .is_ok());
+        assert!(matches!(
+            authorize_top_up_resume(
+                out_point,
+                identity,
+                &row(unbound, AssetLockStatus::ChainLocked, None)
+            ),
+            Err(PlatformWalletError::AssetLockRecipientUnknown(_))
+        ));
+        assert!(matches!(
+            authorize_top_up_resume(
+                out_point,
+                identity,
+                &row(unbound, AssetLockStatus::ChainLocked, Some(other))
+            ),
+            Err(PlatformWalletError::AssetLockIdentityRecipientMismatch { .. })
+        ));
+        assert!(matches!(
+            authorize_top_up_resume(
+                out_point,
+                identity,
+                &row(unbound, AssetLockStatus::Consumed, Some(identity))
+            ),
+            Err(PlatformWalletError::AssetLockAlreadyConsumed(_))
+        ));
+        assert!(authorize_top_up_resume(
+            out_point,
+            identity,
+            &row(
+                AssetLockFundingType::IdentityTopUp,
+                AssetLockStatus::ChainLocked,
+                None
+            )
+        )
+        .is_ok());
+    }
 
     #[test]
     fn existing_lock_role_validation_binds_identity_funding() {

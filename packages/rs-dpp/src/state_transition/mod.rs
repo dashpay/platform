@@ -20,8 +20,7 @@ use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
 };
 use platform_version::version::feature_initial_protocol_versions::{
-    PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
-    YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
@@ -43,6 +42,7 @@ use crate::util::ecdsa;
 use crate::util::hash::ripemd160_sha256;
 use crate::util::hash::{hash_double_to_vec, hash_single};
 
+mod emergency_switches;
 pub mod proof_result;
 mod serialization;
 pub mod state_transitions;
@@ -1274,9 +1274,6 @@ impl StateTransition {
             StateTransition::IdentityCreateFromShieldedPool(st) => {
                 active_version_range_for_keys_in_creation(st.public_keys(), 12..=LATEST_VERSION)
             }
-            StateTransition::IdentityTopUp(_)
-            | StateTransition::IdentityCreditWithdrawal(_)
-            | StateTransition::IdentityCreditTransfer(_) => ALL_VERSIONS,
             // A vote that names a yes/no poll, as a yes/no vote or as a resource vote, exists
             // from protocol version 15. Binaries from before it cannot decode one, so an earlier
             // version rejects it without charging, exactly as they do, and no masternode vote
@@ -1289,16 +1286,13 @@ impl StateTransition {
                     }
                 },
                 Vote::YesNoVote(_) => YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
+                // A vote on an emergency switch exists from protocol version 16, in the same
+                // way: an earlier version rejects it without charging, and no masternode vote
+                // validator selected before 16 ever sees one.
+                Vote::EmergencySwitchVote(_) => {
+                    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+                }
             },
-            StateTransition::IdentityCreditTransferToAddresses(_)
-            | StateTransition::IdentityTopUpFromAddresses(_)
-            | StateTransition::AddressFundsTransfer(_)
-            | StateTransition::AddressFundingFromAssetLock(_)
-            | StateTransition::AddressCreditWithdrawal(_) => 11..=LATEST_VERSION,
-            StateTransition::Shield(_)
-            | StateTransition::ShieldedTransfer(_)
-            | StateTransition::Unshield(_)
-            | StateTransition::ShieldedWithdrawal(_) => 12..=LATEST_VERSION,
             // From protocol version 14 the bundle must bind its kind and its asset lock, which
             // only version 1 does. Version 0 is refused there on its version byte, before any
             // proof is verified: uncharged, with its asset lock left unspent, so a version 0 still
@@ -1308,17 +1302,34 @@ impl StateTransition {
                 ShieldFromAssetLockTransition::V0(_) => 12..=13,
                 ShieldFromAssetLockTransition::V1(_) => 14..=LATEST_VERSION,
             },
-            StateTransition::ShieldFromIdentity(_)
+            // These types are active in a range their contents cannot change, defined once on the
+            // type. Each is named here so a new type cannot compile without a range decision. The
+            // fallback is unreachable, since the type answers for every one of them; it would keep
+            // a gap inactive, never active.
+            StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_)
+            | StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityTopUpFromShieldedPool(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
-            | StateTransition::TokenPurchaseFromShieldedPool(_) => 14..=LATEST_VERSION,
-            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
-                PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
-            }
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => self
+                .state_transition_type()
+                .fixed_active_version_range()
+                .unwrap_or(NO_VERSION),
         }
     }
 
@@ -2928,6 +2939,50 @@ mod tests {
                 state_transition
             );
         }
+    }
+
+    /// A vote on an emergency switch does not decode before protocol version 16, so the
+    /// masternode vote validators selected before it never meet one.
+    #[test]
+    fn should_make_a_masternode_vote_on_an_emergency_switch_active_from_protocol_version_16() {
+        use crate::serialization::PlatformSerializable;
+        use crate::voting::emergency_switch::EmergencySwitch;
+        use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let version_16 = PlatformVersion::get(16).expect("protocol version 16");
+        let state_transition = StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
+            MasternodeVoteTransitionV0 {
+                pro_tx_hash: Identifier::from([3u8; 32]),
+                voter_identity_id: Identifier::from([4u8; 32]),
+                vote: Vote::EmergencySwitchVote(EmergencySwitchVote::new(
+                    EmergencySwitch::StopTransfersToCore,
+                    true,
+                )),
+                nonce: 2,
+                signature_public_key_id: 5,
+                signature: BinaryData::new(vec![9u8; 10]),
+            },
+        ));
+        assert_eq!(
+            state_transition.active_version_range(),
+            EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
+
+        let bytes = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize the vote");
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_15),
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError { .. }
+            ))
+        ));
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
+                .expect("expected the vote to be active at 16"),
+            state_transition
+        );
     }
 
     #[test]
