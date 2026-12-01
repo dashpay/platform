@@ -2453,7 +2453,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         tear_down_stale_external_accounts(wallet, info, &identity_id, rotated);
                         candidates.push((
                             identity_id,
-                            Self::collect_account_build_candidates(info, &identity_id),
+                            Self::collect_account_build_candidates(wallet, info, &identity_id),
                         ));
                     }
                 }
@@ -4436,10 +4436,10 @@ mod tests {
         let iw = bob_wallet.identity();
         let candidates = {
             let wm = iw.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&bob_wallet.wallet_id())
-                .expect("wallet info");
-            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(info, &bob.id())
+            let id = bob_wallet.wallet_id();
+            let wallet = wm.get_wallet(&id).expect("wallet");
+            let info = wm.get_wallet_info(&id).expect("wallet info");
+            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(wallet, info, &bob.id())
         };
         for candidate in candidates {
             iw.dashpay()
@@ -4617,239 +4617,12 @@ mod tests {
         assert!(!row.payment_channel_broken);
     }
 
-    #[tokio::test]
-    async fn should_repair_a_restored_external_account_and_keep_it_after_restart() {
-        use key_wallet::account::AccountType;
-        use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
-        use key_wallet::managed_account::ManagedCoreFundsAccount;
-
-        struct RepairPersistence {
-            snapshot: Mutex<SnapshotPersistence>,
-            recording: RecordingPersistence,
-        }
-        impl PlatformWalletPersistence for RepairPersistence {
-            fn store(
-                &self,
-                id: WalletId,
-                change: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                self.recording.store(id, change.clone())?;
-                let mut snapshot = self.snapshot.lock().expect("snapshot");
-                for entry in &change.account_registrations {
-                    if let AccountType::DashpayExternalAccount {
-                        index,
-                        user_identity_id,
-                        friend_identity_id,
-                    } = entry.account_type
-                    {
-                        let key = DashpayAccountKey {
-                            index,
-                            user_identity_id,
-                            friend_identity_id,
-                        };
-                        assert!(
-                            !change.account_address_pools.is_empty(),
-                            "repair stores the address pool"
-                        );
-                        snapshot
-                            .wallet
-                            .accounts
-                            .dashpay_external_accounts
-                            .remove(&key);
-                        snapshot
-                            .wallet
-                            .add_account(entry.account_type, Some(entry.account_xpub))
-                            .expect("stored account");
-                        let account =
-                            snapshot.wallet.accounts.dashpay_external_accounts[&key].clone();
-                        snapshot
-                            .core
-                            .accounts
-                            .insert_funds_bearing_account(
-                                ManagedCoreFundsAccount::from_account(&account)
-                                    .expect("stored pool"),
-                            )
-                            .expect("pool");
-                    }
-                }
-                if let Some(contacts) = change.contacts {
-                    for (key, contact) in contacts.established {
-                        for managed in snapshot.identities.values_mut() {
-                            if managed.identity.id() == key.owner_id {
-                                managed.apply_established_contact(contact.clone());
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            }
-            fn flush(&self, _id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                self.snapshot.lock().expect("snapshot").load()
-            }
-        }
-
-        let (_manager, before, bob, alice, _) =
-            unswept_broken_channel_over_a_since_disabled_key(Arc::new(NoPersistence)).await;
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: bob.id().to_buffer(),
-            friend_identity_id: alice.id().to_buffer(),
-        };
-        let account_type = AccountType::DashpayExternalAccount {
-            index: key.index,
-            user_identity_id: key.user_identity_id,
-            friend_identity_id: key.friend_identity_id,
-        };
-        let stale_xpub = ExtendedPubKey::from_priv(
-            &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("old key"),
-        );
-        {
-            let iw = before.identity();
-            let mut wm = iw.wallet_manager.write().await;
-            let (wallet, info) = wm
-                .get_wallet_mut_and_info_mut(&before.wallet_id())
-                .expect("wallet");
-            wallet
-                .add_account(account_type, Some(stale_xpub))
-                .expect("old account");
-            let account = wallet.accounts.dashpay_external_accounts[&key].clone();
-            info.core_wallet
-                .accounts
-                .insert_funds_bearing_account(
-                    ManagedCoreFundsAccount::from_account(&account).expect("old pool"),
-                )
-                .expect("old account pool");
-        }
-        let persistence = Arc::new(RepairPersistence {
-            snapshot: Mutex::new(scan_state_snapshot(&before, &bob.id(), false).await),
-            recording: RecordingPersistence::default(),
-        });
-        let sdk = before.identity().sdk.clone();
-        let manager = PlatformWalletManager::new(
-            sdk.clone(),
-            Arc::clone(&persistence),
-            Arc::new(NoopEventHandler),
-        );
-        manager.load_from_persistor().await.expect("first restart");
-        let restored = manager
-            .get_wallet(&before.wallet_id())
-            .await
-            .expect("restored");
-        let crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
-        sweep_account_builds(&restored, &bob).await;
-        persistence
-            .recording
-            .accounts_fail
-            .store(true, Ordering::SeqCst);
-        restored
-            .identity()
-            .dashpay()
-            .drain_pending_contact_crypto_until(&crypto, None)
-            .await;
-        assert_eq!(
-            external_account_and_broken(&restored, &bob, &alice).await,
-            (true, true)
-        );
-        assert!(
-            managed(&restored, BOB, |m| !m
-                .dashpay()
-                .pending_contact_crypto
-                .is_empty())
-            .await,
-            "failed repair remains queued"
-        );
-        assert_eq!(
-            persistence
-                .snapshot
-                .lock()
-                .expect("snapshot")
-                .wallet
-                .accounts
-                .dashpay_external_accounts[&key]
-                .account_xpub,
-            stale_xpub,
-            "failed write keeps account A"
-        );
-
-        assert!(
-            persistence.snapshot.lock().expect("snapshot").identities[&0]
-                .established_contact(&alice.id())
-                .expect("stored contact")
-                .payment_channel_broken,
-            "failed write keeps the durable broken flag"
-        );
-        persistence
-            .recording
-            .accounts_fail
-            .store(false, Ordering::SeqCst);
-        restored
-            .identity()
-            .dashpay()
-            .drain_pending_contact_crypto_until(&crypto, None)
-            .await;
-        assert_eq!(
-            external_account_and_broken(&restored, &bob, &alice).await,
-            (true, false)
-        );
-        let repaired_xpub = {
-            let iw = restored.identity();
-            let wm = iw.wallet_manager.read().await;
-            wm.get_wallet(&restored.wallet_id())
-                .expect("wallet")
-                .accounts
-                .dashpay_external_accounts[&key]
-                .account_xpub
-        };
-        assert_ne!(repaired_xpub, stale_xpub, "live request rebuilds account B");
-        let expected_path = AccountType::DashpayReceivingFunds {
-            index: 0,
-            user_identity_id: alice.id().to_buffer(),
-            friend_identity_id: bob.id().to_buffer(),
-        }
-        .derivation_path(Network::Testnet)
-        .expect("friendship path");
-        let expected_xpub = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet)
-            .receiving_xpub(&expected_path)
-            .await
-            .expect("Alice's account B");
-        assert_eq!(repaired_xpub.public_key, expected_xpub.public_key);
-        assert_eq!(repaired_xpub.chain_code, expected_xpub.chain_code);
-        drop(restored);
-        drop(manager);
-        let manager =
-            PlatformWalletManager::new(sdk, Arc::clone(&persistence), Arc::new(NoopEventHandler));
-        manager.load_from_persistor().await.expect("second restart");
-        let restarted = manager
-            .get_wallet(&before.wallet_id())
-            .await
-            .expect("restarted");
-        assert_eq!(
-            external_account_and_broken(&restarted, &bob, &alice).await,
-            (true, false)
-        );
-        let iw = restarted.identity();
-        let wm = iw.wallet_manager.read().await;
-        assert_eq!(
-            wm.get_wallet(&restarted.wallet_id())
-                .expect("wallet")
-                .accounts
-                .dashpay_external_accounts[&key]
-                .account_xpub,
-            repaired_xpub,
-            "account B survives restart"
-        );
-    }
-
     /// A host without transactions stored the recovered account and then
     /// failed to store the contact row, and the app restarted: the account is
     /// back, beside a channel still marked broken and no marker. The sweep
-    /// queues the stored request once, and the drain, finding the account it
-    /// would build already there, clears the flag.
+    /// does not queue the stored request again, and the flag stays.
     #[tokio::test]
-    async fn should_repair_a_broken_flag_left_beside_the_recovered_account() {
+    async fn should_not_requeue_a_broken_channel_beside_a_stored_account() {
         use crate::changeset::{
             upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
         };
@@ -4901,14 +4674,196 @@ mod tests {
         );
 
         sweep_account_builds(&bob_wallet, &bob).await;
+        assert!(
+            !queues_external_build(&bob_wallet).await,
+            "no retry is queued"
+        );
         iw.dashpay()
             .drain_pending_contact_crypto_until(&bob_crypto, None)
             .await;
 
         assert_eq!(
             external_account_and_broken(&bob_wallet, &bob, &alice).await,
-            (true, false)
+            (true, true)
         );
+    }
+
+    /// Whether Bob's queue holds an external account build.
+    async fn queues_external_build(bob_wallet: &PlatformWallet) -> bool {
+        use crate::changeset::PendingContactCryptoOp;
+        managed(bob_wallet, BOB, |managed| {
+            managed
+                .dashpay()
+                .pending_contact_crypto
+                .iter()
+                .any(|entry| matches!(entry.op, PendingContactCryptoOp::RegisterExternal { .. }))
+        })
+        .await
+    }
+
+    /// Store an account for Alice in only one of Bob's account maps, as a
+    /// restore or another build racing the sweep would.
+    async fn store_account_in_one_map(
+        bob_wallet: &PlatformWallet,
+        bob: &Identity,
+        alice: &Identity,
+        immutable: bool,
+    ) {
+        use key_wallet::account::AccountType;
+        use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+        let account_type = AccountType::DashpayExternalAccount {
+            index: 0,
+            user_identity_id: bob.id().to_buffer(),
+            friend_identity_id: alice.id().to_buffer(),
+        };
+        let xpub = ExtendedPubKey::from_priv(
+            &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("key"),
+        );
+        let iw = bob_wallet.identity();
+        let mut wm = iw.wallet_manager.write().await;
+        let (wallet, info) = wm
+            .get_wallet_mut_and_info_mut(&bob_wallet.wallet_id())
+            .expect("wallet");
+        if immutable {
+            wallet
+                .add_account(account_type, Some(xpub))
+                .expect("account");
+        } else {
+            let account = key_wallet::Account::new(None, account_type, xpub, Network::Testnet)
+                .expect("account");
+            info.core_wallet
+                .accounts
+                .insert_funds_bearing_account(
+                    key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
+                        .expect("pool"),
+                )
+                .expect("managed account");
+        }
+    }
+
+    /// The sweep re-checks both account maps under the guard that queues a
+    /// broken channel's retry: an account stored after collection leaves the
+    /// retry unqueued and this launch's allowance unspent.
+    #[tokio::test]
+    async fn should_not_queue_a_broken_retry_for_an_account_stored_after_collection() {
+        use crate::broadcaster::SpvBroadcaster;
+        for stored in [None, Some(true), Some(false)] {
+            let (_manager, bob_wallet, bob, alice, _) =
+                unswept_broken_channel_over_a_since_disabled_key(Arc::new(NoPersistence)).await;
+            let iw = bob_wallet.identity();
+            let candidates = {
+                let wm = iw.wallet_manager.read().await;
+                let id = bob_wallet.wallet_id();
+                DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+                    wm.get_wallet(&id).expect("wallet"),
+                    wm.get_wallet_info(&id).expect("wallet info"),
+                    &bob.id(),
+                )
+            };
+            if let Some(immutable) = stored {
+                store_account_in_one_map(&bob_wallet, &bob, &alice, immutable).await;
+            }
+            for candidate in candidates {
+                iw.dashpay()
+                    .build_contact_accounts(&bob.id(), candidate)
+                    .await;
+            }
+
+            let retried = stored.is_none();
+            assert_eq!(
+                queues_external_build(&bob_wallet).await,
+                retried,
+                "{stored:?}"
+            );
+            assert_eq!(
+                managed(&bob_wallet, BOB, |managed| managed
+                    .dashpay()
+                    .broken_channel_requeued(&alice.id()))
+                .await,
+                retried,
+                "{stored:?}: only a queued retry spends the allowance"
+            );
+        }
+    }
+
+    /// A queued broken retry whose account appears in either map, or whose
+    /// request is replaced, before it registers writes no account or pool,
+    /// keeps the flag and stamps no marker.
+    #[tokio::test]
+    async fn should_not_repair_a_broken_channel_from_a_stale_retry() {
+        for race in ["immutable", "managed", "rotated"] {
+            let persistence = RecordingPersistence::attesting(PersistenceCapabilities::NONE);
+            let (_manager, bob_wallet, bob, alice) =
+                broken_channel_over_a_since_disabled_key(Arc::clone(&persistence)).await;
+            assert!(queues_external_build(&bob_wallet).await, "{race}");
+            if race == "rotated" {
+                let iw = bob_wallet.identity();
+                let mut wm = iw.wallet_manager.write().await;
+                wm.get_wallet_info_mut(&bob_wallet.wallet_id())
+                    .expect("wallet info")
+                    .identity_manager
+                    .managed_identity_mut(&bob.id())
+                    .expect("Bob")
+                    .established_contact_mut(&alice.id())
+                    .expect("Alice")
+                    .incoming_request
+                    .encrypted_public_key = vec![3; 96];
+            } else {
+                store_account_in_one_map(&bob_wallet, &bob, &alice, race == "immutable").await;
+            }
+            persistence.stored.lock().expect("stored").clear();
+
+            bob_wallet
+                .identity()
+                .dashpay()
+                .drain_pending_contact_crypto_until(
+                    &SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet),
+                    None,
+                )
+                .await;
+
+            assert_eq!(
+                external_account_and_broken(&bob_wallet, &bob, &alice).await,
+                (race == "managed", true),
+                "{race}"
+            );
+            let external = |account_type: &key_wallet::account::AccountType| {
+                matches!(
+                    account_type,
+                    key_wallet::account::AccountType::DashpayExternalAccount { .. }
+                )
+            };
+            let stored = persistence.stored.lock().expect("stored").clone();
+            assert!(
+                stored.iter().all(|changeset| {
+                    !changeset
+                        .account_registrations
+                        .iter()
+                        .any(|entry| external(&entry.account_type))
+                        && !changeset
+                            .account_address_pools
+                            .iter()
+                            .any(|entry| external(&entry.account_type))
+                }),
+                "{race}: no external account or pool is written"
+            );
+            assert!(
+                persistence
+                    .contacts()
+                    .iter()
+                    .flat_map(|contacts| contacts.established.values())
+                    .all(|row| row.payment_channel_broken),
+                "{race}: no stored row clears the flag"
+            );
+            assert_eq!(
+                managed(&bob_wallet, BOB, |managed| managed
+                    .established_contact(&alice.id())
+                    .and_then(|contact| contact.external_account_reference))
+                .await,
+                None,
+                "{race}: no marker"
+            );
+        }
     }
 
     /// The store's end as the pass's highest proved total: with chunks of two,

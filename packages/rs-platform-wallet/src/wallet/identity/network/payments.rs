@@ -5213,7 +5213,11 @@ mod tests {
             assert!(
                 crate::wallet::identity::network::dashpay_view::DashPayView::<
                     crate::broadcaster::SpvBroadcaster,
-                >::collect_account_build_candidates(info, &owner)
+                >::collect_account_build_candidates(
+                    wm.get_wallet(&wallet_id).expect("wallet"),
+                    info,
+                    &owner,
+                )
                 .is_empty(),
                 "both accounts persisted: the contact pass has nothing to build"
             );
@@ -5442,7 +5446,11 @@ mod tests {
             assert!(
                 crate::wallet::identity::network::dashpay_view::DashPayView::<
                     crate::broadcaster::SpvBroadcaster,
-                >::collect_account_build_candidates(info, &owner)
+                >::collect_account_build_candidates(
+                    wm.get_wallet(&wallet_id).expect("wallet"),
+                    info,
+                    &owner,
+                )
                 .is_empty()
             );
             assert!(info.dashpay_backfill.is_pending(1_400_000));
@@ -6767,6 +6775,121 @@ mod tests {
             .filter(|(_, cs)| !cs.account_registrations.is_empty())
             .count();
         assert_eq!(account_rounds, 1, "the losing registration wrote nothing");
+    }
+
+    /// A broken channel's registration that passed its early absence check
+    /// re-checks the immutable account map under the write guard: an account
+    /// restored meanwhile is kept, and no account, pool or flag is written.
+    #[tokio::test]
+    async fn a_broken_registration_keeps_an_account_restored_after_its_early_check() {
+        use crate::wallet::identity::network::contacts::{
+            registration_rendezvous, ExternalAccountRegistration,
+        };
+        use key_wallet::account::AccountType;
+        use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+
+        let (manager, persister, wallet_id) = make_wallet().await;
+        let owner = Identifier::from([0xAA; 32]);
+        // A contact no other test registers, so the rendezvous holds only this one.
+        let contact = Identifier::from([0x7D; 32]);
+        let shared_key = [0x55u8; 32];
+        let payload = encrypted_contact_xpub(&owner, &contact, &shared_key);
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let iw = wallet.identity();
+        {
+            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+            let mut wm = iw.wallet_manager.write().await;
+            let managed = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            managed
+                .identity_manager
+                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+                .expect("add owner");
+            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
+            let incoming = ContactRequest::new(contact, owner, 0, 0, 7, payload.clone(), 100, 0);
+            let mut established = EstablishedContact::new(contact, outgoing, incoming);
+            established.payment_channel_broken = true;
+            managed
+                .identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(established);
+        }
+        persister.stores.lock().unwrap().clear();
+
+        registration_rendezvous::install(contact, 2);
+        let registration = {
+            let iw = iw.clone();
+            tokio::spawn(async move {
+                iw.dashpay()
+                    .register_external_contact_account(
+                        &owner,
+                        &bare_identity(contact.to_buffer()),
+                        &payload,
+                        zeroize::Zeroizing::new(shared_key),
+                    )
+                    .await
+                    .expect("register")
+            })
+        };
+        // The registration reaches the rendezvous first; arriving last, this
+        // task passes it without yielding and restores the account first.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        registration_rendezvous::wait(&contact).await;
+        let account_type = AccountType::DashpayExternalAccount {
+            index: 0,
+            user_identity_id: owner.to_buffer(),
+            friend_identity_id: contact.to_buffer(),
+        };
+        let restored = ExtendedPubKey::from_priv(
+            &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("key"),
+        );
+        manager
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_mut_and_info_mut(&wallet_id)
+            .expect("wallet")
+            .0
+            .add_account(account_type, Some(restored))
+            .expect("restored account");
+        let outcome = registration.await.expect("registration");
+        registration_rendezvous::remove(&contact);
+
+        assert_eq!(outcome, ExternalAccountRegistration::AlreadyExisted);
+        assert!(
+            persister.stores.lock().unwrap().is_empty(),
+            "nothing is written"
+        );
+        let wm = manager.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&wallet_id).expect("info");
+        let key = DashpayAccountKey {
+            index: 0,
+            user_identity_id: owner.to_buffer(),
+            friend_identity_id: contact.to_buffer(),
+        };
+        assert_eq!(
+            wm.get_wallet(&wallet_id)
+                .expect("wallet")
+                .accounts
+                .dashpay_external_accounts[&key]
+                .account_xpub,
+            restored
+        );
+        assert!(!info
+            .core_wallet
+            .accounts
+            .dashpay_external_accounts
+            .contains_key(&key));
+        let established = &info
+            .identity_manager
+            .managed_identity(&owner)
+            .expect("owner")
+            .dashpay()
+            .established_contacts()[&contact];
+        assert!(established.payment_channel_broken);
+        assert_eq!(established.external_account_reference, None);
     }
 
     /// The marker rides the account's round only where that round is

@@ -2599,9 +2599,9 @@ pub(super) fn tear_down_stale_external_accounts(
 ///
 /// Only a **registered** account (`has_external == true`) can be stale — a
 /// missing account is handled by the ordinary build-candidate collection,
-/// which also queues a broken contact's request once per launch, account or
-/// not. A registered account of a broken channel is not torn down here. The
-/// staleness test
+/// which also queues a broken contact's request once per launch while no
+/// account is stored. A registered account of a broken channel is not torn
+/// down here. The staleness test
 /// is `external_account_reference != Some(incoming_request.account_reference)`:
 /// a mismatch (or a `None` marker from a cold restart on a host that did not
 /// carry it — the in-tree hosts persist it on the established rows, so a
@@ -3108,7 +3108,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
                 // (3) Collect missing receiving accounts for sent-only
                 //     requests and account pairs for established contacts.
-                Self::collect_account_build_candidates(info, &identity_id)
+                Self::collect_account_build_candidates(wallet, info, &identity_id)
             };
 
             // --- Build accounts AFTER dropping the write guard. ---
@@ -3322,10 +3322,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Collect missing receiving accounts and recoverable external accounts.
     /// Broken outbound channels remain eligible for receiving recovery, and
-    /// their external account, stored or not, is collected once per launch
-    /// (`DashPayState::broken_channel_requeued`).
+    /// their external account is collected once per launch
+    /// (`DashPayState::broken_channel_requeued`) while neither `wallet`'s
+    /// immutable map nor `info`'s managed map holds it.
     /// Runs under the caller's write guard without awaiting or re-locking.
     pub(super) fn collect_account_build_candidates(
+        wallet: &key_wallet::wallet::Wallet,
         info: &crate::wallet::platform_wallet::PlatformWalletInfo,
         identity_id: &Identifier,
     ) -> Vec<AccountBuildCandidate> {
@@ -3371,12 +3373,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .dashpay_external_accounts
                 .contains_key(&key);
             // A broken outbound channel must not prevent receiving recovery.
-            // Its stored request is queued again once per launch, with or
-            // without an account: the drain may accept it now (a key disabled
-            // since it was sent, which an earlier version refused), or find
-            // the account it builds already stored, and then clears the flag.
+            // Its stored request is queued again once per launch while no
+            // account is stored: the drain may accept it now (a key disabled
+            // since it was sent, which an earlier version refused).
             let skip_external = if contact.payment_channel_broken {
-                managed.dashpay().broken_channel_requeued(contact_id)
+                has_external
+                    || wallet.accounts.dashpay_external_accounts.contains_key(&key)
+                    || managed.dashpay().broken_channel_requeued(contact_id)
             } else {
                 has_external
             };
@@ -3502,9 +3505,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // Serialize the queue write with identity removal under the same guard,
         // and fence it to this handle's generation.
         let mut wm = self.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok((wallet, info)) = self.current_wallet_and_info_mut(&mut wm) else {
             return;
         };
+        let key = key_wallet::account::account_collection::DashpayAccountKey {
+            index: 0,
+            user_identity_id: identity_id.to_buffer(),
+            friend_identity_id: candidate.contact_id.to_buffer(),
+        };
+        let account_stored = wallet.accounts.dashpay_external_accounts.contains_key(&key)
+            || info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&key);
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
             tracing::warn!(
                 identity = %identity_id, contact = %candidate.contact_id,
@@ -3512,12 +3526,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return;
         };
-        for entry in &entries {
-            upsert_pending_contact_crypto(
-                managed.dashpay_pending_contact_crypto_mut(),
-                entry.clone(),
-            );
-        }
+        // Re-check a broken channel's retry here: an account may have been
+        // stored, or the retry queued, since the candidate was collected.
         if candidate.external.is_some()
             && managed
                 .dashpay()
@@ -3525,7 +3535,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .get(&candidate.contact_id)
                 .is_some_and(|contact| contact.payment_channel_broken)
         {
-            managed.note_broken_channel_requeued(candidate.contact_id);
+            if account_stored
+                || managed
+                    .dashpay()
+                    .broken_channel_requeued(&candidate.contact_id)
+            {
+                entries.retain(|entry| entry.op == PendingContactCryptoOp::RegisterReceiving);
+            } else {
+                managed.note_broken_channel_requeued(candidate.contact_id);
+            }
+        }
+        for entry in &entries {
+            upsert_pending_contact_crypto(
+                managed.dashpay_pending_contact_crypto_mut(),
+                entry.clone(),
+            );
         }
 
         // Persist the add-delta so the queue survives a restart. Best-effort:
@@ -6520,10 +6544,11 @@ mod sweep_tests {
         let our = 1u8;
         let contact = 2u8;
         let our_id = Identifier::from([our; 32]);
-        let (_wallet, info) = info_with_established_contact(our, contact);
+        let (wallet, info) = info_with_established_contact(our, contact);
 
-        let candidates =
-            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
+        let candidates = DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+            &wallet, &info, &our_id,
+        );
 
         assert_eq!(
             candidates.len(),
@@ -6542,47 +6567,76 @@ mod sweep_tests {
     }
 
     /// A broken outbound channel still permits recovery of our receiving
-    /// account, and its external account is collected once per launch.
+    /// account. Its stored request is collected once per launch, and only
+    /// while neither the immutable nor the managed account map holds its key.
     #[test]
     fn should_recover_missing_receiving_account_for_broken_payment_channel() {
-        let our = 1u8;
-        let contact = 2u8;
-        let our_id = Identifier::from([our; 32]);
-        let contact_id = Identifier::from([contact; 32]);
-        let (_wallet, mut info) = info_with_established_contact(our, contact);
-
-        // Mark the channel broken (as the permanent-failure path would).
-        info.identity_manager
-            .managed_identity_mut(&our_id)
-            .unwrap()
-            .established_contact_mut(&contact_id)
-            .unwrap()
-            .payment_channel_broken = true;
-
-        let candidates =
-            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].contact_id, contact_id);
-        assert!(
-            candidates[0].external.is_some(),
-            "the stored request of a broken channel is checked again once per launch"
+        use key_wallet::account::AccountType;
+        use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+        let our_id = Identifier::from([1u8; 32]);
+        let contact_id = Identifier::from([2u8; 32]);
+        let account_type = AccountType::DashpayExternalAccount {
+            index: 0,
+            user_identity_id: our_id.to_buffer(),
+            friend_identity_id: contact_id.to_buffer(),
+        };
+        let xpub = ExtendedPubKey::from_priv(
+            &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("master key"),
         );
+        for (immutable, managed) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut wallet, mut info) = info_with_established_contact(1, 2);
+            if immutable {
+                wallet
+                    .add_account(account_type, Some(xpub))
+                    .expect("account");
+            }
+            if managed {
+                let account = key_wallet::Account::new(None, account_type, xpub, Network::Testnet)
+                    .expect("account");
+                info.core_wallet
+                    .accounts
+                    .insert_funds_bearing_account(
+                        key_wallet::managed_account::ManagedCoreFundsAccount::from_account(
+                            &account,
+                        )
+                        .expect("pool"),
+                    )
+                    .expect("managed account");
+            }
+            info.identity_manager
+                .managed_identity_mut(&our_id)
+                .unwrap()
+                .established_contact_mut(&contact_id)
+                .unwrap()
+                .payment_channel_broken = true;
 
-        info.identity_manager
-            .managed_identity_mut(&our_id)
-            .unwrap()
-            .note_broken_channel_requeued(contact_id);
-        let candidates =
-            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
-        assert_eq!(
-            candidates.len(),
-            1,
-            "receiving recovery must remain available"
-        );
-        assert!(
-            candidates[0].external.is_none(),
-            "a broken channel already queued this launch must not be retried"
-        );
+            let candidates = DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+                &wallet, &info, &our_id,
+            );
+            assert_eq!(
+                candidates.len(),
+                1,
+                "receiving recovery must remain available"
+            );
+            assert_eq!(
+                candidates[0].external.is_some(),
+                !immutable && !managed,
+                "immutable {immutable}, managed {managed}: the stored request is retried only \
+                 while neither map holds the account"
+            );
+
+            info.identity_manager
+                .managed_identity_mut(&our_id)
+                .unwrap()
+                .note_broken_channel_requeued(contact_id);
+            let candidates = DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+                &wallet, &info, &our_id,
+            );
+            assert!(
+                candidates[0].external.is_none(),
+                "a broken channel already queued this launch must not be retried"
+            );
+        }
     }
 
     /// **F2 rotation self-heal predicate.** After a restart the persisted,
@@ -8234,8 +8288,9 @@ mod receiving_restore_tests {
             }
         );
         // The mock answers no contact identity fetch, so this external
-        // operation stays queued through the drain below.
-        let rechecks_broken_channel = channel_broken;
+        // operation stays queued through the drain below. A stored account
+        // keeps a broken channel from being queued again.
+        let rechecks_broken_channel = channel_broken && !has_external;
         {
             let mut wm = iw.wallet_manager.write().await;
             let (core_wallet, info) = wm
@@ -8405,8 +8460,12 @@ mod receiving_restore_tests {
             "the completed operation must be durably dequeued"
         );
         assert!(
-            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(info, &owner)
-                .is_empty(),
+            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+                wm.get_wallet(&wallet_id).expect("wallet"),
+                info,
+                &owner,
+            )
+            .is_empty(),
             "a later sweep must not rebuild the receiving account"
         );
     }

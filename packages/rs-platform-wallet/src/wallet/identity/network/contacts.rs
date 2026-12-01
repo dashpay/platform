@@ -129,9 +129,8 @@ pub enum ExternalAccountRegistration {
     /// The account was decrypted and (re)built from the supplied encrypted
     /// xpub by this call.
     Built,
-    /// An account row already existed for the `(index, user, friend)` key;
-    /// nothing was replaced. Where the channel was marked broken beside an
-    /// account the supplied payload builds, the flag was cleared.
+    /// The immutable or the managed account map already held the
+    /// `(index, user, friend)` key; nothing was written or replaced.
     AlreadyExisted,
     /// The contact's live incoming request no longer carries the supplied
     /// encrypted xpub — a rotation landed after the caller read it. Nothing
@@ -464,7 +463,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// The absence check, the durable write and the in-memory inserts run
     /// under ONE wallet-manager write guard, so registrations of the same
     /// account are serialized: a registration that decrypted a payload and
-    /// then lost the race to another one finds the account present and
+    /// then lost the race to another one (or to a restore filling either
+    /// account map) finds the account present and
     /// returns [`ExternalAccountRegistration::AlreadyExisted`], instead of
     /// overwriting the newer account's durable xpub and pool. Under the same
     /// guard the payload is checked against the contact's LIVE incoming
@@ -491,8 +491,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let account_index: u32 = 0;
         let contact_identity_id = contact_identity.id();
 
-        // --- 1. Early-exit if the external account already exists, unless
-        //        the channel is marked broken beside it (repaired below). ---
+        // --- 1. Early-exit if either account map already holds the account. ---
         //
         // On this handle's wallet generation only: a wallet re-created under
         // this id since may hold an account of its own, which would answer
@@ -506,13 +505,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 user_identity_id: our_identity_id.to_buffer(),
                 friend_identity_id: contact_identity_id.to_buffer(),
             };
-            let channel_broken = info
-                .identity_manager
-                .managed_identity(our_identity_id)
-                .and_then(|managed| managed.established_contact(&contact_identity_id))
-                .is_some_and(|contact| contact.payment_channel_broken);
-            if !channel_broken
-                && info
+            if wm
+                .get_wallet(&self.wallet_id)
+                .is_some_and(|wallet| wallet.accounts.dashpay_external_accounts.contains_key(&key))
+                || info
                     .core_wallet
                     .accounts
                     .dashpay_external_accounts
@@ -632,79 +628,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // Re-check under the guard that serializes registrations: the early
         // check above ran under a read guard that was released for the
-        // decrypt, and another registration may have built the account since.
+        // decrypt, and another registration or a restore may have filled
+        // either map since. Such an account is kept, broken channel or not:
+        // only a fresh build clears the flag.
         let key = key_wallet::account::account_collection::DashpayAccountKey {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_identity_id.to_buffer(),
         };
-        let rebuild_broken = info
-            .identity_manager
-            .managed_identity(our_identity_id)
-            .and_then(|managed| managed.established_contact(&contact_identity_id))
-            .is_some_and(|contact| contact.payment_channel_broken)
-            && wallet
+        if wallet.accounts.dashpay_external_accounts.contains_key(&key)
+            || info
+                .core_wallet
                 .accounts
                 .dashpay_external_accounts
-                .get(&key)
-                .is_none_or(|account| account.account_xpub != contact_xpub);
-        if info
-            .core_wallet
-            .accounts
-            .dashpay_external_accounts
-            .contains_key(&key)
-            && !rebuild_broken
+                .contains_key(&key)
         {
-            // A channel marked broken beside its account: a host whose rounds
-            // are not atomic stored the account and lost the contact row that
-            // cleared the flag. When the account is the one the live request
-            // builds, the flag is cleared now; the sweep queues a broken
-            // channel's request once per launch, so this does not depend on
-            // the backend.
-            let existing_xpub = wallet
-                .accounts
-                .dashpay_external_accounts
-                .get(&key)
-                .map(|account| account.account_xpub);
-            let repaired = info
-                .identity_manager
-                .managed_identity(our_identity_id)
-                .and_then(|managed| managed.established_contact(&contact_identity_id))
-                .filter(|contact| {
-                    contact.payment_channel_broken
-                        && contact.incoming_request.encrypted_public_key == contact_encrypted_xpub
-                        && existing_xpub == Some(contact_xpub)
-                })
-                .map(|contact| {
-                    let mut repaired = contact.clone();
-                    repaired.payment_channel_broken = false;
-                    repaired.external_account_reference =
-                        Some(contact.incoming_request.account_reference);
-                    repaired
-                });
-            if let Some(repaired) = repaired {
-                let mut contacts = crate::changeset::ContactChangeSet::default();
-                contacts.established.insert(
-                    crate::changeset::SentContactRequestKey {
-                        owner_id: *our_identity_id,
-                        recipient_id: contact_identity_id,
-                    },
-                    repaired.clone(),
-                );
-                self.persister.store(contacts.into()).map_err(|e| {
-                    Transient(PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to persist the repaired contact beside its external account: {e}"
-                    )))
-                })?;
-                if let Some(contact) = info
-                    .identity_manager
-                    .managed_identity_mut(our_identity_id)
-                    .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
-                {
-                    contact.payment_channel_broken = false;
-                    contact.external_account_reference = repaired.external_account_reference;
-                }
-            }
             return Ok(ExternalAccountRegistration::AlreadyExisted);
         }
 
@@ -774,11 +712,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )))
         })?;
 
-        // Replace a restored stale account only after the live request's
-        // account, pool and repaired contact were stored together.
-        if rebuild_broken {
-            wallet.accounts.dashpay_external_accounts.remove(&key);
-        }
         // (a) Insert Account into the immutable wallet account collection so the
         //     xpub is accessible by `send_payment`.
         wallet
