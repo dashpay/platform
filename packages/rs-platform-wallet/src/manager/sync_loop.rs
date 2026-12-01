@@ -17,6 +17,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dash_async::{ThreadRegistry, WorkerConfig};
+use futures::FutureExt;
+use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use crate::manager::{
     coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
@@ -42,7 +45,25 @@ pub(crate) struct SyncLoop {
     gate: QuiesceGate,
     /// Unix seconds of the last completed pass. `0` = never.
     last_sync_unix: AtomicU64,
+    /// Asks the running loop for a pass ahead of its interval — see
+    /// [`wake`](Self::wake). Holds at most one request, so wakes that
+    /// arrive while a pass runs fold into a single further pass.
+    wake: Notify,
+    /// Passes admitted so far. The loop reads it around a woken pass to
+    /// learn whether any pass started after the wake.
+    admitted_passes: AtomicU64,
 }
+
+/// Shortest wait between the end of a pass and a pass a
+/// [`wake`](SyncLoop::wake) starts. Whoever causes the wakes — a peer
+/// writing to the network at every block — cannot make the loop run its
+/// passes back to back.
+pub(crate) const WOKEN_PASS_SPACING: Duration = Duration::from_secs(1);
+
+/// How soon a woken loop tries again when no pass started after the wake:
+/// the slot was held by a pass that began before it, which may have read
+/// the network before the change the wake announces.
+const WOKEN_PASS_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Outcome of asking to run a pass.
 #[must_use = "check admission and hold the permit until the pass and its callbacks finish"]
@@ -78,7 +99,29 @@ impl SyncLoop {
             is_syncing: AtomicBool::new(false),
             gate: QuiesceGate::default(),
             last_sync_unix: AtomicU64::new(0),
+            wake: Notify::new(),
+            admitted_passes: AtomicU64::new(0),
         }
+    }
+
+    /// Ask the running loop for a pass now instead of at the end of its
+    /// interval. The pass is an ordinary one: it goes through
+    /// [`admit`](Self::admit), so a drain, a held guard or the seal bars it
+    /// like any other.
+    ///
+    /// It never postpones the interval's own pass, and it waits out
+    /// [`WOKEN_PASS_SPACING`] after the pass before. A wake while a pass
+    /// runs is kept for one further pass. With no loop running it does
+    /// nothing: the next start begins with a pass anyway.
+    pub(crate) fn wake(&self) {
+        if self.is_running() {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Number of passes admitted so far.
+    fn admitted_passes(&self) -> u64 {
+        self.admitted_passes.load(Ordering::Acquire)
     }
 
     /// Set the polling interval. Clamped to a minimum of 1s. The running
@@ -144,6 +187,7 @@ impl SyncLoop {
         if self.gate.is_closed() {
             return Admission::Closed;
         }
+        self.admitted_passes.fetch_add(1, Ordering::AcqRel);
         Admission::Admitted(PassPermit { _slot: slot })
     }
 
@@ -247,7 +291,7 @@ pub(crate) trait SyncCoordinator: Send + Sync + 'static {
 /// coordinator in the log line below.
 ///
 /// The first pass runs immediately; later ones every
-/// [`SyncLoop::interval`].
+/// [`SyncLoop::interval`], and sooner when [`SyncLoop::wake`] asks.
 pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     this: Arc<C>,
     stack_size: Option<NonZeroUsize>,
@@ -275,12 +319,21 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     registry.start_thread(worker, cfg, move |cancel| {
         handle.block_on(async move {
             let sync = this.sync_loop();
+            // A wake kept from before this start asked the loop that ran
+            // then; this one begins with a pass of its own.
+            let _ = sync.wake.notified().now_or_never();
+            // When the interval's own pass is next due.
+            let mut next_poll = Instant::now();
+            // Whether the pass about to run answers a wake.
+            let mut woken = false;
             loop {
                 if cancel.is_cancelled() {
                     break;
                 }
 
+                let admitted_before = sync.admitted_passes();
                 this.background_pass().await;
+                let pass_started = sync.admitted_passes() != admitted_before;
 
                 // The pass clears a drained latch itself before its slot CAS.
                 // Sample the latch AFTER the pass, so a latch raised or cleared
@@ -294,9 +347,31 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                 } else {
                     sync.interval().min(LATCHED_RETRY_INTERVAL)
                 };
+                let now = Instant::now();
+                // A woken pass leaves the interval's pass where it was due: one
+                // that read the network too early is followed up on time. It
+                // is only brought forward when the interval got shorter.
+                next_poll = if woken {
+                    next_poll.min(now + interval)
+                } else {
+                    now + interval
+                };
+                // No pass started after the wake: the slot was held by one that
+                // began before it. Try again soon.
+                let retry_at = (woken && !pass_started).then(|| now + WOKEN_PASS_RETRY_INTERVAL);
+                let timer_at = retry_at.map_or(next_poll, |retry_at| retry_at.min(next_poll));
+                let timer_is_retry = retry_at.is_some_and(|retry_at| retry_at < next_poll);
+
+                // Cancellation is polled first: a loop being replaced must not
+                // take the wake meant for the one replacing it.
                 tokio::select! {
-                    _ = tokio::time::sleep(interval) => {}
+                    biased;
                     _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep_until(timer_at) => woken = timer_is_retry,
+                    _ = async {
+                        tokio::time::sleep_until(now + WOKEN_PASS_SPACING).await;
+                        sync.wake.notified().await;
+                    } => woken = true,
                 }
             }
         });
@@ -424,10 +499,50 @@ mod tests {
         assert_ne!(SyncLoop::unix_now(), 0);
     }
 
-    /// A coordinator whose pass only counts itself.
+    /// A coordinator whose pass counts itself and, while `hold` is set,
+    /// stays in flight.
     struct CountingCoordinator {
         sync: SyncLoop,
         passes: AtomicUsize,
+        hold: AtomicBool,
+    }
+
+    impl CountingCoordinator {
+        /// A coordinator whose loop, once started, runs its first pass and
+        /// then sleeps for longer than any test.
+        fn idle() -> Arc<Self> {
+            let coordinator = Arc::new(Self {
+                sync: make_loop(),
+                passes: AtomicUsize::new(0),
+                hold: AtomicBool::new(false),
+            });
+            coordinator.sync.set_interval(Duration::from_secs(3600));
+            coordinator
+        }
+
+        fn passes(&self) -> usize {
+            self.passes.load(Ordering::SeqCst)
+        }
+
+        /// Wait until `count` passes have started; `false` after `within`.
+        async fn reaches(&self, count: usize, within: Duration) -> bool {
+            let deadline = Instant::now() + within;
+            while self.passes() < count {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            true
+        }
+
+        async fn stop(&self) {
+            assert!(self
+                .sync
+                .drain(|| self.sync.cancel_loop(), Duration::from_secs(2))
+                .await
+                .is_some());
+        }
     }
 
     impl SyncCoordinator for CountingCoordinator {
@@ -438,6 +553,9 @@ mod tests {
         async fn background_pass(&self) {
             if let Admission::Admitted(_permit) = self.sync.admit() {
                 self.passes.fetch_add(1, Ordering::SeqCst);
+                while self.hold.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
             }
         }
     }
@@ -447,12 +565,8 @@ mod tests {
     /// wedged pass drains even with a long interval configured.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_poll_briskly_behind_a_latched_gate_and_resume_when_it_drains() {
-        let coordinator = Arc::new(CountingCoordinator {
-            sync: make_loop(),
-            passes: AtomicUsize::new(0),
-        });
+        let coordinator = CountingCoordinator::idle();
         let sync = coordinator.sync_loop();
-        sync.set_interval(Duration::from_secs(3600));
 
         assert!(sync.wedge_slot_for_test());
         assert!(sync.drain(|| {}, Duration::from_millis(50)).await.is_none());
@@ -478,5 +592,109 @@ mod tests {
             .await
             .is_some());
         assert!(!sync.is_running());
+    }
+
+    /// Long enough for a pass the loop was about to run to have run.
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_run_a_woken_pass_once_the_spacing_has_passed() {
+        let coordinator = CountingCoordinator::idle();
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+
+        coordinator.sync.wake();
+
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(coordinator.passes(), 1, "a wake waits out the spacing");
+        assert!(
+            coordinator.reaches(2, WOKEN_PASS_SPACING * 3).await,
+            "the wake did not start a pass"
+        );
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_keep_the_interval_when_nobody_wakes_the_loop() {
+        let coordinator = CountingCoordinator::idle();
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+
+        tokio::time::sleep(WOKEN_PASS_SPACING + SETTLE).await;
+
+        assert_eq!(coordinator.passes(), 1);
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_run_exactly_one_more_pass_when_woken_during_a_pass() {
+        let coordinator = CountingCoordinator::idle();
+        coordinator.hold.store(true, Ordering::SeqCst);
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+
+        for _ in 0..3 {
+            coordinator.sync.wake();
+        }
+        coordinator.hold.store(false, Ordering::SeqCst);
+
+        assert!(coordinator.reaches(2, WOKEN_PASS_SPACING * 3).await);
+        tokio::time::sleep(WOKEN_PASS_SPACING + SETTLE).await;
+        assert_eq!(coordinator.passes(), 2, "three wakes fold into one pass");
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_retry_soon_when_woken_while_another_pass_holds_the_slot() {
+        let coordinator = CountingCoordinator::idle();
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+        // A pass started outside the loop, before the wake.
+        assert!(coordinator.sync.wedge_slot_for_test());
+
+        coordinator.sync.wake();
+        tokio::time::sleep(WOKEN_PASS_SPACING + WOKEN_PASS_RETRY_INTERVAL + SETTLE).await;
+        assert_eq!(coordinator.passes(), 1, "the slot is held");
+
+        coordinator.sync.release_slot_for_test();
+        assert!(
+            coordinator.reaches(2, WOKEN_PASS_RETRY_INTERVAL * 3).await,
+            "the woken loop gave up instead of trying again"
+        );
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_ignore_a_wake_while_the_loop_is_stopped() {
+        let coordinator = CountingCoordinator::idle();
+
+        coordinator.sync.wake();
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+
+        tokio::time::sleep(WOKEN_PASS_SPACING + SETTLE).await;
+        assert_eq!(coordinator.passes(), 1, "only the pass a start begins with");
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_not_postpone_the_interval_pass_after_a_woken_pass() {
+        let interval = Duration::from_secs(3);
+        let coordinator = CountingCoordinator::idle();
+        coordinator.sync.set_interval(interval);
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+        let first_pass = Instant::now();
+
+        // Woken about halfway through the interval.
+        tokio::time::sleep(interval / 2).await;
+        coordinator.sync.wake();
+        assert!(coordinator.reaches(2, Duration::from_secs(1)).await);
+
+        // The interval's pass comes when it was due, not an interval after
+        // the woken one.
+        tokio::time::sleep_until(first_pass + interval + SETTLE * 2).await;
+        assert_eq!(coordinator.passes(), 3);
+        coordinator.stop().await;
     }
 }
