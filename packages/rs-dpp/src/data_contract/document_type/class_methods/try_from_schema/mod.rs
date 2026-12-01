@@ -77,6 +77,7 @@ pub(in crate::data_contract) use v3::{
     validate_summable_off_count_indexes_lossless,
 };
 pub(in crate::data_contract) use v5::contract::validate_contract_permissions;
+pub(crate) use v5::read_role_declaration;
 pub use v5::{
     parsed_role_declaration, role_source_error, role_where_referenced_side_error,
     where_referenced_side_unread_error, RoleWhereEntry, RoleWhereRefusal,

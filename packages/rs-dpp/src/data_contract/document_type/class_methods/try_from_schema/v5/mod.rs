@@ -20,6 +20,7 @@ pub use contract::{
     RoleWhereEntry, RoleWhereRefusal,
 };
 pub use roles::parsed_role_declaration;
+pub(crate) use roles::read_role_declaration;
 
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;

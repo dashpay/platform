@@ -25,14 +25,21 @@
 //! frozen once written and not under a field its moderators change: the role reads the stored
 //! document after a create, and a grantee must not be able to repoint it in one write and qualify
 //! in the next.
+//!
+//! **Read, then judged.** A declaration is read without the protocol version
+//! ([`read_role_declaration`]), as a role's JSON and platform value forms are, refusing what has
+//! no place in the grammar. Registration judges the role read under the version's limits
+//! ([`role_target_refusal`]), and with each document type naming it ([`parse_role`]).
 
 use super::super::{
-    apply_property_reference, dynamic_reference, parse_document_reference_type, parse_where,
+    apply_property_reference_v0, dynamic_reference, parse_document_reference_type, parse_where,
     reference_combinator_of,
 };
 use super::{is_frozen, may_be_absent};
 use crate::data_contract::document_type::permissions::{
-    RoleDocumentById, RoleDocumentKind, RoleLeaf, RoleOperands, RoleTarget, ACTOR_ID,
+    find_by_function_refusal, RoleDocumentById, RoleDocumentKind, RoleLeaf, RoleOperands,
+    RoleTarget, ACTOR_ID, CONSUMES_OR_CONSTRAINS, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
+    NOT_A_ROLE_LEAF,
 };
 use crate::data_contract::document_type::property::{
     is_transient, DocumentPropertyReferenceTarget, DocumentPropertyType, LookupKeySource,
@@ -100,17 +107,17 @@ fn is_creation_time(property: SystemProperty) -> bool {
 }
 
 /// The role declared as `declaration`, read in the role grammar, without the declaring type:
-/// what its leaves find, and how. The refusal is the rest of a message naming the role.
+/// what its leaves find, and how, judged as registration judges a role
+/// ([`role_target_refusal`]). The refusal is the rest of a message naming the role.
 pub(super) fn parse_role_target(
     declaration: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, String> {
-    let max_depth = usize::from(
-        platform_version
-            .system_limits
-            .max_reference_expression_depth,
-    );
-    parse_role_node(declaration, "", 0, max_depth, platform_version)
+    let target = read_role_declaration(declaration)?;
+    match role_target_refusal(&target, platform_version) {
+        Some(refusal) => Err(refusal),
+        None => Ok(target),
+    }
 }
 
 /// The role `declaration` as the role grammar reads it, `None` for a declaration the grammar
@@ -124,6 +131,108 @@ pub fn parsed_role_declaration(
     parse_role_target(declaration, platform_version).ok()
 }
 
+/// The role `declaration` as the role grammar reads it, whatever the protocol version: the
+/// form a role's JSON and platform value take, read back ([`RoleTarget`]'s `Deserialize`). It
+/// refuses what has no place in the grammar (see the module documentation): a declaration of
+/// another shape, a leaf of a kind no role takes, the document's owner as a value, a lookup
+/// that consumes or constrains, an `anyOf` or `allOf` of fewer than two operands or directly
+/// inside the same combinator, and one nested deeper than
+/// [`MAX_ROLE_EXPRESSION_DECODE_DEPTH`], the bound a role read back from bytes is held to. What
+/// a protocol version limits and what makes a role one a contract may register is judged at
+/// registration ([`role_target_refusal`]). The refusal is the rest of a message naming the
+/// role.
+pub fn read_role_declaration(declaration: &Value) -> Result<RoleTarget, String> {
+    read_role_node(declaration, "", 0)
+}
+
+/// Why `target`, a role as a contract's config holds it, is not one the contract registers,
+/// `None` when it is: nested deeper than `max_reference_expression_depth`; held in a form its
+/// own declaration does not read back as ([`RoleTarget::to_declaration`] then
+/// [`read_role_declaration`]), which only a role decoded from bytes can be; a lookup reading one
+/// property of the acted-on document for two keys; a by-id leaf naming no actor; a `where`
+/// bounding by a system time that changes with every write. The refusal is the rest of a
+/// message naming the role.
+pub(super) fn role_target_refusal(
+    target: &RoleTarget,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let max_depth = usize::from(
+        platform_version
+            .system_limits
+            .max_reference_expression_depth,
+    );
+    let depth = target.expression_depth();
+    if depth > max_depth {
+        return Some(format!(
+            "declares a reference expression nested {depth} deep, above the maximum of \
+             {max_depth}"
+        ));
+    }
+    match target
+        .to_declaration()
+        .and_then(|declaration| read_role_declaration(&declaration))
+    {
+        Err(refusal) => return Some(refusal),
+        Ok(read) if read != *target => {
+            return Some(
+                "is held in a form its declaration does not read back as: a role is what the \
+                 role grammar reads"
+                    .to_string(),
+            )
+        }
+        Ok(_) => {}
+    }
+    target
+        .leaves_with_paths()
+        .into_iter()
+        .find_map(|(leaf_path, leaf)| {
+            leaf_refusal(leaf).map(|refusal| {
+                format!("{} {refusal}", located(&leaf_path))
+                    .trim_start()
+                    .to_string()
+            })
+        })
+}
+
+/// Why `leaf`, read in the role grammar, is not one a contract registers, `None` when it is.
+fn leaf_refusal(leaf: RoleLeaf) -> Option<String> {
+    match leaf {
+        RoleLeaf::Lookup(target) => {
+            if let Some(lookup) = target
+                .as_any_document_reference()
+                .and_then(|declaration| declaration.lookup)
+            {
+                // One acted-on property bound to two keys finds nothing one key would not, and
+                // would give the classifier two ways to close one leaf relative to that
+                // property, the answer then depending on which it tries first
+                let mut readers: BTreeMap<&str, &str> = BTreeMap::new();
+                for (key, source) in &lookup.keys {
+                    if let LookupKeySource::Property(path) = source {
+                        if let Some(first) = readers.insert(path.as_str(), key.as_str()) {
+                            return Some(format!(
+                                "findBy reads \"{path}\" for both \"{first}\" and \"{key}\": a \
+                                 role reads each property of the acted-on document for one key \
+                                 at most"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        RoleLeaf::ById(_) => {
+            if !leaf.names_the_actor_by_equality() {
+                return Some(format!(
+                    "finds a document by id, which names no actor by itself: its where must \
+                     hold exactly one equality valued \"{ACTOR_ID}\" ({{ \"$ownerId\": \
+                     \"{ACTOR_ID}\" }}, {{ \"$creatorId\": \"{ACTOR_ID}\" }} or an identifier \
+                     property)"
+                ));
+            }
+        }
+    }
+    where_bound_refusal(leaf)
+}
+
 /// Where `path` sits, for a message: empty at the top, ` at <path>` below it.
 fn located(path: &str) -> String {
     if path.is_empty() {
@@ -135,16 +244,11 @@ fn located(path: &str) -> String {
 
 /// One node of a role at `path`, inside `depth` combinators: an `anyOf` or `allOf` of two or
 /// more operands, none of them directly the same combinator (which says what one flat list
-/// says), or a leaf. A combinator past `max_depth` is refused before any operand is read, so a
-/// role nested deeper than the limit costs no deeper parse, and every walk over a parsed role
-/// is as shallow as the limit.
-fn parse_role_node(
-    value: &Value,
-    path: &str,
-    depth: usize,
-    max_depth: usize,
-    platform_version: &PlatformVersion,
-) -> Result<RoleTarget, String> {
+/// says), or a leaf. A combinator past [`MAX_ROLE_EXPRESSION_DECODE_DEPTH`] is refused before
+/// any operand is read, so a role nested deeper costs no deeper read, and every walk over a
+/// read role is as shallow as the bound.
+fn read_role_node(value: &Value, path: &str, depth: usize) -> Result<RoleTarget, String> {
+    let max_depth = MAX_ROLE_EXPRESSION_DECODE_DEPTH;
     let Ok(map) = value.to_btree_ref_string_map() else {
         return Err(format!(
             "{} must be declared as an object, in the grammar ownerRefersTo takes",
@@ -154,7 +258,7 @@ fn parse_role_node(
         .to_string());
     };
     let Some((combinator, operands_value)) = reference_combinator_of(&map) else {
-        return parse_role_leaf(value, &map, path, platform_version);
+        return read_role_leaf(value, &map, path);
     };
     let depth = depth + 1;
     if depth > max_depth {
@@ -194,13 +298,7 @@ fn parse_role_node(
                 ));
             }
         }
-        operands.push(parse_role_node(
-            operand_value,
-            &operand_path,
-            depth,
-            max_depth,
-            platform_version,
-        )?);
+        operands.push(read_role_node(operand_value, &operand_path, depth)?);
     }
     let operands = RoleOperands::new(operands);
     Ok(match combinator {
@@ -210,11 +308,10 @@ fn parse_role_node(
 }
 
 /// One leaf of a role at `path`, declared as `value` (`map` its entries).
-fn parse_role_leaf(
+fn read_role_leaf(
     value: &Value,
     map: &BTreeMap<String, &Value>,
     path: &str,
-    platform_version: &PlatformVersion,
 ) -> Result<RoleTarget, String> {
     let at = located(path);
     // A leaf holds no anyOf or allOf, so this reads the leaf alone
@@ -233,9 +330,9 @@ fn parse_role_leaf(
             .as_ref()
             .is_some_and(|find_by| find_by.contains_key(ID));
     let leaf = if by_id {
-        parse_by_id_leaf(&with_actor).map(RoleTarget::ById)
+        read_by_id_leaf(&with_actor).map(RoleTarget::ById)
     } else {
-        parse_lookup_leaf(&with_actor, platform_version).map(RoleTarget::Lookup)
+        read_lookup_leaf(&with_actor).map(RoleTarget::Lookup)
     };
     leaf.map_err(|reason| format!("{at} {reason}").trim_start().to_string())
 }
@@ -286,10 +383,7 @@ fn refuse_owner_values(map: &BTreeMap<String, &Value>) -> Result<(), String> {
                              member"
                         ));
                     }
-                    return Err(format!(
-                        "computes findBy \"{key}\" with a function: a role is a lookup of the \
-                         acting identity, not a commitment"
-                    ));
+                    return Err(find_by_function_refusal(key));
                 }
                 _ => {}
             }
@@ -391,87 +485,39 @@ fn with_actor_as_writer(value: &Value) -> Value {
     value
 }
 
-/// A leaf in the grammar `ownerRefersTo` takes, read by the shipped parser.
-fn parse_lookup_leaf(
-    value: &Value,
-    platform_version: &PlatformVersion,
-) -> Result<DocumentPropertyReferenceTarget, String> {
+/// A leaf in the grammar `ownerRefersTo` takes, read by the shipped parser of every protocol
+/// version (version 0: a role leaf names no target the referring document picks, which the
+/// later version adds and [`read_role_leaf`] refuses first).
+fn read_lookup_leaf(value: &Value) -> Result<DocumentPropertyReferenceTarget, String> {
     let inner_properties = BTreeMap::from([(property_names::REFERS_TO.to_string(), value)]);
-    let target = match apply_property_reference(
-        &inner_properties,
-        DocumentPropertyType::Identifier,
-        platform_version,
-    )
-    .map_err(refusal_message)?
-    {
-        DocumentPropertyType::IdentifierWithReference(target) => target,
-        _ => {
-            return Err(
-                "must declare what the acting identity is found by, in the grammar \
+    let target =
+        match apply_property_reference_v0(&inner_properties, DocumentPropertyType::Identifier)
+            .map_err(refusal_message)?
+        {
+            DocumentPropertyType::IdentifierWithReference(target) => target,
+            _ => {
+                return Err(
+                    "must declare what the acting identity is found by, in the grammar \
                  ownerRefersTo takes"
-                    .to_string(),
-            )
-        }
-    };
-    if let Some(refusal) = lookup_leaf_refusal(&target) {
-        return Err(refusal);
-    }
-    Ok(target)
-}
-
-/// Why the leaf `target`, read by the shipped parser, is not one a role takes, `None` when it
-/// is.
-fn lookup_leaf_refusal(target: &DocumentPropertyReferenceTarget) -> Option<String> {
+                        .to_string(),
+                )
+            }
+        };
     match target {
         DocumentPropertyReferenceTarget::PermanentDocumentLookup { .. }
         | DocumentPropertyReferenceTarget::DeletableDocumentLookup { .. }
         | DocumentPropertyReferenceTarget::ListElement(_) => {}
-        _ => {
-            return Some(
-                "is not one a role takes: a permanentDocument or deletableDocument found by \
-                 findBy, a permanentDocument with inList, or a document found by id with \
-                 findBy { \"$id\": property }"
-                    .to_string(),
-            )
-        }
+        _ => return Err(NOT_A_ROLE_LEAF.to_string()),
     }
-    if let Some(lookup) = target
+    let lookup = target
         .as_any_document_reference()
-        .and_then(|declaration| declaration.lookup)
-    {
-        if lookup
-            .keys
-            .values()
-            .any(|source| matches!(source, LookupKeySource::OwnerId | LookupKeySource::Hash(_)))
-        {
-            return Some(
-                "finds by the document's owner or a function: a role is a lookup of the acting \
-                 identity"
-                    .to_string(),
-            );
-        }
-        // One acted-on property bound to two keys finds nothing one key would not, and would
-        // give the classifier two ways to close one leaf relative to that property, the answer
-        // then depending on which it tries first
-        let mut readers: BTreeMap<&str, &str> = BTreeMap::new();
-        for (key, source) in &lookup.keys {
-            if let LookupKeySource::Property(path) = source {
-                if let Some(first) = readers.insert(path.as_str(), key.as_str()) {
-                    return Some(format!(
-                        "findBy reads \"{path}\" for both \"{first}\" and \"{key}\": a role \
-                         reads each property of the acted-on document for one key at most"
-                    ));
-                }
-            }
-        }
-        if lookup.consume || lookup.minimum_age_blocks.is_some() || lookup.choose_first.is_some() {
-            return Some(
-                "declares consume or constraints: a role only looks up what it finds".to_string(),
-            );
-        }
+        .and_then(|declaration| declaration.lookup);
+    if lookup.is_some_and(|lookup| {
+        lookup.consume || lookup.minimum_age_blocks.is_some() || lookup.choose_first.is_some()
+    }) {
+        return Err(CONSUMES_OR_CONSTRAINS.to_string());
     }
-    let leaf = RoleLeaf::Lookup(target);
-    where_bound_refusal(leaf)
+    Ok(target)
 }
 
 /// Why the `where` of `leaf` bounds a value by a system time that changes, `None` when it
@@ -493,8 +539,9 @@ fn where_bound_refusal(leaf: RoleLeaf) -> Option<String> {
 }
 
 /// A by-id leaf: `type`, `documentType`, an optional `contractId`, `findBy` exactly
-/// `{ "$id": "<property>" }` and a `where` naming the actor by exactly one equality.
-fn parse_by_id_leaf(value: &Value) -> Result<RoleDocumentById, String> {
+/// `{ "$id": "<property>" }` and a `where`, which registration holds to naming the actor by
+/// exactly one equality ([`leaf_refusal`]).
+fn read_by_id_leaf(value: &Value) -> Result<RoleDocumentById, String> {
     let map = value
         .to_btree_ref_string_map()
         .map_err(|error| error.to_string())?;
@@ -538,25 +585,14 @@ fn parse_by_id_leaf(value: &Value) -> Result<RoleDocumentById, String> {
         .to_string();
     let (property_agreement, where_conditions) =
         parse_where(&map, "a by-id role leaf").map_err(refusal_message)?;
-    let leaf = RoleDocumentById {
+    Ok(RoleDocumentById {
         kind,
         contract_id,
         document_type_name,
         id_property,
         property_agreement,
         where_conditions,
-    };
-    if !RoleLeaf::ById(&leaf).names_the_actor_by_equality() {
-        return Err(format!(
-            "finds a document by id, which names no actor by itself: its where must hold \
-             exactly one equality valued \"{ACTOR_ID}\" ({{ \"$ownerId\": \"{ACTOR_ID}\" }}, \
-             {{ \"$creatorId\": \"{ACTOR_ID}\" }} or an identifier property)"
-        ));
-    }
-    if let Some(refusal) = where_bound_refusal(RoleLeaf::ById(&leaf)) {
-        return Err(refusal);
-    }
-    Ok(leaf)
+    })
 }
 
 /// The values `leaf` reads of the acted-on document, as property paths: its `findBy` sources,

@@ -13,6 +13,7 @@ mod should_use_creator_id;
 mod system_properties;
 mod try_from_schema;
 
+pub(crate) use try_from_schema::read_role_declaration;
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]

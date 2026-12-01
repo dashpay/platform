@@ -3,6 +3,7 @@
 //! `where` may bound by, and the by-id leaf only roles take.
 
 use super::*;
+use crate::data_contract::document_type::permissions::MAX_ROLE_EXPRESSION_DECODE_DEPTH;
 
 /// The club with its `admin` role declared as `role`.
 fn club_with_admin_role(role: Value) -> Value {
@@ -565,7 +566,7 @@ fn should_hold_the_actor_to_identifiers_in_every_where_position() {
     );
 }
 
-/// A role nested far past `max_reference_expression_depth`, in alternating `anyOf` and `allOf`.
+/// A role nested `levels` deep, in alternating `anyOf` and `allOf`.
 fn role_nested(levels: usize) -> Value {
     let mut role = find_by_identity("admin");
     for level in 0..levels {
@@ -580,14 +581,11 @@ fn role_nested(levels: usize) -> Value {
     role
 }
 
-/// The parse of a role is refused at the first combinator past the depth limit, before it
-/// reads any deeper: on a thread with the default 2 MiB stack, a role nested 200 levels gets
-/// the normal refusal rather than walking all of them first.
+/// The read of a role is refused at the first combinator past the bound a role read back from
+/// bytes is held to, before it reads any deeper: on a thread with the default 2 MiB stack, a
+/// role nested 200 levels gets the normal refusal rather than walking all of them first.
 #[test]
-fn should_refuse_a_role_nested_past_the_depth_limit_before_reading_deeper() {
-    let max_depth = TEST_PLATFORM_V5
-        .system_limits
-        .max_reference_expression_depth;
+fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
     let mut contract = club();
     contract["config"]["roles"]["deep"] = role_nested(200);
     let outcome = std::thread::Builder::new()
@@ -599,18 +597,38 @@ fn should_refuse_a_role_nested_past_the_depth_limit_before_reading_deeper() {
         })
         .expect("a test thread starts")
         .join()
-        .expect("the parse finishes on a default-sized stack");
+        .expect("the read finishes on a default-sized stack");
     match outcome {
         Ok(()) => panic!("expected the deep role to be refused"),
         Err(message) => assert!(
             message.contains(&format!(
                 "config.roles role \"deep\" declares a reference expression nested {} deep, \
-                 above the maximum of {max_depth}",
-                max_depth + 1
+                 above the maximum of {MAX_ROLE_EXPRESSION_DECODE_DEPTH}",
+                MAX_ROLE_EXPRESSION_DECODE_DEPTH + 1
             )),
             "{message}"
         ),
     }
+}
+
+/// A role nested within the decode bound but past the protocol version's limit is read, and
+/// refused at registration.
+#[test]
+fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
+    let max_depth = TEST_PLATFORM_V5
+        .system_limits
+        .max_reference_expression_depth;
+    assert!(usize::from(max_depth) < MAX_ROLE_EXPRESSION_DECODE_DEPTH);
+    let mut contract = club();
+    contract["config"]["roles"]["deep"] = role_nested(usize::from(max_depth) + 1);
+    refused(
+        &contract,
+        &format!(
+            "config.roles role \"deep\" declares a reference expression nested {} deep, above \
+             the maximum of {max_depth}",
+            max_depth + 1
+        ),
+    );
 }
 
 /// The club with a role `senior`, a member found by the actor whose `where` is `where_entries`,
