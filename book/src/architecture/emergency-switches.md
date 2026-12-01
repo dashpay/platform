@@ -167,8 +167,12 @@ one of those gets that error, not 41400. What is verified later is not reached
 while a switch refuses: the proof of a shielded bundle, and an asset lock's
 proof with the signature of its one-time key. So a top up with a bad one-time
 signature gets 41400 during a pause, and its own error after it. No refusal
-here is charged, and none uses an asset lock. A block reads the switches right
-after the identity key's signature.
+here is charged, and none uses an asset lock.
+
+A block reads the switches earlier: before structure, nonces and address
+inputs, and after only the signature of the identity key when one signs the
+transition. A transition no identity key signs, such as a top up or a spend
+from platform addresses, reaches the switches with no signature verified.
 
 Two queries read the switches, both with proofs:
 
