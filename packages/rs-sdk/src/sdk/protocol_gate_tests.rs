@@ -3952,27 +3952,30 @@ async fn should_open_no_state_transition_stream_until_the_network_is_verified_at
     assert_eq!(sent(&sdk, &request).await, 1);
 }
 
-/// A subscription started at the tip names no height. It reads the network first, proved,
-/// and opens at the block after the one the read shows (the vector is signed at height 10),
-/// not where a node's opening checkpoint would put it.
+/// A subscription started at the tip names no height. It reads the network first, with a
+/// proof whether or not the SDK asks for proofs, and opens at the block after the one the read
+/// shows (the vector is signed at height 10), not where a node's opening checkpoint would put
+/// it.
 #[tokio::test]
 async fn should_start_a_live_subscription_after_the_block_a_proved_read_shows() {
     let filters = vec![StateTransitionFilter::Addresses {
         addresses: vec![PlatformAddress::P2pkh([1; 20])],
         role: Role::Any,
     }];
-    let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
-    answer_probe(&sdk, "pv15").await;
-    // The mock holds no stream to answer with, so the open fails, but it was sent.
-    let result = sdk
-        .subscribe_to_state_transitions(filters.clone(), None, None)
-        .await
-        .map(drop);
-    assert!(
-        matches!(&result, Err(Error::DapiClientError(_))),
-        "the node's own answer surfaces, got {result:?}"
-    );
-    assert_eq!(probes(&sdk).await, 1);
-    let at_the_next_block = subscribe_request(&filters, Some(11)).unwrap();
-    assert_eq!(sent(&sdk, &at_the_next_block).await, 1);
+    for proofs in [true, false] {
+        let sdk = sdk_with_proofs(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16, proofs);
+        answer_probe(&sdk, "pv15").await;
+        // The mock holds no stream to answer with, so the open fails, but it was sent.
+        let result = sdk
+            .subscribe_to_state_transitions(filters.clone(), None, None)
+            .await
+            .map(drop);
+        assert!(
+            matches!(&result, Err(Error::DapiClientError(_))),
+            "proofs {proofs}: the node's own answer surfaces, got {result:?}"
+        );
+        assert_eq!(probes(&sdk).await, 1, "proofs {proofs}");
+        let at_the_next_block = subscribe_request(&filters, Some(11)).unwrap();
+        assert_eq!(sent(&sdk, &at_the_next_block).await, 1, "proofs {proofs}");
+    }
 }
