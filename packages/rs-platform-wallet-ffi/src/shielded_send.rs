@@ -63,7 +63,7 @@ use platform_wallet::wallet::shielded::{
     CachedOrchardProver, ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome,
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{panicked_payment_class, PlatformWalletError};
+use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
@@ -952,7 +952,7 @@ pub(crate) fn poke_sync_on_unconfirmed<T>(result: &Result<T, PlatformWalletError
 
 /// Map a shielded operation outcome (shield / unshield / transfer /
 /// withdraw) to a typed FFI result, mirroring the identity-create sibling's
-/// code split so hosts can tell "definitively failed, safe to retry" from
+/// code split so hosts can tell "definitively failed" from
 /// "may have executed, do NOT retry".
 ///
 /// Every failure carries its error's own payment-delivery class, so the
@@ -962,17 +962,18 @@ pub(crate) fn map_spend_result(
     result: Result<(), PlatformWalletError>,
     operation: &str,
 ) -> PlatformWalletFFIResult {
-    let class = result.as_ref().err().map(payment_class);
-    let mapped = spend_result_code(result, operation);
-    match class {
-        Some(class) => mapped.with_payment_class(class),
-        None => mapped,
+    match result.as_ref().err().map(payment_class) {
+        Some(class) => spend_result_code(result, class.0, operation).with_payment_class(class),
+        None => PlatformWalletFFIResult::ok(),
     }
 }
 
-/// The code and message [`map_spend_result`] reports for `result`.
+/// The code and message [`map_spend_result`] reports for `result`. The source
+/// of a payment-class wrapper picks the code and the detail; `delivery`, the
+/// class the result carries, picks the outcome wording.
 fn spend_result_code(
     result: Result<(), PlatformWalletError>,
+    delivery: PaymentDelivery,
     operation: &str,
 ) -> PlatformWalletFFIResult {
     match result {
@@ -983,7 +984,7 @@ fn spend_result_code(
         // is the wrapper's, stamped by `map_spend_result`.
         Err(PlatformWalletError::RefusedBeforeDispatch { source })
         | Err(PlatformWalletError::PaymentAlreadyDispatched { source, .. }) => {
-            spend_result_code(Err(*source), operation)
+            spend_result_code(Err(*source), delivery, operation)
         }
         // Outcome not known: a dispatch may have reached a node and the
         // execution result couldn't be confirmed, so the host must NOT
@@ -1086,17 +1087,18 @@ fn spend_result_code(
         // host may retry.
         Err(e @ PlatformWalletError::ShieldedBroadcastFailed(_)) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorShieldedBroadcastFailed,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
-        // An address-nonce race keeps its own code, so the host can recognize
-        // the self-healing nonce mismatch: a plain retry re-fetches the nonce.
+        // An address-nonce mismatch keeps its own code. It proves nothing about
+        // an earlier dispatch, and a fresh nonce could sign a second payment:
+        // the host reconciles the original operation first.
         // No operation mapped here reports it today: a shield from Platform
         // addresses reads an endpoint's nonce verdict on a dispatched shield
         // as unconfirmed, above. The arm keeps the code from regressing to the
         // generic `ErrorWalletOperation` below if one does.
         Err(e @ PlatformWalletError::AddressNonceMismatch { .. }) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorAddressNonceMismatch,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
         // The cached Platform Payment-account set no longer covers the
         // requested claim plus input-0's fee reserve. Keep this distinct from
@@ -1105,7 +1107,7 @@ fn spend_result_code(
         Err(e @ PlatformWalletError::PlatformShieldCapacityExceeded { .. }) => {
             PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorShieldedInsufficientBalance,
-                outcome_message(operation, &e),
+                outcome_message_of(delivery, operation, &e),
             )
         }
         // A structured key-unavailable signer completion that the wallet layer
@@ -1128,11 +1130,11 @@ fn spend_result_code(
         }
         Err(e) if is_preserved_signer_key_unavailable(&e) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
         Err(e) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
-            outcome_message(operation, &e),
+            outcome_message_of(delivery, operation, &e),
         ),
     }
 }
@@ -5964,7 +5966,7 @@ mod tests {
         );
     }
 
-    /// A shield (Type 15) definitively rejected on an address-nonce race must
+    /// A shield (Type 15) answered with an address-nonce mismatch must
     /// map to the dedicated `ErrorAddressNonceMismatch` — NOT regress to the
     /// generic `ErrorWalletOperation` — so hosts keep its dedicated code.
     /// The submitted/expected nonce values must survive in the message.
@@ -6336,6 +6338,50 @@ mod tests {
         }
         let (ok, _) = map_identity_create_result(Ok(dpp::prelude::Identifier::from([6; 32])));
         assert_eq!(ok.payment_delivery, PlatformWalletFFIPaymentDelivery::None);
+    }
+
+    /// The outcome wording follows the class the result carries, not the
+    /// wrapped source's own: "failed" only for `NotSent`.
+    #[test]
+    fn should_word_a_spend_outcome_by_the_class_the_result_carries() {
+        // A source that alone may have been sent, proved refused before it.
+        let maybe = || PlatformWalletError::ShieldedBuildError("after".into());
+        assert_eq!(maybe().payment_delivery(), PaymentDelivery::MaybeSent);
+        // A source that alone was never sent, after a dispatch.
+        let not_sent = || PlatformWalletError::ShieldedNoUnspentNotes;
+        assert_eq!(not_sent().payment_delivery(), PaymentDelivery::NotSent);
+        for (error, delivery, wording) in [
+            (
+                PlatformWalletError::RefusedBeforeDispatch {
+                    source: Box::new(maybe()),
+                },
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                " failed: ",
+            ),
+            (
+                PlatformWalletError::PaymentAlreadyDispatched {
+                    source: Box::new(not_sent()),
+                    held_lock: None,
+                },
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+                " did not complete: ",
+            ),
+            (
+                maybe(),
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+                " did not complete: ",
+            ),
+            (
+                not_sent(),
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                " failed: ",
+            ),
+        ] {
+            let result = map_spend_result(Err(error), "shielded transfer");
+            let message = message_of(&result);
+            assert_eq!(result.payment_delivery, delivery, "{message}");
+            assert!(message.contains(wording), "{message}");
+        }
     }
 
     /// The identity id goes to the caller's buffer only on success and on the

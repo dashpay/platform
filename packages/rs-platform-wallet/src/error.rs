@@ -1780,14 +1780,15 @@ impl PlatformWalletError {
     ///
     /// The answer hosts act on after a failed payment (Core asset-lock
     /// funding, identity top-up, Platform address transfer and withdrawal,
-    /// shielded spend and shield): [`PaymentDelivery::NotSent`] offers a
-    /// retry, [`PaymentDelivery::MaybeSent`] waits for sync and never offers a
+    /// shielded spend and shield): [`PaymentDelivery::NotSent`] leaves
+    /// nothing to wait for, [`PaymentDelivery::MaybeSent`] waits for sync and never offers a
     /// second payment, and [`PaymentDelivery::LockHeld`] names the tracked
     /// asset lock the payment goes on from (resume it, never fund a new one).
     /// An error raised before anything was dispatched is
     /// `NotSent` by construction; one raised after a dispatch follows what the
     /// dispatches proved (the crate-private `BroadcastDelivery`), so only
-    /// "never left the wallet" reads as `NotSent`. A variant whose producers do
+    /// "never left the wallet", or a proof that it can never execute, reads as
+    /// `NotSent`. A variant whose producers do
     /// not all prove the payment never left — a stringly catch-all reached
     /// both before and after a broadcast, an SDK error, a consensus verdict
     /// (no proof backs an endpoint's answer) — is `MaybeSent`.
@@ -2119,7 +2120,7 @@ impl PlatformWalletError {
     /// again would fund a second payment while the first lock stays
     /// resumable. That payment goes on only by resuming
     /// [`Self::held_asset_lock`], which a host reads from the delivery, not
-    /// from this flag. Where nothing left the wallet ([`PaymentDelivery::NotSent`]), only for the failures the
+    /// from this flag. Under [`PaymentDelivery::NotSent`], only for the failures the
     /// same call can get past by running again: a commitment tree not yet at
     /// a recorded anchor, a shielded broadcast refused before it was sent, a
     /// drain that ran out of budget, a private-contact store read that did
@@ -2309,8 +2310,9 @@ impl PlatformWalletError {
 /// [`PlatformWalletError::payment_delivery`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentDelivery {
-    /// The payment never left the wallet and can never execute: safe to
-    /// offer a retry.
+    /// Nothing was dispatched, or the payment was proved never to execute
+    /// ([`PlatformWalletError::ShieldedSpendNotExecuted`]). Whether the same
+    /// call may be run again is [`PlatformWalletError::is_retryable`].
     NotSent,
     /// The payment may have left the wallet and may execute, or already has:
     /// wait for sync to settle it and do not offer a second payment.
@@ -2330,7 +2332,7 @@ pub enum PaymentDelivery {
 ///
 /// A panic can strike after the dispatch, and nothing records how far the
 /// call got, so it is [`PaymentDelivery::MaybeSent`] and never retryable: a
-/// retry could pay twice, and the next sync settles the outcome. A boundary
+/// retry could pay twice, so the host reconciles the original first. A boundary
 /// that catches the panic reports this class; it does not choose its own.
 pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
@@ -2502,8 +2504,8 @@ pub fn as_identity_revision_invalid(
 }
 
 /// Promote a nonce-rejection SDK error to the typed
-/// [`PlatformWalletError::AddressNonceMismatch`] so callers can recover
-/// `expected_nonce` and retry, instead of receiving the rejection flattened
+/// [`PlatformWalletError::AddressNonceMismatch`] so callers can read
+/// `expected_nonce`, instead of receiving the rejection flattened
 /// to a string.
 ///
 /// Returns `None` for any error [`as_address_invalid_nonce`] does not match,
