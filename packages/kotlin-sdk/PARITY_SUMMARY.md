@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **64**
+Capabilities tracked: **65**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 42 | 19 | 2 | 1 |
-| Swift | Example app | 8 | 40 | 6 | 10 |
-| Kotlin | SDK | 31 | 24 | 8 | 1 |
-| Kotlin | Example app | 7 | 36 | 10 | 11 |
+| Swift | SDK | 43 | 19 | 2 | 1 |
+| Swift | Example app | 8 | 41 | 6 | 10 |
+| Kotlin | SDK | 31 | 24 | 9 | 1 |
+| Kotlin | Example app | 7 | 36 | 11 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 21 | 41 |
-| Kotlin | 9 | 19 | 36 |
+| Swift | 2 | 21 | 42 |
+| Kotlin | 9 | 19 | 37 |
 
 ## Capability status
 
@@ -72,6 +72,7 @@ Capabilities tracked: **64**
 | `contracts.moderation_writes` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `system.block_and_transition_status_reads` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `voting.masternode_vote_stored_key` | supported / partial / not_applicable | partial / partial / tested |
+| `voting.masternode_vote_wallet_key` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `identity.load_masternode_voting_key` | supported / partial / not_applicable | partial / partial / tested |
 | `identity.load_shared_masternode_for_voting` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `addresses.balance_history` | supported / partial / not_applicable | supported / partial / not_applicable |

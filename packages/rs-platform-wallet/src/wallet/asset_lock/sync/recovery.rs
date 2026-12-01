@@ -667,13 +667,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return;
             }
             // Re-checked under the retry's own claim: the row can still be
-            // replaced between the read above and the resume.
+            // replaced, or moved on by another resume, between the read above
+            // and the dispatch.
             let same_lock = |row: &TrackedResumeMetadata| {
-                if row.same_lock_as(&deferred_from) {
+                if row.status == deferred_from.status && row.same_lock_as(&deferred_from) {
                     Ok(())
                 } else {
                     Err(PlatformWalletError::AssetLockProofWait(format!(
-                        "asset lock {out_point} was replaced since its resume was deferred"
+                        "asset lock {out_point} was replaced or moved on since its resume was \
+                         deferred"
                     )))
                 }
             };

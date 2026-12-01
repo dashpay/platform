@@ -487,15 +487,26 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let funding = apply_top_up_minimum(funding)?;
-        // For an existing lock the lookup runs after the lock was broadcast:
-        // a failure there still leaves that lock to resume, so it is classed
-        // as a resume's error and names the lock while it is resumable.
+        // For a tracked existing lock the lookup runs after the lock went
+        // out, so its failure is classed as a funded lock's: the lock is named
+        // as held while a resume can take it on, and otherwise (recovered
+        // from the chain, consumed) the error is `MaybeSent`, never a `NotSent`
+        // that invites funding another lock. A new lock, or an outpoint the
+        // wallet does not track, has sent nothing yet.
         let identity = match self.fetch_identity_to_pay(identity_id).await {
             Ok(identity) => identity,
             Err(error) => {
                 return Err(match &funding {
-                    AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                        self.asset_locks.resume_error(error, out_point).await
+                    AssetLockFunding::FromExistingAssetLock { out_point, .. }
+                        if self
+                            .asset_locks
+                            .tracked_resume_metadata(out_point)
+                            .await
+                            .is_some() =>
+                    {
+                        self.asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await
                     }
                     _ => error,
                 })
@@ -547,11 +558,12 @@ impl IdentityWallet {
     ///
     /// The backend records the recipient alone, and only once that is
     /// committed does a resume see it. A refused backend write
-    /// ([`PlatformWalletError::Persistence`]) stores nothing, so any identity
-    /// may be assigned afterwards. Another error does not establish that the
-    /// lock is still unassigned: the backend may have committed before a sweep,
-    /// a consumption or another recipient on the row was found, so read the
-    /// tracked lock before offering another identity. A lock the backend no
+    /// ([`PlatformWalletError::Persistence`]) stores nothing of this call, but
+    /// the backend may already record another recipient (it refuses to
+    /// overwrite one). Another error does not establish that the lock is still
+    /// unassigned either: the backend may have committed before a sweep, a
+    /// consumption or another recipient on the row was found. After any error,
+    /// read the tracked lock before offering another identity. A lock the backend no
     /// longer stores, or one swept meanwhile, is refused. A wallet removed or
     /// re-created under its id while the identity was looked up is
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing
@@ -854,9 +866,12 @@ impl IdentityWallet {
 }
 
 /// Hold a new top-up lock to [`min_top_up_duffs`] before anything is looked
-/// up, built or broadcast. An amount below it is refused; a drain gets it as
-/// its floor, which the builder enforces on the built lock before tracking or
-/// broadcasting it. An existing lock's amount is already fixed.
+/// up, built or broadcast. An amount below it is refused; an account drain
+/// (`DrainAccountBalance`) gets it as its floor, which the builder enforces on
+/// the built lock before tracking or broadcasting it. A pooled wallet drain
+/// (`DrainWalletBalance`) gets the floor too, but the funding resolver refuses
+/// that form for every funding type but shielded funding, so a top-up never
+/// builds one. An existing lock's amount is already fixed.
 fn apply_top_up_minimum(
     funding: AssetLockFunding,
 ) -> Result<AssetLockFunding, PlatformWalletError> {
@@ -1574,6 +1589,29 @@ mod tests {
             error.payment_delivery(),
             PaymentDelivery::LockHeld(external)
         );
+        // Recovered from the chain, the lock is no longer one a resume takes
+        // on, and Platform may already have used it: the failed lookup is
+        // `MaybeSent` and names no lock, never a retryable `NotSent`.
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .tracked_asset_locks
+            .get_mut(&external)
+            .unwrap()
+            .status = AssetLockStatus::RecoveredFromChain;
+        let error = resume(external)
+            .await
+            .expect_err("Platform does not know it");
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::IdentityNotFound(id) if *id == recorded),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(!error.is_retryable());
 
         assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 6);
     }
