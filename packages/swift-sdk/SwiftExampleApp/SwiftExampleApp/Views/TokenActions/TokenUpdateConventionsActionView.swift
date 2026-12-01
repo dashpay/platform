@@ -25,23 +25,13 @@ struct TokenUpdateConventionsActionView: View {
     let identity: PersistentIdentity
 
     /// The conventions the stored contract holds, or nil when it holds none
-    /// that can be read.
-    private let current: TokenConventions?
+    /// that can be read. Read once, when the form appears: the initializer
+    /// runs on every update of the list that links here, so it reads nothing.
+    @State private var current: TokenConventions?
+    @State private var didLoad: Bool = false
 
-    @State private var rows: [TokenLocalizationRow]
-    @State private var decimalsText: String
-
-    init(token: PersistentToken, identity: PersistentIdentity) {
-        self.token = token
-        self.identity = identity
-        let current = Self.storedConventions(
-            contract: token.dataContract?.parsedContract,
-            position: token.position
-        )
-        self.current = current
-        _rows = State(initialValue: Self.rows(of: current))
-        _decimalsText = State(initialValue: current.map { String($0.decimals) } ?? "")
-    }
+    @State private var rows: [TokenLocalizationRow] = []
+    @State private var decimalsText: String = ""
 
     var body: some View {
         TokenConfigChangeForm(
@@ -56,17 +46,20 @@ struct TokenUpdateConventionsActionView: View {
             newValueSectionTitle: "New conventions",
             change: change
         ) {
-            if current == nil {
+            if didLoad && current == nil {
                 Text("The stored contract holds no conventions this form can read, so it starts empty. Whatever is submitted replaces the token's names and decimals.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("tokenConventions.notLoadedNote")
             }
-            TextField("Decimals (0 to 255)", text: $decimalsText)
-                .keyboardType(.numberPad)
-                .accessibilityIdentifier("tokenConventions.decimalsField")
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                localizationFields(index: index, id: row.id)
+            LabeledContent("Decimals") {
+                TextField("0 to 255", text: $decimalsText)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityIdentifier("tokenConventions.decimalsField")
+            }
+            ForEach($rows) { $row in
+                localizationFields(row: $row, index: rows.firstIndex { $0.id == row.id } ?? 0)
             }
             Button("Add localization") {
                 rows.append(TokenLocalizationRow())
@@ -74,31 +67,54 @@ struct TokenUpdateConventionsActionView: View {
             .buttonStyle(.borderless)
             .accessibilityIdentifier("tokenConventions.addLocalizationButton")
         }
+        .onAppear(perform: loadStoredConventions)
+    }
+
+    /// Start the form from the conventions the stored contract holds. Only
+    /// the first time the form appears, so coming back to it keeps the edits.
+    private func loadStoredConventions() {
+        guard !didLoad else { return }
+        didLoad = true
+        let stored = Self.storedConventions(
+            contract: token.dataContract?.parsedContract,
+            position: token.position
+        )
+        current = stored
+        rows = Self.rows(of: stored)
+        decimalsText = stored.map { String($0.decimals) } ?? ""
     }
 
     /// The fields of the localization at `index`. Each control is its own
     /// row of the form, so a tap reaches one control only.
     @ViewBuilder
-    private func localizationFields(index: Int, id: UUID) -> some View {
-        if let row = $rows.first(where: { $0.wrappedValue.id == id }) {
-            TextField("Language code (e.g. en)", text: row.languageCode)
+    private func localizationFields(row: Binding<TokenLocalizationRow>, index: Int) -> some View {
+        LabeledContent("Language code") {
+            TextField("e.g. en", text: row.languageCode)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .multilineTextAlignment(.trailing)
                 .accessibilityIdentifier("tokenConventions.row\(index).languageField")
-            TextField("Singular name", text: row.singularForm)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("tokenConventions.row\(index).singularField")
-            TextField("Plural name", text: row.pluralForm)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("tokenConventions.row\(index).pluralField")
-            Toggle("Capitalize the name", isOn: row.shouldCapitalize)
-                .accessibilityIdentifier("tokenConventions.row\(index).capitalizeToggle")
-            Button("Remove this localization", role: .destructive) {
-                rows.removeAll { $0.id == id }
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("tokenConventions.row\(index).removeButton")
         }
+        LabeledContent("Singular name") {
+            TextField("Name", text: row.singularForm)
+                .autocorrectionDisabled()
+                .multilineTextAlignment(.trailing)
+                .accessibilityIdentifier("tokenConventions.row\(index).singularField")
+        }
+        LabeledContent("Plural name") {
+            TextField("Name", text: row.pluralForm)
+                .autocorrectionDisabled()
+                .multilineTextAlignment(.trailing)
+                .accessibilityIdentifier("tokenConventions.row\(index).pluralField")
+        }
+        Toggle("Capitalize the name", isOn: row.shouldCapitalize)
+            .accessibilityIdentifier("tokenConventions.row\(index).capitalizeToggle")
+        Button("Remove this localization", role: .destructive) {
+            let id = row.wrappedValue.id
+            rows.removeAll { $0.id == id }
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("tokenConventions.row\(index).removeButton")
     }
 
     /// The change the controls hold. Nil while they hold something that
