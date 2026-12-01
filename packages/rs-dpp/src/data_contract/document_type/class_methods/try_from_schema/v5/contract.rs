@@ -372,15 +372,16 @@ pub struct RoleWhereRefusal {
 /// The `where` entry of a [`RoleWhereRefusal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleWhereEntry {
-    /// An equality, by the value it compares the found document's property with: a property of
-    /// the acted-on document, or `$ownerId`, the slot holding the acting identity.
+    /// An equality, by the value it compares the found document's property with, as the role
+    /// writes it: a property of the acted-on document, or `$actorId`, the acting identity (which
+    /// the role keeps in the slot a `refersTo` keeps for the writer, `$ownerId`).
     Equality(String),
     /// Any other condition, as written.
     Condition(String),
 }
 
 impl RoleWhereEntry {
-    /// The referring side as a structured error names it: the property, or the writer slot, an
+    /// The referring side as a structured error names it: the property, or `$actorId`, an
     /// equality compares with, or the condition as written.
     pub fn referring(&self) -> &str {
         match self {
@@ -392,9 +393,6 @@ impl RoleWhereEntry {
 impl fmt::Display for RoleWhereEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RoleWhereEntry::Equality(referring) if referring == OWNER_ID => {
-                write!(f, "\"{ACTOR_ID}\"")
-            }
             RoleWhereEntry::Equality(referring) => write!(f, "\"{referring}\""),
             RoleWhereEntry::Condition(condition) => write!(f, "{condition}"),
         }
@@ -427,7 +425,12 @@ pub fn role_where_referenced_side_error(
         })
     };
     for (referring, referenced) in leaf.property_agreement().into_iter().flatten() {
-        let entry = RoleWhereEntry::Equality(referring.clone());
+        let written = if referring == OWNER_ID {
+            ACTOR_ID
+        } else {
+            referring.as_str()
+        };
+        let entry = RoleWhereEntry::Equality(written.to_string());
         if referenced.starts_with('$') && !is_referenced_system_agreement_property(referenced) {
             return Ok(refusal(
                 entry,

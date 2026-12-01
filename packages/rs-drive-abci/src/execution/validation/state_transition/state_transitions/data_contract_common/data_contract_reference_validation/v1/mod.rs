@@ -10,7 +10,7 @@ use dpp::data_contract::document_type::class_methods::{
     where_referenced_side_unread_error,
 };
 use dpp::data_contract::document_type::permissions::{
-    DocumentTypePermissionsGetters, RoleDocumentById, RoleDocumentKind, RoleLeaf,
+    DocumentTypePermissionsGetters, RoleDocumentById, RoleDocumentKind, RoleLeaf, ACTOR_ID,
 };
 use dpp::data_contract::document_type::property_constraints::referenced_fields;
 use dpp::data_contract::document_type::{
@@ -527,6 +527,7 @@ pub(super) fn validate_data_contract_references_v1(
                     reference_property,
                     target,
                     true,
+                    OWNER_ID,
                     target_path,
                     &mut fetched_contracts,
                     drive,
@@ -733,6 +734,7 @@ fn validate_role_leaves_v1(
                     None,
                     &as_reference,
                     check_kind,
+                    ACTOR_ID,
                     declaration_path.clone(),
                     fetched_contracts,
                     drive,
@@ -885,7 +887,9 @@ fn referenced_where_error_v1(
 /// are shared through `fetched_contracts`. Without `check_kind` the kind the
 /// declaration states is not compared with the referenced type's: for a role
 /// leaf in another contract judged again on an update, whose type may since
-/// have withdrawn deletion.
+/// have withdrawn deletion. `writer` is how the declaration names the writer the errors report
+/// on the referring side of an equality: `$ownerId` in a `refersTo`, `$actorId` in a role, which
+/// keeps the acting identity in the `$ownerId` slot.
 #[allow(clippy::too_many_arguments)]
 fn validate_reference_target_declaration_v1(
     contract: &DataContract,
@@ -893,6 +897,7 @@ fn validate_reference_target_declaration_v1(
     reference_property: Option<&str>,
     reference_target: &DocumentPropertyReferenceTarget,
     check_kind: bool,
+    writer: &str,
     declaration_path: String,
     fetched_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
     drive: &Drive,
@@ -1194,11 +1199,16 @@ fn validate_reference_target_declaration_v1(
     // write gate.
     let writer_identifier_type = DocumentPropertyType::Identifier;
     for (referring_property, referenced_property) in property_agreement {
+        let referring_name = if referring_property == OWNER_ID {
+            writer
+        } else {
+            referring_property.as_str()
+        };
         let invalid = |reason: &str| {
             SimpleConsensusValidationResult::new_with_error(
                 ReferencedDocumentPropertyAgreementInvalidError::new(
                     declaration_path.clone(),
-                    referring_property.clone(),
+                    referring_name.to_string(),
                     referenced_property.clone(),
                     reason.to_string(),
                 )

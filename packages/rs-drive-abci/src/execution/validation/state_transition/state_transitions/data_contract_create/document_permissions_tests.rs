@@ -1120,6 +1120,56 @@ async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_
     }
 }
 
+/// A role's writer gate is named as the role writes it, `$actorId`, in the structured refusal of
+/// a where entry another contract's type cannot hold, whether a type names the role or not: the
+/// role keeps the actor in the slot a `refersTo` keeps for the writer, `$ownerId`, which the
+/// author never wrote.
+#[tokio::test]
+async fn should_name_a_role_s_actor_as_written_in_a_refused_where_entry() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    // The registry's profiles never change hands, so they record no creator id
+    let by_creator = |named: bool| {
+        let mut contract = club_naming(
+            registry,
+            json!({
+                "type": "deletableDocument",
+                "documentType": "profile",
+                "findBy": { "$id": "profileId" },
+                "where": { "$creatorId": "$actorId" }
+            }),
+        );
+        let event = &mut contract["documentSchemas"]["event"];
+        event["properties"]["profileId"] = json!({ "type": "identifier", "position": 2 });
+        event["required"] = json!(["title", "startsAt", "profileId"]);
+        event["immutable"] = json!(["profileId"]);
+        if !named {
+            if let Some(permissions) = event["permissions"].as_object_mut() {
+                permissions.remove("registeredPost");
+            }
+        }
+        contract
+    };
+    for (nonce, named) in [(2u64, true), (3, false)] {
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&by_creator(named)), nonce).await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(
+                        StateError::ReferencedDocumentPropertyAgreementInvalidError(error),
+                    ),
+                ..
+            } => {
+                assert_eq!(error.referring_property(), "$actorId", "named: {named}");
+                assert_eq!(error.referenced_property(), "$creatorId", "named: {named}");
+            }
+            result => panic!("named: {named}: expected a refused where entry, got {result:?}"),
+        }
+    }
+}
+
 // ---- roles in a form no declaration writes, carried by a transition's bytes --------------------
 
 /// `contract` with its role `role` held as an `anyOf` of `operand`'s target alone, a form no
