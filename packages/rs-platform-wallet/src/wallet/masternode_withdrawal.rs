@@ -670,10 +670,13 @@ pub(crate) fn provider_owner_key_path(
 /// form (`27 + 4 + recid` prefix for a compressed key). The key-wallet
 /// signer returns a plain signature + pubkey, so the recovery id is found
 /// by trial — the same trick `CoreWallet::sign_message` uses.
-struct DerivedKeyIdentitySigner<'a, S: ?Sized> {
-    signer: &'a S,
-    path: DerivationPath,
-    expected_key_hash160: [u8; 20],
+///
+/// Shared by the masternode withdrawal (owner / payout key) and the
+/// masternode vote (voting key, `wallet::masternode_vote`).
+pub(crate) struct DerivedKeyIdentitySigner<'a, S: ?Sized> {
+    pub(crate) signer: &'a S,
+    pub(crate) path: DerivationPath,
+    pub(crate) expected_key_hash160: [u8; 20],
 }
 
 impl<'a, S: ?Sized> fmt::Debug for DerivedKeyIdentitySigner<'a, S> {
@@ -713,7 +716,7 @@ where
     ) -> Result<BinaryData, ProtocolError> {
         if !self.matches(identity_public_key) {
             return Err(ProtocolError::Generic(format!(
-                "masternode withdrawal signer holds only the key with hash160 {}, not {:?}",
+                "masternode key signer holds only the key with hash160 {}, not {:?}",
                 hex::encode(self.expected_key_hash160),
                 identity_public_key.id()
             )));
@@ -732,7 +735,7 @@ where
                         ProtocolError::Generic(rendered)
                     } else {
                         ProtocolError::Generic(format!(
-                            "signer rejected the withdrawal digest at {}: {rendered}",
+                            "signer rejected the digest at {}: {rendered}",
                             self.path
                         ))
                     }
@@ -760,7 +763,7 @@ where
             })
             .ok_or_else(|| {
                 ProtocolError::Generic(
-                    "no recovery id in 0..=3 recovers the withdrawal signing key".to_string(),
+                    "no recovery id in 0..=3 recovers the signing key".to_string(),
                 )
             })?;
 
@@ -773,7 +776,7 @@ where
         _data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
         Err(ProtocolError::Generic(
-            "masternode withdrawal signer does not produce address witnesses".to_string(),
+            "masternode key signer does not produce address witnesses".to_string(),
         ))
     }
 
