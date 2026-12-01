@@ -1,0 +1,57 @@
+//! Generation 0 of building a document type from its definition, for protocol version 16.
+//!
+//! The document type a definition builds is the one its schema builds through generation 4 of
+//! the schema parser, the generation protocol version 16 registers schemas with. This
+//! generation reaches that by sections: what it reads from the definition's typed fields it
+//! hands to the stages that apply it, and what it does not read yet it reads from the schema
+//! the definition writes back, with the parser. Each section moved from the second kind to the
+//! first is held to the parser by the tests beside this module, which build every document
+//! type both ways.
+//!
+//! Read from the definition's typed fields so far: nothing. The schema the definition writes
+//! back is parsed whole.
+
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::{TokenConfiguration, TokenContractPosition};
+use crate::validation::operations::ProtocolValidationOperation;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use platform_value::Identifier;
+use std::collections::BTreeMap;
+
+impl DocumentType {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_from_definition_v0(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        definition: &DocumentTypeDefinition,
+        schema_definitions: Option<&SchemaDefinitions>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let schema = definition.to_schema(platform_version)?;
+        let schema_defs = schema_definitions
+            .map(|definitions| definitions.to_schema_defs(platform_version))
+            .transpose()?;
+        DocumentType::try_from_schema_v4(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            schema,
+            schema_defs.as_ref(),
+            token_configurations,
+            data_contact_config,
+            full_validation,
+            validation_operations,
+            platform_version,
+        )
+    }
+}
