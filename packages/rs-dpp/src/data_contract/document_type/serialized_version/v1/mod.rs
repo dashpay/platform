@@ -217,7 +217,7 @@ impl DocumentTypeInSerializationFormatV1 {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         Ok(DocumentTypeInSerializationFormatV1 {
-            base: DocumentTypeInSerializationFormatV0::compile(
+            base: DocumentTypeInSerializationFormatV0::try_from_document_type(
                 document_type,
                 schema_defs,
                 platform_version,

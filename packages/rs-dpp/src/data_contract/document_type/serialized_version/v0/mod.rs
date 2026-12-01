@@ -22,7 +22,6 @@ mod storage;
 mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
-use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -158,27 +157,6 @@ impl DocumentTypeInSerializationFormatV0 {
     /// (`index_levels_from_indices`) is not generation 0, the one this generation's loader
     /// rebuilds index structures with.
     pub(super) fn try_from_document_type(
-        document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
-        platform_version: &PlatformVersion,
-    ) -> Result<Self, ProtocolError> {
-        // This generation stores no permissions, so a type that has them is never stored in
-        // it: reading it back would drop them. Only parser generation 5 sets them, and every
-        // protocol version selecting it stores generation 1, so this refuses nothing a
-        // protocol version selecting this generation parses.
-        if document_type.permissions().is_some() {
-            return Err(ProtocolError::NotSupported(
-                "a document type with permissions is not stored in generation 0 of the \
-                 compiled document type, which has no place for them"
-                    .to_string(),
-            ));
-        }
-        Self::compile(document_type, schema_defs, platform_version)
-    }
-
-    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled in this
-    /// generation's form, its permissions left out: generation 1 stores them beside it.
-    pub(super) fn compile(
         document_type: DocumentTypeRef,
         schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
         platform_version: &PlatformVersion,
@@ -363,7 +341,8 @@ impl DocumentTypeInSerializationFormatV0 {
     }
 
     /// Whether this stored form is what `document_type` compiles to in this generation's form
-    /// with its permissions left out ([`Self::compile`]), what generation 1 stores beside them.
+    /// ([`Self::try_from_document_type`], which leaves its permissions out), what generation 1
+    /// stores beside them.
     pub(super) fn is_compiled_from_ignoring_permissions(
         &self,
         document_type: DocumentTypeRef,
@@ -372,7 +351,10 @@ impl DocumentTypeInSerializationFormatV0 {
     ) -> Result<bool, ProtocolError> {
         #[cfg(feature = "validation")]
         {
-            Ok(*self == Self::compile(document_type, schema_defs, platform_version)?)
+            Ok(
+                *self
+                    == Self::try_from_document_type(document_type, schema_defs, platform_version)?,
+            )
         }
         #[cfg(not(feature = "validation"))]
         {

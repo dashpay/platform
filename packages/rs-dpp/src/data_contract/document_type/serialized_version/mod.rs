@@ -10,6 +10,7 @@
 pub mod v0;
 pub mod v1;
 
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::DefinitionName;
 #[cfg(feature = "json-conversion")]
@@ -68,12 +69,24 @@ impl DocumentTypeInSerializationFormat {
             .contract_versions
             .contract_storage_document_type_version
         {
-            0 => Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
-                document_type,
-                schema_defs,
-                platform_version,
-            )?
-            .into()),
+            0 => {
+                // Generation 0 has no place for permissions, so a type holding them is never
+                // stored in it: only parser generation 5 sets them, and a version selecting it
+                // stores generation 1
+                if document_type.permissions().is_some() {
+                    return Err(ProtocolError::NotSupported(
+                        "a document type with permissions is not stored in generation 0 of the \
+                         compiled document type, which has no place for them"
+                            .to_string(),
+                    ));
+                }
+                Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
+                    document_type,
+                    schema_defs,
+                    platform_version,
+                )?
+                .into())
+            }
             1 => Ok(DocumentTypeInSerializationFormatV1::try_from_document_type(
                 document_type,
                 schema_defs,
