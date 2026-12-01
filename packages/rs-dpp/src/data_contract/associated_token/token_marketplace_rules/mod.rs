@@ -161,9 +161,28 @@ mod json_convertible_tests {
                 .expect("expected to encode the trade mode")
         };
         assert_eq!(tag_of(TokenTradeMode::NotTradeable), vec![0]);
+        // The fieldless form keeps the tag protocol version 15 (5.1) decodes `Tradeable` at.
+        assert_eq!(tag_of(TokenTradeMode::TradeableWithoutMinFill), vec![1]);
         assert_eq!(
             tag_of(TokenTradeMode::Tradeable { min_fill: 5 }),
-            vec![1, 5]
+            vec![2, 5]
         );
+    }
+
+    /// The bytes 5.1 writes for its fieldless `Tradeable` decode as the fieldless form, and the
+    /// bytes of `Tradeable { min_fill: 1 }` start with a tag 5.1 has no variant for, so a 5.1
+    /// decoder fails on them rather than reading the minimum fill as the next field.
+    #[test]
+    fn should_decode_the_fieldless_tradeable_of_protocol_version_15_at_its_tag() {
+        let (decoded, _): (TokenTradeMode, usize) =
+            bincode::decode_from_slice(&[1], bincode::config::standard())
+                .expect("expected the fieldless tradeable mode to decode");
+        assert_eq!(decoded, TokenTradeMode::TradeableWithoutMinFill);
+        let bytes = bincode::encode_to_vec(
+            TokenTradeMode::Tradeable { min_fill: 1 },
+            bincode::config::standard(),
+        )
+        .expect("expected to encode the trade mode");
+        assert_eq!(bytes, vec![2, 1]);
     }
 }

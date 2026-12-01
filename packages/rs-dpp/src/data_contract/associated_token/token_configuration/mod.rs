@@ -1293,6 +1293,36 @@ mod marketplace_rules_tests {
         }
     }
 
+    /// The fieldless tradeable mode protocol version 15 decodes is never admitted: refused as
+    /// not active below 16, as 5.1 refuses it, and from 16 as a minimum fill of 0.
+    #[test]
+    fn should_never_admit_the_fieldless_tradeable_mode() {
+        let mut configuration = TokenConfigurationV0::default_most_restrictive();
+        configuration
+            .marketplace_rules
+            .set_trade_mode(TokenTradeMode::TradeableWithoutMinFill);
+        let configurations = BTreeMap::from([(0, TokenConfiguration::V0(configuration))]);
+        let protocol_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for platform_version in [protocol_version_14(), protocol_version_15] {
+            assert!(matches!(
+                validate_token_configurations(&configurations, platform_version)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )]
+            ));
+        }
+        assert!(matches!(
+            validate_token_configurations(&configurations, protocol_version_admitting_tradeable())
+                .errors
+                .as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::InvalidTokenOrderFillRangeError(error)
+            )] if error.min() == 0
+        ));
+    }
+
     #[test]
     fn should_accept_a_tradeable_transferable_token_from_protocol_version_16() {
         let configurations = BTreeMap::from([(0, tradeable())]);
