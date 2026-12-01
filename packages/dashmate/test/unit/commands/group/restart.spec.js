@@ -118,6 +118,7 @@ describe('Group restart command', () => {
     let pull;
 
     beforeEach(function it() {
+      this.sinon.stub(process, 'env').value({ ...process.env, DOCKER_DEFAULT_PLATFORM: '' });
       [first, last] = configGroup;
       first.get.withArgs('dashmate.helper.docker.build.enabled').returns(true);
       buildDriveFromSources(last);

@@ -9,6 +9,7 @@ import semver from 'semver';
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
 import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
+import { formatImagePlatform, normalizeImagePlatform, parseImagePlatform } from './imagePlatform.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
@@ -715,6 +716,7 @@ export default class DockerCompose {
   async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined } = {}) {
     await this.throwErrorIfNotInstalled();
 
+    const platform = parseImagePlatform(process.env.DOCKER_DEFAULT_PLATFORM);
     const configs = Array.isArray(configOrGroup) ? configOrGroup : [configOrGroup];
     let serviceList = configs.flatMap((config) => this.#getServiceList(config));
 
@@ -738,8 +740,9 @@ export default class DockerCompose {
     // All members share one Docker host. A registry pull must never supply
     // a tag that another active service expects from a local source build.
     for (const image of localImages) {
-      if (!await this.#isImagePresent(image)) {
-        throw new Error(`Locally built image ${image} is missing on the host`);
+      const reason = await this.#imageUnavailableReason(image, platform);
+      if (reason) {
+        throw new Error(`Locally built image ${image} ${reason}`);
       }
       remoteImages.delete(image);
     }
@@ -747,7 +750,7 @@ export default class DockerCompose {
     const pulledImages = [];
 
     for (const image of remoteImages) {
-      if (await this.#isImagePresent(image)) {
+      if (!await this.#imageUnavailableReason(image, platform)) {
         continue;
       }
 
@@ -758,15 +761,16 @@ export default class DockerCompose {
 
             onProgress(`${image}: ${message.status}${progress}`);
           }
-        });
+        }, platform && formatImagePlatform(platform));
       } catch (e) {
         throw new Error(`Failed to pull image ${image}: ${e.message}`);
       }
 
       // Docker can report a successful pull without producing the image,
       // and the whole point of pulling here is to know the image is on the host
-      if (!await this.#isImagePresent(image)) {
-        throw new Error(`Failed to pull image ${image}: it is still not present on the host`);
+      const reason = await this.#imageUnavailableReason(image, platform);
+      if (reason) {
+        throw new Error(`Failed to pull image ${image}: it ${platform ? reason : 'is still not present on the host'}`);
       }
 
       pulledImages.push(image);
@@ -778,16 +782,38 @@ export default class DockerCompose {
   /**
    * @private
    * @param {string} image
-   * @return {Promise<boolean>}
+   * @param {{os: string, architecture: string, variant?: string}} [platform]
+   * @return {Promise<string|null>} reason the image is unavailable, or null when ready
    */
-  async #isImagePresent(image) {
+  async #imageUnavailableReason(image, platform) {
     try {
-      await this.#docker.getImage(image).inspect();
+      if (!platform) {
+        await this.#docker.getImage(image).inspect();
+        return null;
+      }
 
-      return true;
+      // Dockerode's image.inspect route drops query options. The modem serializes
+      // the OCI selector when the route includes its query delimiter.
+      const metadata = await new Promise((resolve, reject) => {
+        this.#docker.modem.dial({
+          path: `/images/${encodeURIComponent(image)}/json?`,
+          method: 'GET',
+          options: { platform },
+          statusCodes: { 200: true, 404: 'no such image', 500: 'server error' },
+        }, (err, response) => (err ? reject(err) : resolve(response)));
+      });
+
+      // Engines before API 1.49 ignore the inspect selector.
+      const actual = normalizeImagePlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
+      const target = formatImagePlatform(platform);
+      if (!actual) {
+        return `has no verifiable platform metadata for ${target}`;
+      }
+      const observed = formatImagePlatform(actual);
+      return observed === target ? null : `has platform ${sanitizeRemoteText(observed)}, expected ${target}`;
     } catch (e) {
       if (e.statusCode === 404) {
-        return false;
+        return platform ? `is missing for ${formatImagePlatform(platform)}` : 'is missing on the host';
       }
 
       throw new Error(`Failed to check image ${image}: ${sanitizeRemoteText(e.message)}`);

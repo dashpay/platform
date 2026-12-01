@@ -135,6 +135,7 @@ describe('DockerCompose', () => {
     }
 
     beforeEach(function it() {
+      this.sinon.stub(process, 'env').value({ ...process.env, DOCKER_DEFAULT_PLATFORM: '' });
       this.sinon.stub(DockerCompose.prototype, 'throwErrorIfNotInstalled').resolves();
 
       config = getConfigMock(this.sinon);

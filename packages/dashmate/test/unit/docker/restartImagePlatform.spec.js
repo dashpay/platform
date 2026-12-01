@@ -1,0 +1,151 @@
+import { Readable } from 'node:stream';
+import Docker from 'dockerode';
+import DockerCompose from '../../../src/docker/DockerCompose.js';
+import dockerPullFactory from '../../../src/docker/dockerPullFactory.js';
+import GroupRestartCommand from '../../../src/commands/group/restart.js';
+import getConfigMock from '../../../src/test/mock/getConfigMock.js';
+
+describe('restart image platform', () => {
+  const image = 'registry.example:5000/team/image:5';
+  const amd64 = { Os: 'linux', Architecture: 'amd64' };
+  const arm64 = { Os: 'linux', Architecture: 'arm64' };
+  const selector = { os: 'linux', architecture: 'amd64' };
+  let dockerCompose;
+  let inspectResults;
+  let inspections;
+  let pulls;
+  let services;
+  let first;
+  let last;
+  let stop;
+  let start;
+
+  beforeEach(function beforeEach() {
+    this.sinon.stub(process, 'env').value({ ...process.env, DOCKER_DEFAULT_PLATFORM: 'linux/amd64' });
+    inspectResults = [];
+    inspections = [];
+    pulls = [];
+    first = getConfigMock(this.sinon);
+    last = getConfigMock(this.sinon);
+    first.get.withArgs('group').returns('local');
+    first.getName.returns('first');
+    last.getName.returns('last');
+    stop = this.sinon.stub().resolves();
+    start = this.sinon.stub().resolves();
+    services = new Map([[first, [{ image, profiles: [] }]], [last, []]]);
+    const docker = new Docker({ socketPath: '/unused' });
+    // Capture the serialized request after docker-modem applies query options.
+    this.sinon.stub(docker.modem, 'buildRequest').callsFake((request, options, body, callback) => {
+      const url = new URL(request.path, 'http://docker');
+      if (request.method === 'POST') {
+        expect(url.pathname).to.equal('/images/create');
+        pulls.push(url.searchParams.get('platform'));
+        callback(null, Readable.from(['{"status":"downloaded"}\n']));
+        return;
+      }
+
+      expect(decodeURIComponent(url.pathname)).to.equal(`/images/${image}/json`);
+      inspections.push(JSON.parse(url.searchParams.get('platform')));
+      const result = inspectResults.shift();
+      if (result instanceof Error) {
+        callback(result);
+      } else if (result) {
+        callback(null, result);
+      } else {
+        callback(Object.assign(new Error('missing image'), { statusCode: 404 }));
+      }
+    });
+    dockerCompose = new DockerCompose(
+      docker,
+      null,
+      null,
+      null,
+      (config) => services.get(config),
+      dockerPullFactory(docker),
+    );
+    this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+  });
+
+  function restart() {
+    return new GroupRestartCommand().runWithDependencies(
+      {},
+      {},
+      dockerCompose,
+      stop,
+      start,
+      () => {},
+      [first, last],
+      () => {},
+    );
+  }
+
+  [undefined, arm64].forEach((cached) => {
+    it(`should pull and verify amd64 when the tag is ${cached ? 'cached for arm64' : 'absent'}`, async () => {
+      inspectResults.push(cached, amd64);
+      expect(await dockerCompose.pullMissingImages(first)).to.deep.equal([image]);
+      expect(pulls).to.deep.equal(['linux/amd64']);
+      expect(inspections).to.deep.equal([selector, selector]);
+    });
+  });
+
+  [
+    ['linux/x86_64/v1', amd64, selector],
+    ['linux/aarch64/v8', arm64, { os: 'linux', architecture: 'arm64' }],
+    ['linux/arm/v7', { Os: 'linux', Architecture: 'arm', Variant: '7' },
+      { os: 'linux', architecture: 'arm', variant: 'v7' }],
+  ].forEach(([target, cached, query]) => {
+    it(`should reuse the selected variant of a cached image for ${target}`, async () => {
+      process.env.DOCKER_DEFAULT_PLATFORM = target;
+      inspectResults.push(cached);
+      expect(await dockerCompose.pullMissingImages(first)).to.deep.equal([]);
+      expect(inspections).to.deep.equal([query]);
+      expect(pulls).to.deep.equal([]);
+    });
+  });
+
+  it('should keep the group running when an old daemon keeps returning the host image after pulling', async () => {
+    inspectResults.push(arm64, arm64);
+    const error = await restart().then(() => null, (e) => e);
+    expect(error, 'restart must fail before shutdown').to.not.equal(null);
+    expect(error.getError().message).to.include(image).and.include('linux/amd64').and.include('linux/arm64');
+    expect(pulls).to.deep.equal(['linux/amd64']);
+    expect(inspections).to.deep.equal([selector, selector]);
+    expect(stop).to.not.have.been.called();
+    expect(start).to.not.have.been.called();
+  });
+
+  it('should never pull a tag that another member builds for a different variant', async () => {
+    process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm/v7';
+    services.set(last, [{
+      image, isBuiltLocally: true, localBuildImage: image, profiles: [],
+    }]);
+    inspectResults.push({ Os: 'linux', Architecture: 'arm', Variant: 'v6' });
+    const error = await restart().then(() => null, (e) => e);
+    expect(error, 'restart must fail before shutdown').to.not.equal(null);
+    expect(error.getError().message).to.include(image).and.include('linux/arm/v6').and.include('linux/arm/v7');
+    expect(pulls).to.deep.equal([]);
+    expect(stop).to.not.have.been.called();
+    expect(start).to.not.have.been.called();
+  });
+
+  it('should refuse an image without metadata confirming a requested non-default variant', async () => {
+    process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64/v9';
+    inspectResults.push(arm64, arm64);
+    await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('linux/arm64/v9');
+  });
+
+  it('should report a platform inspection error with its image context', async () => {
+    inspectResults.push(Object.assign(new Error('daemon\nnot ready'), { statusCode: 500 }));
+    await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith(`Failed to check image ${image}: daemon not ready`);
+    expect(pulls).to.deep.equal([]);
+  });
+
+  ['amd64', 'windows(10.0)/amd64', 'linux/amd64/'].forEach((target) => {
+    it(`should refuse ambiguous or invalid platform ${target} before image preparation`, async () => {
+      process.env.DOCKER_DEFAULT_PLATFORM = target;
+      await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('os/arch[/variant]');
+      expect(inspections).to.deep.equal([]);
+      expect(pulls).to.deep.equal([]);
+    });
+  });
+});
