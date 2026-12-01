@@ -1,3 +1,4 @@
+use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -83,7 +84,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - The proofs of the statuses and of the flips are verified by
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
 ///
-/// 3. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
+/// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
+///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
+///    typed form of its schema, to the document type its schema builds. Nothing carries a
+///    definition yet: contract create and update still carry schemas and register through
+///    `try_from_schema` 4, so no state transition is validated differently.
+///
+/// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
 ///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
 ///    (`ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION`). It names no table of its own: the key type is
 ///    refused while a transition is decoded, so every method reads it only from this version on.
@@ -115,6 +122,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         ..PLATFORM_V15.dpp
     },

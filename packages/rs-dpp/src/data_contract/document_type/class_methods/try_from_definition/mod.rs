@@ -1,0 +1,100 @@
+//! Builds a document type from its typed definition.
+//!
+//! [`DocumentType::try_from_schema`] builds a document type from the JSON schema its author
+//! wrote. [`DocumentType::try_from_definition`] builds a document type from the typed form of
+//! a schema, a [`DocumentTypeDefinition`]: the document type the schema the definition writes
+//! back builds, and refused exactly where that schema is.
+//!
+//! The schema a definition writes back is not always the one it was read from. A property type
+//! shorthand (`"type": "identifier"`, `"type": "bytes"` with a `size`) is read into a
+//! definition as the byte array it stands for, and written back as that byte array. The rules
+//! registration applies to a shorthand as such (a `size` within the most bytes a field may
+//! hold, no keyword beside it that the long form sets) are rules on reading a shorthand, and a
+//! definition holds none: it is held to what registration holds the long form to. A byte array
+//! longer than a field may hold registers written out in a schema, and so it does from a
+//! definition; no document can fill it, since every write is held to the size of a field.
+//!
+//! Nothing carries a definition yet. Contract create and update transitions carry schemas and
+//! register through `try_from_schema`, so this entry point decides nothing in consensus until a
+//! contract format carries definitions.
+
+#[cfg(all(test, feature = "validation"))]
+mod tests;
+mod v0;
+
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::{TokenConfiguration, TokenContractPosition};
+use crate::validation::operations::ProtocolValidationOperation;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use platform_value::Identifier;
+use std::collections::BTreeMap;
+
+impl DocumentType {
+    /// Builds the document type `definition` declares, named `name`, in the contract
+    /// `data_contract_id`. `schema_definitions` are the contract's `$defs`, which the
+    /// definition's properties may refer to.
+    ///
+    /// `full_validation` applies the rules of registration, as it does in
+    /// [`DocumentType::try_from_schema`]; without it the definition is one a contract already
+    /// holds. The rules of registration are compiled with the `validation` feature: asked for
+    /// full validation without it, this refuses, where it would otherwise answer for rules it
+    /// did not apply.
+    ///
+    /// Not present before protocol version 16.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_from_definition(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        definition: &DocumentTypeDefinition,
+        schema_definitions: Option<&SchemaDefinitions>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        #[cfg(not(feature = "validation"))]
+        if full_validation {
+            return Err(ProtocolError::NotSupported(
+                "a document type is built from a typed definition under the rules of \
+                 registration only with the `validation` feature"
+                    .to_string(),
+            ));
+        }
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_definition
+        {
+            Some(0) => Self::try_from_definition_v0(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition,
+                schema_definitions,
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::try_from_definition".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+            None => Err(ProtocolError::NotSupported(format!(
+                "a document type is not built from a typed definition at protocol version {}",
+                platform_version.protocol_version
+            ))),
+        }
+    }
+}
