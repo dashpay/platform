@@ -2179,9 +2179,6 @@ fn parse_paths_and_key_requirements(
     })
 }
 
-/// The token costs attached to each document action.
-///
-/// `ctx` is only read by the validation-gated checks on those costs.
 /// The rules of registration on what one action costs in tokens, `key` naming the action: a
 /// cost in a token of this contract names a position the contract has, and burns the token
 /// when it is not transferable; a cost in a token of another contract does not name this
@@ -2334,6 +2331,9 @@ fn token_costs_from_definition(
     .into())
 }
 
+/// The token costs attached to each document action.
+///
+/// `ctx` is only read by the validation-gated checks on those costs.
 #[rustfmt::skip]
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_token_costs(
@@ -3157,6 +3157,23 @@ pub(super) fn parse_moderator_abilities_keyword(
     })
 }
 
+/// The rule of a `deleteSettled` from what it declares, each left out where `None`: the
+/// leader's approval is not asked for, one approval is, and the approvers must predate the
+/// document only where that protects something. A rule one approval meets, the leader meets
+/// alone, so the members it adds give it nothing: it is on by default from two approvals.
+pub(super) fn settled_deletion_rule(
+    leader: Option<bool>,
+    approvals: Option<u16>,
+    approvers_predate_document: Option<bool>,
+) -> SettledDeletionRule {
+    let approvals = approvals.unwrap_or(1);
+    SettledDeletionRule {
+        leader: leader.unwrap_or(false),
+        approvals,
+        approvers_predate_document: approvers_predate_document.unwrap_or(approvals > 1),
+    }
+}
+
 /// Applies the `moderatorAbilities` object and checks what each of its keys
 /// requires. Anything it grants needs a contract that declares moderation, or
 /// there would be nobody to use it (moderation can only be declared when the
@@ -3247,23 +3264,6 @@ pub(super) fn parse_moderator_abilities_keyword(
 /// not skipped when a stored contract is read back. Runs after
 /// `apply_index_only`, `apply_immutable_fields` and the parse of the
 /// references and generated properties, which it reads.
-/// The rule of a `deleteSettled` from what it declares, each left out where `None`: the
-/// leader's approval is not asked for, one approval is, and the approvers must predate the
-/// document only where that protects something. A rule one approval meets, the leader meets
-/// alone, so the members it adds give it nothing: it is on by default from two approvals.
-pub(super) fn settled_deletion_rule(
-    leader: Option<bool>,
-    approvals: Option<u16>,
-    approvers_predate_document: Option<bool>,
-) -> SettledDeletionRule {
-    let approvals = approvals.unwrap_or(1);
-    SettledDeletionRule {
-        leader: leader.unwrap_or(false),
-        approvals,
-        approvers_predate_document: approvers_predate_document.unwrap_or(approvals > 1),
-    }
-}
-
 pub(super) fn apply_moderator_abilities(
     document_type: &mut DocumentTypeV2,
     abilities: ModeratorAbilitiesKeyword,
