@@ -433,7 +433,9 @@ pub fn role_where_referenced_side_error(
                  may be agreed with",
             ));
         }
-        if let Some(reason) = unread_side_error(source, referenced, source_records_creator_id) {
+        if let Some(reason) =
+            where_referenced_side_unread_error(source, referenced, source_records_creator_id)
+        {
             return Ok(refusal(entry, referenced, reason));
         }
         match source
@@ -458,7 +460,9 @@ pub fn role_where_referenced_side_error(
     }
     for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
         let entry = RoleWhereEntry::Condition(condition.to_string());
-        if let Some(reason) = unread_side_error(source, referenced, source_records_creator_id) {
+        if let Some(reason) =
+            where_referenced_side_unread_error(source, referenced, source_records_creator_id)
+        {
             return Ok(refusal(entry, referenced, reason));
         }
         if condition.reads_a_list() {
@@ -505,10 +509,12 @@ pub fn role_where_referenced_side_error(
     Ok(None)
 }
 
-/// Why the property `property` of `source` holds no value a `where` entry could read, `None`
-/// when it does: `$creatorId` on a type that records none, a property the type does not define,
-/// or one no stored document carries. `$ownerId` and `$id` always hold one.
-fn unread_side_error(
+/// Why the property `property` of `source`, the referenced side of a `where` entry, holds no
+/// value the entry could read, `None` when it does: `$creatorId` on a type that records none
+/// (`records_creator_id`, resolved by the caller from the type's contract), a property the type
+/// does not define, or one no stored document carries. `$ownerId` and `$id` always hold one.
+/// Shared by the role checks here and contract create's checks of `refersTo` and role leaves.
+pub fn where_referenced_side_unread_error(
     source: DocumentTypeRef,
     property: &str,
     records_creator_id: bool,

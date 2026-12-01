@@ -6,6 +6,7 @@ use dpp::data_contract::document_type::array::TypedArrayProperty;
 use dpp::data_contract::document_type::class_methods::{
     parsed_role_declaration, referenced_peer_kind_mismatch, referenced_reads_error,
     role_source_error, role_where_referenced_side_error, where_condition_literal_error,
+    where_referenced_side_unread_error,
 };
 use dpp::data_contract::document_type::permissions::{
     DocumentTypePermissionsGetters, RoleDocumentById, RoleDocumentKind, RoleLeaf,
@@ -57,49 +58,29 @@ fn same_value_kind(a: &DocumentPropertyType, b: &DocumentPropertyType) -> bool {
 
 /// Why the referenced side `referenced_property` of a `where` entry holds no
 /// value to compare on a document of `referenced_document_type`, of
-/// `referenced_contract`, `None` when it does: `$creatorId` on a type that
-/// records none, a property the type does not define, or one no stored
-/// document carries. `$ownerId` and `$id` always hold one.
+/// `referenced_contract`, `None` when it does, by the rule DPP states
+/// ([`where_referenced_side_unread_error`]): this resolves from the stored
+/// contract whether the type records a creator id.
 fn referenced_side_error(
     referenced_contract: &DataContract,
     referenced_document_type: DocumentTypeRef,
     referenced_property: &str,
     platform_version: &PlatformVersion,
 ) -> Result<Option<&'static str>, Error> {
-    if is_referenced_system_agreement_property(referenced_property) {
-        let recorded = referenced_property != CREATOR_ID
-            || referenced_document_type
-                .should_use_creator_id(
-                    referenced_contract.system_version_type(),
-                    referenced_contract.config().version(),
-                    platform_version,
-                )
-                .map_err(Error::Protocol)?;
-        return Ok((!recorded).then_some(
-            "the referenced document type does not record $creatorId: only transferable or \
-             tradeable document types of a format-1 contract do",
-        ));
-    }
-    if referenced_document_type
-        .flattened_properties()
-        .get(referenced_property)
-        .is_none()
-    {
-        return Ok(Some(
-            "the referenced document type does not define the referenced property",
-        ));
-    }
-    // No stored document carries a transient value, so a referring document
-    // could only agree by omitting its own side. The referring side may be
-    // transient: it is judged on the transition, a write gate like the
-    // writer's `$ownerId`
-    if is_transient(referenced_document_type, referenced_property) {
-        return Ok(Some(
-            "the referenced property is transient or inside a transient object: no stored \
-             document carries its value, so none could be compared with",
-        ));
-    }
-    Ok(None)
+    // Whether the type records a creator id is asked only of a `$creatorId` read
+    let records_creator_id = referenced_property == CREATOR_ID
+        && referenced_document_type
+            .should_use_creator_id(
+                referenced_contract.system_version_type(),
+                referenced_contract.config().version(),
+                platform_version,
+            )
+            .map_err(Error::Protocol)?;
+    Ok(where_referenced_side_unread_error(
+        referenced_document_type,
+        referenced_property,
+        records_creator_id,
+    ))
 }
 
 /// Whether every removal record of a document of `referenced_document_type`

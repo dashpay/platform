@@ -678,3 +678,23 @@ fn should_refuse_a_role_equating_an_array_of_floats() {
         "the referenced typed array holds floats, which a where entry does not compare",
     );
 }
+
+/// No stored document carries a transient value, so a role's where entry reading one of the
+/// found type could never match: refused, named by a type or not.
+#[test]
+fn should_refuse_a_role_where_reading_a_transient_property_of_its_source() {
+    let with_note = |named: bool| {
+        let mut contract = club_with_senior(json!({ "note": { "const": "elder" } }), named);
+        contract["documentSchemas"]["member"]["properties"]["note"] =
+            json!({ "type": "string", "maxLength": 32, "position": 2 });
+        contract["documentSchemas"]["member"]["transient"] = json!(["note"]);
+        contract
+    };
+    for named in [false, true] {
+        refused(
+            &with_note(named),
+            "compares where \"note\" with { \"const\": \"elder\" } on \"member\": the referenced \
+             property is transient or inside a transient object",
+        );
+    }
+}
