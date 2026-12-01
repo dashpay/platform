@@ -1472,7 +1472,9 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
             schema_defs.as_ref(),
             platform_version,
         )
-        .map_err(|error| error.to_string())
+        .unwrap_or_else(|error| {
+            panic!("{origin} does not compile (full validation: {full_validation}): {error}")
+        })
     };
     Some(match (from_schema, from_definition) {
         (Ok(from_schema), Ok(from_definition)) => (

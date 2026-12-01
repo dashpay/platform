@@ -13,6 +13,7 @@
 //! `"onlyWhenConsumed"`.
 
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -38,10 +39,15 @@ impl DocumentType {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let DocumentTypeDefinition::V0(definition_v0) = definition;
-        let schema = definition.to_schema(platform_version)?;
+        // A definition whose schema nests deeper than a schema registers does not write: a
+        // refusal of the contract, as the depth check of the schema parse is
+        let schema = definition
+            .to_schema(platform_version)
+            .map_err(refusal_of_the_contract)?;
         let schema_defs = schema_definitions
             .map(|definitions| definitions.to_schema_defs(platform_version))
-            .transpose()?;
+            .transpose()
+            .map_err(refusal_of_the_contract)?;
         DocumentType::try_from_definition_through_generation_4(
             data_contract_id,
             data_contract_system_version,
@@ -56,5 +62,14 @@ impl DocumentType {
             validation_operations,
             platform_version,
         )
+    }
+}
+
+/// An error of the contract's structure as registration reports one: a consensus error where
+/// the rules of registration are compiled. Any other error is passed on as it is.
+fn refusal_of_the_contract(error: ProtocolError) -> ProtocolError {
+    match error {
+        ProtocolError::DataContractError(error) => consensus_or_protocol_data_contract_error(error),
+        error => error,
     }
 }

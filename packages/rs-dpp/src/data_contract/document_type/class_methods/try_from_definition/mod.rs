@@ -1,15 +1,25 @@
 //! Builds a document type from its typed definition.
 //!
 //! [`DocumentType::try_from_schema`] builds a document type from the JSON schema its author
-//! wrote. [`DocumentType::try_from_definition`] builds the same document type from the typed
-//! form of that schema, a [`DocumentTypeDefinition`]: for a schema registration admits, its
-//! definition builds the document type the schema builds, and a definition is refused exactly
-//! where its schema is.
+//! wrote. [`DocumentType::try_from_definition`] builds a document type from the typed form of
+//! a schema, a [`DocumentTypeDefinition`]: the document type the schema the definition writes
+//! back builds, and refused exactly where that schema is.
+//!
+//! The schema a definition writes back is not always the one it was read from. A property type
+//! shorthand (`"type": "identifier"`, `"type": "bytes"` with a `size`) is read into a
+//! definition as the byte array it stands for, and written back as that byte array. The rules
+//! registration applies to a shorthand as such (a `size` within the most bytes a field may
+//! hold, no keyword beside it that the long form sets) are rules on reading a shorthand, and a
+//! definition holds none: it is held to what registration holds the long form to. A byte array
+//! longer than a field may hold registers written out in a schema, and so it does from a
+//! definition; no document can fill it, since every write is held to the size of a field.
 //!
 //! Nothing carries a definition yet. Contract create and update transitions carry schemas and
 //! register through `try_from_schema`, so this entry point decides nothing in consensus until a
 //! contract format carries definitions.
 
+#[cfg(all(test, feature = "validation"))]
+mod tests;
 mod v0;
 
 use crate::data_contract::config::DataContractConfig;
@@ -29,7 +39,9 @@ impl DocumentType {
     ///
     /// `full_validation` applies the rules of registration, as it does in
     /// [`DocumentType::try_from_schema`]; without it the definition is one a contract already
-    /// holds.
+    /// holds. The rules of registration are compiled with the `validation` feature: asked for
+    /// full validation without it, this refuses, where it would otherwise answer for rules it
+    /// did not apply.
     ///
     /// Not present before protocol version 16.
     #[allow(clippy::too_many_arguments)]
@@ -46,6 +58,14 @@ impl DocumentType {
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        #[cfg(not(feature = "validation"))]
+        if full_validation {
+            return Err(ProtocolError::NotSupported(
+                "a document type is built from a typed definition under the rules of \
+                 registration only with the `validation` feature"
+                    .to_string(),
+            ));
+        }
         match platform_version
             .dpp
             .contract_versions

@@ -443,7 +443,9 @@ impl DocumentTypeDefinition {
     ///
     /// The property type shorthands `platform_version` reads (`"type": "identifier"`,
     /// `"type": "bytes"` with a `size`) are written out in the definition as the byte arrays
-    /// they stand for. Refuses a schema that names a key twice in one object, a keyword the
+    /// they stand for. What registration asks of a shorthand as such, a `size` within the most
+    /// bytes a field may hold, is not asked here: this reads the contracts a network holds as
+    /// well as those an author writes. Refuses a schema that names a key twice in one object, a keyword the
     /// grammar does not have, a keyword whose value is not of the kind it takes (a `null`
     /// where it takes none, a list where it takes an object), and a schema nested deeper than
     /// `platform_version` registers or than a definition holds
