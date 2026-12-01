@@ -3526,22 +3526,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return;
         };
-        // Re-check a broken channel's retry here: an account may have been
-        // stored, or the retry queued, since the candidate was collected.
-        if candidate.external.is_some()
-            && managed
+        // Re-check the external build here: an account may have been stored
+        // (and a broken flag cleared), or a broken channel's retry queued,
+        // since the candidate was collected.
+        if candidate.external.is_some() {
+            let broken = managed
                 .dashpay()
                 .established_contacts()
                 .get(&candidate.contact_id)
-                .is_some_and(|contact| contact.payment_channel_broken)
-        {
+                .is_some_and(|contact| contact.payment_channel_broken);
             if account_stored
-                || managed
-                    .dashpay()
-                    .broken_channel_requeued(&candidate.contact_id)
+                || (broken
+                    && managed
+                        .dashpay()
+                        .broken_channel_requeued(&candidate.contact_id))
             {
                 entries.retain(|entry| entry.op == PendingContactCryptoOp::RegisterReceiving);
-            } else {
+            } else if broken {
                 managed.note_broken_channel_requeued(candidate.contact_id);
             }
         }

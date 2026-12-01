@@ -4786,6 +4786,56 @@ mod tests {
         }
     }
 
+    /// A candidate collected while the channel was broken, enqueued after a
+    /// fresh build stored the account and cleared the flag, queues and stores
+    /// no external build.
+    #[tokio::test]
+    async fn should_not_queue_a_stale_candidate_after_a_fresh_build() {
+        use crate::broadcaster::SpvBroadcaster;
+        let persistence = RecordingPersistence::attesting(PersistenceCapabilities::NONE);
+        let (_manager, bob_wallet, bob, _alice, _) =
+            unswept_broken_channel_over_a_since_disabled_key(Arc::clone(&persistence)).await;
+        let iw = bob_wallet.identity();
+        let stale = {
+            let wm = iw.wallet_manager.read().await;
+            let id = bob_wallet.wallet_id();
+            DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+                wm.get_wallet(&id).expect("wallet"),
+                wm.get_wallet_info(&id).expect("wallet info"),
+                &bob.id(),
+            )
+        };
+        sweep_account_builds(&bob_wallet, &bob).await;
+        iw.dashpay()
+            .drain_pending_contact_crypto_until(
+                &SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet),
+                None,
+            )
+            .await;
+        persistence.stored.lock().expect("stored").clear();
+
+        for candidate in stale {
+            iw.dashpay()
+                .build_contact_accounts(&bob.id(), candidate)
+                .await;
+        }
+
+        assert!(!queues_external_build(&bob_wallet).await);
+        assert!(!persistence
+            .stored
+            .lock()
+            .expect("stored")
+            .iter()
+            .any(|changeset| {
+                changeset.pending_contact_crypto_added.iter().any(|entry| {
+                    matches!(
+                        entry.op,
+                        crate::changeset::PendingContactCryptoOp::RegisterExternal { .. }
+                    )
+                })
+            }));
+    }
+
     /// A queued broken retry whose account appears in either map, or whose
     /// request is replaced, before it registers writes no account or pool,
     /// keeps the flag and stamps no marker.
@@ -4826,6 +4876,23 @@ mod tests {
                 external_account_and_broken(&bob_wallet, &bob, &alice).await,
                 (race == "managed", true),
                 "{race}"
+            );
+            assert!(
+                !queues_external_build(&bob_wallet).await,
+                "{race}: the retry ran and left the queue"
+            );
+            assert!(
+                persistence
+                    .stored
+                    .lock()
+                    .expect("stored")
+                    .iter()
+                    .any(|changeset| {
+                        changeset.pending_contact_crypto_cleared.iter().any(|key| {
+                            key.kind == crate::changeset::PendingContactCryptoKind::RegisterExternal
+                        })
+                    }),
+                "{race}: its removal is stored"
             );
             let external = |account_type: &key_wallet::account::AccountType| {
                 matches!(

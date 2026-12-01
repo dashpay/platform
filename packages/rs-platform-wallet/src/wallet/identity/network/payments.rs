@@ -6780,10 +6780,17 @@ mod tests {
     }
 
     /// A broken channel's registration that passed its early absence check
-    /// re-checks the immutable account map under the write guard: an account
-    /// restored meanwhile is kept, and no account, pool or flag is written.
+    /// re-checks both account maps under the write guard: an account restored
+    /// meanwhile in either one is kept, and no account, pool or flag is written.
     #[tokio::test]
     async fn a_broken_registration_keeps_an_account_restored_after_its_early_check() {
+        broken_registration_racing_a_restore(true).await;
+        broken_registration_racing_a_restore(false).await;
+    }
+
+    /// [`a_broken_registration_keeps_an_account_restored_after_its_early_check`],
+    /// restoring the account in the immutable map or, otherwise, in the managed one.
+    async fn broken_registration_racing_a_restore(immutable: bool) {
         use crate::wallet::identity::network::contacts::{
             registration_rendezvous, ExternalAccountRegistration,
         };
@@ -6847,22 +6854,35 @@ mod tests {
         let restored = ExtendedPubKey::from_priv(
             &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("key"),
         );
-        manager
-            .wallet_manager
-            .write()
-            .await
-            .get_wallet_mut_and_info_mut(&wallet_id)
-            .expect("wallet")
-            .0
-            .add_account(account_type, Some(restored))
-            .expect("restored account");
+        {
+            let mut wm = manager.wallet_manager.write().await;
+            let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).expect("wallet");
+            if immutable {
+                wallet
+                    .add_account(account_type, Some(restored))
+                    .expect("restored account");
+            } else {
+                let account =
+                    key_wallet::Account::new(None, account_type, restored, Network::Testnet)
+                        .expect("account");
+                info.core_wallet
+                    .accounts
+                    .insert_funds_bearing_account(
+                        key_wallet::managed_account::ManagedCoreFundsAccount::from_account(
+                            &account,
+                        )
+                        .expect("pool"),
+                    )
+                    .expect("restored pool");
+            }
+        }
         let outcome = registration.await.expect("registration");
         registration_rendezvous::remove(&contact);
 
         assert_eq!(outcome, ExternalAccountRegistration::AlreadyExisted);
         assert!(
             persister.stores.lock().unwrap().is_empty(),
-            "nothing is written"
+            "immutable {immutable}: nothing is written"
         );
         let wm = manager.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
@@ -6871,19 +6891,22 @@ mod tests {
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
-        assert_eq!(
-            wm.get_wallet(&wallet_id)
-                .expect("wallet")
-                .accounts
-                .dashpay_external_accounts[&key]
-                .account_xpub,
-            restored
-        );
-        assert!(!info
-            .core_wallet
+        let kept = wm
+            .get_wallet(&wallet_id)
+            .expect("wallet")
             .accounts
             .dashpay_external_accounts
-            .contains_key(&key));
+            .get(&key)
+            .map(|account| account.account_xpub);
+        assert_eq!(kept, immutable.then_some(restored), "immutable {immutable}");
+        assert_eq!(
+            info.core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&key),
+            !immutable,
+            "immutable {immutable}: no pool is inserted beside a restored account"
+        );
         let established = &info
             .identity_manager
             .managed_identity(&owner)
