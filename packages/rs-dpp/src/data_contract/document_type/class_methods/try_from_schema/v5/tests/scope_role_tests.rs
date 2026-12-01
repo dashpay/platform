@@ -462,10 +462,10 @@ fn should_refuse_a_role_find_by_reading_one_property_for_two_keys() {
     );
 }
 
-/// The scope-owner leaf roots a scope only as the whole role, on a type of this contract, with
-/// the actor as the scope's owner; and a staff seat that can be traded moves its role with it.
+/// The scope-owner leaf roots a scope only as the whole role and on a type of this contract; and
+/// a staff seat that can be traded moves its role with it.
 #[test]
-fn should_open_a_scope_root_inside_an_expression_elsewhere_or_by_its_creator() {
+fn should_open_a_scope_root_inside_an_expression_or_elsewhere_and_a_traded_seat() {
     let repo_owner = forge()["config"]["roles"]["repoOwner"].clone();
 
     // Inside an expression, beside another leaf
@@ -480,17 +480,21 @@ fn should_open_a_scope_root_inside_an_expression_elsewhere_or_by_its_creator() {
     foreign["config"]["roles"]["repoOwner"]["contractId"] = json!(base58(3));
     refused_in_staff_triage(&foreign, "repoOwner");
 
-    // Gated on the scope's creator rather than its owner: a scope never changes hands, so it
-    // records no creator, and the gate is refused outright
-    let mut by_creator = forge();
-    by_creator["config"]["roles"]["repoOwner"]["where"] = json!({ "$creatorId": "$actorId" });
-    refused(
-        &by_creator,
-        "the referenced document type does not record $creatorId",
-    );
-
     // A staff seat that can be traded
     let mut tradeable = forge();
     tradeable["documentSchemas"]["maintainer"]["tradeMode"] = json!(1);
     refused_in_staff_triage(&tradeable, "maintainer");
+}
+
+/// A scope gated on its creator rather than its owner: a scope never changes hands, so it
+/// records no creator, and a gate it can never meet is refused outright.
+#[test]
+fn should_refuse_a_scope_root_gated_on_its_creator() {
+    let mut by_creator = forge();
+    by_creator["config"]["roles"]["repoOwner"]["where"] = json!({ "$creatorId": "$actorId" });
+    refused(
+        &by_creator,
+        "config.roles role \"repoOwner\" compares where \"$creatorId\" with \"$actorId\" on \
+         \"repository\": the referenced document type does not record $creatorId",
+    );
 }

@@ -202,8 +202,8 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
             panic!("expected a role with where {where_entries} to register: {error}");
         }
     }
-    // The found document's creator, on a type that records it: one that changes hands, here in
-    // a role only a create rule names, since such a source leaves the role open
+    // The found document's creator, on a type that records it: one that changes hands, which
+    // leaves the role open, so a create rule names it
     let mut by_creator = club();
     by_creator["config"]["roles"]["badgeCreator"] = json!({
         "type": "deletableDocument",
@@ -221,6 +221,8 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
         "required": ["holderId"],
         "additionalProperties": false
     });
+    by_creator["documentSchemas"]["event"]["permissions"]["badgeCreatorsPost"] =
+        json!({ "roles": "@badgeCreator", "actions": ["create"], "fields": ["*"] });
     accepted(&by_creator);
     // A type that never changes hands records no creator, which the gate could never meet
     refused(
@@ -640,7 +642,8 @@ fn should_refuse_a_role_where_its_source_cannot_hold_under_full_validation() {
         );
         refused(
             &club_with_senior(json!({ "nickname": { "const": 7 } }), named),
-            "config.roles role \"senior\"",
+            "compares where \"nickname\" with { \"const\": 7 } on \"member\": the literal 7 is \
+             not a string",
         );
     }
     accepted(&club_with_senior(
