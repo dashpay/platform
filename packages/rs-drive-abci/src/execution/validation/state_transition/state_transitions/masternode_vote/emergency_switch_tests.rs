@@ -4,6 +4,7 @@
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::create_dummy_serialized_action;
 use crate::execution::validation::state_transition::state_transitions::tests::{
     setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_voting_identity,
 };
@@ -23,9 +24,10 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::ProTxHash;
+use dpp::dashcore::{Network, PrivateKey, ProTxHash};
 use dpp::dashcore_rpc::dashcore_rpc_json::{MasternodeListItem, MasternodeType};
 use dpp::identifier::Identifier;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity};
@@ -35,9 +37,14 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::StateTransition;
+use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchFlip, EmergencySwitchStatus};
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
@@ -756,6 +763,155 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
             StateError::StateTransitionRefusedByEmergencySwitchError(error)
         )] if error.switch() == switch && error.paused_until_ms().is_none()
     );
+}
+
+#[tokio::test]
+async fn should_refuse_a_shielded_transition_while_the_shielded_pools_switch_is_paused() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+    let switch = EmergencySwitch::ShieldedPools;
+
+    // A shielded transfer of the right shape that pays the fee of its one action, with a
+    // proof that proves nothing.
+    let shielded_transfer = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
+        ShieldedTransferTransitionV0 {
+            actions: vec![create_dummy_serialized_action()],
+            value_balance: dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
+                .expect("expected the minimum shielded fee"),
+            anchor: [42; 32],
+            proof: vec![0; 100],
+            binding_signature: [0; 64],
+        },
+    ))
+    .serialize_to_bytes()
+    .expect("expected to serialize the shielded transfer");
+    let refused_by_the_switch = |result: &Result<(), StateTransitionExecutionResult>| {
+        matches!(
+            result,
+            Err(UnpaidConsensusError(ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(_)
+            )))
+        )
+    };
+
+    // Before anyone flips the switch the transfer reaches the pool's own checks, and those
+    // refuse it.
+    let before = process(&platform, shielded_transfer.clone());
+    assert!(before.is_err());
+    assert!(!refused_by_the_switch(&before), "{before:?}");
+
+    // One of four evonodes pauses the shielded pools for an hour. The switch refuses the
+    // transfer, in check tx and in a block, before anything of its bundle is verified.
+    flip_all(&platform, &mut evonodes[0..1], switch).await;
+    let paused_at = START + 1000;
+    start_block(&platform, paused_at);
+    for (level, result) in check_tx_at_all_levels(&platform, &shielded_transfer) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+    assert_matches!(
+        refusal(process(&platform, shielded_transfer.clone())),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == switch && error.paused_until_ms() == Some(paused_at + HOUR)
+    );
+    // The other switches stand where they stood.
+    assert_eq!(status(&platform, SWITCH), EmergencySwitchStatus::default());
+
+    // The pause over, the transfer reaches the pool's own checks again.
+    start_block(&platform, paused_at + HOUR);
+    let after = process(&platform, shielded_transfer);
+    assert!(after.is_err());
+    assert!(!refused_by_the_switch(&after), "{after:?}");
+}
+
+#[tokio::test]
+async fn should_refuse_an_asset_lock_while_asset_lock_funding_is_paused_and_leave_it_unused() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+    let switch = EmergencySwitch::AssetLockFunding;
+    let mut rng = StdRng::seed_from_u64(567);
+    let (identity, _, _, _) = setup_identity_with_withdrawal_key_and_system_credits(
+        &mut platform,
+        77,
+        KeyType::ECDSA_SECP256K1,
+        dash_to_credits!(0.5),
+    );
+    // A top up of the identity from an asset lock of its own, claimed with the lock's
+    // one-time key.
+    let top_up = |rng: &mut StdRng| {
+        let (_, one_time_private_key) = KeyType::ECDSA_SECP256K1
+            .random_public_and_private_key_data(rng, platform_version)
+            .expect("expected a one-time key");
+        let asset_lock_proof = instant_asset_lock_proof_fixture(
+            Some(
+                PrivateKey::from_byte_array(&one_time_private_key, Network::Testnet)
+                    .expect("expected a private key"),
+            ),
+            None,
+        );
+        IdentityTopUpTransition::try_from_identity_with_private_key(
+            &identity,
+            asset_lock_proof,
+            one_time_private_key.as_slice(),
+            0,
+            platform_version,
+            None,
+        )
+        .expect("expected an identity top up transition")
+        .serialize_to_bytes()
+        .expect("expected to serialize the top up")
+    };
+    let balance = |platform: &TempPlatform<MockCoreRPCLike>| {
+        platform
+            .drive
+            .fetch_identity_balance(identity.id().into_buffer(), None, platform_version)
+            .expect("expected to read the balance")
+            .expect("expected the identity to have a balance")
+    };
+
+    // Before anyone flips the switch an asset lock tops the identity up.
+    let balance_at_start = balance(&platform);
+    process(&platform, top_up(&mut rng)).expect("expected the top up to be accepted");
+    let balance_after_first = balance(&platform);
+    assert!(balance_after_first > balance_at_start);
+
+    // One of four evonodes pauses funding from Core for an hour. The switch refuses a top up
+    // from another asset lock, in check tx and in a block, and nothing is credited.
+    flip_all(&platform, &mut evonodes[0..1], switch).await;
+    let paused_at = START + 1000;
+    start_block(&platform, paused_at);
+    let refused_top_up = top_up(&mut rng);
+    for (level, result) in check_tx_at_all_levels(&platform, &refused_top_up) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+    assert_matches!(
+        refusal(process(&platform, refused_top_up.clone())),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == switch && error.paused_until_ms() == Some(paused_at + HOUR)
+    );
+    assert_eq!(balance(&platform), balance_after_first);
+    // Transfers to Core are another switch, and it stands where it stood.
+    assert_eq!(status(&platform, SWITCH), EmergencySwitchStatus::default());
+
+    // The pause over, the same top up goes through: the refusal did not use its asset lock.
+    start_block(&platform, paused_at + HOUR);
+    process(&platform, refused_top_up).expect("expected the top up to be accepted");
+    assert!(balance(&platform) > balance_after_first);
 }
 
 #[tokio::test]
