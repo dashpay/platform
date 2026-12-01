@@ -215,6 +215,23 @@ This intermediate format is important because serialization versions and code st
 
 There is also `versioned_limit_deserialize`, which imposes a size limit and always performs full validation -- this is used for data coming from untrusted sources (anything not from Drive's own storage).
 
+## The Typed Definition of a Document Type
+
+An author writes a document type as a document schema, a JSON object. `DocumentTypeDefinition` (`packages/rs-dpp/src/data_contract/document_type/definition/`) holds the same declaration with one typed field per keyword, and nothing a node derives from it:
+
+```rust
+let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)?;
+let bytes = definition.serialize_to_bytes()?;
+let schema_again = definition.to_schema()?;
+```
+
+- **Reading a schema is a translation, not a registration.** `try_from_schema` holds a schema to the shape of the grammar: every keyword it knows, each with a value of the kind the keyword takes. A keyword the grammar does not have, a value of another kind and a key named twice in one object are refused. Whether the document type the keywords describe is one a network admits is decided elsewhere.
+- **It says what the author wrote.** Every map of names keeps its order, a property keeps its `position`, and a keyword left out stays left out. `to_schema` writes the schema back, keyword for keyword. The property type shorthands (`"type": "identifier"`, `"type": "bytes"` with a `size`) are the one exception: they are written out as the byte arrays they stand for.
+- **Its bytes are compact and safe to decode.** Each group of keywords is written as the keywords present, behind a mask saying which they are, so a keyword left out takes one bit. A name is never written twice and nesting is bounded, so bytes from anyone can be decoded.
+- **A contract's `$defs` have the same form**: `SchemaDefinitions`.
+
+No protocol version carries a definition yet: document types are still registered from their schemas. A test over the contract corpus (`packages/rs-dpp/tests/contract_corpus.rs`) holds every document type registered on mainnet and testnet to reading as a definition that writes back its schema.
+
 ## Evolving a Contract: Adding Required Fields
 
 Contract updates are deliberately conservative: existing documents must stay valid and their stored bytes must stay readable, so most schema changes that would break either are rejected. Historically that froze the `required` set of a document type in both directions — requiredness is baked into the document wire format (required properties serialize raw, optional ones carry a presence flag), so changing it would desynchronize every stored document's bytes from the schema used to read them.
