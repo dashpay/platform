@@ -1914,6 +1914,7 @@ async fn should_refuse_a_fill_of_a_token_the_contract_does_not_define() {
 mod offers {
     use super::*;
     use dpp::fee::fee_result::FeeResult;
+    use dpp::state_transition::batch_transition::token_place_bid_transition::v0::v0_methods::TokenPlaceBidTransitionV0Methods;
     use dpp::state_transition::batch_transition::token_place_bid_transition::v0::TokenPlaceBidTransitionV0;
     use drive::state_transition_action::batch::batched_transition::token_transition::token_place_bid_transition_action::TokenPlaceBidTransitionActionV0;
 
@@ -2730,6 +2731,39 @@ mod offers {
         assert_eq!(
             market.credit_balance(market.buyer.id()),
             balance_before - fee
+        );
+    }
+
+    /// The proof of an executed offer does not prove the same offer re-signed with a limit below
+    /// the escrow it took: the node would have refused that one. 1,000 base units at `PRICE`
+    /// hold 10,000 credits; a claim with the limit at 10,000 verifies, one at 9,999 does not.
+    #[tokio::test]
+    async fn should_not_prove_an_offer_whose_signed_limit_is_below_its_escrow() {
+        let mut market = tradeable_market();
+        let (place, order_id) = market.place_bid(1_000, PRICE).await;
+        market.executes(&place);
+        assert_eq!(market.credit_escrow(order_id), Some(10_000));
+        let with_limit = |max_total_price: Credits| {
+            let StateTransition::Batch(BatchTransition::V1(mut batch)) = place.clone() else {
+                panic!("expected a batch of token transitions");
+            };
+            let BatchedTransition::Token(TokenTransition::PlaceBid(place_bid)) =
+                &mut batch.transitions[0]
+            else {
+                panic!("expected an offer");
+            };
+            place_bid.set_max_total_price(max_total_price);
+            StateTransition::Batch(BatchTransition::V1(batch))
+        };
+        let contract = market.contract.clone();
+        assert_matches!(
+            market.verify_proof_of_as(&place, &with_limit(10_000), &contract),
+            Ok(StateTransitionProofResult::VerifiedDocuments(documents))
+                if documents.get(&order_id).is_some_and(Option::is_some)
+        );
+        assert_matches!(
+            market.verify_proof_of_as(&place, &with_limit(9_999), &contract),
+            Err(DriveError::Proof(ProofError::UnexpectedResultProof(_)))
         );
     }
 
