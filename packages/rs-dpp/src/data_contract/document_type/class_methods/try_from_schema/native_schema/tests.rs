@@ -1422,6 +1422,174 @@ fn should_refuse_as_a_typed_definition_a_key_registration_passes_over() {
     }
 }
 
+/// How `case` builds from its typed definition against how it builds from its schema, where the
+/// schema reads as a definition: `None` where it does not, and then whether both built, with the
+/// difference between them if there is one. Built both ways, the document types compile alike;
+/// refused one way, the case is refused the other. Which rule refuses first is not compared:
+/// a definition writes its keywords in the order of the grammar, and a schema holds them in its
+/// author's.
+fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<String>)> {
+    let platform_version = PlatformVersion::latest();
+    let origin = &case.origin;
+    let schema_defs = case.schema_defs()?;
+    let schema = Value::from(case.schema.clone());
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version).ok()?;
+    let definitions = match &schema_defs {
+        Some(schema_defs) => {
+            Some(SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version).ok()?)
+        }
+        None => None,
+    };
+    let from_schema = DocumentType::try_from_schema(
+        case.contract_id,
+        1,
+        case.config.version(),
+        &case.name,
+        schema,
+        schema_defs.as_ref(),
+        &case.tokens,
+        &case.config,
+        full_validation,
+        &mut vec![],
+        platform_version,
+    );
+    let from_definition = DocumentType::try_from_definition(
+        case.contract_id,
+        1,
+        case.config.version(),
+        &case.name,
+        &definition,
+        definitions.as_ref(),
+        &case.tokens,
+        &case.config,
+        full_validation,
+        &mut vec![],
+        platform_version,
+    );
+    let compiled = |document_type: &DocumentType| {
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            document_type.as_ref(),
+            schema_defs.as_ref(),
+            platform_version,
+        )
+        .map_err(|error| error.to_string())
+    };
+    Some(match (from_schema, from_definition) {
+        (Ok(from_schema), Ok(from_definition)) => (
+            true,
+            (compiled(&from_schema) != compiled(&from_definition)).then(|| {
+                format!("{origin}: its definition builds another document type than its schema")
+            }),
+        ),
+        (Err(_), Err(_)) => (false, None),
+        (Ok(_), Err(error)) => (
+            false,
+            Some(format!(
+                "{origin}: built from its schema, refused from its definition: {error}"
+            )),
+        ),
+        (Err(error), Ok(_)) => (
+            false,
+            Some(format!(
+                "{origin}: built from its definition, refused from its schema: {error}"
+            )),
+        ),
+    })
+}
+
+/// A document type is built from its typed definition as it is built from its schema: on the
+/// written document types, the corpus and schemas generated from both, under the rules of
+/// registration and as a contract holds it, the two build the same document type or both
+/// refuse. The keywords `try_from_definition` reads from the definition's typed fields are each
+/// declared by document types that build, so each typed reader is held to the reader of the
+/// schema it stands for.
+#[test]
+fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(16);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..300)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().flat_map(|case| {
+        (0..2)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    // No written document type that builds keeps a history it lets be erased, or is deleted
+    // only when consumed: each of them made to
+    cases.extend(written.iter().flat_map(|case| {
+        [
+            changed(case, "erasable", |target| {
+                target["schema"]["documentsKeepHistory"] = json!(true);
+                target["schema"]["canBeDeleted"] = json!(true);
+                target["schema"]["canBeErased"] = json!(true);
+            }),
+            changed(case, "deleted only when consumed", |target| {
+                target["schema"]["canBeDeleted"] = json!("onlyWhenConsumed");
+            }),
+        ]
+    }));
+
+    // The keywords read from the definition's typed fields, and whether a case declares one
+    type Declares = fn(&JsonValue) -> bool;
+    let typed: [(&str, Declares); 5] = [
+        ("indexOnly", |schema| schema["indexOnly"] == json!(true)),
+        ("entryPayload", |schema| schema["entryPayload"].is_array()),
+        ("ttl", |schema| schema["ttl"].is_u64()),
+        ("canBeErased", |schema| schema["canBeErased"] == json!(true)),
+        ("canBeDeleted: onlyWhenConsumed", |schema| {
+            schema["canBeDeleted"] == json!("onlyWhenConsumed")
+        }),
+    ];
+    let mut declared_and_built = [0usize; 5];
+    let (mut read, mut built) = (0, 0);
+    let mut differences = Vec::new();
+    for case in &cases {
+        for full_validation in [true, false] {
+            let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
+                continue;
+            };
+            read += 1;
+            if both_built {
+                built += 1;
+                for (count, (_, declares)) in declared_and_built.iter_mut().zip(&typed) {
+                    if declares(&case.schema) {
+                        *count += 1;
+                    }
+                }
+            }
+            differences
+                .extend(difference.map(|difference| {
+                    format!("{difference} (full validation: {full_validation})")
+                }));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences over {read} schemas read as definitions:\n{}",
+        differences.len(),
+        differences
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // Enough build for the comparison to mean something, and each typed keyword is among them
+    assert!(built > written.len() + 300, "{built} of {read}");
+    for (count, (keyword, _)) in declared_and_built.iter().zip(&typed) {
+        assert!(
+            *count > 0,
+            "no document type that builds declares `{keyword}`"
+        );
+    }
+}
+
 /// A document schema with a value at every keyword that takes one of a few names or codes.
 fn closed_keywords_schema() -> JsonValue {
     let mut contract = identifier_property(1);

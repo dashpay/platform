@@ -8,8 +8,9 @@
 //! first is held to the parser by the tests beside this module, which build every document
 //! type both ways.
 //!
-//! Read from the definition's typed fields so far: nothing. The schema the definition writes
-//! back is parsed whole.
+//! Read from the definition's typed fields so far (`try_from_schema/typed_keywords.rs`):
+//! `indexOnly`, `entryPayload`, `ttl`, `canBeErased`, and whether `canBeDeleted` is
+//! `"onlyWhenConsumed"`.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
@@ -36,15 +37,17 @@ impl DocumentType {
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        let DocumentTypeDefinition::V0(definition_v0) = definition;
         let schema = definition.to_schema(platform_version)?;
         let schema_defs = schema_definitions
             .map(|definitions| definitions.to_schema_defs(platform_version))
             .transpose()?;
-        DocumentType::try_from_schema_v4(
+        DocumentType::try_from_definition_through_generation_4(
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
             name,
+            definition_v0,
             schema,
             schema_defs.as_ref(),
             token_configurations,
