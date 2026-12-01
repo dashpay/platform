@@ -1,6 +1,11 @@
 //! Which emergency switches gate a state transition.
 
 use crate::identity::KeyType;
+use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use crate::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use crate::state_transition::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
 use crate::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -9,6 +14,7 @@ use crate::state_transition::masternode_vote_transition::accessors::MasternodeVo
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::state_transition::StateTransition;
+use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use crate::voting::emergency_switch::EmergencySwitch;
 use crate::voting::votes::Vote;
 use std::collections::BTreeSet;
@@ -24,6 +30,10 @@ impl StateTransition {
     ///   so carries the witness that spends from it.
     /// - the switch of a key type: a transition signed with an identity key of that type
     ///   (`signing_key_type`), and a transition that adds an identity key of that type.
+    /// - `ShieldedPools`: a transition that carries a shielded bundle, for the credit pool or
+    ///   for a token's pool, whichever way the value moves.
+    /// - `AssetLockFunding`: a transition funded by an asset lock, whatever the credits it
+    ///   makes are for.
     ///
     /// A masternode vote on an emergency switch is gated by none of them: masternode voting
     /// keys are `ECDSA_HASH160`, and the switch of that key type must not stop the votes that
@@ -59,6 +69,12 @@ impl StateTransition {
         }
         if self.transfers_credits_to_core() {
             switches.insert(EmergencySwitch::StopTransfersToCore);
+        }
+        if self.carries_a_shielded_bundle() {
+            switches.insert(EmergencySwitch::ShieldedPools);
+        }
+        if self.is_funded_by_an_asset_lock() {
+            switches.insert(EmergencySwitch::AssetLockFunding);
         }
         switches
     }
@@ -110,6 +126,92 @@ impl StateTransition {
         }
     }
 
+    /// Whether this transition carries a shielded bundle: it moves value into a shielded pool,
+    /// inside one or out of one, the credit pool or the pool of a token. In a batch that is a
+    /// token action on a token's pool, and a document whose token cost is paid from one.
+    fn carries_a_shielded_bundle(&self) -> bool {
+        match self {
+            StateTransition::Shield(_)
+            | StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldFromAssetLock(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::IdentityCreateFromShieldedPool(_)
+            | StateTransition::ShieldFromIdentity(_)
+            | StateTransition::IdentityTopUpFromShieldedPool(_)
+            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+            | StateTransition::TokenUnshieldWithShieldedFee(_)
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => true,
+            StateTransition::Batch(batch) => {
+                batch.transitions_iter().any(|transition| match transition {
+                    BatchedTransitionRef::Token(token_transition) => {
+                        token_transition.shielded_pool_actions().is_some()
+                    }
+                    BatchedTransitionRef::Document(document_transition) => document_transition
+                        .base()
+                        .token_payment_info_ref()
+                        .as_ref()
+                        .is_some_and(|info| info.shielded_payment().is_some()),
+                })
+            }
+            StateTransition::DataContractCreate(_)
+            | StateTransition::DataContractUpdate(_)
+            | StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityUpdate(_)
+            | StateTransition::IdentityKeyLimitsUpdate(_)
+            | StateTransition::ContractUserModeration(_)
+            | StateTransition::ContractFeeClaim(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::MasternodeVote(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityCreateFromAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::AddressCreditWithdrawal(_) => false,
+        }
+    }
+
+    /// Whether this transition is funded by an asset lock: it carries the proof of a Dash Core
+    /// transaction that locked Dash for Platform, and makes credits of it.
+    fn is_funded_by_an_asset_lock(&self) -> bool {
+        match self {
+            StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::ShieldFromAssetLock(_) => true,
+            StateTransition::DataContractCreate(_)
+            | StateTransition::DataContractUpdate(_)
+            | StateTransition::Batch(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityUpdate(_)
+            | StateTransition::IdentityKeyLimitsUpdate(_)
+            | StateTransition::ContractUserModeration(_)
+            | StateTransition::ContractFeeClaim(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::MasternodeVote(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityCreateFromAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_)
+            | StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::IdentityCreateFromShieldedPool(_)
+            | StateTransition::ShieldFromIdentity(_)
+            | StateTransition::IdentityTopUpFromShieldedPool(_)
+            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+            | StateTransition::TokenUnshieldWithShieldedFee(_)
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => false,
+        }
+    }
+
     /// Whether this transition sends credits to Dash Core.
     fn transfers_credits_to_core(&self) -> bool {
         match self {
@@ -156,14 +258,23 @@ mod tests {
     use crate::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
     use crate::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
     use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+    use crate::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
+    use crate::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+    use crate::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+    use crate::state_transition::identity_create_transition::IdentityCreateTransition;
     use crate::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
     use crate::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+    use crate::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
+    use crate::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+    use crate::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+    use crate::state_transition::identity_topup_transition::IdentityTopUpTransition;
     use crate::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
     use crate::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
     use crate::state_transition::masternode_vote_transition::MasternodeVoteTransition;
     use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+    use platform_version::version::PlatformVersion;
 
     fn switches(
         state_transition: &StateTransition,
@@ -256,7 +367,82 @@ mod tests {
                 AddressFundingFromAssetLockTransitionV0::default(),
             ),
         );
-        assert!(switches(&funding, None).is_empty());
+        assert_eq!(
+            switches(&funding, None),
+            vec![EmergencySwitch::AssetLockFunding]
+        );
+    }
+
+    #[test]
+    fn should_gate_a_transition_funded_by_an_asset_lock_and_not_one_funded_from_platform() {
+        let funded_by_an_asset_lock = [
+            StateTransition::IdentityCreate(IdentityCreateTransition::V0(
+                IdentityCreateTransitionV0::default(),
+            )),
+            StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(
+                IdentityTopUpTransitionV0::default(),
+            )),
+            StateTransition::AddressFundingFromAssetLock(
+                AddressFundingFromAssetLockTransition::V0(
+                    AddressFundingFromAssetLockTransitionV0::default(),
+                ),
+            ),
+        ];
+        for state_transition in &funded_by_an_asset_lock {
+            assert_eq!(
+                switches(state_transition, None),
+                vec![EmergencySwitch::AssetLockFunding],
+                "{}",
+                state_transition.name()
+            );
+        }
+        // An asset lock that funds addresses beside a spend from an address is gated by both.
+        let funding_with_an_input = StateTransition::AddressFundingFromAssetLock(
+            AddressFundingFromAssetLockTransition::V0(AddressFundingFromAssetLockTransitionV0 {
+                inputs: [(PlatformAddress::P2pkh([1; 20]), (1, 1000))].into(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            switches(&funding_with_an_input, None),
+            vec![
+                EmergencySwitch::PlatformAddressSpends,
+                EmergencySwitch::AssetLockFunding
+            ]
+        );
+
+        // The same from credits already on Platform carries no asset lock.
+        let funded_from_platform = [
+            StateTransition::IdentityCreateFromAddresses(
+                IdentityCreateFromAddressesTransition::V0(
+                    IdentityCreateFromAddressesTransitionV0::default(),
+                ),
+            ),
+            StateTransition::IdentityTopUpFromAddresses(IdentityTopUpFromAddressesTransition::V0(
+                IdentityTopUpFromAddressesTransitionV0::default(),
+            )),
+            batch(),
+        ];
+        for state_transition in &funded_from_platform {
+            assert!(
+                !switches(state_transition, None).contains(&EmergencySwitch::AssetLockFunding),
+                "{}",
+                state_transition.name()
+            );
+        }
+
+        // The gate agrees with the function that says which transitions are asset lock
+        // transactions.
+        for state_transition in funded_by_an_asset_lock.iter().chain(&funded_from_platform) {
+            assert_eq!(
+                switches(state_transition, None).contains(&EmergencySwitch::AssetLockFunding),
+                state_transition
+                    .required_asset_lock_balance_for_processing_start(PlatformVersion::latest())
+                    .is_ok(),
+                "{}",
+                state_transition.name()
+            );
+        }
     }
 
     #[test]
@@ -276,5 +462,227 @@ mod tests {
         assert!(switch_vote.is_exempt_from_emergency_switches());
         assert!(!masternode_vote(Vote::default()).is_exempt_from_emergency_switches());
         assert!(!batch().is_exempt_from_emergency_switches());
+    }
+}
+
+/// The `ShieldedPools` gate, on the fixtures the shielded transitions' own tests use.
+#[cfg(all(
+    test,
+    feature = "json-conversion",
+    feature = "value-conversion",
+    feature = "serde-conversion"
+))]
+mod shielded_pool_tests {
+    use super::*;
+    use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+    use crate::state_transition::batch_transition::batched_transition::{
+        document_create_transition, token_burn_from_pool_transition, token_burn_transition,
+        token_claim_to_pool_transition, token_direct_purchase_to_pool_transition,
+        token_mint_to_pool_transition, token_shield_transition, token_shielded_transfer_transition,
+        token_transfer_transition, token_unshield_transition, BatchedTransition,
+    };
+    use crate::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
+    use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+    use crate::state_transition::batch_transition::document_create_transition::v0::DocumentCreateTransitionV0;
+    use crate::state_transition::batch_transition::document_create_transition::DocumentCreateTransition;
+    use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use crate::state_transition::{
+        identity_create_from_shielded_pool_transition,
+        identity_top_up_from_shielded_pool_transition,
+        private_document_create_from_shielded_pool_transition, shield_from_asset_lock_transition,
+        shield_from_identity_transition, shield_transition, shielded_transfer_transition,
+        shielded_withdrawal_transition, token_purchase_from_shielded_pool_transition,
+        token_shielded_transfer_with_shielded_fee_transition,
+        token_unshield_with_shielded_fee_transition, unshield_transition,
+    };
+    use crate::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+    use crate::tokens::token_payment_info::v1::TokenPaymentInfoV1;
+    use crate::tokens::token_payment_info::TokenPaymentInfo;
+    use platform_version::version::PlatformVersion;
+
+    fn switches(state_transition: &StateTransition) -> Vec<EmergencySwitch> {
+        state_transition
+            .gating_emergency_switches(None)
+            .into_iter()
+            .collect()
+    }
+
+    fn batch_of(transition: impl Into<BatchedTransition>) -> StateTransition {
+        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![transition.into()],
+            ..Default::default()
+        }))
+    }
+
+    /// A document creation whose base carries `token_payment_info`.
+    fn document_paid_with(token_payment_info: Option<TokenPaymentInfo>) -> StateTransition {
+        let DocumentCreateTransition::V0(fixture) =
+            document_create_transition::json_convertible_tests::fixture();
+        batch_of(DocumentTransition::Create(DocumentCreateTransition::V0(
+            DocumentCreateTransitionV0 {
+                base: DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                    token_payment_info,
+                    ..Default::default()
+                }),
+                ..fixture
+            },
+        )))
+    }
+
+    #[test]
+    fn should_gate_every_state_transition_that_carries_a_shielded_bundle() {
+        let shielded = [
+            StateTransition::Shield(shield_transition::json_convertible_tests::fixture()),
+            StateTransition::ShieldedTransfer(
+                shielded_transfer_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::Unshield(unshield_transition::json_convertible_tests::fixture()),
+            StateTransition::ShieldFromAssetLock(
+                shield_from_asset_lock_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::ShieldedWithdrawal(
+                shielded_withdrawal_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::IdentityCreateFromShieldedPool(
+                identity_create_from_shielded_pool_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::ShieldFromIdentity(
+                shield_from_identity_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::IdentityTopUpFromShieldedPool(
+                identity_top_up_from_shielded_pool_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::TokenShieldedTransferWithShieldedFee(
+                token_shielded_transfer_with_shielded_fee_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::TokenUnshieldWithShieldedFee(
+                token_unshield_with_shielded_fee_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::TokenPurchaseFromShieldedPool(
+                token_purchase_from_shielded_pool_transition::json_convertible_tests::fixture(),
+            ),
+            StateTransition::PrivateDocumentCreateFromShieldedPool(
+                private_document_create_from_shielded_pool_transition::json_convertible_tests::fixture(),
+            ),
+        ];
+        for state_transition in &shielded {
+            assert!(
+                switches(state_transition).contains(&EmergencySwitch::ShieldedPools),
+                "{}",
+                state_transition.name()
+            );
+            // Of them only shielding an asset lock is funded by one: an identity created or
+            // topped up from the pool spends credits that are already on Platform.
+            assert_eq!(
+                switches(state_transition).contains(&EmergencySwitch::AssetLockFunding),
+                matches!(state_transition, StateTransition::ShieldFromAssetLock(_)),
+                "{}",
+                state_transition.name()
+            );
+            // The gate agrees with the function that says which transitions are asset lock
+            // transactions.
+            assert_eq!(
+                switches(state_transition).contains(&EmergencySwitch::AssetLockFunding),
+                state_transition
+                    .required_asset_lock_balance_for_processing_start(PlatformVersion::latest())
+                    .is_ok(),
+                "{}",
+                state_transition.name()
+            );
+        }
+    }
+
+    #[test]
+    fn should_gate_a_shielded_transfer_by_the_pools_alone_and_a_shielded_withdrawal_by_core_too() {
+        let transfer = StateTransition::ShieldedTransfer(
+            shielded_transfer_transition::json_convertible_tests::fixture(),
+        );
+        assert_eq!(switches(&transfer), vec![EmergencySwitch::ShieldedPools]);
+        let withdrawal = StateTransition::ShieldedWithdrawal(
+            shielded_withdrawal_transition::json_convertible_tests::fixture(),
+        );
+        assert_eq!(
+            switches(&withdrawal),
+            vec![
+                EmergencySwitch::StopTransfersToCore,
+                EmergencySwitch::ShieldedPools
+            ]
+        );
+    }
+
+    #[test]
+    fn should_gate_shielding_an_asset_lock_by_the_pools_and_by_asset_lock_funding() {
+        let shield_from_asset_lock = StateTransition::ShieldFromAssetLock(
+            shield_from_asset_lock_transition::json_convertible_tests::fixture(),
+        );
+        assert_eq!(
+            switches(&shield_from_asset_lock),
+            vec![
+                EmergencySwitch::ShieldedPools,
+                EmergencySwitch::AssetLockFunding
+            ]
+        );
+        // Shielding credits that are already on Platform carries no asset lock.
+        let shield_from_identity = StateTransition::ShieldFromIdentity(
+            shield_from_identity_transition::json_convertible_tests::fixture(),
+        );
+        assert!(!switches(&shield_from_identity).contains(&EmergencySwitch::AssetLockFunding));
+    }
+
+    #[test]
+    fn should_gate_a_batch_with_a_token_action_on_a_shielded_pool_and_no_other_token_action() {
+        let on_a_pool = [
+            TokenTransition::Shield(token_shield_transition::json_convertible_tests::fixture()),
+            TokenTransition::Unshield(token_unshield_transition::json_convertible_tests::fixture()),
+            TokenTransition::ShieldedTransfer(
+                token_shielded_transfer_transition::json_convertible_tests::fixture(),
+            ),
+            TokenTransition::MintToPool(
+                token_mint_to_pool_transition::json_convertible_tests::fixture(),
+            ),
+            TokenTransition::BurnFromPool(
+                token_burn_from_pool_transition::json_convertible_tests::fixture(),
+            ),
+            TokenTransition::ClaimToPool(
+                token_claim_to_pool_transition::json_convertible_tests::fixture(),
+            ),
+            TokenTransition::DirectPurchaseToPool(
+                token_direct_purchase_to_pool_transition::json_convertible_tests::fixture(),
+            ),
+        ];
+        for token_transition in on_a_pool {
+            let name = token_transition.to_string();
+            assert_eq!(
+                switches(&batch_of(token_transition)),
+                vec![EmergencySwitch::ShieldedPools],
+                "{name}"
+            );
+        }
+
+        let transparent = [
+            TokenTransition::Burn(token_burn_transition::json_convertible_tests::fixture()),
+            TokenTransition::Transfer(token_transfer_transition::json_convertible_tests::fixture()),
+        ];
+        for token_transition in transparent {
+            let name = token_transition.to_string();
+            assert!(switches(&batch_of(token_transition)).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn should_gate_a_batch_with_a_document_paid_for_from_a_shielded_pool() {
+        assert_eq!(
+            switches(&document_paid_with(Some(TokenPaymentInfo::V1(
+                TokenPaymentInfoV1::default()
+            )))),
+            vec![EmergencySwitch::ShieldedPools]
+        );
+        // A token cost paid from the owner's balance, and no token cost, touch no pool.
+        assert!(switches(&document_paid_with(Some(TokenPaymentInfo::V0(
+            TokenPaymentInfoV0::default()
+        ))))
+        .is_empty());
+        assert!(switches(&document_paid_with(None)).is_empty());
     }
 }
