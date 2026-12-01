@@ -4,12 +4,14 @@
 //! [`keywords!`] gives the struct its two forms from one declaration, so they can not drift
 //! apart:
 //!
-//! * As JSON it is the object a schema writes, each field under its keyword. A keyword the
-//!   object does not have is refused, and so is one written twice.
+//! * As JSON it is the object a schema writes, each field under its keyword. It is read from an
+//!   object alone, never from a list of its values. A keyword the object does not have is
+//!   refused, and so is one written twice, and one written as `null` where its value is not a
+//!   literal that may be `null`: a keyword is left out by leaving it out.
 //! * As bytes it is the fields that are always present, then one mask saying which of the
 //!   optional keywords follow, then those, in the order declared. A keyword left out costs one
 //!   bit. A mask naming a keyword the struct does not have is refused, so every value has one
-//!   encoding.
+//!   encoding. A group with no optional keyword has no mask.
 //!
 //! The order of the fields is the encoding: a keyword is added at the end of its struct, in a
 //! new generation of the definition. The keywords written most often come first, so the mask of
@@ -33,8 +35,7 @@ macro_rules! keywords {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
+        #[derive(Debug, Clone, PartialEq, serde::Serialize)]
         pub struct $name {
             $($(
                 $(#[$always_meta])*
@@ -43,13 +44,82 @@ macro_rules! keywords {
             )*)?
             $(
                 $(#[$field_meta])*
-                #[serde(rename = $key, default, skip_serializing_if = "Option::is_none")]
+                #[serde(rename = $key, skip_serializing_if = "Option::is_none")]
                 pub $field: Option<$field_type>,
             )*
         }
 
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                struct KeywordsVisitor;
+
+                impl<'de> serde::de::Visitor<'de> for KeywordsVisitor {
+                    type Value = $name;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter,
+                    ) -> std::fmt::Result {
+                        formatter.write_str(concat!("an object of ", stringify!($name), " keywords"))
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut access: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        const KEYWORDS: &[&str] = &[$($( $always_key, )*)? $( $key, )*];
+                        $($(
+                            let mut $always_field: Option<$always_type> = None;
+                        )*)?
+                        $(
+                            let mut $field: Option<$field_type> = None;
+                        )*
+                        while let Some(keyword) = access.next_key::<String>()? {
+                            match keyword.as_str() {
+                                $($(
+                                    $always_key => {
+                                        if $always_field.is_some() {
+                                            return Err(<A::Error as serde::de::Error>::duplicate_field($always_key));
+                                        }
+                                        $always_field = Some(access.next_value()?);
+                                    }
+                                )*)?
+                                $(
+                                    $key => {
+                                        if $field.is_some() {
+                                            return Err(<A::Error as serde::de::Error>::duplicate_field($key));
+                                        }
+                                        // The value itself, so a `null` is read as one: a
+                                        // keyword that takes none refuses it
+                                        $field = Some(access.next_value()?);
+                                    }
+                                )*
+                                other => {
+                                    return Err(<A::Error as serde::de::Error>::unknown_field(
+                                        other, KEYWORDS,
+                                    ))
+                                }
+                            }
+                        }
+                        Ok($name {
+                            $($(
+                                $always_field: $always_field.ok_or_else(|| {
+                                    <A::Error as serde::de::Error>::missing_field($always_key)
+                                })?,
+                            )*)?
+                            $( $field, )*
+                        })
+                    }
+                }
+
+                // From a map alone: a derived reader would also take a list of the values
+                deserializer.deserialize_map(KeywordsVisitor)
+            }
+        }
+
         impl bincode::Encode for $name {
-            #[allow(unused_assignments, unused_mut, unused_variables)]
             fn encode<E: bincode::enc::Encoder>(
                 &self,
                 encoder: &mut E,
@@ -57,20 +127,7 @@ macro_rules! keywords {
                 $($(
                     bincode::Encode::encode(&self.$always_field, encoder)?;
                 )*)?
-                let mut mask = 0u64;
-                let mut bit = 0u32;
-                $(
-                    if self.$field.is_some() {
-                        mask |= 1u64 << bit;
-                    }
-                    bit += 1;
-                )*
-                bincode::Encode::encode(&mask, encoder)?;
-                $(
-                    if let Some(value) = &self.$field {
-                        bincode::Encode::encode(value, encoder)?;
-                    }
-                )*
+                keywords!(@optional_encode self, encoder; $( $field, )*);
                 Ok(())
             }
         }
@@ -93,6 +150,47 @@ macro_rules! keywords {
             borrow_decode_untrusted,
             { $($( $always_field: $always_type, )*)? } { $( $field: $field_type, )* });
     };
+    // The optional keywords of a group as bytes: none, and so no mask
+    (@optional_encode $self:ident, $encoder:ident;) => {};
+    (@optional_encode $self:ident, $encoder:ident; $( $field:ident, )+) => {
+        let mut mask = 0u64;
+        let mut bit = 0u32;
+        $(
+            if $self.$field.is_some() {
+                mask |= 1u64 << bit;
+            }
+            bit += 1;
+        )+
+        let _ = bit;
+        bincode::Encode::encode(&mask, $encoder)?;
+        $(
+            if let Some(value) = &$self.$field {
+                bincode::Encode::encode(value, $encoder)?;
+            }
+        )+
+    };
+    (@optional_decode $name:ident, $decode:path, $method:ident, $decoder:ident;) => {};
+    (
+        @optional_decode $name:ident, $decode:path, $method:ident, $decoder:ident;
+        $( $field:ident: $field_type:ty, )+
+    ) => {
+        let mask = <u64 as $decode>::$method($decoder)?;
+        let mut bit = 0u32;
+        $(
+            let $field = if mask & (1u64 << bit) != 0 {
+                Some(<$field_type as $decode>::$method($decoder)?)
+            } else {
+                None
+            };
+            bit += 1;
+        )+
+        if mask.checked_shr(bit).unwrap_or(0) != 0 {
+            return Err(bincode::error::DecodeError::OtherString(format!(
+                "{} has no keyword for a bit set in its mask {mask:#x}",
+                stringify!($name)
+            )));
+        }
+    };
     (
         @decoder $name:ident,
         [$($generics:tt)*], $decode:path, $decoder:path, $method:ident,
@@ -100,29 +198,14 @@ macro_rules! keywords {
         { $( $field:ident: $field_type:ty, )* }
     ) => {
         impl<$($generics)*> $decode for $name {
-            #[allow(unused_assignments, unused_mut)]
             fn $method<D: $decoder>(
                 decoder: &mut D,
             ) -> Result<Self, bincode::error::DecodeError> {
                 $(
                     let $always_field = <$always_type as $decode>::$method(decoder)?;
                 )*
-                let mask = <u64 as $decode>::$method(decoder)?;
-                let mut bit = 0u32;
-                $(
-                    let $field = if mask & (1u64 << bit) != 0 {
-                        Some(<$field_type as $decode>::$method(decoder)?)
-                    } else {
-                        None
-                    };
-                    bit += 1;
-                )*
-                if mask.checked_shr(bit).unwrap_or(0) != 0 {
-                    return Err(bincode::error::DecodeError::OtherString(format!(
-                        "{} has no keyword for a bit set in its mask {mask:#x}",
-                        stringify!($name)
-                    )));
-                }
+                keywords!(@optional_decode $name, $decode, $method, decoder;
+                    $( $field: $field_type, )*);
                 Ok($name {
                     $( $always_field, )*
                     $( $field, )*
@@ -149,6 +232,30 @@ mod tests {
             "pattern" => pattern: String,
             "unique" => unique: bool,
         }
+    }
+
+    keywords! {
+        /// A group whose keywords are all always present.
+        pub struct Pair {
+            always {
+                "field" => field: String,
+                "pattern" => pattern: String,
+            }
+        }
+    }
+
+    #[test]
+    fn should_write_no_mask_for_a_group_without_optional_keywords() {
+        let pair = Pair {
+            field: "a".to_string(),
+            pattern: "b".to_string(),
+        };
+        let bytes = bincode::encode_to_vec(&pair, PLATFORM_BINCODE_CONFIG).expect("encodes");
+        assert_eq!(bytes, [1, b'a', 1, b'b']);
+        let (decoded, read) =
+            bincode::borrow_decode_from_slice_untrusted::<Pair, _>(&bytes, PLATFORM_BINCODE_CONFIG)
+                .expect("decodes");
+        assert_eq!((decoded, read), (pair, bytes.len()));
     }
 
     fn sample() -> Sample {
@@ -198,5 +305,23 @@ mod tests {
             serde_json::from_value::<Sample>(json!({ "name": "a", "maxLength": 3 })).is_err(),
             "a keyword the group does not have is refused"
         );
+    }
+
+    #[test]
+    fn should_refuse_a_null_keyword_and_a_list_in_place_of_the_object() {
+        for written in [
+            // Read as the keyword left out, it would be dropped from the schema written back
+            json!({ "name": "a", "minLength": null }),
+            json!({ "name": null }),
+            // Read by position, it would be written back as an object
+            json!(["a"]),
+            json!(["a", 3, "^b$", true]),
+            json!({ "pattern": "^b$" }),
+        ] {
+            assert!(
+                serde_json::from_value::<Sample>(written.clone()).is_err(),
+                "{written} is refused"
+            );
+        }
     }
 }

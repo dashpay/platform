@@ -120,7 +120,7 @@ keywords! {
         /// What becomes of the tokens: 0, transferred to the contract owner; 1, burned.
         "effect" => effect: u8,
         /// Who pays the network's fees: 0, the document's owner; 1, the contract owner; 2,
-        /// whoever of them can.
+        /// the contract owner when their balance covers them, the document's owner otherwise.
         "gasFeesPaidBy" => gas_fees_paid_by: u8,
         /// Whether the action goes through when the payer cannot pay.
         "optional" => optional: bool,

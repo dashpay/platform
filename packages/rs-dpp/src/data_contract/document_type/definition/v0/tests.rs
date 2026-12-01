@@ -1,7 +1,9 @@
 use super::abilities::CanBeDeleted;
+use super::nested::MAX_DEFINITION_DEPTH;
 use super::property::{Literal, ValueType, ValueTypes};
 use super::rule::{Expression, Rule};
 use super::support::OneOrMany;
+use super::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -403,8 +405,6 @@ fn should_refuse_an_integer_keyword_written_with_a_fraction() {
         (Value::Float(63.5), Value::U64(0)),
         (Value::I64(-1), Value::U64(0)),
         (Value::U64(63), Value::Float(0.0)),
-        // Past what a position takes
-        (Value::U64(63), Value::U64(u64::from(u32::MAX) + 1)),
     ] {
         let error = refusal(platform_value!({
             "type": "object",
@@ -451,4 +451,295 @@ fn should_read_and_write_the_definitions_of_a_contract() {
             .expect("expected the written definitions to read"),
         definitions
     );
+}
+
+/// A document schema with one property, `a`, holding `keywords`.
+fn with_property(keywords: Value) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": { "a": keywords },
+        "additionalProperties": false
+    })
+}
+
+fn read(schema: &Value) -> DocumentTypeDefinitionV0 {
+    let DocumentTypeDefinition::V0(definition) =
+        DocumentTypeDefinition::try_from_schema(schema, PlatformVersion::latest())
+            .expect("expected the schema to read as a definition");
+    definition
+}
+
+/// Registration leaves a `contains` to the document validator, which reads its
+/// `additionalProperties` as either boolean; an object of a document may only be closed, which
+/// registration says, not the definition.
+#[test]
+fn should_keep_the_additional_properties_a_schema_declares() {
+    let schema = with_property(platform_value!({
+        "type": "array",
+        "items": { "type": "string", "maxLength": 5 },
+        "maxItems": 3,
+        "contains": {
+            "type": "object",
+            "properties": { "b": { "type": "string" } },
+            "additionalProperties": true
+        },
+        "position": 0
+    }));
+    let definition = read(&schema);
+    let contains = definition
+        .properties
+        .get("a")
+        .and_then(|a| a.contains.as_ref())
+        .expect("contains");
+    assert_eq!(contains.additional_properties, Some(true));
+    assert_eq!(
+        sorted_keywords(
+            &DocumentTypeDefinition::V0(definition)
+                .to_schema()
+                .expect("writes")
+        ),
+        sorted_keywords(&schema)
+    );
+    // The document type itself is closed
+    let error = refusal(platform_value!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+    }));
+    assert!(error.contains("only takes `false`"), "{error}");
+}
+
+/// Read as the keyword left out, a `null` would be dropped from the schema written back; read
+/// by position, a list would be written back as an object.
+#[test]
+fn should_refuse_a_null_keyword_and_a_list_in_place_of_an_object() {
+    for keywords in [
+        platform_value!({ "type": "string", "maxLength": null, "position": 0 }),
+        platform_value!({ "type": "string", "description": null, "position": 0 }),
+        platform_value!({ "type": "string", "enum": null, "position": 0 }),
+        platform_value!({ "type": "string", "refersTo": ["identity"], "position": 0 }),
+        platform_value!({
+            "type": "string",
+            "generatedFrom": ["sys.stringTransformations.lowercase", ["b"]],
+            "position": 0
+        }),
+        platform_value!(["string", 0]),
+    ] {
+        let error = refusal(with_property(keywords.clone()));
+        assert!(
+            error.contains("does not read as a typed definition"),
+            "{keywords}: {error}"
+        );
+    }
+    for (keyword, value) in [
+        ("documentsMutable", Value::Null),
+        ("indices", Value::Null),
+        ("private", platform_value!([128])),
+        ("moderatorAbilities", platform_value!([true])),
+        ("indices", platform_value!([["byA"]])),
+    ] {
+        let mut schema = with_property(platform_value!({ "type": "string", "position": 0 }));
+        schema.set_value(keyword, value.clone()).expect("sets");
+        let error = refusal(schema);
+        assert!(
+            error.contains("does not read as a typed definition"),
+            "{keyword}: {value}: {error}"
+        );
+    }
+}
+
+/// An object keeps the positions its members were registered with, which may start anywhere:
+/// registration reads them as 64-bit.
+#[test]
+fn should_keep_a_member_position_past_32_bits() {
+    let position = u64::from(u32::MAX) + 1;
+    let schema = with_property(platform_value!({
+        "type": "object",
+        "properties": { "b": { "type": "string", "position": position } },
+        "additionalProperties": false,
+        "position": 0
+    }));
+    let definition = read(&schema);
+    let member = definition
+        .properties
+        .get("a")
+        .and_then(|a| a.properties.as_ref())
+        .and_then(|members| members.get("b"))
+        .expect("b");
+    assert_eq!(member.position, Some(position));
+}
+
+#[test]
+fn should_refuse_an_index_property_in_descending_order() {
+    let index = |order: &str| {
+        let mut schema = with_property(platform_value!({
+            "type": "string",
+            "maxLength": 20,
+            "position": 0
+        }));
+        schema
+            .set_value(
+                "indices",
+                platform_value!([{ "name": "byA", "properties": [{ "a": order }] }]),
+            )
+            .expect("sets");
+        schema
+    };
+    read(&index("asc"));
+    let error = refusal(index("desc"));
+    assert!(
+        error.contains("does not read as a typed definition"),
+        "{error}"
+    );
+}
+
+/// A schema of objects nested `levels` deep, the innermost holding `innermost`.
+fn nested_objects(levels: usize, innermost: Value) -> Value {
+    let mut property = innermost;
+    for _ in 0..levels {
+        property = platform_value!({
+            "type": "object",
+            "properties": { "a": property },
+            "additionalProperties": false,
+            "position": 0
+        });
+    }
+    with_property(property)
+}
+
+/// An unoptimized build nests this deep in more stack than a test thread has: the deepest
+/// schema registration admits reads, encodes, decodes and writes within 4 MiB there, and
+/// within 1 MiB optimized.
+fn on_a_large_stack(checks: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(checks)
+        .expect("expected the thread to start")
+        .join()
+        .expect("expected the checks to pass");
+}
+
+/// The deepest objects a schema registers: the schema is one value, and each property sits two
+/// values deeper than what holds it, under `properties` and then under its own name.
+#[test]
+fn should_hold_every_nesting_of_objects_a_schema_registers() {
+    on_a_large_stack(|| {
+        let platform_version = PlatformVersion::latest();
+        let max_depth = usize::from(
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .max_depth,
+        );
+        let leaf = platform_value!({ "type": "string", "position": 0 });
+        // The innermost property is `(max_depth - 1) / 2` properties down
+        let levels = (max_depth - 1) / 2 - 1;
+        let schema = nested_objects(levels, leaf.clone());
+        assert_eq!(schema.first_depth_exceeding(max_depth), None);
+        assert!(schema.first_depth_exceeding(max_depth - 2).is_some());
+
+        let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+            .expect("expected the deepest schema to read");
+        let bytes = definition
+            .serialize_to_bytes()
+            .expect("expected it to serialize");
+        assert_eq!(
+            DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes)
+                .expect("expected it to deserialize"),
+            definition
+        );
+        assert_eq!(
+            sorted_keywords(&definition.to_schema().expect("expected it to write")),
+            sorted_keywords(&schema)
+        );
+
+        // One level deeper is past what registration admits, and is refused before anything
+        // recurses into it
+        let error = DocumentTypeDefinition::try_from_schema(
+            &nested_objects(levels + 1, leaf),
+            platform_version,
+        )
+        .expect_err("expected a deeper schema to be refused")
+        .to_string();
+        assert!(error.contains("past the maximum of 256"), "{error}");
+    });
+}
+
+/// A literal nests one value a level, so a schema registration admits can hold one a
+/// definition does not: it is refused when read, not written to bytes that do not decode.
+#[test]
+fn should_refuse_a_literal_nested_past_what_a_definition_holds() {
+    on_a_large_stack(|| {
+        let example = |depth: usize| {
+            let mut literal = Value::U64(1);
+            for _ in 0..depth {
+                literal = Value::Array(vec![literal]);
+            }
+            with_property(platform_value!({
+                "type": "string",
+                "examples": literal,
+                "position": 0
+            }))
+        };
+        // `examples` is a list of literals, here of one: `depth - 1` lists around an integer,
+        // each list holding the next a level deeper
+        let deepest = MAX_DEFINITION_DEPTH + 1;
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&example(deepest), PlatformVersion::latest())
+                .expect("expected the deepest literal to read");
+        let bytes = definition
+            .serialize_to_bytes()
+            .expect("expected it to serialize");
+        assert_eq!(
+            DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes)
+                .expect("expected it to deserialize"),
+            definition
+        );
+        let error = DocumentTypeDefinition::try_from_schema(
+            &example(deepest + 1),
+            PlatformVersion::latest(),
+        )
+        .expect_err("expected a deeper literal to be refused")
+        .to_string();
+        // A literal is one of several shapes, and reports only that none of them read
+        assert!(
+            error.contains("does not read as a typed definition"),
+            "{error}"
+        );
+    });
+}
+
+#[test]
+fn should_refuse_definitions_decoded_out_of_the_order_of_their_names() {
+    let property = read(&with_property(
+        platform_value!({ "type": "string", "position": 0 }),
+    ))
+    .properties
+    .get("a")
+    .expect("a")
+    .clone();
+    let bytes = |names: &[&str]| {
+        let entries: Vec<(String, _)> = names
+            .iter()
+            .map(|name| (name.to_string(), property.clone()))
+            .collect();
+        // The variant of generation 0, then its entries
+        let mut bytes = vec![0];
+        bytes.extend(bincode::encode_to_vec(entries, PLATFORM_BINCODE_CONFIG).expect("encodes"));
+        bytes
+    };
+    let SchemaDefinitions::V0(definitions) =
+        SchemaDefinitions::deserialize_from_bytes_untrusted_exact(&bytes(&["a", "b"]))
+            .expect("expected names in order to decode");
+    assert_eq!(definitions.len(), 2);
+    for names in [["b", "a"], ["a", "a"]] {
+        let error = SchemaDefinitions::deserialize_from_bytes_untrusted_exact(&bytes(&names))
+            .expect_err("expected the names to be refused");
+        assert!(
+            error.to_string().contains("out of order or twice"),
+            "{names:?}: {error}"
+        );
+    }
 }

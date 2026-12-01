@@ -55,7 +55,8 @@ keywords! {
     }
 }
 
-/// The order an index keeps a property in.
+/// The order an index keeps a property in. An index keeps every property ascending: a query
+/// reads it in either direction.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
 )]
@@ -63,16 +64,15 @@ keywords! {
 pub enum SortOrder {
     /// Ascending.
     Asc,
-    /// Descending.
-    Desc,
 }
 
 keywords! {
     /// `contested`: how a contested key is decided.
     pub struct Contested {
         always {
-            /// How a contest is resolved: 0, a masternode vote; 1, a masternode vote without a
-            /// lock choice; 2, a vote among documents.
+            /// How a contest is resolved: 0, a masternode vote among the identities contending;
+            /// 1, the same without the choice to lock the value; 2, a masternode vote among the
+            /// documents entered, each a contender of its own.
             "resolution" => resolution: u8,
         }
         /// The values a contest applies to: a property and the pattern its value matches.

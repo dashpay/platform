@@ -6,6 +6,7 @@
 //! order of the variants below is their encoding: a new one is added at the end, in a new
 //! generation of the definition.
 
+use super::keywords::keywords;
 use super::nested::Nested;
 use super::support::{Constant, Integer, IntegerOrText, OrderedMap};
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -76,12 +77,14 @@ pub enum RulePath {
     Referenced(ReferencedRead),
 }
 
-/// A property of the document a reference finds, written as an object.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(deny_unknown_fields)]
-pub struct ReferencedRead {
-    /// The reference property, then the property read of the document it finds.
-    pub referenced: (String, String),
+keywords! {
+    /// A property of the document a reference finds, written as an object.
+    pub struct ReferencedRead {
+        always {
+            /// The reference property, then the property read of the document it finds.
+            "referenced" => referenced: (String, String),
+        }
+    }
 }
 
 /// An operation of an expression.
@@ -165,11 +168,12 @@ pub enum AggregateBinding {
     Constant(Constant<String>),
 }
 
-/// Any element of a typed array, written as an object.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(deny_unknown_fields)]
-pub struct ElementsOf {
-    /// The typed array property.
-    #[serde(rename = "in")]
-    pub array: String,
+keywords! {
+    /// Any element of a typed array, written as an object.
+    pub struct ElementsOf {
+        always {
+            /// The typed array property.
+            "in" => array: String,
+        }
+    }
 }

@@ -6,7 +6,7 @@
 use super::keywords::keywords;
 use super::nested::Nested;
 use super::reference::Reference;
-use super::support::{present, Always, Never, Number, OrderedMap};
+use super::support::{Always, Finite, Negative, Number, OrderedMap};
 use bincode::{Decode, DecodeUntrusted, Encode};
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +16,7 @@ keywords! {
         /// What kind of value the property holds.
         "type" => value_type: ValueTypes,
         /// The property's place among the properties of its document type or its object.
-        "position" => position: u32,
+        "position" => position: u64,
         /// The most characters a string may hold.
         "maxLength" => max_length: u64,
         /// The fewest characters a string may hold.
@@ -33,8 +33,9 @@ keywords! {
         "properties" => properties: OrderedMap<Nested<Property>>,
         /// The members an object must hold.
         "required" => required: Vec<String>,
-        /// An object holds no member it does not declare.
-        "additionalProperties" => additional_properties: Never,
+        /// Whether an object may hold members it does not declare. An object of a document
+        /// may not; a schema only `contains` reads may say either.
+        "additionalProperties" => additional_properties: bool,
         /// The regular expression a string must match.
         "pattern" => pattern: String,
         /// The named format a string must follow.
@@ -68,8 +69,7 @@ keywords! {
         "uniqueItems" => unique_items: bool,
         /// A schema at least one element of an array must match.
         "contains" => contains: Box<Nested<Property>>,
-        /// The one value the property may take.
-        #[serde(deserialize_with = "present")]
+        /// The one value the property may take, which may be `null`.
         "const" => constant: Literal,
         /// The bound a number must stay below.
         "exclusiveMaximum" => exclusive_maximum: Number,
@@ -172,9 +172,9 @@ pub enum Literal {
     /// An integer of zero or more.
     Unsigned(u64),
     /// An integer below zero.
-    Signed(i64),
+    Signed(Negative),
     /// A number written with a fraction or an exponent.
-    Float(f64),
+    Float(Finite),
     /// A text.
     Text(String),
     /// A list.

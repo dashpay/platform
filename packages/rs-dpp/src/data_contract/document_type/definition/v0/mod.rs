@@ -53,7 +53,7 @@ keywords! {
         "transferable" => transferable: u8,
         /// How a document is traded: 0, not at all; 1, by direct purchase.
         "tradeMode" => trade_mode: u8,
-        /// Who may create a document: 0, the contract owner; 1, anyone; 2, nobody.
+        /// Who may create a document: 0, anyone; 1, only the contract owner; 2, nobody.
         "creationRestrictionMode" => creation_restriction_mode: u8,
         /// The security level a key must have to sign a write of the type.
         "signatureSecurityLevelRequirement" => signature_security_level_requirement: u8,
@@ -61,10 +61,10 @@ keywords! {
         "description" => description: String,
         /// The properties not stored with the document.
         "transient" => transient: Vec<String>,
-        /// Whether the type needs an encryption key bound to it: 0, to the type; 1, to the
-        /// contract; 2, to the token.
+        /// The encryption keys an identity keeps for the type: 0, one; 1, several; 2,
+        /// several, of which the latest is the one referred to.
         "requiresIdentityEncryptionBoundedKey" => requires_identity_encryption_bounded_key: u8,
-        /// Whether the type needs a decryption key bound to it, as above.
+        /// The decryption keys an identity keeps for the type, as above.
         "requiresIdentityDecryptionBoundedKey" => requires_identity_decryption_bounded_key: u8,
         /// The tokens the type's actions cost.
         "tokenCost" => token_cost: TokenCosts,

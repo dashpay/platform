@@ -1,27 +1,107 @@
 //! The small shapes the definition's keywords share: maps that keep the order they were written
 //! in, a value that is one thing or a list of them, and the literals a keyword takes.
+//!
+//! A value of these types has one form as bytes: a map never names an entry twice, an integer
+//! below zero is the only one written signed, and a number written with a fraction is finite.
+//! Each is held to that where it is built, read from JSON or decoded.
 
-use bincode::de::{BorrowDecoder, BorrowUntrustedDecoder, Decoder, UntrustedDecoder};
 use bincode::error::DecodeError;
-use bincode::{BorrowDecode, BorrowDecodeUntrusted, Decode, DecodeUntrusted, Encode};
+use bincode::{Decode, DecodeUntrusted, Encode};
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 
+/// Implements the four decoders of `$name` as those of `$inner`, held to `$check`.
+macro_rules! checked_decoders {
+    ($name:ty, $inner:ty, $check:path $(, $param:ident)?) => {
+        impl<Context $(, $param: bincode::Decode<Context>)?> bincode::Decode<Context> for $name {
+            fn decode<D: bincode::de::Decoder<Context = Context>>(
+                decoder: &mut D,
+            ) -> Result<Self, DecodeError> {
+                $check(<$inner as bincode::Decode<Context>>::decode(decoder)?)
+            }
+        }
+
+        impl<'de, Context $(, $param: bincode::BorrowDecode<'de, Context>)?>
+            bincode::BorrowDecode<'de, Context> for $name
+        {
+            fn borrow_decode<D: bincode::de::BorrowDecoder<'de, Context = Context>>(
+                decoder: &mut D,
+            ) -> Result<Self, DecodeError> {
+                $check(<$inner as bincode::BorrowDecode<'de, Context>>::borrow_decode(decoder)?)
+            }
+        }
+
+        impl<Context $(, $param: bincode::DecodeUntrusted<Context>)?>
+            bincode::DecodeUntrusted<Context> for $name
+        {
+            fn decode_untrusted<D: bincode::de::UntrustedDecoder<Context = Context>>(
+                decoder: &mut D,
+            ) -> Result<Self, DecodeError> {
+                $check(<$inner as bincode::DecodeUntrusted<Context>>::decode_untrusted(decoder)?)
+            }
+        }
+
+        impl<'de, Context $(, $param: bincode::BorrowDecodeUntrusted<'de, Context>)?>
+            bincode::BorrowDecodeUntrusted<'de, Context> for $name
+        {
+            fn borrow_decode_untrusted<
+                D: bincode::de::BorrowUntrustedDecoder<'de, Context = Context>,
+            >(
+                decoder: &mut D,
+            ) -> Result<Self, DecodeError> {
+                $check(
+                    <$inner as bincode::BorrowDecodeUntrusted<'de, Context>>::borrow_decode_untrusted(
+                        decoder,
+                    )?,
+                )
+            }
+        }
+    };
+}
+
+/// The decoding error of a value that has another form.
+fn other_form(message: String) -> DecodeError {
+    DecodeError::OtherString(format!("document type definition: {message}"))
+}
+
 /// A map in the order it was written. A document schema is read in that order in places (an
 /// object stores its members in the order its `properties` lists them), so the definition keeps
-/// it wherever a schema holds a map of names. A name written twice is refused, read from JSON or
-/// decoded from bytes.
-#[derive(Debug, Clone, PartialEq, Default, Encode)]
-pub struct OrderedMap<T>(pub Vec<(String, T)>);
+/// it wherever a schema holds a map of names. No name is written twice: a map is built from
+/// entries that name each once ([`OrderedMap::try_from_entries`]), and one read from JSON or
+/// decoded from bytes that names an entry twice is refused.
+#[derive(Debug, Clone, PartialEq, Encode)]
+pub struct OrderedMap<T>(Vec<(String, T)>);
+
+impl<T> Default for OrderedMap<T> {
+    fn default() -> Self {
+        OrderedMap(Vec::new())
+    }
+}
 
 impl<T> OrderedMap<T> {
+    /// The map of `entries`, in their order. Refuses entries that name one twice, with the name.
+    pub fn try_from_entries(entries: Vec<(String, T)>) -> Result<Self, String> {
+        let mut names = BTreeSet::new();
+        for (name, _) in &entries {
+            if !names.insert(name.as_str()) {
+                return Err(name.clone());
+            }
+        }
+        Ok(OrderedMap(entries))
+    }
+
     /// The entries, in order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &T)> {
         self.0.iter().map(|(name, value)| (name.as_str(), value))
+    }
+
+    /// The entries, in order, the map given up.
+    pub fn into_entries(self) -> Vec<(String, T)> {
+        self.0
     }
 
     /// The entry named `name`.
@@ -43,56 +123,13 @@ impl<T> OrderedMap<T> {
     }
 }
 
-impl<T> FromIterator<(String, T)> for OrderedMap<T> {
-    fn from_iter<I: IntoIterator<Item = (String, T)>>(iter: I) -> Self {
-        OrderedMap(iter.into_iter().collect())
-    }
+/// The map decoded `entries` make.
+fn decoded_ordered_map<T>(entries: Vec<(String, T)>) -> Result<OrderedMap<T>, DecodeError> {
+    OrderedMap::try_from_entries(entries)
+        .map_err(|name| other_form(format!("a map names `{name}` twice")))
 }
 
-/// Refuses decoded `entries` that name one entry twice.
-fn decoded_map<T>(entries: Vec<(String, T)>) -> Result<OrderedMap<T>, DecodeError> {
-    let mut names = BTreeSet::new();
-    for (name, _) in &entries {
-        if !names.insert(name.as_str()) {
-            return Err(DecodeError::OtherString(format!(
-                "a map of a document type definition names `{name}` twice"
-            )));
-        }
-    }
-    Ok(OrderedMap(entries))
-}
-
-impl<Context, T: Decode<Context>> Decode<Context> for OrderedMap<T> {
-    fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
-        decoded_map(Vec::<(String, T)>::decode(decoder)?)
-    }
-}
-
-impl<'de, Context, T: BorrowDecode<'de, Context>> BorrowDecode<'de, Context> for OrderedMap<T> {
-    fn borrow_decode<D: BorrowDecoder<'de, Context = Context>>(
-        decoder: &mut D,
-    ) -> Result<Self, DecodeError> {
-        decoded_map(Vec::<(String, T)>::borrow_decode(decoder)?)
-    }
-}
-
-impl<Context, T: DecodeUntrusted<Context>> DecodeUntrusted<Context> for OrderedMap<T> {
-    fn decode_untrusted<D: UntrustedDecoder<Context = Context>>(
-        decoder: &mut D,
-    ) -> Result<Self, DecodeError> {
-        decoded_map(Vec::<(String, T)>::decode_untrusted(decoder)?)
-    }
-}
-
-impl<'de, Context, T: BorrowDecodeUntrusted<'de, Context>> BorrowDecodeUntrusted<'de, Context>
-    for OrderedMap<T>
-{
-    fn borrow_decode_untrusted<D: BorrowUntrustedDecoder<'de, Context = Context>>(
-        decoder: &mut D,
-    ) -> Result<Self, DecodeError> {
-        decoded_map(Vec::<(String, T)>::borrow_decode_untrusted(decoder)?)
-    }
-}
+checked_decoders!(OrderedMap<T>, Vec<(String, T)>, decoded_ordered_map, T);
 
 impl<T: Serialize> Serialize for OrderedMap<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -118,8 +155,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for OrderedMap<T> {
             fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
                 let mut entries: Vec<(String, T)> =
                     Vec::with_capacity(access.size_hint().unwrap_or(0).min(256));
+                let mut names = BTreeSet::new();
                 while let Some(name) = access.next_key::<String>()? {
-                    if entries.iter().any(|(entry, _)| *entry == name) {
+                    if !names.insert(name.clone()) {
                         return Err(A::Error::custom(format!("`{name}` is written twice")));
                     }
                     entries.push((name, access.next_value()?));
@@ -131,6 +169,57 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for OrderedMap<T> {
         deserializer.deserialize_map(OrderedMapVisitor(PhantomData))
     }
 }
+
+/// A map in the order of its names, as a contract holds its `$defs`. Its bytes are its entries
+/// in that order, and decoding refuses entries in any other order, a name repeated included.
+#[derive(Debug, Clone, PartialEq, Encode)]
+pub struct SortedMap<T>(BTreeMap<String, T>);
+
+impl<T> SortedMap<T> {
+    /// The entries, in the order of their names.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &T)> {
+        self.0.iter().map(|(name, value)| (name.as_str(), value))
+    }
+
+    /// The entry named `name`.
+    pub fn get(&self, name: &str) -> Option<&T> {
+        self.0.get(name)
+    }
+
+    /// How many entries the map holds.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the map holds no entry.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<T> From<BTreeMap<String, T>> for SortedMap<T> {
+    fn from(map: BTreeMap<String, T>) -> Self {
+        SortedMap(map)
+    }
+}
+
+/// The map decoded `entries` make.
+fn decoded_sorted_map<T>(entries: Vec<(String, T)>) -> Result<SortedMap<T>, DecodeError> {
+    let mut map = BTreeMap::new();
+    let mut last: Option<String> = None;
+    for (name, value) in entries {
+        if last.as_ref().is_some_and(|last| *last >= name) {
+            return Err(other_form(format!(
+                "a map of definitions names `{name}` out of order or twice"
+            )));
+        }
+        last = Some(name.clone());
+        map.insert(name, value);
+    }
+    Ok(SortedMap(map))
+}
+
+checked_decoders!(SortedMap<T>, Vec<(String, T)>, decoded_sorted_map, T);
 
 /// One value, or a list of them: the keywords that take a name or several
 /// (`"terminal": "a"`, `"terminal": ["a", "b"]`).
@@ -153,6 +242,75 @@ impl<T> OneOrMany<T> {
     }
 }
 
+/// An integer below zero. An integer of zero or more is written unsigned, so every integer has
+/// one form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Serialize)]
+#[serde(transparent)]
+pub struct Negative(i64);
+
+impl Negative {
+    /// `integer`, when it is below zero.
+    pub fn new(integer: i64) -> Option<Self> {
+        (integer < 0).then_some(Negative(integer))
+    }
+
+    /// The integer.
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// The negative integer decoded `integer` is.
+fn decoded_negative(integer: i64) -> Result<Negative, DecodeError> {
+    Negative::new(integer).ok_or_else(|| {
+        other_form(format!(
+            "{integer} is written signed, and is not below zero"
+        ))
+    })
+}
+
+checked_decoders!(Negative, i64, decoded_negative);
+
+impl<'de> Deserialize<'de> for Negative {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let integer = i64::deserialize(deserializer)?;
+        Negative::new(integer)
+            .ok_or_else(|| D::Error::custom(format!("{integer} is not an integer below zero")))
+    }
+}
+
+/// A number written with a fraction or an exponent. It is finite: JSON writes no other.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Serialize)]
+#[serde(transparent)]
+pub struct Finite(f64);
+
+impl Finite {
+    /// `number`, when it is finite.
+    pub fn new(number: f64) -> Option<Self> {
+        number.is_finite().then_some(Finite(number))
+    }
+
+    /// The number.
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// The finite number decoded `number` is.
+fn decoded_finite(number: f64) -> Result<Finite, DecodeError> {
+    Finite::new(number).ok_or_else(|| other_form(format!("{number} is not a finite number")))
+}
+
+checked_decoders!(Finite, f64, decoded_finite);
+
+impl<'de> Deserialize<'de> for Finite {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let number = f64::deserialize(deserializer)?;
+        Finite::new(number)
+            .ok_or_else(|| D::Error::custom(format!("{number} is not a finite number")))
+    }
+}
+
 /// An integer a keyword takes as a literal, of either sign.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
@@ -162,7 +320,7 @@ pub enum Integer {
     /// Zero or more.
     Unsigned(u64),
     /// Below zero.
-    Signed(i64),
+    Signed(Negative),
 }
 
 /// A number a keyword takes as a literal: a bound, a divisor.
@@ -174,9 +332,9 @@ pub enum Number {
     /// An integer of zero or more.
     Unsigned(u64),
     /// An integer below zero.
-    Signed(i64),
+    Signed(Negative),
     /// A number written with a fraction or an exponent.
-    Float(f64),
+    Float(Finite),
 }
 
 /// A literal a comparison takes: a boolean, an integer or a text.
@@ -203,12 +361,26 @@ pub enum IntegerOrText {
 
 /// A value written as `{ "const": ... }`, which sets a literal apart from the name of a property
 /// where a keyword takes either.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, DecodeUntrusted)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Encode, Decode, DecodeUntrusted)]
 pub struct Constant<T> {
     /// The literal.
     #[serde(rename = "const")]
     pub constant: T,
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Constant<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read as the map of one entry it is written as: a derived reader would also take a
+        // list holding the literal
+        let Single { name, value } = Single::<T>::deserialize(deserializer)?;
+        if name == "const" {
+            Ok(Constant { constant: value })
+        } else {
+            Err(D::Error::custom(format!(
+                "expected `const`, found `{name}`"
+            )))
+        }
+    }
 }
 
 /// A value where a keyword takes the name of a property or a literal written as
@@ -243,7 +415,7 @@ impl<'de> Deserialize<'de> for Always {
     }
 }
 
-/// A keyword whose only value is `false`: `"additionalProperties": false`.
+/// A keyword whose only value is `false`: the `additionalProperties` of a document type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Encode, Decode, DecodeUntrusted)]
 pub struct Never;
 
@@ -312,10 +484,124 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Single<T> {
     }
 }
 
-/// Reads a keyword that is present as its value, `null` included: an `Option` on its own reads
-/// a `null` as the keyword left out, and `"const": null` is not that.
-pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_serialization::PLATFORM_BINCODE_CONFIG;
+    use serde_json::json;
+
+    fn decoded<T: for<'de> bincode::BorrowDecodeUntrusted<'de, ()>>(
+        bytes: &[u8],
+    ) -> Result<T, DecodeError> {
+        bincode::borrow_decode_from_slice_untrusted::<T, _>(bytes, PLATFORM_BINCODE_CONFIG)
+            .map(|(value, _)| value)
+    }
+
+    fn encoded<T: Encode>(value: T) -> Vec<u8> {
+        bincode::encode_to_vec(value, PLATFORM_BINCODE_CONFIG).expect("encodes")
+    }
+
+    fn entries(names: &[&str]) -> Vec<(String, u8)> {
+        names.iter().map(|name| (name.to_string(), 1)).collect()
+    }
+
+    #[test]
+    fn should_hold_an_ordered_map_to_naming_each_entry_once_however_it_is_made() {
+        let map = OrderedMap::try_from_entries(entries(&["b", "a"])).expect("expected a map");
+        assert_eq!(
+            map.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert_eq!(
+            decoded::<OrderedMap<u8>>(&encoded(&map)).expect("decodes"),
+            map
+        );
+
+        assert_eq!(
+            OrderedMap::try_from_entries(entries(&["a", "b", "a"])),
+            Err("a".to_string())
+        );
+        let error = decoded::<OrderedMap<u8>>(&encoded(entries(&["a", "b", "a"])))
+            .expect_err("expected the repeated name to be refused");
+        assert!(error.to_string().contains("names `a` twice"), "{error}");
+    }
+
+    #[test]
+    fn should_decode_a_sorted_map_only_from_names_in_order() {
+        let map: SortedMap<u8> = entries(&["b", "a"])
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+            .into();
+        assert_eq!(encoded(&map), encoded(entries(&["a", "b"])));
+        assert_eq!(
+            decoded::<SortedMap<u8>>(&encoded(&map)).expect("decodes"),
+            map
+        );
+        for names in [["b", "a"], ["a", "a"]] {
+            let error = decoded::<SortedMap<u8>>(&encoded(entries(&names)))
+                .expect_err("expected the names to be refused");
+            assert!(
+                error.to_string().contains("out of order or twice"),
+                "{names:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_give_every_integer_and_number_one_form() {
+        // Zero or more is unsigned, in JSON and in bytes
+        assert_eq!(
+            serde_json::from_value::<Integer>(json!(5)).expect("reads"),
+            Integer::Unsigned(5)
+        );
+        assert_eq!(
+            serde_json::from_value::<Integer>(json!(-5)).expect("reads"),
+            Integer::Signed(Negative::new(-5).expect("below zero"))
+        );
+        assert_eq!(Negative::new(0), None);
+        assert_eq!(Negative::new(5), None);
+        let error = decoded::<Negative>(&encoded(5i64)).expect_err("expected 5 to be refused");
+        assert!(error.to_string().contains("not below zero"), "{error}");
+        assert_eq!(
+            decoded::<Negative>(&encoded(-5i64)).expect("decodes").get(),
+            -5
+        );
+
+        // A number with a fraction is finite
+        assert_eq!(Finite::new(f64::INFINITY), None);
+        assert_eq!(Finite::new(f64::NAN), None);
+        for number in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let error = decoded::<Finite>(&encoded(number)).expect_err("expected it to be refused");
+            assert!(error.to_string().contains("not a finite number"), "{error}");
+        }
+        assert_eq!(
+            decoded::<Finite>(&encoded(1.5f64)).expect("decodes").get(),
+            1.5
+        );
+        assert_eq!(
+            serde_json::to_value(Number::Float(Finite::new(1.5).expect("finite"))).expect("writes"),
+            json!(1.5)
+        );
+    }
+
+    #[test]
+    fn should_read_a_constant_and_a_single_entry_from_an_object_alone() {
+        assert_eq!(
+            serde_json::from_value::<Constant<String>>(json!({ "const": "a" })).expect("reads"),
+            Constant {
+                constant: "a".to_string()
+            }
+        );
+        for written in [
+            json!(["a"]),
+            json!({ "constant": "a" }),
+            json!({ "const": "a", "b": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<Constant<String>>(written.clone()).is_err(),
+                "{written} is refused"
+            );
+        }
+        assert!(serde_json::from_value::<Single<String>>(json!(["a", "b"])).is_err());
+    }
 }

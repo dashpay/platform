@@ -12,8 +12,10 @@
 //! * [`DocumentTypeDefinition::to_schema`] writes the document schema back, keyword for
 //!   keyword.
 //! * Its bytes ([`PlatformSerializable`], [`PlatformDeserializableUntrusted`]) are those of the
-//!   platform bincode configuration. A keyword left out takes one bit, a name is never written
-//!   twice, and nesting is bounded when decoding ([`v0::nested`]).
+//!   platform bincode configuration. A keyword left out takes one bit, and a definition has one
+//!   form as bytes: a name is never written twice, an integer and a number are written one way
+//!   ([`v0::support`]), and nesting is bounded ([`v0::nested`]). What does not decode does not
+//!   encode either, and is neither read from a schema nor written as one.
 //!
 //! The definition says only what the author wrote. It keeps the order of every map of names, a
 //! property's `position`, and each keyword as it was given, defaults not filled in: two
@@ -29,6 +31,7 @@ pub mod v0;
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::errors::DataContractError;
+#[cfg(feature = "json-conversion")]
 use crate::data_contract::DefinitionName;
 #[cfg(doc)]
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
@@ -42,10 +45,10 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 #[cfg(feature = "json-conversion")]
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 #[cfg(feature = "json-conversion")]
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use v0::property::Property;
+use v0::support::SortedMap;
 pub use v0::DocumentTypeDefinitionV0;
 
 /// A document type as its author declares it. See the module documentation.
@@ -82,7 +85,7 @@ pub enum DocumentTypeDefinition {
 #[platform_serialize(unversioned)]
 pub enum SchemaDefinitions {
     /// Generation 0.
-    V0(BTreeMap<DefinitionName, Property>),
+    V0(SortedMap<Property>),
 }
 
 /// The error of a schema that does not read as a definition.
@@ -93,34 +96,31 @@ fn shape_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
     )))
 }
 
-/// The first key an object of `value`, or of anything it holds, names more than once.
+/// `schema` as the JSON a definition is read from. Refused when it nests deeper than a schema
+/// `platform_version` registers may (`max_depth`), checked first and without recursion, so that
+/// nothing after it recurses deeper than that; and when an object of it names a key twice,
+/// which JSON would read as its last entry alone.
 #[cfg(feature = "json-conversion")]
-fn first_repeated_key(value: &Value) -> Option<&str> {
-    match value {
-        Value::Map(map) => {
-            let mut names = BTreeSet::new();
-            for (key, entry) in map {
-                if let Some(name) = key.as_text() {
-                    if !names.insert(name) {
-                        return Some(name);
-                    }
-                }
-                if let Some(repeated) = first_repeated_key(entry) {
-                    return Some(repeated);
-                }
-            }
-            None
-        }
-        Value::Array(entries) => entries.iter().find_map(first_repeated_key),
-        _ => None,
+fn definition_json(
+    what: &str,
+    schema: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<serde_json::Value, ProtocolError> {
+    let max_depth = usize::from(
+        platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .max_depth,
+    );
+    if let Some(depth) = schema.first_depth_exceeding(max_depth) {
+        return Err(shape_error(
+            what,
+            format!("it nests {depth} values deep, past the maximum of {max_depth}"),
+        ));
     }
-}
-
-/// `schema` as the JSON a definition is read from: refused when an object of it names a key
-/// twice, which JSON would read as its last entry alone.
-#[cfg(feature = "json-conversion")]
-fn definition_json(what: &str, schema: &Value) -> Result<serde_json::Value, ProtocolError> {
-    if let Some(repeated) = first_repeated_key(schema) {
+    if let Some(repeated) = schema.first_repeated_text_key() {
         return Err(shape_error(
             what,
             format!("it declares `{repeated}` more than once in one object"),
@@ -151,24 +151,27 @@ impl DocumentTypeDefinition {
     /// The property type shorthands `platform_version` reads (`"type": "identifier"`,
     /// `"type": "bytes"` with a `size`) are written out in the definition as the byte arrays
     /// they stand for. Refuses a schema that names a key twice in one object, a keyword the
-    /// grammar does not have, and a keyword whose value is not of the kind it takes.
+    /// grammar does not have, a keyword whose value is not of the kind it takes (a `null`
+    /// where it takes none, a list where it takes an object), and a schema nested deeper than
+    /// `platform_version` registers or than a definition holds
+    /// ([`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH)).
     pub fn try_from_schema(
         schema: &Value,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let what = "the document schema";
         // Before the shorthands are expanded, which keeps the last of a repeated key
-        definition_json(what, schema)?;
+        definition_json(what, schema, platform_version)?;
         let expanded =
             DocumentType::expand_property_type_shorthands(schema, false, platform_version)?;
-        let json = definition_json(what, expanded.as_ref().unwrap_or(schema))?;
+        let json = definition_json(what, expanded.as_ref().unwrap_or(schema), platform_version)?;
         DocumentTypeDefinitionV0::deserialize(json)
             .map(DocumentTypeDefinition::V0)
             .map_err(|error| shape_error(what, error))
     }
 
     /// The document schema the definition declares: every keyword it holds, written as a
-    /// document schema writes it.
+    /// document schema writes it. Refuses a definition nested deeper than one holds.
     pub fn to_schema(&self) -> Result<Value, ProtocolError> {
         match self {
             DocumentTypeDefinition::V0(v0) => definition_schema("the definition", v0),
@@ -185,7 +188,11 @@ impl SchemaDefinitions {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         for (name, schema) in schema_defs {
-            definition_json(&format!("the definition `{name}`"), schema)?;
+            definition_json(
+                &format!("the definition `{name}`"),
+                schema,
+                platform_version,
+            )?;
         }
         let expanded = DocumentType::expand_schema_defs_property_type_shorthands(
             schema_defs,
@@ -198,13 +205,13 @@ impl SchemaDefinitions {
             .iter()
             .map(|(name, schema)| {
                 let what = format!("the definition `{name}`");
-                let json = definition_json(&what, schema)?;
+                let json = definition_json(&what, schema, platform_version)?;
                 Property::deserialize(json)
                     .map(|property| (name.clone(), property))
                     .map_err(|error| shape_error(&what, error))
             })
-            .collect::<Result<_, _>>()
-            .map(SchemaDefinitions::V0)
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map(|definitions| SchemaDefinitions::V0(definitions.into()))
     }
 
     /// The `$defs` the definitions declare.
@@ -214,7 +221,7 @@ impl SchemaDefinitions {
                 .iter()
                 .map(|(name, property)| {
                     definition_schema(&format!("the definition `{name}`"), property)
-                        .map(|schema| (name.clone(), schema))
+                        .map(|schema| (name.to_string(), schema))
                 })
                 .collect(),
         }

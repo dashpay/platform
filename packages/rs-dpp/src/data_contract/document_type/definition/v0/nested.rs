@@ -1,33 +1,41 @@
-//! The decoding bound of the definition's recursive values. A definition arrives in a state
-//! transition, so its bytes come from anyone: each level of nesting counts against a bound and
-//! decoding refuses bytes nested deeper, before the stack runs out. Properties, the literals of
-//! `enum`, `const` and `examples`, rules and their expressions, references and their conditions
-//! all count against the one bound, [`MAX_DEFINITION_DECODE_DEPTH`].
+//! The nesting bound of a definition. A definition arrives in a state transition, so its bytes
+//! come from anyone: each level of nesting counts against a bound, and bytes nested deeper are
+//! refused before the stack runs out. Properties, the literals of `enum`, `const` and
+//! `examples`, rules and their expressions, references and their conditions all count against
+//! the one bound, [`MAX_DEFINITION_DEPTH`].
+//!
+//! The bound holds in every direction, so that what is written can be read: reading a schema,
+//! writing one, encoding and decoding each refuse a definition nested deeper. A definition
+//! built in Rust past the bound is refused when it is encoded or written as a schema.
 //!
 //! [`Nested`] changes neither the bytes nor the JSON: it encodes, and serializes, as the value it
 //! holds.
 
 use bincode::de::{BorrowDecoder, BorrowUntrustedDecoder, Decoder, UntrustedDecoder};
-use bincode::error::DecodeError;
+use bincode::enc::Encoder;
+use bincode::error::{DecodeError, EncodeError};
 use bincode::{BorrowDecode, BorrowDecodeUntrusted, Decode, DecodeUntrusted, Encode};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cell::Cell;
 
-/// The deepest nesting a definition may hold, across everything of it that nests. A value a
-/// state transition carries decodes at most 256 levels deep (protocol version 15), and a schema
-/// registration admits is far shallower (`max_depth`), so a definition of any document type a
-/// schema can describe stays within the bound.
-pub const MAX_DEFINITION_DECODE_DEPTH: usize = 128;
+/// The deepest nesting a definition may hold, across everything of it that nests.
+///
+/// A schema registration admits is at most 256 values deep (`max_depth`), and a property
+/// nested in an object sits two values deeper than the object (under its `properties`, then
+/// under its own name), so every nesting of properties a schema can register stays within the
+/// bound. A literal nests one value a level: a list of an `enum`, a `const` or an `examples`
+/// nested deeper than the bound has no definition.
+pub const MAX_DEFINITION_DEPTH: usize = 128;
 
 std::thread_local! {
-    /// How many nested values of a definition this thread is decoding inside one another.
-    static DEFINITION_DECODE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// How many nested values of a definition this thread is reading, writing, encoding or
+    /// decoding inside one another.
+    static DEFINITION_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A value of the definition that can hold values of its own kind: decoding it counts one level
-/// against [`MAX_DEFINITION_DECODE_DEPTH`].
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Serialize, Deserialize)]
-#[serde(transparent)]
+/// A value of the definition that can hold values of its own kind: each one counts a level
+/// against [`MAX_DEFINITION_DEPTH`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nested<T>(pub T);
 
 impl<T> From<T> for Nested<T> {
@@ -44,32 +52,41 @@ impl<T> std::ops::Deref for Nested<T> {
     }
 }
 
-/// Runs `decode` one level deeper than the value around it, refusing it past the bound. The
-/// depth is restored however `decode` ends.
-fn decode_nested<T>(decode: impl FnOnce() -> Result<T, DecodeError>) -> Result<T, DecodeError> {
-    struct Leave;
+/// One level of nesting entered: left when dropped, however the work inside it ends.
+struct Level;
 
-    impl Drop for Leave {
-        fn drop(&mut self) {
-            DEFINITION_DECODE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+impl Level {
+    /// Enters a level, or says why not: the bound is passed.
+    fn enter() -> Result<Self, String> {
+        let depth = DEFINITION_DEPTH.with(Cell::get) + 1;
+        if depth > MAX_DEFINITION_DEPTH {
+            return Err(format!(
+                "document type definition nesting depth {depth} exceeds the maximum of \
+                 {MAX_DEFINITION_DEPTH}"
+            ));
         }
+        DEFINITION_DEPTH.with(|current| current.set(depth));
+        Ok(Level)
     }
+}
 
-    let depth = DEFINITION_DECODE_DEPTH.with(|depth| depth.get()) + 1;
-    if depth > MAX_DEFINITION_DECODE_DEPTH {
-        return Err(DecodeError::OtherString(format!(
-            "document type definition nesting depth {depth} exceeds the maximum of \
-             {MAX_DEFINITION_DECODE_DEPTH}"
-        )));
+impl Drop for Level {
+    fn drop(&mut self) {
+        DEFINITION_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
-    DEFINITION_DECODE_DEPTH.with(|current| current.set(depth));
-    let _leave = Leave;
-    decode()
+}
+
+impl<T: Encode> Encode for Nested<T> {
+    fn encode<E: Encoder>(&self, encoder: &mut E) -> Result<(), EncodeError> {
+        let _level = Level::enter().map_err(EncodeError::OtherString)?;
+        self.0.encode(encoder)
+    }
 }
 
 impl<Context, T: Decode<Context>> Decode<Context> for Nested<T> {
     fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
-        decode_nested(|| T::decode(decoder)).map(Nested)
+        let _level = Level::enter().map_err(DecodeError::OtherString)?;
+        T::decode(decoder).map(Nested)
     }
 }
 
@@ -77,7 +94,8 @@ impl<'de, Context, T: BorrowDecode<'de, Context>> BorrowDecode<'de, Context> for
     fn borrow_decode<D: BorrowDecoder<'de, Context = Context>>(
         decoder: &mut D,
     ) -> Result<Self, DecodeError> {
-        decode_nested(|| T::borrow_decode(decoder)).map(Nested)
+        let _level = Level::enter().map_err(DecodeError::OtherString)?;
+        T::borrow_decode(decoder).map(Nested)
     }
 }
 
@@ -85,7 +103,8 @@ impl<Context, T: DecodeUntrusted<Context>> DecodeUntrusted<Context> for Nested<T
     fn decode_untrusted<D: UntrustedDecoder<Context = Context>>(
         decoder: &mut D,
     ) -> Result<Self, DecodeError> {
-        decode_nested(|| T::decode_untrusted(decoder)).map(Nested)
+        let _level = Level::enter().map_err(DecodeError::OtherString)?;
+        T::decode_untrusted(decoder).map(Nested)
     }
 }
 
@@ -95,7 +114,22 @@ impl<'de, Context, T: BorrowDecodeUntrusted<'de, Context>> BorrowDecodeUntrusted
     fn borrow_decode_untrusted<D: BorrowUntrustedDecoder<'de, Context = Context>>(
         decoder: &mut D,
     ) -> Result<Self, DecodeError> {
-        decode_nested(|| T::borrow_decode_untrusted(decoder)).map(Nested)
+        let _level = Level::enter().map_err(DecodeError::OtherString)?;
+        T::borrow_decode_untrusted(decoder).map(Nested)
+    }
+}
+
+impl<T: Serialize> Serialize for Nested<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let _level = Level::enter().map_err(serde::ser::Error::custom)?;
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Nested<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _level = Level::enter().map_err(serde::de::Error::custom)?;
+        T::deserialize(deserializer).map(Nested)
     }
 }
 
@@ -104,41 +138,95 @@ mod tests {
     use super::*;
     use platform_serialization::PLATFORM_BINCODE_CONFIG;
 
-    /// A value holding one of its own kind, as a nested property or a rule does.
-    #[derive(Debug, PartialEq, Encode, Decode, DecodeUntrusted)]
-    struct Chain(Option<Box<Nested<Chain>>>);
+    /// A value holding values of its own kind, as an object of properties or a list of rules
+    /// does: a list in JSON, and in bytes.
+    #[derive(Debug, PartialEq, Encode, Decode, DecodeUntrusted, Serialize, Deserialize)]
+    struct Chain(Vec<Nested<Chain>>);
 
     fn chain(depth: usize) -> Chain {
-        let mut chain = Chain(None);
+        let mut chain = Chain(vec![]);
         for _ in 0..depth {
-            chain = Chain(Some(Box::new(Nested(chain))));
+            chain = Chain(vec![Nested(chain)]);
         }
         chain
     }
 
-    fn round_trip(depth: usize) -> Result<Chain, DecodeError> {
-        let bytes = bincode::encode_to_vec(chain(depth), PLATFORM_BINCODE_CONFIG).expect("encodes");
-        bincode::borrow_decode_from_slice_untrusted::<Chain, _>(&bytes, PLATFORM_BINCODE_CONFIG)
+    /// The JSON of a chain `depth` values deep, written without the bound.
+    fn json_of(depth: usize) -> serde_json::Value {
+        let mut json = serde_json::Value::Array(vec![]);
+        for _ in 0..depth {
+            json = serde_json::Value::Array(vec![json]);
+        }
+        json
+    }
+
+    /// The bytes of a chain `depth` values deep, written without the bound.
+    fn bytes_of(depth: usize) -> Vec<u8> {
+        let mut bytes = vec![1; depth];
+        bytes.push(0);
+        bytes
+    }
+
+    fn decoded(bytes: &[u8]) -> Result<Chain, DecodeError> {
+        bincode::borrow_decode_from_slice_untrusted::<Chain, _>(bytes, PLATFORM_BINCODE_CONFIG)
             .map(|(chain, _)| chain)
     }
 
-    #[test]
-    fn should_refuse_a_definition_nested_past_the_decoding_bound() {
+    /// An unoptimized build nests to the bound in more stack than a test thread has.
+    fn on_a_large_stack(checks: impl FnOnce() + Send + 'static) {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
-            .spawn(|| {
-                assert_eq!(
-                    round_trip(MAX_DEFINITION_DECODE_DEPTH).expect("expected it to decode"),
-                    chain(MAX_DEFINITION_DECODE_DEPTH)
-                );
-                let error = round_trip(MAX_DEFINITION_DECODE_DEPTH + 1)
-                    .expect_err("expected decoding to refuse it");
-                assert!(error.to_string().contains("nesting depth"), "{error}");
-                // The depth is back to zero: the next decode on this thread works
-                assert!(round_trip(MAX_DEFINITION_DECODE_DEPTH).is_ok());
-            })
+            .spawn(checks)
             .expect("expected the thread to start")
             .join()
             .expect("expected the checks to pass");
+    }
+
+    #[test]
+    fn should_hold_bytes_to_the_bound_in_both_directions() {
+        on_a_large_stack(|| {
+            let at_the_bound = chain(MAX_DEFINITION_DEPTH);
+            let bytes = bincode::encode_to_vec(&at_the_bound, PLATFORM_BINCODE_CONFIG)
+                .expect("expected a chain at the bound to encode");
+            assert_eq!(bytes, bytes_of(MAX_DEFINITION_DEPTH));
+            assert_eq!(
+                decoded(&bytes).expect("expected it to decode"),
+                at_the_bound
+            );
+
+            let error =
+                bincode::encode_to_vec(chain(MAX_DEFINITION_DEPTH + 1), PLATFORM_BINCODE_CONFIG)
+                    .expect_err("expected encoding to refuse a chain past the bound");
+            assert!(error.to_string().contains("nesting depth"), "{error}");
+            let error = decoded(&bytes_of(MAX_DEFINITION_DEPTH + 1))
+                .expect_err("expected decoding to refuse a chain past the bound");
+            assert!(error.to_string().contains("nesting depth"), "{error}");
+
+            // The depth is back to zero: the next ones on this thread work
+            assert!(decoded(&bytes).is_ok());
+            assert!(bincode::encode_to_vec(&at_the_bound, PLATFORM_BINCODE_CONFIG).is_ok());
+        });
+    }
+
+    #[test]
+    fn should_hold_json_to_the_bound_in_both_directions() {
+        on_a_large_stack(|| {
+            let at_the_bound = chain(MAX_DEFINITION_DEPTH);
+            let json = serde_json::to_value(&at_the_bound)
+                .expect("expected a chain at the bound to write");
+            assert_eq!(json, json_of(MAX_DEFINITION_DEPTH));
+            assert_eq!(
+                serde_json::from_value::<Chain>(json).expect("expected it to read"),
+                at_the_bound
+            );
+
+            let past_the_bound = chain(MAX_DEFINITION_DEPTH + 1);
+            let error = serde_json::to_value(&past_the_bound)
+                .expect_err("expected writing to refuse a chain past the bound");
+            assert!(error.to_string().contains("nesting depth"), "{error}");
+            let error = serde_json::from_value::<Chain>(json_of(MAX_DEFINITION_DEPTH + 1))
+                .expect_err("expected reading to refuse JSON past the bound");
+            assert!(error.to_string().contains("nesting depth"), "{error}");
+        });
     }
 }
