@@ -88,10 +88,18 @@ fn parse_permission_condition_v0(
     absent_able: &dyn Fn(&str) -> bool,
     platform_version: &PlatformVersion,
 ) -> Result<PropertyConstraint, String> {
+    // The grammar of this generation reads `$actorId`, the identity signing the transition,
+    // as an identifier operand, which no other condition does
+    let with_actor = |path: &str| {
+        if path == ACTOR_ID {
+            Some(EqualityKind::Identifier)
+        } else {
+            property_kind(path)
+        }
+    };
     let context = ParseContext {
         document_type_name,
-        property_kind,
-        admits_actor: true,
+        property_kind: &with_actor,
         platform_version,
     };
     let parsed = parse_condition(condition, &mut String::new(), 0, &context)?;

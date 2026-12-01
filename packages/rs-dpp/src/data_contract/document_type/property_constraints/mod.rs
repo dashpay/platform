@@ -112,7 +112,6 @@ pub(in crate::data_contract) use permission_condition::parse_permission_conditio
 
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::document::PropertyConstraintViolation;
-use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::is_referenced_system_agreement_property;
 use crate::data_contract::document_type::property_names;
 use crate::data_contract::errors::DataContractError;
@@ -3064,11 +3063,6 @@ fn aggregate_binding_error(at: &str, key: &str, context: &ParseContext) -> Resul
 struct ParseContext<'a> {
     document_type_name: &'a str,
     property_kind: &'a dyn Fn(&str) -> Option<EqualityKind>,
-    /// Whether `$actorId` is an identifier operand: in the `when` of a permission rule
-    /// ([`parse_permission_condition`]) alone. Elsewhere it is read as any other path. Only
-    /// generation 0 of that slot's parse sets it, so whether a condition may read the actor is
-    /// decided by the slot's version, never by a caller.
-    admits_actor: bool,
     platform_version: &'a PlatformVersion,
 }
 
@@ -3078,9 +3072,6 @@ impl ParseContext<'_> {
     /// says of its path in the type.
     fn kind_of(&self, path: &str) -> Option<EqualityKind> {
         if is_owner_path(path) {
-            return Some(EqualityKind::Identifier);
-        }
-        if self.admits_actor && path == ACTOR_ID {
             return Some(EqualityKind::Identifier);
         }
         (self.property_kind)(either_version_path(path))
@@ -3198,7 +3189,6 @@ fn parse_named_rules(
     let context = ParseContext {
         document_type_name,
         property_kind,
-        admits_actor: false,
         platform_version,
     };
     let mut constraints = BTreeMap::new();
@@ -3236,7 +3226,6 @@ pub fn parse_property_constraint_condition(
     let context = ParseContext {
         document_type_name,
         property_kind,
-        admits_actor: false,
         platform_version,
     };
     parse_condition(condition, &mut String::new(), 0, &context)
