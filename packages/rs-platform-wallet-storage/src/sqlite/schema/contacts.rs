@@ -118,8 +118,19 @@ fn placeholders(first: usize, count: usize) -> String {
         .join(", ")
 }
 
-fn optional_blob(bytes: &Option<Vec<u8>>) -> Value {
-    bytes.clone().map_or(Value::Null, Value::Blob)
+/// Refuse a request field larger than the crate's blob cap, as the bincode
+/// record a request used to be stored as did.
+fn check_field_size(len: usize) -> Result<(), WalletStorageError> {
+    blob::check_size(i64::try_from(len).unwrap_or(i64::MAX))
+}
+
+fn bounded_blob(bytes: &[u8]) -> Result<Value, WalletStorageError> {
+    check_field_size(bytes.len())?;
+    Ok(Value::Blob(bytes.to_vec()))
+}
+
+fn optional_blob(bytes: &Option<Vec<u8>>) -> Result<Value, WalletStorageError> {
+    bytes.as_deref().map_or(Ok(Value::Null), bounded_blob)
 }
 
 /// The values of a request's columns, in [`RequestSide::columns`] order.
@@ -149,12 +160,12 @@ fn request_values(
         Value::Integer(i64::from(*sender_key_index)),
         Value::Integer(i64::from(*recipient_key_index)),
         Value::Integer(i64::from(*account_reference)),
-        optional_blob(encrypted_account_label),
-        Value::Blob(encrypted_public_key.clone()),
-        optional_blob(auto_accept_proof),
+        optional_blob(encrypted_account_label)?,
+        bounded_blob(encrypted_public_key)?,
+        optional_blob(auto_accept_proof)?,
         Value::Integer(i64::from(*core_height_created_at)),
         Value::Integer(u64_to_i64(side.columns()[9], *created_at)?),
-        optional_blob(encrypted_shielded_address),
+        optional_blob(encrypted_shielded_address)?,
     ])
 }
 
@@ -205,11 +216,13 @@ fn decode_request(
     })
 }
 
-/// Read one side's request columns, starting at result column `first`.
-fn read_request_values(
-    row: &Row<'_>,
-    first: usize,
-) -> rusqlite::Result<[Value; REQUEST_COLUMN_COUNT]> {
+/// One side's request columns as read, or why they were not taken: the
+/// failure belongs to the row, so the caller hands it to the load policy.
+type RequestValues = Result<[Value; REQUEST_COLUMN_COUNT], WalletStorageError>;
+
+/// Read one side's request columns, starting at result column `first`. A
+/// BLOB over the crate's blob cap is refused before it is copied.
+fn read_request_values(row: &Row<'_>, first: usize) -> rusqlite::Result<RequestValues> {
     let mut values: [Value; REQUEST_COLUMN_COUNT] = std::array::from_fn(|_| Value::Null);
     for (offset, value) in values.iter_mut().enumerate() {
         // Read by storage class. No request column is TEXT or REAL, so such
@@ -219,12 +232,15 @@ fn read_request_values(
         *value = match row.get_ref(first + offset)? {
             ValueRef::Null => Value::Null,
             ValueRef::Integer(integer) => Value::Integer(integer),
-            ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
+            ValueRef::Blob(bytes) => match check_field_size(bytes.len()) {
+                Ok(()) => Value::Blob(bytes.to_vec()),
+                Err(too_large) => return Ok(Err(too_large)),
+            },
             ValueRef::Real(real) => Value::Real(real),
             ValueRef::Text(_) => Value::Text(String::new()),
         };
     }
-    Ok(values)
+    Ok(Ok(values))
 }
 
 /// The leading key and state parameters of a `contacts` upsert, followed by
@@ -580,8 +596,8 @@ struct ContactRowColumns {
     is_hidden: bool,
     accepted_accounts: Option<Vec<u8>>,
     payment_channel_broken: bool,
-    outgoing: [Value; REQUEST_COLUMN_COUNT],
-    incoming: [Value; REQUEST_COLUMN_COUNT],
+    outgoing: RequestValues,
+    incoming: RequestValues,
 }
 
 /// File one read row into the bucket its `state` names, decoding the
@@ -607,7 +623,7 @@ fn bucket_contact_row(
 
     match contact_state_from_label(&label)? {
         ContactState::Sent => {
-            let request = decode_request(RequestSide::Outgoing, outgoing)?;
+            let request = decode_request(RequestSide::Outgoing, outgoing?)?;
             state.sent_requests.insert(
                 SentContactRequestKey {
                     owner_id,
@@ -617,7 +633,7 @@ fn bucket_contact_row(
             );
         }
         ContactState::Received => {
-            let request = decode_request(RequestSide::Incoming, incoming)?;
+            let request = decode_request(RequestSide::Incoming, incoming?)?;
             state.incoming_requests.insert(
                 ReceivedContactRequestKey {
                     owner_id,
@@ -627,8 +643,8 @@ fn bucket_contact_row(
             );
         }
         ContactState::Established => {
-            let outgoing_request = decode_request(RequestSide::Outgoing, outgoing)?;
-            let incoming_request = decode_request(RequestSide::Incoming, incoming)?;
+            let outgoing_request = decode_request(RequestSide::Outgoing, outgoing?)?;
+            let incoming_request = decode_request(RequestSide::Incoming, incoming?)?;
             let accepted_accounts: Vec<u32> = match accepted_accounts {
                 Some(bytes) => blob::decode(&bytes)?,
                 None => Vec::new(),

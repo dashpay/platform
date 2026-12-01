@@ -611,6 +611,19 @@ writes every column of its side. The optional fields
 `encrypted_shielded_address`) are NULL when the request has none. A field
 `ContactRequest` gains is a column a migration adds.
 
+Each BLOB request column is bounded by the crate's blob cap
+(`BLOB_SIZE_LIMIT_BYTES`): a write of a larger field is refused, and a row
+holding one is an unreadable row under the load policy.
+
+Three fields of an established contact have no column, because the wallet
+derives them and does not need them stored: `contact_account_label`,
+`external_account_reference` and `contact_shielded_address` (the shielded
+address decrypted from the incoming request's
+`encrypted_shielded_address`). A load restores all three as absent. The next
+contact sweep rebuilds the contact's external account, which needs the
+signer, and sets them again; until then a reloaded contact reports no
+shielded address.
+
 `outgoing_request` and `incoming_request` are retired: before V024 they held
 each request as a bincode record. V024 moved every record it could decode
 into the columns and emptied these two; one is non-NULL only where a

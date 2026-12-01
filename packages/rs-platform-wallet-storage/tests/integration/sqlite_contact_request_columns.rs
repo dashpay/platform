@@ -11,8 +11,9 @@ use platform_wallet::changeset::{
 };
 use platform_wallet::wallet::identity::{ContactRequest, EstablishedContact};
 use platform_wallet_storage::sqlite::migrations::{self, encode_legacy_contact_request};
+use platform_wallet_storage::sqlite::schema::blob::BLOB_SIZE_LIMIT_BYTES;
 use platform_wallet_storage::sqlite::schema::contacts::{self, ContactsRecords};
-use platform_wallet_storage::LoadCtx;
+use platform_wallet_storage::{LoadCtx, WalletStorageError};
 use rusqlite::{params, Connection};
 
 const WALLET_ID: [u8; 32] = [0x63; 32];
@@ -180,6 +181,89 @@ fn should_refuse_to_migrate_a_contact_request_record_it_cannot_read() {
         )
         .unwrap();
     assert_eq!(version, 23, "the failed migration is rolled back");
+}
+
+/// The outgoing record is moved before the incoming one fails, so this is
+/// the case that shows the failed migration undoes what it already wrote.
+#[test]
+fn should_undo_the_requests_it_moved_when_a_later_record_cannot_be_read() {
+    let outgoing = encode_legacy_contact_request(&request(owner(), contact())).unwrap();
+    let mut conn = pre_v024_database(outgoing.clone(), vec![0x00]);
+
+    migrations::run(&mut conn).unwrap_err();
+
+    let records: (Option<Vec<u8>>, Option<Vec<u8>>) = conn
+        .query_row(
+            "SELECT outgoing_request, incoming_request FROM contacts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(records, (Some(outgoing), Some(vec![0x00])));
+    let request_columns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('contacts') \
+             WHERE name LIKE 'outgoing\\_%' ESCAPE '\\' AND name <> 'outgoing_request'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(request_columns, 0, "V024 left no column behind");
+}
+
+#[test]
+fn should_refuse_to_store_a_contact_request_field_over_the_blob_cap() {
+    let mut oversized = request(contact(), owner());
+    oversized.encrypted_shielded_address = Some(vec![0; BLOB_SIZE_LIMIT_BYTES + 1]);
+
+    let mut conn = migrated_database();
+    let tx = conn.transaction().unwrap();
+    let error = contacts::apply(
+        &tx,
+        &WALLET_ID,
+        &ContactChangeSet {
+            incoming_requests: BTreeMap::from([(
+                received_key(),
+                ContactRequestEntry { request: oversized },
+            )]),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, WalletStorageError::BlobTooLarge { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn should_refuse_to_load_a_contact_request_field_over_the_blob_cap() {
+    let mut conn = migrated_database();
+    apply(
+        &mut conn,
+        &ContactChangeSet {
+            incoming_requests: BTreeMap::from([(
+                received_key(),
+                ContactRequestEntry {
+                    request: request(contact(), owner()),
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    conn.execute(
+        "UPDATE contacts SET incoming_encrypted_shielded_address = zeroblob(?1)",
+        params![(BLOB_SIZE_LIMIT_BYTES + 1) as i64],
+    )
+    .unwrap();
+
+    let error = contacts::load_state_for_test(&conn, &WALLET_ID, &LoadCtx::strict()).unwrap_err();
+
+    assert!(
+        matches!(error, WalletStorageError::BlobTooLarge { .. }),
+        "{error:?}"
+    );
 }
 
 #[test]
