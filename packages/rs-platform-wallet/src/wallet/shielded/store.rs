@@ -1035,6 +1035,16 @@ pub trait ShieldedStore: Send + Sync + 'static {
         index: u64,
     ) -> Result<(), Self::Error>;
 
+    /// Record the ledger covered by a completed pass for verification on restore.
+    fn record_rebuild_scan(
+        &self,
+        _id: SubwalletId,
+        _index: u64,
+        _fvk: &[u8; 96],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     // ── Per-subwallet lifecycle ────────────────────────────────────────
 
     /// Drop ALL in-memory per-subwallet state (decrypted notes,

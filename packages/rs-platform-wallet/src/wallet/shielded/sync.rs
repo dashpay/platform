@@ -1209,11 +1209,18 @@ where
     // and the `ScannedThisSession` balance source, which is exactly what
     // reaching the tip means.
     let new_index = scanned_to;
-    for (id, _) in subwallets {
-        let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
+    for (id, views) in subwallets {
+        let previous = watermarks.get(id).copied().unwrap_or(0);
+        let advanced = previous.max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
             .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        if advanced > previous || previous == 0 {
+            // Without durable coverage, restore will replay the scan.
+            if let Err(error) = store.record_rebuild_scan(*id, advanced, &views.to_fvk_bytes()) {
+                tracing::warn!(%error, "Could not record rebuilt shielded scan coverage");
+            }
+        }
         changeset.record_synced_index(*id, advanced);
     }
     // Drop the write lock before returning so the caller's

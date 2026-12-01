@@ -1865,14 +1865,12 @@ impl NetworkShieldedCoordinator {
             // carries the PRE-pass watermark; applying it unconditionally rewinds
             // the store below what the pass just scanned and forces a
             // full rescan on every subsequent pass until restart.
-            // The store's own value only ever comes from a completed
-            // scan or a prior restore, so taking the max is always
-            // safe; genuine rewinds (chain rollback handling, Clear)
-            // write the store directly rather than through restore.
+            // Accept host coverage only through a completed scan after a reset.
+            let index = store.verified_host_cursor(*id, registered_fvk, sub)?;
             store.restore_balance_metadata(
                 *id,
-                sub.last_synced_index,
-                sub.has_sync_state,
+                index.unwrap_or_default(),
+                index.is_some() && sub.has_sync_state,
                 !sub.notes.is_empty(),
             );
         }

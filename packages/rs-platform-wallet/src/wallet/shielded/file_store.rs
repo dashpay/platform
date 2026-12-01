@@ -22,6 +22,7 @@ use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retention};
 use rusqlite::OptionalExtension;
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
@@ -31,6 +32,7 @@ use super::store::{
     SubwalletState,
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
+use crate::changeset::ShieldedSubwalletStartState;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -41,6 +43,33 @@ const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielde
 /// A private payment journal row: the entry's commitment, which keys it, and
 /// the record's bytes ([`PrivatePaymentRecord::to_bytes`]).
 type JournalRow = ([u8; 32], Vec<u8>);
+
+fn scan_ledger_digest(
+    fvk: &[u8; 96],
+    index: u64,
+    notes: &[ShieldedNote],
+    outgoing: &[ShieldedOutgoingNote],
+) -> [u8; 32] {
+    let receipts: BTreeSet<_> = notes
+        .iter()
+        .filter(|note| note.position < index)
+        .map(|note| (note.position, note.cmx, note.nullifier, note.is_spent))
+        .collect();
+    let mut digest = Sha256::new();
+    digest.update(fvk);
+    digest.update((receipts.len() as u64).to_le_bytes());
+    for (position, cmx, nullifier, spent) in receipts {
+        digest.update(position.to_le_bytes());
+        digest.update(cmx);
+        digest.update(nullifier);
+        digest.update([u8::from(spent)]);
+    }
+    let outgoing: BTreeSet<_> = outgoing.iter().map(|note| note.cmx).collect();
+    for cmx in outgoing {
+        digest.update(cmx);
+    }
+    digest.finalize().into()
+}
 
 /// Error type for [`FileBackedShieldedStore`].
 #[derive(Debug)]
@@ -164,6 +193,8 @@ pub struct FileBackedShieldedStore {
     ///
     /// [`reset_commitment_tree`]: ShieldedStore::reset_commitment_tree
     max_checkpoints: usize,
+    /// A reset invalidated host cursors until their ledgers can be checked.
+    tree_was_reset: bool,
     /// Per-subwallet notes + sync state, keyed by `(wallet_id,
     /// account_index)`. Lazily populated on first use of an id. Every
     /// mutable access raises the balance change signal
@@ -535,6 +566,38 @@ impl FileBackedShieldedStore {
         })
     }
 
+    /// Return the portion of a host cursor backed by the rebuilt tree and ledger.
+    pub(super) fn verified_host_cursor(
+        &self,
+        id: SubwalletId,
+        fvk: &[u8; 96],
+        snapshot: &ShieldedSubwalletStartState,
+    ) -> Result<Option<u64>, FileShieldedStoreError> {
+        if !self.tree_was_reset {
+            return Ok(Some(snapshot.last_synced_index));
+        }
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("scan coverage mutex: {e}")))?;
+        let coverage: Option<(u32, Vec<u8>)> = conn
+            .query_row(
+                "SELECT end_index, ledger_digest FROM shielded_rebuild_scan
+                 WHERE wallet_id = ?1 AND account_index = ?2",
+                rusqlite::params![id.wallet_id.as_slice(), id.account_index],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read scan coverage: {e}")))?;
+        Ok(coverage.and_then(|(index, digest)| {
+            let index = u64::from(index);
+            (index <= snapshot.last_synced_index
+                && digest.as_slice()
+                    == scan_ledger_digest(fvk, index, &snapshot.notes, &snapshot.outgoing_notes))
+            .then_some(index)
+        }))
+    }
+
     /// Add restore provenance without downgrading a live scan or rewinding it.
     /// A positive legacy watermark also proves a prior scan even when an older
     /// Rust persister did not supply the new row-presence metadata.
@@ -729,14 +792,27 @@ impl FileBackedShieldedStore {
         // The largest commitment tree the store has held, raised at every open
         // and before every reset: never purged.
         pending_conn
-            .execute(
+            .execute_batch(
                 "CREATE TABLE IF NOT EXISTS shielded_store_meta (
                     key   TEXT    NOT NULL PRIMARY KEY,
                     value INTEGER NOT NULL
-                )",
-                [],
+                );
+                CREATE TABLE IF NOT EXISTS shielded_rebuild_scan (
+                    wallet_id     BLOB    NOT NULL,
+                    account_index INTEGER NOT NULL,
+                    end_index     INTEGER NOT NULL,
+                    ledger_digest BLOB    NOT NULL,
+                    PRIMARY KEY (wallet_id, account_index)
+                );",
             )
             .map_err(|e| FileShieldedStoreError::Storage(format!("create store meta: {e}")))?;
+        let tree_was_reset = pending_conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = 'tree_scan_reset')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read tree reset marker: {e}")))?;
         super::token_pool::create_tables(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create token pool tables: {e}"))
         })?;
@@ -749,6 +825,7 @@ impl FileBackedShieldedStore {
             tree: Mutex::new(tree),
             path,
             max_checkpoints,
+            tree_was_reset,
             subwallets: SignalledSubwallets::new(),
             pending_conn: Mutex::new(pending_conn),
             private_contact_payments: BTreeMap::new(),
@@ -1986,6 +2063,37 @@ impl ShieldedStore for FileBackedShieldedStore {
             .unwrap_or(0))
     }
 
+    fn record_rebuild_scan(
+        &self,
+        id: SubwalletId,
+        index: u64,
+        fvk: &[u8; 96],
+    ) -> Result<(), Self::Error> {
+        let Some(state) = self.subwallets.get(&id).filter(|_| self.tree_was_reset) else {
+            return Ok(());
+        };
+        let digest = scan_ledger_digest(fvk, index, &state.notes, &state.outgoing_notes);
+        let index = u32::try_from(index).map_err(|e| {
+            FileShieldedStoreError::Storage(format!("scan coverage exceeds checkpoint range: {e}"))
+        })?;
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("scan coverage mutex: {e}")))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO shielded_rebuild_scan
+             (wallet_id, account_index, end_index, ledger_digest) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                index,
+                digest.as_slice()
+            ],
+        )
+        .map_err(|e| FileShieldedStoreError::Storage(format!("write scan coverage: {e}")))?;
+        Ok(())
+    }
+
     fn set_last_synced_note_index(
         &mut self,
         id: SubwalletId,
@@ -2165,7 +2273,9 @@ impl ShieldedStore for FileBackedShieldedStore {
              DELETE FROM commitment_tree_checkpoints;
              DELETE FROM commitment_tree_shards;
              DELETE FROM commitment_tree_cap;
-             DELETE FROM shielded_tree_sync_height;",
+             DELETE FROM shielded_tree_sync_height;
+             DELETE FROM shielded_rebuild_scan;
+             INSERT OR IGNORE INTO shielded_store_meta (key, value) VALUES ('tree_scan_reset', 1);",
             "reset commitment tree tables",
         )
         .and_then(|()| {
@@ -2190,6 +2300,7 @@ impl ShieldedStore for FileBackedShieldedStore {
             }
         };
         *tree = replacement;
+        self.tree_was_reset = true;
 
         // Durably flush the DELETEs into the main database file with a
         // TRUNCATE checkpoint. This runs after COMMIT, outside the atomic

@@ -40,6 +40,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     ShieldedChangeSet, ShieldedSubwalletStartState, ShieldedSyncStartState,
 };
+use crate::manager::shielded_sync::WalletShieldedOutcome;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -566,6 +567,95 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     assert_eq!(host_note_values(&host, sub), vec![SECOND_VALUE]);
     assert_eq!(host_synced_index(&host, sub), Some(count + 1));
     let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_recover_a_missing_receipt_after_an_interrupted_rebuild() {
+    assert_rebuild_after_restart(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_a_complete_ledger_without_duplicates_after_an_interrupted_rebuild() {
+    assert_rebuild_after_restart(false).await;
+}
+
+async fn assert_rebuild_after_restart(missing_receipt: bool) {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let first = owned_note(&keys, FIRST_VALUE);
+    let second = owned_note(&keys, SECOND_VALUE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let original_host = Arc::new(RecordingPersistence::default());
+    let (sdk, count) = two_chunk_pool(&first, &second).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, original_host.clone()).await;
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1);
+    let mut snapshot = original_host.start_state();
+    let state = snapshot.per_subwallet.get_mut(&sub).expect("host ledger");
+    assert_eq!(state.last_synced_index, count + 1);
+    if missing_receipt {
+        state.notes.retain(|note| note.value != FIRST_VALUE);
+    }
+
+    coordinator
+        .rebuild_shielded_tree()
+        .await
+        .expect("reset tree");
+    assert_eq!(cancelled_pass(&coordinator, 1).await.success_count(), 0);
+    {
+        let store = coordinator.store().read().await;
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert!(store.witness(0).expect("prefix checkpoint").is_some());
+    }
+    drop(coordinator);
+
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .expect("restore old cursor");
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    let WalletShieldedOutcome::Ok(summary) = &pass.wallet_results[&WALLET] else {
+        panic!("rescan failed: {pass:?}");
+    };
+    let store = coordinator.store().read().await;
+    let notes = store.get_all_notes(sub).expect("notes");
+    assert_eq!(notes.len(), 2, "both receipts must be in the ledger");
+    let receipt = notes
+        .iter()
+        .find(|note| note.value == FIRST_VALUE)
+        .expect("prefix receipt");
+    assert!(store
+        .witness(receipt.position)
+        .expect("witness lookup")
+        .is_some());
+    assert_eq!(store.tree_size().unwrap(), count + 1);
+    assert_eq!(
+        summary.notes_result.total_new_notes(),
+        usize::from(missing_receipt)
+    );
+    drop(store);
+    drop(coordinator);
+
+    let coordinator = coordinator_at(sdk, &path, &keys, host.clone()).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .expect("restore after completion");
+    let store = coordinator.store();
+    let index = store.read().await.last_synced_note_index(sub).unwrap();
+    assert_eq!(index, if missing_receipt { 0 } else { count + 1 });
+    let updated = host.start_state();
+    coordinator
+        .restore_for_wallet(WALLET, &updated)
+        .await
+        .expect("restore committed ledger");
+    assert_eq!(
+        store.read().await.last_synced_note_index(sub).unwrap(),
+        count + 1
+    );
 }
 
 /// The receipt is in chunk 0 and the action that spends it in chunk 1.
