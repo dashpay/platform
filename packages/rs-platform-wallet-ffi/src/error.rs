@@ -967,8 +967,10 @@ pub enum PlatformWalletFFIResultCode {
     /// acknowledgement, once the user has been told the lock may be spent:
     /// Platform uses an outpoint once, so a spent lock is refused there
     /// (24 on the resume) and nothing is paid twice. Distinct from
-    /// [`Self::ErrorAssetLockAlreadyConsumed`] (24), a confirmed use: this
-    /// one is unknown, and the funds may still be unspent on Platform.
+    /// [`Self::ErrorAssetLockAlreadyConsumed`] (24), which says the wallet
+    /// will not use the lock again (it is not proof that Platform consumed
+    /// it): this one refuses only the assignment, until the user
+    /// acknowledges that the lock may already be spent.
     ErrorAssetLockConsumptionUnknown = 90,
 
     /// The named thing does not exist.

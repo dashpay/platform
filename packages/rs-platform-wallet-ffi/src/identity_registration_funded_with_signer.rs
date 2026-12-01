@@ -499,11 +499,12 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
 ///
 /// The persister records the recipient alone, in a round of its own, and
 /// only once that commits can a resume pay it. On success the identity is
-/// assigned. A refused backend write (a persistence error) leaves no
-/// assignment, and any identity may be assigned again. Other errors do not
-/// establish that the lock is unassigned (the round may have committed before
-/// the lock was found swept, consumed or recording another identity); read
-/// the tracked outpoint before offering another recipient.
+/// assigned. A refused backend write (a persistence error) stored nothing of
+/// this call, but the backend may already record another recipient (it
+/// refuses to overwrite one). Other errors do not establish that the lock is
+/// unassigned either (the round may have committed before the lock was found
+/// swept, consumed or recording another identity). After any error, read the
+/// tracked outpoint before offering another recipient.
 ///
 /// Errors: `ErrorAssetLockNotTracked` (23) for an unknown outpoint or one the
 /// wallet stopped tracking meanwhile, `ErrorAssetLockAlreadyConsumed` (24) for
