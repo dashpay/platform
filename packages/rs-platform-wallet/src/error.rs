@@ -1302,12 +1302,12 @@ pub enum PlatformWalletError {
     /// fetch/verify failure). The identity with `identity_id` may
     /// already exist on chain, so the caller must NOT treat it as unregistered: the slot stays held
     /// against re-submission and the spent notes' reservations are left in place, with the
-    /// recovery record saved before the broadcast (the next nullifier
-    /// sync reconciles them). `reason` carries the underlying SDK error for diagnostics.
+    /// recovery record saved before the broadcast (kept until a scan sees them spent or
+    /// the spend is proved never to execute). `reason` carries the underlying SDK error for diagnostics.
     #[error(
         "Shielded broadcast succeeded but its execution result could not be confirmed; \
          identity {identity_id} may already exist on chain — do not re-submit \
-         (it will appear after the next sync): {reason}"
+         (a later sync shows it if it was created): {reason}"
     )]
     ShieldedBroadcastUnconfirmed {
         identity_id: Identifier,
@@ -1388,7 +1388,8 @@ pub enum PlatformWalletError {
     /// notes' reservations are intentionally left in place rather than released — releasing them
     /// would invite re-selecting notes whose nullifiers may already be consumed. Their recovery
     /// record is saved before the broadcast, so a restart restores the reservations from it, and
-    /// the next sync reconciles the outcome. A shield from Platform addresses spends no notes and
+    /// both are kept until a scan sees the notes spent or the spend is proved never to execute. A
+    /// shield from an identity keeps its record until its output is seen. A shield from Platform addresses spends no notes and
     /// keeps no record: its activity row stays pending until the scan sees its note. `reason`
     /// carries the underlying SDK error for diagnostics.
     ///
@@ -1397,7 +1398,7 @@ pub enum PlatformWalletError {
     #[error(
         "Shielded {operation} was submitted but its execution result could not be \
          confirmed; it may already be executed on chain — do not re-submit \
-         (the next sync reconciles the outcome): {reason}"
+         (a sync can confirm it, but not seeing it yet does not prove it failed): {reason}"
     )]
     ShieldedSpendUnconfirmed {
         operation: &'static str,
@@ -2317,7 +2318,8 @@ pub enum PaymentDelivery {
     /// call may be run again is [`PlatformWalletError::is_retryable`].
     NotSent,
     /// The payment may have left the wallet and may execute, or already has:
-    /// wait for sync to settle it and do not offer a second payment.
+    /// reconcile it and do not offer a second payment. A sync that does not
+    /// show it yet does not prove it failed.
     MaybeSent,
     /// The payment holds the tracked asset lock at this outpoint: the lock
     /// may be on the network and its funds have left the spendable balance.

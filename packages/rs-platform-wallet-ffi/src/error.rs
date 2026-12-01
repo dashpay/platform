@@ -176,8 +176,7 @@ pub enum PlatformWalletFFIResultCode {
     /// have executed on chain, or may still execute. For a spend that consumes
     /// notes the wallet intentionally KEEPS the notes reserved and its
     /// recovery record, saved before the broadcast and restored after a
-    /// restart: the next nullifier sync promotes them to spent if the spend
-    /// landed, and the redrive and anchor-prune passes release them once it
+    /// restart: a nullifier sync that sees the spend promotes them to spent, and the redrive and anchor-prune passes release them once it
     /// provably never can. A shield from Platform addresses reserves nothing
     /// and keeps no record: its activity row stays pending until the scan
     /// sees its note. The host must NOT auto-retry: a retry would select

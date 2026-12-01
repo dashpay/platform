@@ -990,8 +990,8 @@ fn spend_result_code(
         // execution result couldn't be confirmed, so the host must NOT
         // re-submit. For the spend-based operations the notes stay reserved
         // wallet-side, with the recovery record saved before the broadcast;
-        // a shield from Platform addresses reserves nothing. Either way the
-        // next sync reconciles a transition that landed; the typed Display
+        // a shield from Platform addresses reserves nothing. Either way a
+        // sync can confirm a transition that landed, never rule it out by its absence; the typed Display
         // already carries the operation name and guidance.
         // A broadcast that may have been delivered reads the same: it may
         // still execute, so its notes and recovery record stay, and a host
@@ -1153,15 +1153,17 @@ fn is_preserved_signer_key_unavailable(error: &PlatformWalletError) -> bool {
 /// Post-panic guidance for the note-spending exports. Paired with
 /// `ErrorShieldedSpendUnconfirmed` in [`catch_spend_panic`].
 const SPEND_PANIC_GUIDANCE: &str = "The spend may or may not have been broadcast — do NOT \
-     retry; the next shielded sync reconciles the outcome.";
+     retry until the original operation is reconciled: a shielded sync can confirm it, but \
+     not seeing it yet does not prove it failed.";
 
 /// [`catch_panic_to_code`] specialized for the note-spending exports.
 ///
 /// The panic is mapped to [`PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed`], NOT to
 /// a definitive failure code: a panic can strike after the notes were reserved and even after the
 /// transition was broadcast, so the outcome is genuinely ambiguous. That code's contract is
-/// exactly the conservative one this needs — the host must not auto-retry, the reservation stays
-/// in place, and the next nullifier sync reconciles whether the spend landed. The result's
+/// exactly the conservative one this needs — the host must not auto-retry, a reservation
+/// already taken stays in place. A sync can confirm an operation that landed, but one that does not
+/// see it proves nothing (a shield from Platform addresses keeps no record at all). The result's
 /// payment class is the wallet's [`panicked_payment_class`]; this guard only marshals it.
 pub(crate) fn catch_spend_panic(
     operation: &str,
@@ -1371,8 +1373,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
         check_ptr!(signer_identity_handle);
         check_ptr!(out_identity_id);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime(IDENTITY_CREATE_FROM_POOL_OPERATION) {
             return result;
         }
@@ -1614,8 +1616,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
         check_ptr!(wallet_id_bytes);
         check_ptr!(signer_address_handle);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime("shielded shield") {
             return result;
         }
@@ -1685,7 +1687,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
 /// shielded scan observes the note on-chain. A result proof that is not this
 /// identity's balance proof, or a failure verdict the proven identity nonce
 /// cannot rule out, is reported as `ErrorShieldedSpendUnconfirmed` (the
-/// transition may have executed; do not resubmit, the next sync reconciles).
+/// transition may have executed; do not resubmit. A sync that does not show it
+/// yet does not prove it failed).
 ///
 /// A signer that reports the TRANSFER key unavailable surfaces as code 31
 /// (`ErrorSigningKeyUnavailable`), the same key-repair signal the other
@@ -1713,8 +1716,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
         check_ptr!(identity_id);
         check_ptr!(signer_identity_handle);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime("shielded shield from identity") {
             return result;
         }
@@ -1786,7 +1789,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
 /// post-debit balance, written only on success. A result proof that is not this
 /// identity's balance proof, or a failure verdict the proven identity nonce
 /// cannot rule out, is reported as `ErrorShieldedSpendUnconfirmed` (the
-/// transition may have executed; do not resubmit, the next sync reconciles).
+/// transition may have executed; do not resubmit. A sync that does not show it
+/// yet does not prove it failed).
 ///
 /// An identity whose proved balance is below `amount` plus the shielded
 /// identity-debit fee floor (`platform_wallet_shielded_estimate_fee` kind 3, two
@@ -4998,6 +5002,30 @@ mod tests {
             message.contains("do NOT retry"),
             "the message must carry the do-not-retry guidance: {message}"
         );
+        assert!(
+            !message.contains("next") && message.contains("does not prove it failed"),
+            "the message must not promise that one sync settles the outcome: {message}"
+        );
+    }
+
+    /// Neither unconfirmed shielded error promises that one sync settles it.
+    #[test]
+    fn unconfirmed_shielded_errors_promise_no_sync_verdict() {
+        let unconfirmed = [
+            PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: "shield",
+                reason: "timeout".to_string(),
+            },
+            PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                identity_id: Identifier::from([1; 32]),
+                reason: "timeout".to_string(),
+            },
+        ];
+        for error in unconfirmed {
+            let message = error.to_string();
+            assert!(message.contains("do not re-submit"), "{message}");
+            assert!(!message.contains("next sync"), "{message}");
+        }
     }
 
     /// A panic inside the CoinJoin-drain funding export must NOT unwind into the `extern "C"`
@@ -5847,7 +5875,7 @@ mod tests {
                 result.payment_delivery,
                 PlatformWalletFFIPaymentDelivery::Unknown
             );
-            assert!(message_of(result).contains("inside a wallet callback"));
+            assert!(message_of(result).contains("outside any Tokio runtime"));
         }
         for (result, operation) in results.iter().zip([
             "shielded shield",

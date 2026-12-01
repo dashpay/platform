@@ -97,8 +97,8 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_signer(
         check_ptr!(signer_address_handle);
         check_ptr!(core_signer_handle);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime("platform-address funding") {
             return result;
         }
@@ -218,8 +218,8 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_sig
         check_ptr!(signer_address_handle);
         check_ptr!(core_signer_handle);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime("resumed platform-address funding") {
             return result;
         }
@@ -419,8 +419,8 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
         check_ptr!(signer_address_handle);
         check_ptr!(core_signer_handle);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime("external platform-address funding") {
             return result;
         }
@@ -575,8 +575,8 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
         check_ptr!(signer_address_handle);
         check_ptr!(core_signer_handle);
 
-        // Blocking on the runtime panics on one of its threads (a host calling
-        // from a wallet callback): refused before anything is built.
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
         if let Err(result) = ensure_not_on_runtime("resumed external platform-address funding") {
             return result;
         }
