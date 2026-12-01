@@ -2102,10 +2102,14 @@ fn load_wallet_snapshot(
         ctx,
     )
     .map_err(|e| {
-        PersistenceError::backend(format!(
-            "asset-lock funding pool rehydration failed for {}: {e}",
-            hex::encode(wallet_id)
-        ))
+        // Kept typed (its kind and source survive for a caller that
+        // inspects them); the wallet it stopped is named here.
+        tracing::warn!(
+            wallet_id = %hex::encode(wallet_id),
+            error = %e,
+            "asset-lock funding pool rehydration failed"
+        );
+        PersistenceError::from(e)
     })?;
     if account_manifest
         .provider

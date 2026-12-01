@@ -476,19 +476,24 @@ impl PlatformAddressWallet {
         // included — so a lock built to pay a third party pays it or no one,
         // and is never consumed back into the wallet. An owned funding
         // records nothing.
-        let recipient = match ownership {
+        let requested = match ownership {
             RecipientOwnership::AllOwned => None,
-            RecipientOwnership::ExternalExplicitOutputs => {
-                Some(AssetLockRecipient::PlatformAddresses(
-                    PlatformAddressRecipients::new(addresses.clone()).map_err(|error| {
-                        PlatformWalletError::AddressOperation(format!(
-                            "the recipients cannot be recorded with the asset lock; nothing was \
-                             built: {error}"
-                        ))
-                    })?,
-                ))
-            }
+            RecipientOwnership::ExternalExplicitOutputs => Some(
+                PlatformAddressRecipients::new(addresses.clone()).map_err(|error| {
+                    PlatformWalletError::AddressOperation(format!(
+                        "the recipients cannot be recorded with the asset lock; nothing was \
+                         built: {error}"
+                    ))
+                })?,
+            ),
         };
+        let recipient = requested.clone().map(AssetLockRecipient::PlatformAddresses);
+        // The ChainLock fallback checks the row again. A lock this call builds
+        // for an external funding records its payees, so its row must still do
+        // so there, as one resumed to its recorded recipients must.
+        let recipients_must_be_recorded = recipients_from_row
+            || (requested.is_some()
+                && !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. }));
 
         // Step 2: resolve funding. `AssetLockAddressTopUp` selects the
         // BIP44 funding family for the Core asset-lock tx. The
@@ -529,7 +534,12 @@ impl PlatformAddressWallet {
                 );
                 let (chain_proof, path) = self
                     .asset_locks
-                    .resolve_chain_proof_after_is_timeout(&out_point, None)
+                    .resolve_platform_address_chain_proof_after_is_timeout(
+                        &out_point,
+                        None,
+                        requested.as_ref(),
+                        recipients_must_be_recorded,
+                    )
                     .await?;
                 ResolvedFunding {
                     proof: chain_proof,

@@ -2,7 +2,7 @@
 
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::runtime;
+use crate::runtime::{ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return};
 
 /// C-compatible tracked asset lock entry.
@@ -45,20 +45,20 @@ pub struct TrackedAssetLockFFI {
     /// The identity a resume of this lock pays, valid only when
     /// `has_identity_recipient` is true (all zero otherwise).
     pub identity_recipient_32: [u8; 32],
-    /// An unbound identity top-up that records no identity and that the
-    /// wallet knows is not consumed (a live status: Built, Broadcast,
-    /// InstantSendLocked or ChainLocked): no resume pays it until the user
-    /// assigns it a recipient with
+    /// An unbound identity top-up that records no identity and has a live
+    /// status (Built, Broadcast, InstantSendLocked or ChainLocked): no resume
+    /// pays it until the user assigns it a recipient with
     /// `platform_wallet_assign_identity_top_up_recipient`. Hosts list it for
-    /// the user rather than resuming it into one of their identities.
+    /// the user rather than resuming it into one of their identities. The
+    /// assignment needs `acknowledge_unknown_consumption`: the lock was not
+    /// built with a recipient, so Platform may already have used it
+    /// (`ErrorAssetLockConsumptionUnknown` (90) without it).
     ///
     /// False for a recipient-less lock with status `RecoveredFromChain`
     /// (status 5), which every past top-up rebuilt from the chain after a
-    /// restore from the seed carries: Platform may have consumed it long ago,
-    /// and no query tells the wallet whether it did, so hosts must not
-    /// present it as recoverable. Assigning one is refused with
-    /// `ErrorAssetLockConsumptionUnknown` (90) and nothing is assigned; its key
-    /// stays with the wallet until a consumption check exists.
+    /// restore from the seed carries: Platform has most likely used it, and no
+    /// query tells the wallet whether it did, so hosts should not present it
+    /// as recoverable. It may still be assigned with the acknowledgement.
     pub identity_recipient_unassigned: bool,
     /// Whether the lock is an external Platform-address funding (funding type
     /// 4) that recorded the addresses it pays (read them with
@@ -192,13 +192,46 @@ pub unsafe extern "C" fn platform_wallet_get_asset_lock_platform_address_recipie
     out_recipients: *mut *mut AssetLockPlatformAddressRecipientFFI,
     out_count: *mut usize,
 ) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "asset-lock recipients read",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        "Nothing was changed.",
+        || unsafe {
+            read_recipients(
+                wallet_handle,
+                txid,
+                vout,
+                out_found,
+                out_recipients,
+                out_count,
+            )
+        },
+    )
+}
+
+unsafe fn read_recipients(
+    wallet_handle: Handle,
+    txid: *const [u8; 32],
+    vout: u32,
+    out_found: *mut bool,
+    out_recipients: *mut *mut AssetLockPlatformAddressRecipientFFI,
+    out_count: *mut usize,
+) -> PlatformWalletFFIResult {
     check_ptr!(txid);
     check_ptr!(out_found);
     check_ptr!(out_recipients);
     check_ptr!(out_count);
 
+    let txid = *txid;
+    *out_found = false;
+    *out_recipients = std::ptr::null_mut();
+    *out_count = 0;
+    // Blocking on the runtime panics on one of its own threads.
+    if let Err(result) = ensure_not_on_runtime("asset-lock recipients read") {
+        return result;
+    }
     let out_point = dashcore::OutPoint {
-        txid: dashcore::Txid::from_byte_array(*txid),
+        txid: dashcore::Txid::from_byte_array(txid),
         vout,
     };
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -208,8 +241,6 @@ pub unsafe extern "C" fn platform_wallet_get_asset_lock_platform_address_recipie
     let recorded = runtime().block_on(asset_locks.tracked_platform_address_recipients(&out_point));
 
     *out_found = recorded.is_some();
-    *out_recipients = std::ptr::null_mut();
-    *out_count = 0;
     if let Some(recorded) = recorded {
         let recipients: Vec<AssetLockPlatformAddressRecipientFFI> = recorded
             .as_map()

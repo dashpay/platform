@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **59**
+Capabilities tracked: **63**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 36 | 20 | 2 | 1 |
-| Swift | Example app | 6 | 38 | 5 | 10 |
-| Kotlin | SDK | 31 | 22 | 5 | 1 |
-| Kotlin | Example app | 7 | 35 | 6 | 11 |
+| Swift | SDK | 40 | 21 | 1 | 1 |
+| Swift | Example app | 7 | 40 | 6 | 10 |
+| Kotlin | SDK | 31 | 23 | 8 | 1 |
+| Kotlin | Example app | 7 | 35 | 10 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 22 | 35 |
-| Kotlin | 9 | 20 | 30 |
+| Swift | 2 | 22 | 39 |
+| Kotlin | 9 | 20 | 34 |
 
 ## Capability status
 
@@ -55,7 +55,8 @@ Capabilities tracked: **59**
 | `contracts.update_preview` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `documents.private_document_entries_read` | partial / partial / not_applicable | supported / partial / not_applicable |
 | `documents.private_document_entry_create` | partial / partial / required | partial / partial / required |
-| `tokens.config_update_refreshed_contract` | unsupported / unsupported / not_applicable | supported / partial / not_applicable |
+| `tokens.config_update_refreshed_contract` | supported / partial / not_applicable | supported / partial / not_applicable |
+| `tokens.marketplace_trade_mode_update` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `tokens.max_supply_proposal_discovery` | partial / partial / not_applicable | partial / partial / not_applicable |
 | `core.immature_balance_display` | supported / supported / not_applicable | supported / supported / not_applicable |
 | `security.key_security_policy_alias_split` | not-applicable / not-applicable / not_applicable | supported / supported / tested |
@@ -63,6 +64,7 @@ Capabilities tracked: **59**
 | `persistence.pending_identity_key_repair` | unsupported / unsupported / not_applicable | supported / not-applicable / tested |
 | `errors.signing_key_unavailable_discriminator` | supported / not-applicable / not_applicable | supported / not-applicable / not_applicable |
 | `shielded.core_wallet_drain` | supported / partial / tested | supported / partial / tested |
+| `shielded.spend_plan` | supported / unsupported / not_applicable | unsupported / unsupported / not_applicable |
 | `network.adaptive_quorum_source` | supported / supported / tested | supported / supported / tested |
 | `contracts.moderation_reads` | supported / supported / not_applicable | supported / supported / not_applicable |
 | `contracts.fee_claim` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
@@ -83,6 +85,8 @@ Capabilities tracked: **59**
 | `dashpay.profile_payment_addresses` | partial / partial / not_applicable | partial / partial / tested |
 | `dashpay.shielded_tips` | supported / partial / required | supported / partial / required |
 | `shielded.shield_from_identity_to_recipient` | supported / unsupported / not_applicable | supported / unsupported / not_applicable |
+| `network.masternodes_by_voting_key` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
+| `voting.emergency_switches` | partial / unsupported / not_applicable | partial / unsupported / not_applicable |
 
 Source: [`docs/sdk/sdk-parity-manifest.json`](../../docs/sdk/sdk-parity-manifest.json).
 Detailed legacy view mapping remains in [`PARITY.md`](PARITY.md), but its manual totals are not authoritative.

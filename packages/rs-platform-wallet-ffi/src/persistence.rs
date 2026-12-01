@@ -1426,7 +1426,9 @@ pub struct PersistenceCallbacks {
     // wallet; the outer `wallet_id` argument on the `store`
     // callback identifies the wallet the changeset originated from
     // (always identical to every entry's nested `wallet_id`).
-    /// Per-subwallet decrypted notes upserts.
+    /// Per-subwallet decrypted notes upserts. An upsert must keep an
+    /// existing row's spent flag (see
+    /// [`ShieldedNoteFFI`](crate::shielded_persistence::ShieldedNoteFFI)).
     #[cfg(feature = "shielded")]
     pub on_persist_shielded_notes_fn: Option<
         unsafe extern "C" fn(
@@ -4431,6 +4433,10 @@ impl PlatformWalletPersistence for FFIPersister {
             if let Some(cb) = self
                 .tracked_masternodes_callbacks
                 .load_asset_lock_platform_address_recipients
+                .filter(|_| {
+                    self.persistence_capabilities()
+                        .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
+                })
             {
                 load_asset_lock_platform_address_recipients(
                     cb,
@@ -12641,6 +12647,98 @@ mod tests {
             attested,
             extensions,
         ));
+    }
+
+    /// The recipients loader runs only for a host that attests the contract:
+    /// a failing loader that is merely wired must not abort the wallet load,
+    /// one the host attests must.
+    #[test]
+    fn should_call_the_platform_address_recipients_loader_only_when_attested() {
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+
+        unsafe extern "C" fn load_wallet(
+            context: *mut c_void,
+            entries: *mut *const WalletRestoreEntryFFI,
+            count: *mut usize,
+        ) -> i32 {
+            *entries = context.cast();
+            *count = 1;
+            0
+        }
+        unsafe extern "C" fn failing_loader(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut u8,
+            _: usize,
+            _: *mut usize,
+        ) -> i32 {
+            -1
+        }
+        unsafe extern "C" fn persist_recipients(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let entry = platform_wallet::changeset::AssetLockEntry {
+            out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([6; 32]), 0),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: platform_wallet::AssetLockStatus::Broadcast,
+            proof: None,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            platform_address_recipients: None,
+        };
+        let (entries, _storage) = build_asset_lock_entries(&[&entry]);
+        let wallet = WalletRestoreEntryFFI {
+            wallet_id: [42; 32],
+            tracked_asset_locks: entries.as_ptr(),
+            tracked_asset_locks_count: entries.len(),
+            ..Default::default()
+        };
+        for attested in [false, true] {
+            let declared = if attested {
+                PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
+                    .union(PersistenceCapabilities::ATOMIC_CHANGESETS)
+            } else {
+                PersistenceCapabilities::ATOMIC_CHANGESETS
+            };
+            let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: std::ptr::addr_of!(wallet).cast_mut().cast(),
+                    on_changeset_begin_fn: Some(noop_begin),
+                    on_changeset_end_fn: Some(noop_end),
+                    on_persist_asset_locks_fn: Some(noop_asset_locks),
+                    on_load_wallet_list_fn: Some(load_wallet),
+                    on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                    ..Default::default()
+                },
+                declared,
+                PersistenceExtensionCallbacks {
+                    persist_asset_lock_platform_address_recipients: Some(persist_recipients),
+                    load_asset_lock_platform_address_recipients: Some(failing_loader),
+                    ..Default::default()
+                },
+            );
+            let loaded = persister.load();
+            assert_eq!(loaded.is_err(), attested, "attested={attested}");
+        }
     }
 
     #[test]

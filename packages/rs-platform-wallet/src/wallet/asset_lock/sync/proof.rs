@@ -1954,6 +1954,7 @@ mod chain_lock_wait_tests {
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::{BlockHash, InstantLock, Network, OutPoint, Transaction, TxIn, Txid};
+    use dpp::address_funds::PlatformAddress;
     use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
     use dpp::prelude::AssetLockProof;
@@ -1967,7 +1968,7 @@ mod chain_lock_wait_tests {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use tokio::sync::{Notify, RwLock};
 
-    use crate::changeset::PlatformWalletPersistence;
+    use crate::changeset::{PlatformAddressRecipients, PlatformWalletPersistence};
     use crate::error::PlatformWalletError;
     use crate::test_support::AlwaysOkBroadcaster;
     use crate::test_support::{
@@ -2294,6 +2295,23 @@ mod chain_lock_wait_tests {
         proof: Option<AssetLockProof>,
         locator: Option<Arc<dyn MinedHeightLocator>>,
     ) -> OkCtx {
+        ok_ctx_of_type(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            context,
+            status,
+            proof,
+            locator,
+        )
+        .await
+    }
+
+    async fn ok_ctx_of_type(
+        funding_type: AssetLockFundingType,
+        context: TransactionContext,
+        status: AssetLockStatus,
+        proof: Option<AssetLockProof>,
+        locator: Option<Arc<dyn MinedHeightLocator>>,
+    ) -> OkCtx {
         let (wallet_manager, wallet_id, generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
         let sdk = Arc::new(
@@ -2319,13 +2337,7 @@ mod chain_lock_wait_tests {
         // credit-output key from its special-transaction payload, so a
         // hand-built transaction cannot stand in here.
         let (transaction, _path) = manager
-            .build_asset_lock_transaction(
-                1_000_000,
-                0,
-                AssetLockFundingType::AssetLockShieldedAddressTopUp,
-                0,
-                &signer,
-            )
+            .build_asset_lock_transaction(1_000_000, 0, funding_type, 0, &signer)
             .await
             .expect("build asset lock");
         let out_point = OutPoint::new(transaction.txid(), 0);
@@ -2357,7 +2369,7 @@ mod chain_lock_wait_tests {
                     out_point,
                     transaction,
                     account_index: 0,
-                    funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                    funding_type,
                     identity_index: 0,
                     amount: 1_000_000,
                     status,
@@ -3543,6 +3555,125 @@ mod chain_lock_wait_tests {
         let row = ok_tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
         assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    }
+
+    /// The Platform-address fallback checks the row again after the ChainLock
+    /// wait: it hands the proof only to the funding the row records, and never
+    /// for a consumed row or one of another type.
+    #[tokio::test(start_paused = true)]
+    async fn should_reauthorize_a_platform_address_row_after_the_is_timeout_fallback() {
+        let payees = |tag: u8| {
+            PlatformAddressRecipients::new(
+                [
+                    (PlatformAddress::P2pkh([tag; 20]), Some(1_000_000)),
+                    (PlatformAddress::P2pkh([0x01; 20]), None),
+                ]
+                .into(),
+            )
+            .expect("recipients")
+        };
+        let address = AssetLockFundingType::AssetLockAddressTopUp;
+        let shielded = AssetLockFundingType::AssetLockShieldedAddressTopUp;
+        // (row type, row recipients, requested, must be recorded, allowed)
+        let cases = [
+            (address, Some(payees(1)), Some(payees(1)), true, true),
+            (address, None, None, false, true),
+            (address, Some(payees(2)), Some(payees(1)), false, false),
+            (address, Some(payees(2)), None, false, false),
+            (address, None, Some(payees(1)), true, false),
+            (shielded, None, None, false, false),
+        ];
+        for (index, (funding_type, recorded, requested, must_be_recorded, allowed)) in
+            cases.into_iter().enumerate()
+        {
+            for consumed in [false, true] {
+                let locator = ScriptedLocator::new(vec![mined(140)]);
+                let ctx = ok_ctx_of_type(
+                    funding_type,
+                    TransactionContext::Mempool,
+                    AssetLockStatus::Broadcast,
+                    None,
+                    Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+                )
+                .await;
+                set_ok_wallet_chain_lock(&ctx, 150).await;
+                {
+                    let mut wm = ctx.wallet_manager.write().await;
+                    let row = wm
+                        .get_wallet_info_mut(&ctx.wallet_id)
+                        .expect("wallet")
+                        .tracked_asset_locks
+                        .get_mut(&ctx.out_point)
+                        .expect("tracked");
+                    row.platform_address_recipients = recorded.clone();
+                    if consumed {
+                        row.status = AssetLockStatus::Consumed;
+                    }
+                }
+                let result = tokio::time::timeout(
+                    Duration::from_secs(900),
+                    ctx.manager
+                        .resolve_platform_address_chain_proof_after_is_timeout(
+                            &ctx.out_point,
+                            None,
+                            requested.as_ref(),
+                            must_be_recorded,
+                        ),
+                )
+                .await
+                .expect("the fallback returns");
+                assert_eq!(
+                    result.is_ok(),
+                    allowed && !consumed,
+                    "case {index}, consumed={consumed}: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// The lock is out, so a row or wallet removed before the fallback is the
+    /// unknown outcome, never not-found: a new funding would pay twice.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_a_row_lost_before_the_address_fallback_as_unknown() {
+        for remove_wallet in [false, true] {
+            let locator = ScriptedLocator::new(vec![mined(140)]);
+            let ctx = ok_ctx(
+                TransactionContext::Mempool,
+                AssetLockStatus::Broadcast,
+                None,
+                Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+            )
+            .await;
+            set_ok_wallet_chain_lock(&ctx, 150).await;
+            {
+                let mut wm = ctx.wallet_manager.write().await;
+                if remove_wallet {
+                    wm.remove_wallet(&ctx.wallet_id).expect("wallet removed");
+                } else {
+                    wm.get_wallet_info_mut(&ctx.wallet_id)
+                        .expect("wallet")
+                        .tracked_asset_locks
+                        .remove(&ctx.out_point)
+                        .expect("tracked");
+                }
+            }
+            let result = ctx
+                .manager
+                .resolve_platform_address_chain_proof_after_is_timeout(
+                    &ctx.out_point,
+                    Some(Duration::from_secs(60)),
+                    None,
+                    false,
+                )
+                .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
+                ),
+                "remove_wallet={remove_wallet}: {result:?}"
+            );
+        }
     }
 
     /// A resumed row whose record is still in memory but has no height (SPV
