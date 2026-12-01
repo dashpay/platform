@@ -15,7 +15,7 @@
 pub(in crate::data_contract) mod contract;
 mod roles;
 
-pub use contract::role_source_error;
+pub use contract::{role_source_error, role_where_referenced_side_error, RoleWhereRefusal};
 pub use roles::parsed_role_declaration;
 
 use crate::data_contract::config::v3::DataContractConfigGettersV3;

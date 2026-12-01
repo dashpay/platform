@@ -723,8 +723,8 @@ fn seniors_post() -> Option<Value> {
 }
 
 /// A role's `where` reads the member it finds as a `refersTo`'s does, and is held to what the
-/// member type can hold: across kinds a `notEqual` would always hold and the narrowing would
-/// mean nothing.
+/// referring type's values can match: across kinds a `notEqual` would always hold and the
+/// narrowing would mean nothing. What the member type alone decides is the contract parse's.
 #[tokio::test]
 async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
@@ -742,20 +742,10 @@ async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
         "a nickname compared with the event's alias",
     );
 
-    for (nonce, (what, where_entries)) in (2u64..).zip([
-        (
-            "a string compared with an integer",
-            json!({ "nickname": { "notEqual": "minLevel" } }),
-        ),
-        (
-            "a property the member type does not define",
-            json!({ "rank": { "const": "senior" } }),
-        ),
-        (
-            "a literal of another kind",
-            json!({ "nickname": { "const": 7 } }),
-        ),
-    ]) {
+    for (nonce, (what, where_entries)) in (2u64..).zip([(
+        "a string compared with an integer",
+        json!({ "nickname": { "notEqual": "minLevel" } }),
+    )]) {
         let (state_transition, _) = create_transition_with_nonce(
             &owner,
             parsed(&club_with_senior(where_entries, seniors_post())),
@@ -948,8 +938,9 @@ async fn should_check_a_by_id_role_leaf_naming_another_contract() {
 }
 
 /// A role no type names has no referring type yet, but its `where` entries are still judged on
-/// the side they read of the found document: a property the found type lacks, or a literal it
-/// cannot hold, is refused at the create, in the contract or in another one.
+/// the side they read of the found document: a property another contract's type lacks, or a
+/// literal it cannot hold, is refused at the create. The contract parse judges the same of a
+/// role reading the contract's own types.
 #[tokio::test]
 async fn should_check_the_referenced_side_of_a_role_no_type_names() {
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
@@ -976,13 +967,6 @@ async fn should_check_the_referenced_side_of_a_role_no_type_names() {
         (
             "a literal another contract's property cannot hold",
             foreign_with_where(json!({ "name": { "const": 7 } })),
-        ),
-        (
-            "the contract's own type without the property",
-            unnamed(club_with_senior(
-                json!({ "rank": { "const": "senior" } }),
-                None,
-            )),
         ),
     ]) {
         let (state_transition, _) =

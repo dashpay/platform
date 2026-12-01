@@ -5,7 +5,7 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::document_type::array::TypedArrayProperty;
 use dpp::data_contract::document_type::class_methods::{
     parsed_role_declaration, referenced_peer_kind_mismatch, referenced_reads_error,
-    role_source_error, where_condition_literal_error,
+    role_source_error, role_where_referenced_side_error, where_condition_literal_error,
 };
 use dpp::data_contract::document_type::permissions::{
     DocumentTypePermissionsGetters, RoleDocumentById, RoleDocumentKind, RoleLeaf,
@@ -688,11 +688,13 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
 /// * as a `refersTo` leaf naming that contract is ([`validate_reference_target_declaration_v1`]),
 ///   once with each document type naming the role as the referring one, whose values fill the
 ///   leaf's keys and `where` entries; a by-id leaf as a `refersTo` by id. For a leaf in the
-///   contract this is what the contract parse does not judge: that each `where` entry can hold,
-///   so that, across kinds, a `notEqual` does not always hold;
-/// * a role no type names yet without a referring type: the found type exists, a `findBy`
-///   names a unique index of it, an `inList` list qualifies, its `where` entries can hold on
-///   that side;
+///   contract this is what the contract parse does not judge: that each `where` entry can hold
+///   against the referring type's values, so that, across kinds, a `notEqual` does not always
+///   hold;
+/// * a role no type names yet, in another contract, without a referring type: the found type
+///   exists, a `findBy` names a unique index of it, an `inList` list qualifies, its `where`
+///   entries can hold on that side ([`role_where_referenced_side_error`], which the contract
+///   parse applies to a leaf in the contract);
 /// * then by the rules of a role ([`role_source_error`]): the found type of the kind the leaf
 ///   declares and neither indexOnly nor private, its `findBy` keys frozen once written, nothing
 ///   read under a field its moderators change, the actor equal only to an identifier.
@@ -766,25 +768,9 @@ fn validate_role_leaves_v1(
                     return Ok(result);
                 }
             }
+            // The contract parse judged the rest of a leaf in the contract itself, its where
+            // entries on the side they read included
             let Some(foreign_contract_id) = foreign_contract_id else {
-                // A role no type names, in the contract itself: its where entries on the side
-                // they read of the found type
-                if naming_types.is_empty() {
-                    if let Some(found_type) =
-                        contract.document_type_optional_for_name(leaf.document_type_name())
-                    {
-                        let result = referenced_where_error_v1(
-                            contract,
-                            found_type,
-                            &as_reference,
-                            &declaration_path,
-                            platform_version,
-                        )?;
-                        if !result.is_valid() {
-                            return Ok(result);
-                        }
-                    }
-                }
                 continue;
             };
             if !is_create {
@@ -854,7 +840,7 @@ fn validate_role_leaves_v1(
                 let result = referenced_where_error_v1(
                     &fetch_info.contract,
                     found_type,
-                    &as_reference,
+                    leaf,
                     &declaration_path,
                     platform_version,
                 )?;
@@ -873,110 +859,44 @@ fn validate_role_leaves_v1(
     Ok(SimpleConsensusValidationResult::new())
 }
 
-/// Checks the `where` entries of the role leaf `as_reference`, of a role no type names yet, on
-/// the side they read of the found type `referenced_document_type`, of `referenced_contract`,
-/// as the per-leaf check does with a referring type ([`validate_reference_target_declaration_v1`],
-/// 40126): each reads a property the type defines and stores (or a system value it records),
-/// one holding a single value unless a `contains` or `containsAll` reads a typed array of it; a
-/// literal is one that property can hold; an ordering compares integers; the writer, the
-/// acting identity, faces an identifier. What the referring side holds is judged once a type
-/// names the role.
+/// Checks the `where` entries of the role leaf `leaf`, of a role no type names yet, on the side
+/// they read of `referenced_document_type`, of the stored contract `referenced_contract`, with
+/// the predicate the contract parse applies to the leaves of the contract itself
+/// ([`role_where_referenced_side_error`], 40126). What the referring side holds is judged once a
+/// type names the role.
 fn referenced_where_error_v1(
     referenced_contract: &DataContract,
     referenced_document_type: DocumentTypeRef,
-    as_reference: &DocumentPropertyReferenceTarget,
+    leaf: RoleLeaf,
     declaration_path: &str,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
-    let Some(declaration) = as_reference.as_any_document_reference() else {
-        return Ok(SimpleConsensusValidationResult::new());
-    };
-    let invalid = |referring: String, referenced: &str, reason: &str| {
-        SimpleConsensusValidationResult::new_with_error(
+    let records_creator_id = referenced_document_type
+        .should_use_creator_id(
+            referenced_contract.system_version_type(),
+            referenced_contract.config().version(),
+            platform_version,
+        )
+        .map_err(Error::Protocol)?;
+    let refusal = role_where_referenced_side_error(
+        leaf,
+        referenced_document_type,
+        records_creator_id,
+        referenced_contract.schema_defs(),
+    )
+    .map_err(|error| Error::Protocol(error.into()))?;
+    Ok(match refusal {
+        None => SimpleConsensusValidationResult::new(),
+        Some(refusal) => SimpleConsensusValidationResult::new_with_error(
             ReferencedDocumentPropertyAgreementInvalidError::new(
                 declaration_path.to_string(),
-                referring,
-                referenced.to_string(),
-                reason.to_string(),
+                refusal.entry,
+                refusal.referenced,
+                refusal.reason,
             )
             .into(),
-        )
-    };
-    for (referring_property, referenced_property) in declaration.property_agreement {
-        if let Some(reason) = referenced_side_error(
-            referenced_contract,
-            referenced_document_type,
-            referenced_property,
-            platform_version,
-        )? {
-            return Ok(invalid(
-                referring_property.clone(),
-                referenced_property,
-                reason,
-            ));
-        }
-    }
-    for (referenced_property, condition) in declaration.where_conditions {
-        let invalid = |reason: &str| invalid(condition.to_string(), referenced_property, reason);
-        if let Some(reason) = referenced_side_error(
-            referenced_contract,
-            referenced_document_type,
-            referenced_property,
-            platform_version,
-        )? {
-            return Ok(invalid(reason));
-        }
-        if condition.reads_a_list() {
-            let Some(referenced) = typed_array_property(
-                referenced_document_type.flattened_properties(),
-                referenced_property,
-            ) else {
-                return Ok(invalid(
-                    "contains and containsAll read the elements of a typed array, and the \
-                     referenced property is none",
-                ));
-            };
-            if let Some(reason) = list_element_error(referenced) {
-                return Ok(invalid(reason));
-            }
-            continue;
-        }
-        let Some(literal_kind) =
-            WhereLiteralKind::of_referenced(referenced_document_type, referenced_property)
-        else {
-            return Ok(invalid(
-                "the referenced property holds no single value a where entry compares: a \
-                 float, an object or an array",
-            ));
-        };
-        if let Some(reason) = where_condition_literal_error(
-            referenced_document_type,
-            referenced_contract.schema_defs(),
-            referenced_property,
-            literal_kind,
-            condition,
-        )
-        .map_err(|error| Error::Protocol(error.into()))?
-        {
-            return Ok(invalid(&reason));
-        }
-        match condition {
-            WhereCondition::NotEqual(WhereNotEqualBound::Writer)
-                if literal_kind != WhereLiteralKind::Identifier =>
-            {
-                return Ok(invalid(
-                    "$ownerId, the writer, is an identifier, so the referenced side must be one",
-                ));
-            }
-            WhereCondition::Ordering { .. } if literal_kind != WhereLiteralKind::Integer => {
-                return Ok(invalid(
-                    "an ordering compares integers, and the referenced property is no integer",
-                ));
-            }
-            _ => {}
-        }
-    }
-    Ok(SimpleConsensusValidationResult::new())
+        ),
+    })
 }
 
 /// Checks one single target declaration of the property at

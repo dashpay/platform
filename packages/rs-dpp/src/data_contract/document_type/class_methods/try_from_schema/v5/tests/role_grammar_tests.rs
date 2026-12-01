@@ -194,7 +194,6 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
     };
     for where_entries in [
         json!({ "$ownerId": "$actorId" }),
-        json!({ "$creatorId": "$actorId" }),
         json!({ "sponsorId": "$actorId" }),
         json!({ "sponsorId": { "notEqual": "$actorId" } }),
         json!({ "deputies": { "contains": "$actorId" } }),
@@ -203,6 +202,31 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
             panic!("expected a role with where {where_entries} to register: {error}");
         }
     }
+    // The found document's creator, on a type that records it: one that changes hands, here in
+    // a role only a create rule names, since such a source leaves the role open
+    let mut by_creator = club();
+    by_creator["config"]["roles"]["badgeCreator"] = json!({
+        "type": "deletableDocument",
+        "documentType": "badge",
+        "findBy": { "holderId": "." },
+        "where": { "$creatorId": "$actorId" }
+    });
+    by_creator["documentSchemas"]["badge"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "transferable": 1,
+        "indices": [{ "name": "byHolder", "properties": [{ "holderId": "asc" }], "unique": true }],
+        "properties": { "holderId": { "type": "identifier", "position": 0 } },
+        "required": ["holderId"],
+        "additionalProperties": false
+    });
+    accepted(&by_creator);
+    // A type that never changes hands records no creator, which the gate could never meet
+    refused(
+        &admin_with_where(json!({ "$creatorId": "$actorId" })),
+        "the referenced document type does not record $creatorId",
+    );
     // At most one equality names the actor
     refused(
         &admin_with_where(json!({ "$ownerId": "$actorId", "sponsorId": "$actorId" })),
@@ -585,4 +609,42 @@ fn should_refuse_a_role_nested_past_the_depth_limit_before_reading_deeper() {
             "{message}"
         ),
     }
+}
+
+/// The club with a role `senior`, a member found by the actor whose `where` is `where_entries`,
+/// named by an event create rule when `named`.
+fn club_with_senior(where_entries: Value, named: bool) -> Value {
+    let mut contract = club();
+    contract["config"]["roles"]["senior"] = json!({
+        "type": "deletableDocument",
+        "documentType": "member",
+        "findBy": { "identityId": "." },
+        "where": where_entries
+    });
+    if named {
+        contract["documentSchemas"]["event"]["permissions"]["seniorsPost"] =
+            json!({ "roles": "@senior", "actions": ["create"], "fields": ["*"] });
+    }
+    contract
+}
+
+/// A role's `where` entries are judged with full validation on the side they read of the type
+/// it finds its members in, named by a type or not: a property that type lacks, or a literal it
+/// cannot hold, could never match, and is known before the contract is sent.
+#[test]
+fn should_refuse_a_role_where_its_source_cannot_hold_under_full_validation() {
+    for named in [false, true] {
+        refused(
+            &club_with_senior(json!({ "rank": { "const": "senior" } }), named),
+            "the referenced document type does not define the referenced property",
+        );
+        refused(
+            &club_with_senior(json!({ "nickname": { "const": 7 } }), named),
+            "config.roles role \"senior\"",
+        );
+    }
+    accepted(&club_with_senior(
+        json!({ "nickname": { "const": "elder" } }),
+        false,
+    ));
 }

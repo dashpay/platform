@@ -24,6 +24,7 @@
 //!   commitment of the contract whose documents never change hands, so that only the type of
 //!   the commitment answers who may commit.
 
+use super::super::where_condition_literal_error;
 use super::roles::{is_role_name, parse_role_target};
 use super::{
     carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
@@ -39,7 +40,8 @@ use crate::data_contract::document_type::permissions::{
     ACTOR_ID,
 };
 use crate::data_contract::document_type::property::{
-    typed_array_property, DocumentReferenceKind, LookupKeySource, WhereCondition,
+    is_referenced_system_agreement_property, is_transient, typed_array_property,
+    DocumentPropertyType, DocumentReferenceKind, LookupKeySource, WhereCondition,
     WhereContainsBound, WhereLiteralKind, WhereNotEqualBound,
 };
 use crate::data_contract::document_type::property_constraints::{
@@ -50,15 +52,19 @@ use crate::data_contract::document_type::{property_names, DocumentType, Document
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::{CREATOR_ID, OWNER_ID};
 use crate::version::PlatformVersion;
-use platform_value::Identifier;
+use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The contract-wide registration checks of document permissions, versioned on
 /// `validate_permissions`: `None` refuses nothing, on versions that parse no permissions.
+/// `data_contract_system_version` and `schema_defs` are the contract's own, which the role
+/// checks read its types by.
 pub(in crate::data_contract) fn validate_contract_permissions(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
     data_contract_id: Identifier,
+    data_contract_system_version: u16,
+    schema_defs: Option<&BTreeMap<String, Value>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     match platform_version
@@ -73,6 +79,8 @@ pub(in crate::data_contract) fn validate_contract_permissions(
             document_types,
             config,
             data_contract_id,
+            data_contract_system_version,
+            schema_defs,
             platform_version,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
@@ -85,6 +93,8 @@ fn validate_contract_permissions_v0(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
     data_contract_id: Identifier,
+    data_contract_system_version: u16,
+    schema_defs: Option<&BTreeMap<String, Value>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let limits = &platform_version.system_limits;
@@ -149,7 +159,13 @@ fn validate_contract_permissions_v0(
 
     for (role, target) in &roles {
         budget.charge(target.leaf_count())?;
-        validate_role_sources(role, target, &types, data_contract_id)?;
+        let contract = SourceContract {
+            id: data_contract_id,
+            system_version: data_contract_system_version,
+            config_version: config.version(),
+            schema_defs,
+        };
+        validate_role_sources(role, target, &types, &contract, platform_version)?;
     }
     // The index a role's lookup finds its members through, judged with each type naming the
     // role, whose values fill the key beside the acting identity, as an ownerRefersTo's is
@@ -278,7 +294,8 @@ fn validate_role_sources(
     role: &str,
     target: &RoleTarget,
     types: &BTreeMap<&str, &DocumentTypeV2>,
-    data_contract_id: Identifier,
+    contract: &SourceContract,
+    platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let error = |at: &str, message: String| {
         let at = if at.is_empty() {
@@ -291,7 +308,7 @@ fn validate_role_sources(
         ))
     };
     for (leaf_path, leaf) in target.leaves_with_paths() {
-        if !leaf.is_in_contract(data_contract_id) {
+        if !leaf.is_in_contract(contract.id) {
             continue;
         }
         let source_name = leaf.document_type_name();
@@ -301,11 +318,184 @@ fn validate_role_sources(
                 format!("finds \"{source_name}\", which is no document type of the contract"),
             ));
         };
-        if let Some(reason) = role_source_error(leaf, DocumentTypeRef::V2(source)) {
+        let source = DocumentTypeRef::V2(source);
+        if let Some(reason) = role_source_error(leaf, source) {
             return Err(error(&leaf_path, reason));
+        }
+        let records_creator_id = source
+            .should_use_creator_id(
+                contract.system_version,
+                contract.config_version,
+                platform_version,
+            )
+            .map_err(|protocol_error| DataContractError::Unsupported(protocol_error.to_string()))?;
+        if let Some(refusal) = role_where_referenced_side_error(
+            leaf,
+            source,
+            records_creator_id,
+            contract.schema_defs,
+        )? {
+            return Err(error(
+                &leaf_path,
+                format!(
+                    "compares where \"{}\" with {} on \"{source_name}\": {}",
+                    refusal.referenced, refusal.entry, refusal.reason
+                ),
+            ));
         }
     }
     Ok(())
+}
+
+/// The contract a role's leaves in it find their members in, as its types are read: its id,
+/// its system and config versions and its `$defs`.
+struct SourceContract<'a> {
+    id: Identifier,
+    system_version: u16,
+    config_version: u16,
+    schema_defs: Option<&'a BTreeMap<String, Value>>,
+}
+
+/// A `where` entry of a role leaf that cannot hold on the side it reads of the found document:
+/// the entry as written (the value it compares the property with, or its condition), the
+/// property of the found document it reads, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleWhereRefusal {
+    pub entry: String,
+    pub referenced: String,
+    pub reason: String,
+}
+
+/// Why a `where` entry of the role leaf `leaf` cannot hold on the side it reads of `source`, the
+/// type the leaf finds its document in (whose documents record a creator id when
+/// `source_records_creator_id`, and whose contract's `$defs` are `source_schema_defs`), `None`
+/// when every entry can. What it judges needs no type naming the role, which may come later:
+/// each entry reads a property the type defines and stores, or `$ownerId`, `$creatorId` (one
+/// it records) or `$id`; an equality reads no object; a `contains` or `containsAll` reads a
+/// typed array of elements a `where` entry compares; any other entry reads a single value, a
+/// literal is one it can hold, and an ordering compares integers.
+/// Shared by the leaves of this contract, judged with full validation, and those of another,
+/// judged against that contract's stored state at registration.
+pub fn role_where_referenced_side_error(
+    leaf: RoleLeaf,
+    source: DocumentTypeRef,
+    source_records_creator_id: bool,
+    source_schema_defs: Option<&BTreeMap<String, Value>>,
+) -> Result<Option<RoleWhereRefusal>, DataContractError> {
+    const FLOATS: &str =
+        "the referenced typed array holds floats, which a where entry does not compare";
+    let refusal = |entry: String, referenced: &str, reason: &str| {
+        Some(RoleWhereRefusal {
+            entry,
+            referenced: referenced.to_string(),
+            reason: reason.to_string(),
+        })
+    };
+    for (referring, referenced) in leaf.property_agreement().into_iter().flatten() {
+        let entry = if referring == OWNER_ID {
+            format!("\"{ACTOR_ID}\"")
+        } else {
+            format!("\"{referring}\"")
+        };
+        if referenced.starts_with('$') && !is_referenced_system_agreement_property(referenced) {
+            return Ok(refusal(
+                entry,
+                referenced,
+                "only the referenced document's $ownerId, $creatorId and $id system properties \
+                 may be agreed with",
+            ));
+        }
+        if let Some(reason) = unread_side_error(source, referenced, source_records_creator_id) {
+            return Ok(refusal(entry, referenced, reason));
+        }
+        match source
+            .flattened_properties()
+            .get(referenced)
+            .map(|property| &property.property_type)
+        {
+            Some(DocumentPropertyType::Object(_)) => {
+                return Ok(refusal(
+                    entry,
+                    referenced,
+                    "agreement properties must be plain values, not object containers",
+                ))
+            }
+            _ => {}
+        }
+    }
+    for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
+        let entry = condition.to_string();
+        if let Some(reason) = unread_side_error(source, referenced, source_records_creator_id) {
+            return Ok(refusal(entry, referenced, reason));
+        }
+        if condition.reads_a_list() {
+            let Some(list) = typed_array_property(source.flattened_properties(), referenced) else {
+                return Ok(refusal(
+                    entry,
+                    referenced,
+                    "contains and containsAll read the elements of a typed array, and the \
+                     referenced property is none",
+                ));
+            };
+            if WhereLiteralKind::of(&list.item_type).is_none() {
+                return Ok(refusal(entry, referenced, FLOATS));
+            }
+            continue;
+        }
+        let Some(literal_kind) = WhereLiteralKind::of_referenced(source, referenced) else {
+            return Ok(refusal(
+                entry,
+                referenced,
+                "the referenced property holds no single value a where entry compares: a float, \
+                 an object or an array",
+            ));
+        };
+        if let Some(reason) = where_condition_literal_error(
+            source,
+            source_schema_defs,
+            referenced,
+            literal_kind,
+            condition,
+        )? {
+            return Ok(refusal(entry, referenced, &reason));
+        }
+        if matches!(condition, WhereCondition::Ordering { .. })
+            && literal_kind != WhereLiteralKind::Integer
+        {
+            return Ok(refusal(
+                entry,
+                referenced,
+                "an ordering compares integers, and the referenced property is no integer",
+            ));
+        }
+    }
+    Ok(None)
+}
+
+/// Why the property `property` of `source` holds no value a `where` entry could read, `None`
+/// when it does: `$creatorId` on a type that records none, a property the type does not define,
+/// or one no stored document carries. `$ownerId` and `$id` always hold one.
+fn unread_side_error(
+    source: DocumentTypeRef,
+    property: &str,
+    records_creator_id: bool,
+) -> Option<&'static str> {
+    if is_referenced_system_agreement_property(property) {
+        return (property == CREATOR_ID && !records_creator_id).then_some(
+            "the referenced document type does not record $creatorId: only transferable or \
+             tradeable document types of a format-1 contract do",
+        );
+    }
+    if source.flattened_properties().get(property).is_none() {
+        return Some("the referenced document type does not define the referenced property");
+    }
+    if is_transient(source, property) {
+        return Some(
+            "the referenced property is transient or inside a transient object: no stored \
+             document carries its value, so none could be compared with",
+        );
+    }
+    None
 }
 
 /// Why the leaf `leaf` of a role cannot find its members in `source`, the document type it

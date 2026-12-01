@@ -480,10 +480,14 @@ fn should_open_a_scope_root_inside_an_expression_elsewhere_or_by_its_creator() {
     foreign["config"]["roles"]["repoOwner"]["contractId"] = json!(base58(3));
     refused_in_staff_triage(&foreign, "repoOwner");
 
-    // Gated on the scope's creator rather than its owner
+    // Gated on the scope's creator rather than its owner: a scope never changes hands, so it
+    // records no creator, and the gate is refused outright
     let mut by_creator = forge();
     by_creator["config"]["roles"]["repoOwner"]["where"] = json!({ "$creatorId": "$actorId" });
-    refused_in_staff_triage(&by_creator, "repoOwner");
+    refused(
+        &by_creator,
+        "the referenced document type does not record $creatorId",
+    );
 
     // A staff seat that can be traded
     let mut tradeable = forge();
