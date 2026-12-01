@@ -24,6 +24,8 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
+use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
@@ -90,6 +92,7 @@ use indexmap::IndexMap;
 use super::native_schema;
 use super::typed_keywords;
 use super::typed_properties;
+use super::typed_properties::TypedSource;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -502,6 +505,9 @@ struct CoreParseContext<'a> {
     /// stage that has a typed reader then takes its keyword from it. `None` for a document
     /// type registered or loaded from its schema, where every stage reads the schema.
     definition: Option<&'a DocumentTypeDefinitionV0>,
+    /// The typed definitions of the contract, when the document type is built from its
+    /// definition and the contract has any: what a property's `$ref` refers to.
+    definitions: Option<&'a SortedMap<DefinedProperty>>,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
@@ -558,7 +564,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -578,7 +584,8 @@ pub(super) fn parse_document_type_core(
         full_validation,
         index_only,
         deleted_only_when_consumed,
-        definition,
+        definition: typed.map(|typed| typed.definition),
+        definitions: typed.and_then(|typed| typed.definitions),
         generation,
         platform_version,
     };

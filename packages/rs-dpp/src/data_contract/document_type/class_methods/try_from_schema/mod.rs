@@ -57,7 +57,7 @@ mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;
 mod typed_keywords;
-mod typed_properties;
+pub(in crate::data_contract::document_type::class_methods) mod typed_properties;
 mod v0;
 mod v1;
 mod v2;

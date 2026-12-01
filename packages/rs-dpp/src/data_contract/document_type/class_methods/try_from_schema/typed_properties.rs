@@ -7,11 +7,24 @@
 
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property_names;
 use crate::ProtocolError;
 use platform_value::Value;
 use std::collections::BTreeSet;
+
+/// What a document type is built from when it is built from its typed definition: the
+/// definition, and the definitions of its contract (`$defs`), which a property may refer to.
+#[derive(Clone, Copy)]
+pub(in crate::data_contract::document_type::class_methods) struct TypedSource<'a> {
+    /// The definition of the document type.
+    pub(in crate::data_contract::document_type::class_methods) definition:
+        &'a DocumentTypeDefinitionV0,
+    /// The definitions of the contract, by name.
+    pub(in crate::data_contract::document_type::class_methods) definitions:
+        Option<&'a SortedMap<Property>>,
+}
 
 /// A top-level property in the order of the positions: its name, the position it declares, and
 /// the schema the definition writes back for it.

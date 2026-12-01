@@ -70,6 +70,7 @@ impl DocumentType {
             contract_config_version,
             name,
             definition_v0,
+            schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
             schema,
             schema_defs.as_ref(),
             token_configurations,
