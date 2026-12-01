@@ -109,7 +109,7 @@ fn should_classify_the_layered_contract_within_the_step_bound() {
     accepted(&contract);
 
     let mut bounded = TEST_PLATFORM_V5.clone();
-    bounded.system_limits.max_role_classification_steps = Some(100);
+    bounded.system_limits.max_role_classification_steps = 100;
     match register_on(&contract, &bounded) {
         Ok(_) => panic!("expected the layered contract to exceed 100 classification steps"),
         Err(error) => {
@@ -202,7 +202,7 @@ fn panel_named_by(types: usize) -> Value {
 /// Whether `contract` registers when the role checks may take at most `steps` steps.
 fn registers_within(contract: &Value, steps: u32) -> Result<(), ProtocolError> {
     let mut bounded = TEST_PLATFORM_V5.clone();
-    bounded.system_limits.max_role_classification_steps = Some(steps);
+    bounded.system_limits.max_role_classification_steps = steps;
     register_on(contract, &bounded).map(|_| ())
 }
 

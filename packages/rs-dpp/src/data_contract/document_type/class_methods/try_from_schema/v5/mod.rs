@@ -56,8 +56,8 @@ use super::{aggregate_state_reads, property_equality_kind, validate_property_con
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
 ///
-/// This parser is reachable only from a protocol version whose tables select it
-/// (`CONTRACT_VERSIONS_V8`).
+/// This parser is reachable only from a protocol version whose tables select it; none does
+/// yet, only the mock version exercising document permissions (`TEST_PLATFORM_V5`).
 #[allow(clippy::too_many_arguments)]
 fn try_from_schema_generation_5(
     data_contract_id: Identifier,
@@ -521,14 +521,7 @@ fn validate_document_type_permissions_v0(
         return Ok(());
     };
     let limits = &platform_version.system_limits;
-    let unsupported = |limit: &str| {
-        DataContractError::Unsupported(format!(
-            "{limit} is not set at this protocol version, which validates document permissions"
-        ))
-    };
-    let max_rules = limits
-        .max_permission_rules_per_document_type
-        .ok_or_else(|| unsupported("max_permission_rules_per_document_type"))?;
+    let max_rules = limits.max_permission_rules_per_document_type;
     if permissions.rules.len() > usize::from(max_rules) {
         return Err(error(format!(
             "declares {} rules, above the maximum of {max_rules}",

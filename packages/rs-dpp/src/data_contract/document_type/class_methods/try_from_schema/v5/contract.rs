@@ -100,23 +100,13 @@ fn validate_contract_permissions_v0(
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let limits = &platform_version.system_limits;
-    let unsupported = |limit: &str| {
-        DataContractError::Unsupported(format!(
-            "{limit} is not set at this protocol version, which validates document permissions"
-        ))
-    };
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
-    let max_steps = limits
-        .max_role_classification_steps
-        .ok_or_else(|| unsupported("max_role_classification_steps"))?;
-    let mut budget = StepBudget::new(max_steps);
+    let mut budget = StepBudget::new(limits.max_role_classification_steps);
 
     // The roles as the config declares them, each read in the role grammar
     let mut roles = BTreeMap::new();
     if let Some(declared) = config.roles() {
-        let max_roles = limits
-            .max_contract_roles
-            .ok_or_else(|| unsupported("max_contract_roles"))?;
+        let max_roles = limits.max_contract_roles;
         if declared.len() > usize::from(max_roles) {
             return Err(structure(format!(
                 "config.roles declares {} roles, above the maximum of {max_roles}",
@@ -214,9 +204,7 @@ fn validate_contract_permissions_v0(
         }
     }
 
-    let max_depth = limits
-        .max_role_delegation_depth
-        .ok_or_else(|| unsupported("max_role_delegation_depth"))?;
+    let max_depth = limits.max_role_delegation_depth;
     let mut classifier = Classifier::new(&roles, &types, data_contract_id, max_depth, budget);
 
     for (type_name, document_type) in &types {

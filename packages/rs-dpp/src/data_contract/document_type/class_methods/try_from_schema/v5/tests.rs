@@ -1169,14 +1169,6 @@ fn should_select_the_permission_generations_together() {
             admits,
             "protocol version {protocol_version}: config V3 carries the roles permissions name"
         );
-        let limits = &platform_version.system_limits;
-        assert_eq!(
-            limits.max_permission_rules_per_document_type.is_some()
-                && limits.max_contract_roles.is_some()
-                && limits.max_role_delegation_depth.is_some(),
-            admits,
-            "protocol version {protocol_version}: a version judging permissions sets their limits"
-        );
     }
     // The mock version selecting the permission tables is among those judged
     assert!(

@@ -3,7 +3,6 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
-pub mod v6;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -208,17 +207,17 @@ pub struct SystemLimits {
     /// rule granting an action may be evaluated on each document action of the type, so
     /// this and `max_property_constraint_nodes` bound the evaluation one action causes.
     /// Refused under full validation only, by `validate_permissions` 0 (parser generation
-    /// 5); `None` in the tables of versions that parse no permissions.
-    pub max_permission_rules_per_document_type: Option<u16>,
+    /// 5), which no protocol version selects yet, so nothing reads it there.
+    pub max_permission_rules_per_document_type: u16,
     /// Maximum number of shared roles a contract may declare in `config.roles`. Refused
-    /// under full validation only, by `validate_permissions` 0; `None` in the tables of
-    /// versions that parse no permissions.
-    pub max_contract_roles: Option<u16>,
+    /// under full validation only, by `validate_permissions` 0, which no protocol version
+    /// selects yet, so nothing reads it there.
+    pub max_contract_roles: u16,
     /// The longest chain of roles a role may be closed through, the role closed directly by
     /// the contract owner counting as 1: a role whose closedness needs a longer chain, or a
-    /// cycle, is open. Read by `validate_permissions` 0; `None` in the tables of versions
-    /// that parse no permissions.
-    pub max_role_delegation_depth: Option<u16>,
+    /// cycle, is open. Read by `validate_permissions` 0, which no protocol version selects
+    /// yet, so nothing reads it there.
+    pub max_role_delegation_depth: u16,
     /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
     /// a role on every pass over it (reading it, checking it against its source, judging it
     /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
@@ -226,9 +225,9 @@ pub struct SystemLimits {
     /// per leaf and subject judged, a remembered answer included. A contract over it is
     /// refused. The classifier memoises every answer, so no contract the other limits admit
     /// comes near it; it bounds the work of every validator against a check that would not.
-    /// Read by `validate_permissions` 0; `None` in the tables of versions that parse no
-    /// permissions.
-    pub max_role_classification_steps: Option<u32>,
+    /// Read by `validate_permissions` 0, which no protocol version selects yet, so nothing
+    /// reads it there.
+    pub max_role_classification_steps: u32,
     /// Max size of a state transition in bytes.
     ///
     /// NOTE: This must be equal to the `max-tx-bytes` in the Tenderdash config
@@ -984,86 +983,5 @@ mod tests {
                 .max_core_fee_per_byte,
             Some(6_765)
         );
-    }
-
-    /// The names of the permission limits `platform_version` leaves unset although its tables
-    /// select `validate_permissions`, which refuses every contract with permissions as
-    /// unsupported, a protocol error rather than a consensus refusal, when one is missing.
-    fn unset_permission_limits(platform_version: &PlatformVersion) -> Vec<&'static str> {
-        let limits = &platform_version.system_limits;
-        [
-            (
-                "max_permission_rules_per_document_type",
-                limits.max_permission_rules_per_document_type.is_none(),
-            ),
-            ("max_contract_roles", limits.max_contract_roles.is_none()),
-            (
-                "max_role_delegation_depth",
-                limits.max_role_delegation_depth.is_none(),
-            ),
-            (
-                "max_role_classification_steps",
-                limits.max_role_classification_steps.is_none(),
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, unset)| *unset)
-        .map(|(name, _)| name)
-        .collect()
-    }
-
-    fn selects_the_permission_checks(platform_version: &PlatformVersion) -> bool {
-        platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .schema
-            .validate_permissions
-            .is_some()
-    }
-
-    #[test]
-    fn should_set_every_permission_limit_where_a_protocol_version_checks_permissions() {
-        for platform_version in PLATFORM_VERSIONS {
-            if selects_the_permission_checks(platform_version) {
-                assert_eq!(
-                    unset_permission_limits(platform_version),
-                    Vec::<&str>::new(),
-                    "protocol version {} checks permissions without these limits",
-                    platform_version.protocol_version
-                );
-            }
-        }
-    }
-
-    #[cfg(feature = "mock-versions")]
-    #[test]
-    fn should_set_every_permission_limit_where_a_mock_version_checks_permissions() {
-        use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
-        use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
-        use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
-        use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
-
-        let mocks = [
-            TEST_PLATFORM_V2,
-            TEST_PLATFORM_V3,
-            TEST_PLATFORM_V4,
-            TEST_PLATFORM_V5,
-        ];
-        assert!(
-            selects_the_permission_checks(&TEST_PLATFORM_V5),
-            "the permission mock selects no permission checks; this test would assert nothing \
-             there"
-        );
-        for platform_version in &mocks {
-            if selects_the_permission_checks(platform_version) {
-                assert_eq!(
-                    unset_permission_limits(platform_version),
-                    Vec::<&str>::new(),
-                    "mock protocol version {} checks permissions without these limits",
-                    platform_version.protocol_version
-                );
-            }
-        }
     }
 }
