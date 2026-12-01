@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **61**
+Capabilities tracked: **63**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 40 | 19 | 1 | 1 |
-| Swift | Example app | 7 | 39 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 6 | 1 |
-| Kotlin | Example app | 7 | 35 | 8 | 11 |
+| Swift | SDK | 40 | 21 | 1 | 1 |
+| Swift | Example app | 7 | 40 | 6 | 10 |
+| Kotlin | SDK | 31 | 23 | 8 | 1 |
+| Kotlin | Example app | 7 | 35 | 10 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 39 |
-| Kotlin | 9 | 18 | 34 |
+| Swift | 2 | 22 | 39 |
+| Kotlin | 9 | 20 | 34 |
 
 ## Capability status
 
@@ -37,6 +37,8 @@ Capabilities tracked: **61**
 | `dashpay.private_contact_requests` | partial / partial / required | partial / partial / required |
 | `dashpay.private_contact_request_scan_state` | partial / partial / required | partial / not-applicable / required |
 | `identity.asset_lock_resume` | supported / partial / required | partial / partial / required |
+| `identity.top_up_any_identity_from_core` | partial / unsupported / required | unsupported / unsupported / required |
+| `platform_address.external_funding_recorded_recipients` | partial / partial / required | unsupported / unsupported / required |
 | `core.compact_filter_rescan` | supported / partial / not_applicable | partial / partial / not_applicable |
 | `dpns.contested_names_by_identity` | supported / partial / not_applicable | partial / partial / required |
 | `dpns.give_up_name` | supported / partial / required | supported / partial / required |
