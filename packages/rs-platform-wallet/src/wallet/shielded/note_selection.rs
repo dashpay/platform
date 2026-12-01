@@ -595,13 +595,14 @@ pub fn select_notes_with_fee<'a>(
         let count = index + 1;
         // The transition carries this many actions for `count` spends and `num_outputs`
         // outputs, from the same shared DPP entry point the builders price from (#4312). Past
-        // the size ceiling that entry point refuses the shape; the walk then prices one action
-        // per note so a covering prefix is still told apart from a shortfall: a capped kind is
+        // the size ceiling (too many notes, or an output floor past it) that entry point refuses
+        // the shape; the walk then prices one action per note or output so a covering prefix is
+        // still told apart from a shortfall: a capped kind is
         // refused below with `ShieldedSpendTooManyNotes`, any other kind is capped by its
         // caller (v5.2-dev, #5865).
         let actions = match fee_action_count(fee_kind, count, num_outputs, platform_version) {
             Ok(actions) => actions,
-            Err(_) if count > max_notes => count.max(num_outputs),
+            Err(_) if count.max(num_outputs) > max_notes => count.max(num_outputs),
             Err(error) => return Err(error),
         };
         let fee = fee_kind
