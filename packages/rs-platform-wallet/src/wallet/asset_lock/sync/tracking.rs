@@ -908,13 +908,29 @@ pub(crate) fn not_an_unbound_top_up(
 
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
-#[derive(Clone, Debug)]
+///
+/// Its `Debug` leaves out both recipients: next to the outpoint a log line
+/// carries, either one would tie the public Core transaction to the identity
+/// or shielded address it pays, which the transaction itself does not show.
+#[derive(Clone)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+}
+
+impl std::fmt::Debug for TrackedResumeMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedResumeMetadata")
+            .field("funding_type", &self.funding_type)
+            .field("identity_index", &self.identity_index)
+            .field("status", &self.status)
+            .field("has_identity_recipient", &self.identity_recipient.is_some())
+            .field("has_shielded_recipient", &self.shielded_recipient.is_some())
+            .finish()
+    }
 }
 
 impl TrackedResumeMetadata {
@@ -946,3 +962,27 @@ impl TrackedResumeMetadata {
 pub(crate) type ResumeAuthorization<'a> =
     dyn Fn(&TrackedResumeMetadata) -> Result<(), PlatformWalletError> + Send + Sync + 'a;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+
+    /// A resume snapshot's `Debug`, which the deferred-resume logs can carry
+    /// next to the outpoint, never shows either recipient.
+    #[test]
+    fn should_leave_recipients_out_of_a_resume_snapshot_debug() {
+        let row = TrackedResumeMetadata {
+            funding_type: AssetLockFundingType::IdentityTopUpNotBound,
+            identity_index: 0,
+            status: AssetLockStatus::Built,
+            identity_recipient: Some(Identifier::from([0xab; 32])),
+            shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
+        };
+        let shown = format!("{row:?}");
+        assert!(shown.contains("has_identity_recipient: true"), "{shown}");
+        assert!(shown.contains("has_shielded_recipient: true"), "{shown}");
+        for byte in ["171", "205", "ab", "cd", "AB", "CD"] {
+            assert!(!shown.contains(byte), "{byte} in {shown}");
+        }
+    }
+}

@@ -659,8 +659,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if !unchanged {
                 tracing::info!(
                     outpoint = %out_point,
-                    ?deferred_from,
-                    ?current,
+                    deferred_status = ?deferred_from.status,
+                    current_status = ?current.as_ref().map(|row| &row.status),
                     "deferred resume: the row moved on since the deferral; \
                      standing down"
                 );
