@@ -145,9 +145,10 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// One of the 26 items that name who may do something, and who it names
     /// from now on. Platform decides whether the change is allowed (the
     /// signing identity administers the rule, the rule may be set to no one)
-    /// and refuses the update otherwise. It also refuses an identity or group
-    /// that does not exist, except for the trade mode and perpetual
-    /// distribution rules, where it does not check the name given.
+    /// and refuses the update otherwise. It also refuses a group that does
+    /// not exist and an identity that does not exist, except that for the
+    /// trade mode and perpetual distribution rules it does not look the
+    /// identity up.
     case actionTakers(TokenConfigRuleItem, TokenActionTakers)
 
     /// FFI tag for `change_item_tag`. Must agree with the constants in
