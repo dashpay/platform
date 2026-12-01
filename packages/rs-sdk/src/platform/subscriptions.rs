@@ -6,11 +6,13 @@
 //! stream from protocol version 16; on a network not proven to run it, subscribing is refused.
 //!
 //! A subscription reads from several sources at once, two by default
-//! ([`SubscriptionConfig::sources`]): each is a stream from another node, resumed on its own.
-//! A node can leave a match out, and no proof shows it, so each transition is delivered once,
-//! whichever source sends it first, and a checkpoint is given only once every source has
-//! scanned through its height. As long as one of the nodes read from at each height is honest,
-//! nothing below a checkpoint was left out. Transitions from different sources interleave, so
+//! ([`SubscriptionConfig::sources`]): each is a stream, resumed on its own. A source that opens
+//! on a node another source reads from opens again, up to 4 times in a row, and then shares
+//! that node, so the sources read from distinct nodes as far as the opens find them. A node can
+//! leave a match out, and no proof shows it, so each transition is delivered once, whichever
+//! source sends it first, and a checkpoint is given only once every source has scanned through
+//! its height. As long as one of the distinct nodes read from at each height is honest, nothing
+//! below a checkpoint was left out. Transitions from different sources interleave, so
 //! one can come for a height below the transition before it. A source that cannot be read
 //! holds the checkpoint back, as a single stream that cannot be read would.
 //!
@@ -150,10 +152,11 @@ pub struct SubscriptionConfig {
     pub idle_timeout: Duration,
     /// Longest wait between reconnects. Default: 30 seconds.
     pub max_backoff: Duration,
-    /// Streams read at once, 1 to [`MAX_SOURCES`]. Each opens on a node no other stream reads
-    /// from, as far as the network has live nodes for: with fewer, streams share one. A node
-    /// can leave a match out, which no proof shows; it is delivered as long as one of the
-    /// distinct nodes the subscription reads from sends it. Default: 2.
+    /// Streams read at once, 1 to [`MAX_SOURCES`]; not a count of nodes. A stream that opens on
+    /// a node another stream reads from opens again, up to 4 times in a row, and then shares
+    /// that node: with few live nodes, or opens that keep landing on taken ones, streams can
+    /// share a node. A node can leave a match out, which no proof shows; it is delivered as
+    /// long as one of the distinct nodes the subscription reads from sends it. Default: 2.
     pub sources: usize,
 }
 

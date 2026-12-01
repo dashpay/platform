@@ -138,10 +138,10 @@ quorum its context provider has not cached as every other proved read does, and 
 that sends a proof that does not hold, or none where one is due. A transition the quorum signed that the
 SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
 upgraded. It reads two streams at once by default (`SubscriptionConfig::sources`, 1 to 4),
-each resumed on its own and opened on a node no other stream reads from, as far as the network
-has live nodes for, and merges them as above. What it delivers is complete as long as one of
-the distinct nodes it reads from is honest; with fewer live nodes than streams, streams share a
-node.
+each resumed on its own, and merges them as above. A stream that opens on a node another
+stream reads from opens again, up to 4 times in a row, and then shares that node, so streams
+can share one when there are few live nodes or the opens keep landing on taken ones. What it
+delivers is complete as long as one of the distinct nodes it reads from is honest.
 
 ## Internal Implementation
 
