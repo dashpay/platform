@@ -120,6 +120,14 @@ pub struct CommittedTx {
     pub bytes: Bytes,
     /// The decoded transition, or why this build cannot decode it.
     pub state_transition: Result<StateTransition, String>,
+    /// Its result and the paths that prove both, shared with every match that carries them:
+    /// a match waiting to be sent pins nothing else of the block.
+    pub execution: Arc<Execution>,
+}
+
+/// What a match carries of an executed transaction besides its bytes.
+#[derive(Debug)]
+pub struct Execution {
     /// The data and gas of its execution result.
     pub result_data: Vec<u8>,
     pub gas_used: i64,
@@ -133,6 +141,11 @@ pub struct CommittedBlock {
     pub height: u64,
     pub time_ms: u64,
     pub protocol_version: u32,
+    /// The roots of the block's transactions and of their results, computed from what was
+    /// read. Every path of `txs` leads to them, so a signed header that carries them signs
+    /// every match.
+    pub data_hash: [u8; 32],
+    pub results_hash: [u8; 32],
     pub txs: Vec<CommittedTx>,
 }
 
@@ -159,9 +172,11 @@ impl Weighter<u64, Arc<CommittedBlock>> for BlockWeighter {
             .txs
             .iter()
             .map(|tx| {
-                let paths = tx.proof.transaction_path.len() + tx.proof.result_path.len();
+                let execution = &tx.execution;
+                let paths =
+                    execution.proof.transaction_path.len() + execution.proof.result_path.len();
                 tx.bytes.len() * (1 + 2 * size_of::<Value>())
-                    + tx.result_data.len()
+                    + execution.result_data.len()
                     + paths * 32
                     + TX_OVERHEAD_BYTES
             })
@@ -445,8 +460,9 @@ fn committed_block(
         .filter(|(_, result)| result.code == 0)
         .map(|(index, _)| index)
         .collect();
-    let transaction_paths = MerkleTree::new(&hashes, &executed).paths;
-    let result_paths = MerkleTree::new(&leaves, &executed).paths;
+    let transactions = MerkleTree::new(&hashes, &executed);
+    let execution_results = MerkleTree::new(&leaves, &executed);
+    let (data_hash, results_hash) = (transactions.root, execution_results.root);
     let total = u32::try_from(hashes.len())
         .map_err(|_| DapiError::Internal(format!("block {height} holds too many transactions")))?;
 
@@ -456,8 +472,8 @@ fn committed_block(
     let mut txs = Vec::with_capacity(executed.len());
     for ((index, transaction_path), result_path) in executed
         .into_iter()
-        .zip(transaction_paths)
-        .zip(result_paths)
+        .zip(transactions.paths)
+        .zip(execution_results.paths)
     {
         let bytes = std::mem::take(&mut all_bytes[index]);
         // Below `total`, which fits.
@@ -467,14 +483,16 @@ fn committed_block(
             hash: hashes[index],
             state_transition: decode_state_transition(&bytes, platform_version),
             bytes: Bytes::from(bytes),
-            result_data: std::mem::take(&mut result_data[index]),
-            gas_used: results.txs_results[index].gas_used,
-            proof: TenderdashTransactionProof {
-                index: position,
-                total,
-                transaction_path,
-                result_path,
-            },
+            execution: Arc::new(Execution {
+                result_data: std::mem::take(&mut result_data[index]),
+                gas_used: results.txs_results[index].gas_used,
+                proof: TenderdashTransactionProof {
+                    index: position,
+                    total,
+                    transaction_path,
+                    result_path,
+                },
+            }),
         });
     }
     let time_ms = parse_block_time_ms(&block.header.time).ok_or_else(|| {
@@ -487,6 +505,8 @@ fn committed_block(
         height,
         time_ms,
         protocol_version,
+        data_hash,
+        results_hash,
         txs,
     }))
 }

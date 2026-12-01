@@ -118,14 +118,22 @@ over the precommit vote for that block id with the key of the quorum it names.
   the start of a stream opened at a height, where it can never move the height to resume from
   up.
 
+An unproved checkpoint is a place to start from, not evidence that a block exists at its
+height.
+
+The proofs cover the transition, its result and its block. Which filters it matched
+(`matchedFilters`) and which positions of a batch (`matchedBatchPositions`) are the node's
+word: code that relies on a particular filter evaluates the proved transition itself.
+
 What no proof shows is that nothing was left out: a node can still skip a match below a
 checkpoint. A client that must not miss one streams from more than one node, or reads what it
 acts on with a proved query. Delivery is at least once. A transition shows what executed, not
 the state now: act on it after reading the state it changed with a proved query, and catch up
 after being offline from a proved read's `metadata.height + 1`.
 
-The Rust SDK verifies every proof when it verifies proofs (the default), and bans a node that
-sends one that does not hold, or none where one is due. A transition the quorum signed that the
+The Rust SDK verifies every proof when it verifies proofs (the default), fetching the key of a
+quorum its context provider has not cached as every other proved read does, and bans a node
+that sends a proof that does not hold, or none where one is due. A transition the quorum signed that the
 SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
 upgraded.
 
@@ -141,11 +149,11 @@ node). Filters are resolved once, against the data contracts Drive holds when th
 starts, by `dash_platform_queries::subscriptions`.
 
 The proof of a block is read with Tenderdash's `commit` call, only for a block with a match or
-a checkpoint, and is shared by every subscription. Before a message leaves, the node checks it
-the way a client does, except for the signature: a match's paths against the signed header's
-roots, and the header's height, time and protocol version against the block it read. When
-Tenderdash's answers disagree the stream ends with `UNAVAILABLE` rather than send a proof
-clients would refuse.
+a checkpoint, and is shared by every subscription. The paths of each executed transaction are
+computed once, when its block is read, together with the roots they lead to. Before a block's
+matches leave, the node checks once that the signed header carries those roots and the
+height, time and protocol version of the block it read. When Tenderdash's answers disagree the
+stream ends with `UNAVAILABLE` rather than send a proof clients would refuse.
 
 Reads and matching are bounded work. A Tenderdash call keeps its place among the 8 in flight
 until Tenderdash has answered it, whether or not a stream still waits for it; a stream waits

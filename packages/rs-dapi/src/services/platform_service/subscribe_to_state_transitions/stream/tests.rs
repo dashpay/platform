@@ -17,7 +17,7 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-use drive_proof_verifier::block_proof::transaction_hash;
+use drive_proof_verifier::block_proof::{check_state_transition_match, transaction_hash};
 use futures::FutureExt;
 use std::collections::BTreeMap;
 use std::net::IpAddr;

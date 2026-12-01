@@ -16626,9 +16626,11 @@ typedef GPB_ENUM(SubscribeToStateTransitionsResponse_Version_OneOfCase) {
  * it asked to open at a height, where it can never move the height to resume
  * from.
  *
- * What is not proved is that nothing was left out: a node can still skip a
- * match below a checkpoint. A client checks that by streaming from more than
- * one node, or by reading what it acts on with a proved query.
+ * What is not proved: which filters a transition matched and which positions
+ * of a batch (the node's word; a client that relies on a filter evaluates the
+ * proved transition itself), and that nothing was left out: a node can still
+ * skip a match below a checkpoint. A client checks the latter by streaming
+ * from more than one node, or by reading what it acts on with a proved query.
  **/
 GPB_FINAL @interface SubscribeToStateTransitionsResponse : GPBMessage
 

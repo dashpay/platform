@@ -3,9 +3,11 @@
 //! A match carries the proof of its block and the Merkle paths of its transaction and of its
 //! result; a checkpoint carries the proof of the block at its height. Once
 //! [`verify_block_proof`](super::verify_block_proof) has verified the quorum's signature of a
-//! header, these check the rest against it. DAPI checks every message with them before it
-//! leaves, and a client after verifying the signature, so a node cannot send a proof that
-//! clients refuse.
+//! header, these check the rest against it.
+//!
+//! What a node reports beyond that is its word: which filters a transition matched, and
+//! which positions of a batch. A client that relies on a filter evaluates the proved
+//! transition itself.
 
 use super::header::header_time_ms;
 use super::transaction::{result_leaf, transaction_hash, verify_transaction_proof};
@@ -16,8 +18,9 @@ use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
 /// The result code of a transaction that executed. A subscription delivers no other.
 const EXECUTED: u32 = 0;
 
-/// Check that the transition of `matched` executed in the block of `header`, and that the
-/// facts of the block the match repeats are the header's.
+/// Check that the transition of `matched` executed in the block of `header`, that its
+/// advertised hash is the SHA-256 of its bytes, and that the facts of the block the match
+/// repeats are the header's.
 pub fn check_state_transition_match(
     header: &Header,
     matched: &StateTransitionMatch,
@@ -42,9 +45,16 @@ pub fn check_state_transition_match(
                 height,
                 proof: "transaction proof",
             })?;
+    let hash = transaction_hash(&matched.state_transition);
+    if matched.state_transition_hash.as_slice() != hash {
+        return Err(BlockProofError::TransactionHashMismatch {
+            height,
+            position: proof.index as usize,
+        });
+    }
     verify_transaction_proof(
         header,
-        &transaction_hash(&matched.state_transition),
+        &hash,
         &result_leaf(EXECUTED, &matched.result_data, matched.gas_used),
         proof,
     )
@@ -110,11 +120,23 @@ mod tests {
     fn should_refuse_a_transition_or_result_the_block_does_not_hold() {
         let mut matched = subscription_match(header(), &transactions(), 0);
         matched.state_transition = vec![4; 3].into();
+        matched.state_transition_hash = transaction_hash(&[4; 3]).to_vec();
         assert_eq!(
             checked(&matched),
             Err(BlockProofError::TransactionNotInBlock {
                 height: 9,
                 index: 0
+            })
+        );
+
+        // The hash a match advertises is the one of its bytes.
+        let mut matched = subscription_match(header(), &transactions(), 2);
+        matched.state_transition_hash = transaction_hash(&[1; 3]).to_vec();
+        assert_eq!(
+            checked(&matched),
+            Err(BlockProofError::TransactionHashMismatch {
+                height: 9,
+                position: 2
             })
         );
 

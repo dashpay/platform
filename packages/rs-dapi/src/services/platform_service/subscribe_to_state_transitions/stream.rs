@@ -1,7 +1,9 @@
 //! Admission and the per-subscription scan loop.
 
 use super::CHECKPOINT_INTERVAL;
-use super::block_source::{BlockSource, CommittedBlock, HeightMeta, within_read_deadline};
+use super::block_source::{
+    BlockSource, CommittedBlock, Execution, HeightMeta, within_read_deadline,
+};
 use crate::DapiError;
 use crate::error::DAPIResult;
 use crate::services::platform_service::shielded_proof_failure_budget::SourceKey;
@@ -11,12 +13,14 @@ use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::{
     SubscribeToStateTransitionsResponseV0, Version,
 };
+use bytes::Bytes;
+use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
 use dapi_grpc::platform::v0::{SubscribeToStateTransitionsResponse, TenderdashBlockProof};
 use dapi_grpc::tonic::Status;
 use dash_platform_queries::subscriptions::{FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters};
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::block_proof::{
-    BlockProofError, check_checkpoint, check_state_transition_match, proof_parts,
+    BlockProofError, check_checkpoint, header_time_ms, proof_parts,
 };
 use futures::Stream;
 use std::collections::HashMap;
@@ -492,41 +496,32 @@ impl Scan {
         if matches.is_empty() {
             return Ok(false);
         }
-        // Build the responses first, so a stalled client, or a slow read of the proof, pins
-        // no decoded block and holds no turn to match.
-        let responses: Vec<_> = matches
+        // Keep only what the matches share with the block, so a stalled client, or a slow
+        // read of the proof, pins no decoded block and holds no turn to match.
+        let facts = BlockFacts::of(&block);
+        let pending: Vec<_> = matches
             .into_iter()
             .map(|(position, filter_match)| {
                 let tx = &block.txs[position];
-                StateTransitionMatch {
-                    block_height: height,
-                    block_time_ms: block.time_ms,
-                    protocol_version: block.protocol_version,
-                    state_transition_hash: tx.hash.to_vec(),
-                    state_transition: tx.bytes.clone(),
-                    matched_filters: filter_match.matched_filters,
-                    matched_batch_positions: filter_match.matched_batch_positions,
-                    result_data: tx.result_data.clone(),
-                    gas_used: tx.gas_used,
-                    block_proof: None,
-                    transaction_proof: Some(tx.proof.clone()),
+                PendingMatch {
+                    hash: tx.hash,
+                    bytes: tx.bytes.clone(),
+                    execution: Arc::clone(&tx.execution),
+                    filter_match,
                 }
             })
             .collect();
         drop(block);
         drop(turn);
 
+        // The block and its proof are two Tenderdash answers: the header's roots tie them, and
+        // every match's paths lead to those roots.
         let proof = self.signed(height).await?;
-        let header = proof_parts(&proof)
-            .map(|(header, _)| header)
+        proof_parts(&proof)
+            .and_then(|(header, _)| facts.check(header))
             .map_err(|error| unsound(height, error))?;
-        // The block and its proof are two Tenderdash answers: the header's roots tie them.
-        for response in &responses {
-            check_state_transition_match(header, response)
-                .map_err(|error| unsound(height, error))?;
-        }
-        for mut response in responses {
-            response.block_proof = Some(TenderdashBlockProof::clone(&proof));
+        for matched in pending {
+            let response = matched.into_response(&facts, &proof);
             self.send(Responses::StateTransition(response)).await?;
         }
         self.checkpoint_at(height, Some(proof)).await?;
@@ -627,6 +622,83 @@ fn read_failure(height: u64, error: DapiError) -> Status {
     match error {
         DapiError::FailedPrecondition(lacking) => Status::failed_precondition(lacking),
         error => Status::unavailable(format!("cannot read block {height}: {error}")),
+    }
+}
+
+/// What the signed header of a block must carry for the block read.
+struct BlockFacts {
+    height: u64,
+    time_ms: u64,
+    protocol_version: u32,
+    data_hash: [u8; 32],
+    results_hash: [u8; 32],
+}
+
+impl BlockFacts {
+    fn of(block: &CommittedBlock) -> Self {
+        Self {
+            height: block.height,
+            time_ms: block.time_ms,
+            protocol_version: block.protocol_version,
+            data_hash: block.data_hash,
+            results_hash: block.results_hash,
+        }
+    }
+
+    /// Check that `header` signs the block read: its height, time and protocol version, and
+    /// the roots its transactions and their results hash to. A client checks each match
+    /// against the header; once the roots are the same, every match of the block holds.
+    fn check(&self, header: &Header) -> Result<(), BlockProofError> {
+        let height = header.height;
+        let fields = [
+            ("height", height == self.height),
+            ("time", header_time_ms(header)? == self.time_ms),
+            (
+                "protocol version",
+                header.app_version == u64::from(self.protocol_version),
+            ),
+        ];
+        if let Some((field, _)) = fields.iter().find(|(_, signed)| !signed) {
+            return Err(BlockProofError::FieldMismatch { height, field });
+        }
+        if header.data_hash != self.data_hash {
+            return Err(BlockProofError::TransactionsRootMismatch { height });
+        }
+        if header.results_hash != self.results_hash {
+            return Err(BlockProofError::ResultsRootMismatch { height });
+        }
+        Ok(())
+    }
+}
+
+/// A match waiting for the proof of its block: what it shares with the block, and what it
+/// matched. Its message is built as it is sent.
+struct PendingMatch {
+    hash: [u8; 32],
+    bytes: Bytes,
+    execution: Arc<Execution>,
+    filter_match: FilterMatch,
+}
+
+impl PendingMatch {
+    fn into_response(
+        self,
+        block: &BlockFacts,
+        proof: &TenderdashBlockProof,
+    ) -> StateTransitionMatch {
+        StateTransitionMatch {
+            block_height: block.height,
+            block_time_ms: block.time_ms,
+            protocol_version: block.protocol_version,
+            state_transition_hash: self.hash.to_vec(),
+            state_transition: self.bytes,
+            matched_filters: self.filter_match.matched_filters,
+            matched_batch_positions: self.filter_match.matched_batch_positions,
+            result_data: self.execution.result_data.clone(),
+            gas_used: self.execution.gas_used,
+            block_proof: Some(proof.clone()),
+            transaction_proof: Some(self.execution.proof.clone()),
+        }
     }
 }
 
