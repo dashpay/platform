@@ -123,7 +123,8 @@ final class IdentityTopUpRecipientTests: XCTestCase {
 
         do {
             try await wallet.assignTopUpRecipient(
-                outPointTxid: txid, outPointVout: 0, identityId: Data(repeating: 7, count: 33))
+                outPointTxid: txid, outPointVout: 0, identityId: Data(repeating: 7, count: 33),
+                acknowledgeUnknownConsumption: false)
             XCTFail("expected invalidParameter")
         } catch PlatformWalletError.invalidParameter {
         } catch {
@@ -135,7 +136,8 @@ final class IdentityTopUpRecipientTests: XCTestCase {
         for call in [
             { [wallet, identityId] in
                 try await wallet.assignTopUpRecipient(
-                    outPointTxid: Data(repeating: 1, count: 31), outPointVout: 0, identityId: identityId)
+                    outPointTxid: Data(repeating: 1, count: 31), outPointVout: 0, identityId: identityId,
+                    acknowledgeUnknownConsumption: false)
             },
             { [wallet] in
                 _ = try await wallet.resumeTopUpToRecordedRecipient(
@@ -177,7 +179,9 @@ final class IdentityTopUpRecipientTests: XCTestCase {
             XCTFail("expected notFound, got \(error)")
         }
         do {
-            try await wallet.assignTopUpRecipient(outPointTxid: txid, outPointVout: 1, identityId: identityId)
+            try await wallet.assignTopUpRecipient(
+                outPointTxid: txid, outPointVout: 1, identityId: identityId,
+                acknowledgeUnknownConsumption: true)
             XCTFail("expected notFound")
         } catch PlatformWalletError.notFound {
         } catch {

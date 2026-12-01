@@ -1312,6 +1312,7 @@
         "platform_wallet_tracked_asset_locks_list"
       ],
       "required_persistence_capabilities": [
+        "asset_lock_funding_indices",
         "asset_lock_identity_recipients",
         "atomic_changesets",
         "tracked_asset_locks",
@@ -1322,7 +1323,7 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a conflicting value on a consumed row dropped, fail-closed loads) and the handler attests bit 17; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a conflicting value on a consumed row dropped, an assignment refused on a missing or consumed row, fail-closed loads) and the handler attests bit 17; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         },
         "kotlin": {
           "sdk": "unsupported",

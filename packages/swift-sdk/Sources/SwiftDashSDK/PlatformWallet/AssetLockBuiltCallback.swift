@@ -36,7 +36,7 @@ public struct AssetLockBuiltOutPoint: Hashable, Sendable {
 
     /// Decodes the outpoint an FFI call wrote to an `out_asset_lock_outpoint`
     /// parameter. `nil` when it is all zero, which the FFI writes when
-    /// nothing was built.
+    /// nothing was built, or when the lock was removed before it was sent.
     init?(reported outPoint: OutPointFFI) {
         var rawBytes = Swift.withUnsafeBytes(of: outPoint.txid) { Data($0) }
         rawBytes.append(contentsOf: Swift.withUnsafeBytes(of: outPoint.vout.littleEndian) { Data($0) })

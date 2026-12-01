@@ -6275,13 +6275,8 @@ extension ManagedPlatformWallet {
     }
 
     /// Outcome of `resumeTopUpToRecordedRecipient`: the identity the lock
-    /// paid (32 bytes; in this wallet or not) and a balance of it. For an
-    /// identity this wallet does not manage, `newBalance` is the balance
-    /// proved by this top-up. For one it manages, it is the balance the
-    /// wallet retains locally after recording the top-up, which need not
-    /// reflect this payment (a concurrent refresh, or a proof whose store
-    /// failed, can leave an older or a newer value): read the identity's
-    /// balance again before showing it as the result of this payment.
+    /// paid (32 bytes; in this wallet or not) and its balance as proved by
+    /// this top-up.
     public struct IdentityTopUpResult: Equatable, Sendable {
         public let identityId: Data
         public let newBalance: UInt64
@@ -6299,14 +6294,19 @@ extension ManagedPlatformWallet {
     ///
     /// Refused before anything is built: an amount below Platform's top-up
     /// minimum (`invalidParameter`), an identity Platform does not know
-    /// (`identityNotFound`), and a store that does not keep identity
-    /// recipients (`PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`).
+    /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`),
+    /// and a store that does not declare
+    /// `PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`
+    /// with atomic changesets and asset-lock funding indices.
     ///
     /// `onAssetLockBuilt` receives the outpoint of the lock this call built,
     /// once the native call has returned and before the balance is returned
-    /// or the error thrown. It is not called when nothing was built, so a
-    /// failure without it is safe to retry. After it is called, never retry
-    /// with a new lock, or the identity may be paid twice:
+    /// or the error thrown. It is not called when nothing was built, or when
+    /// the lock was removed with its inputs released before anything was sent.
+    /// A failure without it is safe to retry, except
+    /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
+    /// before funding another. After it is called, do not retry with a new
+    /// lock, or the identity may be paid twice, except as listed:
     /// - `transactionBroadcastRejected`: Core rejected the lock and it was
     ///   removed with its inputs released; a new call is safe.
     /// - `transactionBroadcastUnconfirmed`: the lock may be on the network,
@@ -6395,8 +6395,7 @@ extension ManagedPlatformWallet {
     /// `assetLockAlreadyConsumed`, `identityNotFound` for a bound lock whose
     /// identity the wallet has not loaded yet (resume once identities are
     /// synced), `assetLockRecipientUnknown` for an unbound lock recording no
-    /// identity (assign one with `assignTopUpRecipient` first, unless the
-    /// lock was rebuilt from the chain), and
+    /// identity (assign one with `assignTopUpRecipient` first), and
     /// `assetLockFundingMismatch` for a lock that is not an identity top-up.
     /// The native call runs to completion even if the calling task is
     /// cancelled, and its outcome is still delivered.
@@ -6438,29 +6437,38 @@ extension ManagedPlatformWallet {
     /// Assign `identityId` (32 bytes) as the identity the unassigned unbound
     /// top-up lock at the outpoint pays, as the user chose it, then resume it
     /// with `resumeTopUpToRecordedRecipient`. Wraps
-    /// `platform_wallet_assign_identity_top_up_recipient`. Such a lock is
-    /// flagged `identityRecipientUnassigned` on the tracked-lock lists.
+    /// `platform_wallet_assign_identity_top_up_recipient`. A lock is
+    /// unassigned when it records no identity. The tracked-lock lists flag one
+    /// `identityRecipientUnassigned` only at a live status; a
+    /// `RecoveredFromChain` lock is not flagged but is assigned the same way,
+    /// so test for a missing `identityRecipient`, not the flag.
     ///
     /// The assignment is permanent. Rust looks the identity up on Platform
     /// first: one Platform does not know is `identityNotFound` and nothing is
     /// assigned. A lock already recording another identity is
-    /// `assetLockRecipientMismatch`; the same identity again is a no-op,
-    /// which also retries a failed store; a failed Platform lookup is
-    /// `identityLookupFailed`. On any error nothing was stored, and any
-    /// identity may be assigned again.
+    /// `assetLockRecipientMismatch`; the same identity again is a no-op;
+    /// a lock already used is `assetLockAlreadyConsumed`, one not tracked is
+    /// `assetLockNotTracked`, one that is not an unbound top-up is
+    /// `assetLockFundingMismatch`; a failed Platform lookup is
+    /// `identityLookupFailed`. A store that refused the write leaves no
+    /// assignment, and any identity may be assigned again. Other errors do not
+    /// establish that the lock is unassigned (the store may have committed
+    /// before the lock was found swept, consumed or recording another
+    /// identity): read the tracked lock before offering another recipient.
     ///
-    /// A lock rebuilt from the chain (`RecoveredFromChain`, not flagged
-    /// `identityRecipientUnassigned`) may already have been used on Platform,
-    /// which the wallet cannot tell. It is assigned only with
-    /// `acknowledgeUnknownConsumption`, after telling the user so, and is
-    /// `assetLockConsumptionUnknown` otherwise. Platform uses an outpoint
+    /// A lock that records no identity was not built with one (it was rebuilt
+    /// from the chain or recovered from a host's record), so Platform may
+    /// already have used it, which the wallet cannot tell. Whatever its
+    /// status, it is assigned only with `acknowledgeUnknownConsumption`, after
+    /// telling the user so, and is `assetLockConsumptionUnknown` otherwise.
+    /// Assigning the recorded identity again needs no acknowledgement. Platform uses an outpoint
     /// once: if it already used this one, the resume is refused there with
     /// `assetLockAlreadyConsumed`, and nothing is paid twice.
     public func assignTopUpRecipient(
         outPointTxid: Data,
         outPointVout: UInt32,
         identityId: Data,
-        acknowledgeUnknownConsumption: Bool = false
+        acknowledgeUnknownConsumption: Bool
     ) async throws {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
