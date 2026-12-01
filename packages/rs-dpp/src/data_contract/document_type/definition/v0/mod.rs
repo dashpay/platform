@@ -56,7 +56,8 @@ keywords! {
         "tradeMode" => trade_mode: u8,
         /// Who may create a document: 0, anyone; 1, only the contract owner; 2, nobody.
         "creationRestrictionMode" => creation_restriction_mode: u8,
-        /// The security level a key must have to sign a write of the type.
+        /// The weakest security level a key may have to sign a write of the type: 1,
+        /// critical; 2, high; 3, medium. A master key signs none.
         "signatureSecurityLevelRequirement" => signature_security_level_requirement: u8,
         /// What the type is for.
         "description" => description: String,
@@ -93,7 +94,7 @@ keywords! {
         "immutable" => immutable: Vec<Immutable>,
         /// The rules a write of a document must meet, by name.
         "propertyConstraints" => property_constraints: OrderedMap<Rule>,
-        /// The rules a deletion of a document must meet, by name.
+        /// The rules the stored document must meet for its owner to delete it, by name.
         "deleteConstraints" => delete_constraints: OrderedMap<Rule>,
         /// The condition under which a document counts as retracted.
         "retractedWhen" => retracted_when: Rule,

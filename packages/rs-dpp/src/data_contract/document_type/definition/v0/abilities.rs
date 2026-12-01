@@ -4,6 +4,7 @@
 use super::keywords::keywords;
 use super::rule::Rule;
 use super::shapes::{names, shapes};
+use super::support::Bytes32;
 
 shapes! {
     /// `canBeDeleted`.
@@ -17,7 +18,7 @@ shapes! {
 }
 
 names! {
-    /// A way documents are deleted other than by their owner.
+    /// A way documents are deleted other than by their owner's delete.
     pub enum DeletionMode {
         /// Only by a write that consumes them (a reference with `consume`).
         "onlyWhenConsumed" => OnlyWhenConsumed,
@@ -48,11 +49,12 @@ keywords! {
 keywords! {
     /// `deleteSettled`: who may delete a document that is past `deleteWithin`.
     pub struct SettledDeletion {
-        /// Whether the leader may.
+        /// Whether the team's leader must be among those who approve.
         "leader" => leader: bool,
         /// How many moderators must approve.
         "approvals" => approvals: u8,
-        /// Whether the approvers must have been moderators before the document was created.
+        /// Whether a member the leader added approves only documents created after they were
+        /// added. The leader and the elected members approve any.
         "approversPredateDocument" => approvers_predate_document: bool,
     }
 }
@@ -115,7 +117,7 @@ keywords! {
             "amount" => amount: u64,
         }
         /// The contract of the token, when not this one: its id's 32 bytes.
-        "contractId" => contract_id: Vec<u8>,
+        "contractId" => contract_id: Bytes32,
         /// What becomes of the tokens: 0, transferred to the contract owner; 1, burned.
         "effect" => effect: u8,
         /// Who the contract owner offers to have pay the network's fees: 0, the document's
@@ -149,7 +151,8 @@ keywords! {
         always {
             /// The property.
             "property" => property: String,
-            /// The condition, read on the stored document.
+            /// The condition, read on the document a replace writes. A read prefixed with
+            /// `$old.` is of the stored document.
             "when" => when: Rule,
         }
     }

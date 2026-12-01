@@ -4,7 +4,9 @@
 use super::keywords::keywords;
 use super::nested::Nested;
 use super::shapes::{names, shapes};
-use super::support::{Always, Integer, NameOrConstant, OneOrMany, OrderedMap, Scalar, Single};
+use super::support::{
+    Always, Bytes32, Integer, NameOrConstant, OneOrMany, OrderedMap, Scalar, Single,
+};
 use bincode::{Decode, DecodeUntrusted, Encode};
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +27,8 @@ keywords! {
         "findBy" => find_by: OrderedMap<LookupSource>,
         /// Conditions the document referred to must meet.
         "where" => conditions: OrderedMap<WhereCondition>,
-        /// The typed array of the referring document whose elements are the documents
-        /// referred to.
+        /// The typed array of identifiers, on the document `findBy` names by its `$id`, that
+        /// the value must be one of.
         "inList" => in_list: String,
         /// The write deletes the document it refers to.
         "consume" => consume: Always,
@@ -62,9 +64,11 @@ names! {
         "permanentDocument" => PermanentDocument,
         /// A key of an identity.
         "identityPublicKey" => IdentityPublicKey,
-        /// A document of a type whose documents can be deleted.
+        /// A document of a type whose documents can leave state without a record: deleted by
+        /// their owner, consumed, removed by a moderator who keeps no record, or expired.
         "deletableDocument" => DeletableDocument,
-        /// A document of a type its contract's moderators can delete.
+        /// A document of a type whose documents leave state only when its contract's
+        /// moderators remove them, each removal leaving a record.
         "moderatedDocument" => ModeratedDocument,
     }
 }
@@ -76,7 +80,7 @@ shapes! {
         /// The id in base58, or `$self.<property>`.
         str => Text(String),
         /// The id's 32 bytes.
-        seq => Bytes(Vec<u8>),
+        seq => Bytes(Bytes32),
     }
 }
 
@@ -153,13 +157,14 @@ keywords! {
     pub struct LookupConstraints {
         /// How many blocks old the document must be.
         "minimumAgeBlocks" => minimum_age_blocks: u32,
-        /// Which document is taken when several match.
+        /// The document found must be the first valid one among those holding the same
+        /// value: a create is refused while another comes before it.
         "chooseFirst" => choose_first: ChooseFirst,
     }
 }
 
 keywords! {
-    /// `chooseFirst`: which of several matching documents is taken.
+    /// `chooseFirst`: the document found must be the first valid one of its group.
     pub struct ChooseFirst {
         always {
             /// The property of the documents referred to they are grouped by.
@@ -178,8 +183,18 @@ shapes! {
     pub enum ChooseFirstOrder {
         /// A property, ascending.
         str => Property(String),
-        /// A property with its direction: `asc` or `desc`.
-        map => Directed(Single<String>),
+        /// A property with its direction.
+        map => Directed(Single<Direction>),
+    }
+}
+
+names! {
+    /// The direction of a step of a `chooseFirst` ordering.
+    pub enum Direction {
+        /// Ascending.
+        "asc" => Asc,
+        /// Descending.
+        "desc" => Desc,
     }
 }
 

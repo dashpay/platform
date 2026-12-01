@@ -7,10 +7,12 @@
 //!
 //! * [`DocumentTypeDefinition::try_from_schema`] reads a document schema into it. This is the
 //!   translation a client does. It holds a schema to the shape of the grammar only: every
-//!   keyword it knows, each with a value of the kind the keyword takes. Whether the document
-//!   type the keywords describe is one a network admits is not decided here. A schema reads
-//!   only as a definition that writes it back: the reading ends by writing the definition and
-//!   comparing, so no schema is ever read as a definition that says something else.
+//!   keyword it knows, each with a value of the kind the keyword takes, a name being one of
+//!   the names the keyword has (a `format` is one of the ten the document validator knows).
+//!   Whether the document type the keywords describe is one a network admits is not decided
+//!   here. A schema reads only as a definition that writes it back: the reading ends by writing
+//!   the definition and comparing, keyword for keyword, so no schema is ever read as a
+//!   definition that says something else.
 //! * [`DocumentTypeDefinition::to_schema`] writes the document schema back, keyword for
 //!   keyword.
 //! * Its bytes ([`PlatformSerializable`], [`PlatformDeserializableUntrusted`]) are those of the
@@ -34,6 +36,35 @@
 //! The definition says only what the author wrote. It keeps the order of every map of names, a
 //! property's `position`, and each keyword as it was given, defaults not filled in: two
 //! definitions are equal exactly when they declare the same keywords with the same values.
+//!
+//! # What it reads, against what registration admits
+//!
+//! The definition reads every document schema registration admits at the protocol version it is
+//! given, and writes it back, with these exceptions, each a schema registration admits and a
+//! definition does not hold:
+//!
+//! * What registration does not read. An entry of `$defs` no property refers to, a keyword
+//!   beside a `$ref`, the `position` of an object's member: registration takes any value there
+//!   (a `format` it does not know, a length written with a fraction), and the definition holds
+//!   it to the grammar like the rest, since it carries the grammar and nothing else.
+//! * A key registration passes over, in the two places it reads a schema and skips what it
+//!   does not know: a `contains`, and the schema of a system property such as `$createdAt`.
+//! * A `contains` inside a `contains`, or a list inside a list of literals, nested deeper than
+//!   [`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH).
+//!
+//! A protocol version before 15 also admitted what the document meta-schemas admitted and
+//! registration no longer does (a `contains` of `true`); such a schema is read by the parser of
+//! its version, not as a definition. What a stored contract with any of these becomes when
+//! contracts are migrated to definitions is for that migration to decide, and must not be an
+//! error while a block executes.
+//!
+//! In the other direction the definition reads schemas registration refuses: it holds a keyword
+//! to the type of its value, and registration's rules (how many, which together, what a name
+//! refers to) are not its to apply.
+//!
+//! Tests hold both the rule and its exceptions: the contract corpus, and generated changes to
+//! document types that use every keyword (`native_schema/tests.rs`, where the checks of
+//! registration live).
 //!
 //! The form carries its own generation: the variant decides how it is read, whatever version
 //! reads it. Generation 0 is in [`v0`]. No protocol version selects a definition yet: document
@@ -265,6 +296,9 @@ fn definition_schema<T: Serialize>(
 }
 
 /// Where two schemas first differ, as a path of keys and positions: at their root when empty.
+/// The keys of an object are compared whatever order they are written in, as the keywords of a
+/// schema may be; the order of a map of names, which a definition keeps, is not checked here
+/// but held by the type that keeps it ([`OrderedMap`](v0::support::OrderedMap)).
 /// Both nest no deeper than a schema registers, which bounds the walk.
 #[cfg(feature = "json-conversion")]
 fn first_difference(read: &serde_json::Value, written: &serde_json::Value) -> Option<String> {
@@ -297,6 +331,18 @@ fn first_difference(read: &serde_json::Value, written: &serde_json::Value) -> Op
             .or_else(|| {
                 (read.len() != written.len()).then(|| read.len().min(written.len()).to_string())
             }),
+        // Two numbers written the same: a JSON number equals another of the same value,
+        // `0.0` and `-0.0` among them, which a definition tells apart
+        (Json::Number(read), Json::Number(written)) => {
+            let same = match (read.as_f64(), written.as_f64()) {
+                (Some(read_float), Some(written_float)) if read.is_f64() || written.is_f64() => {
+                    read.is_f64() == written.is_f64()
+                        && read_float.to_bits() == written_float.to_bits()
+                }
+                _ => read == written,
+            };
+            (!same).then(String::new)
+        }
         (read, written) => (read != written).then(String::new),
     }
 }
@@ -492,6 +538,22 @@ mod tests {
             );
         }
         assert_eq!(first_difference(&json!(1), &json!(2)).as_deref(), Some(""));
+        // Two numbers are the same when they are written the same
+        assert_eq!(first_difference(&json!(0.0), &json!(0.0)), None);
+        assert_eq!(first_difference(&json!(1.5), &json!(1.5)), None);
+        for (read, written) in [
+            (json!(0.0), json!(-0.0)),
+            (json!(3), json!(3.0)),
+            (json!(3.0), json!(3)),
+            (json!(-3), json!(-3.0)),
+            (json!(1.5), json!(2.5)),
+        ] {
+            assert_eq!(
+                first_difference(&read, &written).as_deref(),
+                Some(""),
+                "{read} {written}"
+            );
+        }
     }
 
     /// The reading of a schema ends here: a definition that does not write the schema back is

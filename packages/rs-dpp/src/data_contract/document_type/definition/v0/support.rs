@@ -6,8 +6,10 @@
 //! Each is held to that where it is built, read from JSON or decoded.
 
 use super::shapes::shapes;
+use crate::data_contract::document_type::property_constraints::whole_integer;
 use bincode::error::DecodeError;
 use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_value::Value;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer, StrDeserializer};
 use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -68,6 +70,16 @@ macro_rules! checked_decoders {
 /// The decoding error of a value that has another form.
 fn other_form(message: String) -> DecodeError {
     DecodeError::OtherString(format!("document type definition: {message}"))
+}
+
+/// `error`, met while reading what `key` holds, saying so: the keys that lead to a value that
+/// does not read are joined into the path to it, as `` at `properties.label.maxLength` ``.
+pub(super) fn located<E: serde::de::Error>(key: &str, error: E) -> E {
+    let message = error.to_string();
+    match message.strip_prefix("at `") {
+        Some(below) => E::custom(format!("at `{key}.{below}")),
+        None => E::custom(format!("at `{key}`: {message}")),
+    }
 }
 
 /// A map in the order it was written. A document schema is read in that order in places (an
@@ -162,7 +174,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for OrderedMap<T> {
                     if !names.insert(name.clone()) {
                         return Err(A::Error::custom(format!("`{name}` is written twice")));
                     }
-                    entries.push((name, access.next_value()?));
+                    let value = access.next_value().map_err(|error| located(&name, error))?;
+                    entries.push((name, value));
                 }
                 Ok(OrderedMap(entries))
             }
@@ -222,6 +235,25 @@ fn decoded_sorted_map<T>(entries: Vec<(String, T)>) -> Result<SortedMap<T>, Deco
 }
 
 checked_decoders!(SortedMap<T>, Vec<(String, T)>, decoded_sorted_map, T);
+
+/// The 32 bytes of an identifier, which a schema writes as a list of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
+pub struct Bytes32(pub [u8; 32]);
+
+impl Serialize for Bytes32 {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes32 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        <[u8; 32]>::try_from(bytes.as_slice())
+            .map(Bytes32)
+            .map_err(|_| D::Error::custom(format!("{} bytes are not the 32 of an id", bytes.len())))
+    }
+}
 
 /// One value, or a list of them: the keywords that take a name or several
 /// (`"terminal": "a"`, `"terminal": ["a", "b"]`).
@@ -355,12 +387,12 @@ impl<'de> Deserialize<'de> for Finite {
 pub struct Whole(Finite);
 
 impl Whole {
-    /// `number`, when it has no fraction and is within the range of a 128-bit signed integer.
+    /// `number`, when the rule language reads an integer from it: it has no fraction and is
+    /// within the range of a 128-bit signed integer. The rule language's own reading decides
+    /// (`whole_integer`), so the two can not come apart.
     pub fn new(number: f64) -> Option<Self> {
         Finite::new(number)
-            .filter(|_| {
-                number.fract() == 0.0 && number >= i128::MIN as f64 && number < i128::MAX as f64
-            })
+            .filter(|_| whole_integer(&Value::Float(number)).is_some())
             .map(Whole)
     }
 

@@ -7,7 +7,9 @@
 //! * As JSON it is the object a schema writes, each field under its keyword. It is read from an
 //!   object alone, never from a list of its values. A keyword the object does not have is
 //!   refused, and so is one written twice, and one written as `null` where its value is not a
-//!   literal that may be `null`: a keyword is left out by leaving it out.
+//!   literal that may be `null`: a keyword is left out by leaving it out. A value that does
+//!   not read is refused with the keywords that lead to it, as
+//!   `` at `properties.label.maxLength` ``.
 //! * As bytes it is the fields that are always present, then one mask saying which of the
 //!   optional keywords follow, then those, in the order declared. A keyword left out costs one
 //!   bit. A mask naming a keyword the struct does not have is refused, so every value has one
@@ -70,6 +72,7 @@ macro_rules! keywords {
                         self,
                         mut access: A,
                     ) -> Result<Self::Value, A::Error> {
+                        use $crate::data_contract::document_type::definition::v0::support::located;
                         const KEYWORDS: &[&str] = &[$($( $always_key, )*)? $( $key, )*];
                         $($(
                             let mut $always_field: Option<$always_type> = None;
@@ -84,7 +87,11 @@ macro_rules! keywords {
                                         if $always_field.is_some() {
                                             return Err(<A::Error as serde::de::Error>::duplicate_field($always_key));
                                         }
-                                        $always_field = Some(access.next_value()?);
+                                        $always_field = Some(
+                                            access
+                                                .next_value()
+                                                .map_err(|error| located($always_key, error))?,
+                                        );
                                     }
                                 )*)?
                                 $(
@@ -94,7 +101,11 @@ macro_rules! keywords {
                                         }
                                         // The value itself, so a `null` is read as one: a
                                         // keyword that takes none refuses it
-                                        $field = Some(access.next_value()?);
+                                        $field = Some(
+                                            access
+                                                .next_value()
+                                                .map_err(|error| located($key, error))?,
+                                        );
                                     }
                                 )*
                                 other => {

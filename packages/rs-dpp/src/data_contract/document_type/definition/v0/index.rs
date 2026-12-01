@@ -13,7 +13,7 @@ keywords! {
         }
         /// The properties the index keys documents by, in order.
         "properties" => properties: Vec<Single<SortOrder>>,
-        /// Whether two documents may share the key.
+        /// Whether no two documents may hold the same values for all of the index's properties.
         "unique" => unique: bool,
         /// Whether a document with none of the properties set is still indexed.
         "nullSearchable" => null_searchable: bool,
@@ -49,7 +49,8 @@ keywords! {
         "outlivesDelete" => outlives_delete: bool,
         /// Whether a document missing a property is left out of the index.
         "skipIfAbsent" => skip_if_absent: SkipIfAbsent,
-        /// The count index this index adds sums to.
+        /// The index whose entries this index counts: one counter for each group of its own
+        /// properties, in place of an entry for each document.
         "summableOffCountIndex" => summable_off_count_index: String,
     }
 }
@@ -141,14 +142,15 @@ keywords! {
         always {
             /// The property holding the time.
             "on" => on: String,
-            /// How much time the index covers.
+            /// The length of each window, in seconds: a multiple of `step`.
             "range" => range: u64,
-            /// The width of a bucket.
+            /// The seconds between the starts of two windows.
             "step" => step: u64,
         }
-        /// Where the first bucket starts.
+        /// The shift of the window starts, in seconds: they fall at `phase` and every `step`
+        /// after it.
         "phase" => phase: u64,
-        /// How long an entry is kept.
+        /// For how many seconds after its window's start an entry is kept.
         "ttl" => ttl: u64,
     }
 }
@@ -159,12 +161,13 @@ keywords! {
         always {
             /// The property holding the integer.
             "on" => on: String,
-            /// How many values the index covers.
+            /// The length of each window, in the property's units: a multiple of `step`.
             "range" => range: u64,
-            /// The width of a bucket.
+            /// The distance between the starts of two windows.
             "step" => step: u64,
         }
-        /// Where the first bucket starts.
+        /// The shift of the window starts, which fall at `phase` and every `step` either way
+        /// from it.
         "phase" => phase: u64,
     }
 }
@@ -173,7 +176,8 @@ shapes! {
     /// `skipIfAbsent`.
     "a boolean or a list of properties"
     pub enum SkipIfAbsent {
-        /// Written as `true` or `false`: any of the index's properties.
+        /// Written as `true` or `false`: every optional property of the index, a system
+        /// property and a value read through a reference aside.
         bool => Flag(bool),
         /// The properties named.
         seq => Properties(Vec<String>),

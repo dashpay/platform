@@ -1067,3 +1067,116 @@ fn should_refuse_to_write_a_schema_nested_deeper_than_one_reads() {
         assert!(error.contains("past the maximum of 256"), "{error}");
     });
 }
+
+/// A name is one of the names its keyword has, and an id is 32 bytes: neither is left to
+/// registration, since no schema writes another.
+#[test]
+fn should_refuse_a_direction_and_an_id_no_schema_writes() {
+    let reference = |order: Value, contract_id: Value| {
+        with_property(platform_value!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "refersTo": {
+                "type": "deletableDocument",
+                "contractId": contract_id,
+                "documentType": "commitment",
+                "findBy": { "hash": "." },
+                "constraints": {
+                    "chooseFirst": {
+                        "among": "hash",
+                        "validWhen": { "hash": { "function": "sys.hash.sha256d", "params": ["."] } },
+                        "by": [order]
+                    }
+                }
+            },
+            "position": 0
+        }))
+    };
+    let id = |length: usize| Value::Array(vec![Value::U64(7); length]);
+    for order in [
+        platform_value!("$createdAt"),
+        platform_value!({ "$createdAt": "asc" }),
+        platform_value!({ "$createdAt": "desc" }),
+    ] {
+        read(&reference(order, id(32)));
+    }
+    for (order, contract_id) in [
+        (platform_value!({ "$createdAt": "sideways" }), id(32)),
+        (platform_value!({ "$createdAt": "ASC" }), id(32)),
+        (platform_value!("$createdAt"), id(31)),
+        (platform_value!("$createdAt"), id(33)),
+        (platform_value!("$createdAt"), id(0)),
+    ] {
+        let error = refusal(reference(order.clone(), contract_id.clone()));
+        assert!(
+            error.contains("does not read as a typed definition"),
+            "{order} {contract_id}: {error}"
+        );
+    }
+
+    let token_cost = |contract_id: Value| {
+        let mut schema = with_property(platform_value!({ "type": "string", "position": 0 }));
+        schema
+            .set_value(
+                "tokenCost",
+                platform_value!({
+                    "create": { "contractId": contract_id, "tokenPosition": 0, "amount": 1 }
+                }),
+            )
+            .expect("sets");
+        schema
+    };
+    read(&token_cost(id(32)));
+    let error = refusal(token_cost(id(20)));
+    assert!(
+        error.contains("20 bytes are not the 32 of an id"),
+        "{error}"
+    );
+}
+
+/// A value that does not read is refused with the keywords that lead to it.
+#[test]
+fn should_say_where_a_value_does_not_read() {
+    let mut schema = with_property(platform_value!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string", "maxLength": "63", "position": 0 }
+        },
+        "additionalProperties": false,
+        "position": 0
+    }));
+    let error = refusal(schema.clone());
+    assert!(
+        error.contains("at `properties.a.properties.label.maxLength`: invalid type: string"),
+        "{error}"
+    );
+
+    schema = with_property(platform_value!({ "type": "integer", "position": 0 }));
+    schema
+        .set_value(
+            "indices",
+            platform_value!([{ "name": "byA", "contested": { "resolution": "vote" } }]),
+        )
+        .expect("sets");
+    let error = refusal(schema);
+    assert!(
+        error.contains("at `indices.contested.resolution`"),
+        "{error}"
+    );
+
+    let defs: BTreeMap<String, Value> = [(
+        "label".to_string(),
+        platform_value!({ "type": "string", "refersTo": { "type": "identity", "inList": 3 } }),
+    )]
+    .into();
+    let error = SchemaDefinitions::try_from_schema_defs(&defs, PlatformVersion::latest())
+        .expect_err("expected the definition to be refused")
+        .to_string();
+    assert!(
+        error.contains("the definition `label`") && error.contains("at `refersTo.inList`"),
+        "{error}"
+    );
+}

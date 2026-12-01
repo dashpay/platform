@@ -247,7 +247,7 @@ names! {
     pub enum SystemFunction {
         /// The text in camel case.
         "sys.stringTransformations.camelCase" => CamelCase,
-        /// The text with its first letter in upper case.
+        /// The text with its first character in upper case and every other in lower case.
         "sys.stringTransformations.capitalize" => Capitalize,
         /// The text in lower case with the letters that look alike made one.
         "sys.stringTransformations.homographSafeASCII" => HomographSafeAscii,
