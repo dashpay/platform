@@ -140,6 +140,24 @@ describe('restart image platform', () => {
     expect(pulls).to.deep.equal([]);
   });
 
+  [
+    ['linux/arm64/v8.0', arm64],
+    ['linux/arm64/9', { ...arm64, Variant: 'v9' }],
+    ['linux/x86.64', { Os: 'linux', Architecture: 'x86.64' }],
+  ].forEach(([target, cached]) => {
+    it(`should keep the group running when Compose versions disagree on ${target}`, async () => {
+      process.env.DOCKER_DEFAULT_PLATFORM = target;
+      inspectResults.push(cached);
+      const error = await restart().then(() => null, (e) => e);
+      expect(error, 'restart must reject the original Compose target').to.not.equal(null);
+      expect(error.getError().message).to.include('DOCKER_DEFAULT_PLATFORM');
+      expect(inspections).to.deep.equal([]);
+      expect(pulls).to.deep.equal([]);
+      expect(stop).to.not.have.been.called();
+      expect(start).to.not.have.been.called();
+    });
+  });
+
   ['amd64', 'windows(10.0)/amd64', 'linux/amd64/'].forEach((target) => {
     it(`should refuse ambiguous or invalid platform ${target} before image preparation`, async () => {
       process.env.DOCKER_DEFAULT_PLATFORM = target;

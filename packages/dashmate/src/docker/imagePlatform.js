@@ -2,8 +2,8 @@
 // and default CPU variants. Missing OS or architecture cannot identify an image.
 export function normalizeImagePlatform(os, architecture, variant = '') {
   if (typeof os !== 'string' || !/^[a-z0-9_-]+$/i.test(os)
-    || typeof architecture !== 'string' || !/^[a-z0-9_.-]+$/i.test(architecture)
-    || typeof variant !== 'string' || /[^a-z0-9_.-]/i.test(variant)) {
+    || typeof architecture !== 'string' || !/^[a-z0-9_-]+$/i.test(architecture)
+    || typeof variant !== 'string' || /[^a-z0-9_-]/i.test(variant)) {
     return undefined;
   }
 
@@ -25,11 +25,12 @@ export function normalizeImagePlatform(os, architecture, variant = '') {
     case 'aarch64':
     case 'arm64':
       arch = 'arm64';
-      if (['8', 'v8', 'v8.0'].includes(cpu)) {
+      if (cpu === '8' || cpu === 'v8') {
         cpu = '';
       }
-      if (['9', '9.0', 'v9.0'].includes(cpu)) {
-        cpu = 'v9';
+      // Compose versions disagree on the numeric spelling of v9.
+      if (cpu === '9') {
+        return undefined;
       }
       break;
     case 'armhf':
@@ -62,7 +63,7 @@ export function parseImagePlatform(value) {
   const [os, architecture, variant] = parts;
   const platform = normalizeImagePlatform(os, architecture, variant);
   if (!platform || parts.length > 3 || parts.includes('')) {
-    throw new Error('Set DOCKER_DEFAULT_PLATFORM to an explicit os/arch[/variant]');
+    throw new Error('Set DOCKER_DEFAULT_PLATFORM to an explicit os/arch[/variant] supported by Compose (for example linux/amd64 or linux/arm64/v9)');
   }
   return platform;
 }
