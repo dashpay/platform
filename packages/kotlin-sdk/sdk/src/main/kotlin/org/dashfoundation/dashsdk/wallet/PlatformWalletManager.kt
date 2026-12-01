@@ -2443,8 +2443,9 @@ class PlatformWalletManager(
      * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
      * when the broadcast was accepted but its execution result couldn't be
      * confirmed. The shield may already be on chain, so the caller must NOT
-     * retry: a retry rebuilds the bundle and could double-pay. The next sync
-     * reconciles the outcome. A shield spends no notes, so nothing is
+     * retry: a retry rebuilds the bundle and could double-pay. A sync can
+     * confirm it, but one that does not show it yet does not prove it failed.
+     * A shield spends no notes, so nothing is
      * reserved wallet-side.
      *
      * Cancellation: if the caller is cancelled after the native call has
