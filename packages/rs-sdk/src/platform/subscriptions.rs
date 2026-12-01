@@ -8,7 +8,9 @@
 //! A subscription reads from several sources at once, two by default
 //! ([`SubscriptionConfig::sources`]): each is a stream, resumed on its own. A source that opens
 //! on a node another source reads from opens again, up to 4 times in a row, and then shares
-//! that node, so the sources read from distinct nodes as far as the opens find them. A node can
+//! that node, so the sources read from distinct nodes as far as the opens find them. After a
+//! node refused its place to resume from, it shares at once: that node serves the place, and
+//! the next may not. The place moving lets it look for a node of its own again. A node can
 //! leave a match out, and no proof shows it, so a transition is delivered whichever source
 //! sends it first, and a checkpoint is given only once every source has scanned through its
 //! height. As long as every height below a checkpoint was scanned by at least one honest node,
@@ -156,7 +158,9 @@ const MAX_REMEMBERED_TRANSITIONS: usize = 10_000;
 
 /// Opens in a row a source may land on a node another source reads from before it reads
 /// from that node too. Every open moves the rotation of nodes on, so another open usually
-/// lands elsewhere; a network with fewer live nodes than sources has to share them.
+/// lands elsewhere; a network with fewer live nodes than sources has to share them. A source
+/// that was refused by a node at its place to resume from shares at once: that node serves
+/// the place, and the next may not.
 const MAX_SHARED_NODE_OPENS: u32 = 4;
 
 /// Settings of a state transition subscription.
@@ -171,8 +175,8 @@ pub struct SubscriptionConfig {
     pub max_backoff: Duration,
     /// Streams read at once, 1 to [`MAX_SOURCES`]; not a count of nodes. A stream that opens on
     /// a node another stream reads from opens again, up to 4 times in a row, and then shares
-    /// that node: with few live nodes, or opens that keep landing on taken ones, streams can
-    /// share a node. Streams open on the nodes the SDK rotates its requests through, its
+    /// that node: with few live nodes, opens that keep landing on taken ones, or nodes that
+    /// refuse a stream's height, streams can share a node. Streams open on the nodes the SDK rotates its requests through, its
     /// active set of addresses (5 by default, see `AddressList::with_active_set_size`), so with
     /// fewer there than streams they share them. A node can leave a match out, which no proof
     /// shows; it is delivered as long as a distinct node that scanned its block sends it.
@@ -375,7 +379,8 @@ pub struct StateTransitionSubscription {
 
 /// One stream of a subscription at a time, from one node at a time: it opens, verifies and
 /// resumes on its own. It opens again when it lands on a node another source reads from, up
-/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node.
+/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node; at once, when a node
+/// was passed over at its place to resume from.
 struct Source {
     sdk: Sdk,
     filters: Vec<StateTransitionFilter>,
@@ -904,13 +909,13 @@ impl Source {
             Ok((messages, address)) => {
                 // Another source reads from this node, and a node that leaves a match out
                 // would leave it out of both: open again, on the next node of the rotation.
-                if self.shared_node_opens < MAX_SHARED_NODE_OPENS && self.read_by_another(&address)
+                // Not once a node was passed over at this place to resume from: this node
+                // serves it, the next may not, and a refusal of this node then counts too.
+                if self.passed_over_in_a_row == 0
+                    && self.shared_node_opens < MAX_SHARED_NODE_OPENS
+                    && self.read_by_another(&address)
                 {
                     self.shared_node_opens += 1;
-                    // That node serves the place to resume from, so the nodes passed over so far
-                    // are not all the nodes: refusals in between must not end the source before
-                    // its opens on taken nodes run out and it shares one.
-                    self.passed_over_in_a_row = 0;
                     return Ok(());
                 }
                 self.shared_node_opens = 0;
@@ -2151,35 +2156,57 @@ mod tests {
         assert_eq!(self::opens(&opens), vec![Some(42); 4]);
     }
 
-    /// A source looking for a node of its own can meet nodes refusing the place to resume from
-    /// between opens on a node another source reads from, which it drops. Those opens show a
-    /// node serves that place: the refusals around them do not end the subscription before
-    /// the source runs out of opens on taken nodes and shares that node.
+    /// The first source's stream on node 1: a checkpoint at 41, then one at 45 every 10
+    /// seconds, so it stays alive through the waits after another source's refusals.
+    fn busy() -> Open {
+        let checkpoints =
+            ending(vec![checkpoint(41)]).chain(repeating(45, Duration::from_secs(10), 100));
+        Ok((Box::pin(checkpoints), node_at(1)))
+    }
+
+    /// Once a node refused a source's place to resume from, the source shares a node another
+    /// source reads from at once, rather than dropping it to look on: that node serves the
+    /// place, and the next may refuse it too.
     #[tokio::test(start_paused = true)]
     async fn should_share_a_node_that_serves_what_other_nodes_refuse() {
-        // The first source's node checkpoints every 10 seconds, through the waits after the
-        // refusals.
-        let busy = Box::pin(ending(vec![checkpoint(41)]).chain(repeating(
-            45,
-            Duration::from_secs(10),
-            100,
-        )));
-        let taken = || Ok((silent(vec![checkpoint(41), checkpoint(45)]), node_at(1)));
         let refused = || Err(Status::out_of_range("behind the replay window"));
-        let mut opens: Vec<Open> = vec![Ok((busy, node_at(1)))];
+        let mut opens = vec![busy()];
         opens.extend((0..4).map(|_| refused()));
-        for _ in 0..MAX_SHARED_NODE_OPENS {
-            opens.extend([taken(), refused()]);
-        }
-        opens.push(taken());
-        let opens_in_all = opens.len();
+        opens.push(Ok((
+            silent(vec![checkpoint(41), checkpoint(45)]),
+            node_at(1),
+        )));
         let (mut subscription, opened) = merged_with(2, 42, opens);
         assert_eq!(
             events(&mut subscription, 2).await,
             ["checkpoint 41", "checkpoint 45"]
         );
-        assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
+        assert_eq!(self::opens(&opened), vec![Some(42); 6]);
         assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
+    }
+
+    /// A shared node that opens the stream and then lacks a block at the place to resume from
+    /// counts as a node passed over each time: the subscription ends after 8 in a row, as it
+    /// does without a shared node, rather than reopening on it for ever.
+    #[tokio::test(start_paused = true)]
+    async fn should_end_once_a_shared_node_keeps_lacking_the_heights() {
+        let lacking = || {
+            let stream = ending(vec![
+                checkpoint(41),
+                Err(Status::failed_precondition("block 42 is pruned")),
+            ]);
+            Ok((stream, node_at(1)))
+        };
+        // 4 opens on the taken node dropped, then 8 shared ones lacking the block.
+        let opens_in_all =
+            1 + MAX_SHARED_NODE_OPENS as usize + MAX_NODES_PASSED_OVER_IN_A_ROW as usize;
+        let mut opens = vec![busy()];
+        opens.extend((1..opens_in_all).map(|_| lacking()));
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        let events = events(&mut subscription, 2).await;
+        assert_eq!(events[0], "checkpoint 41");
+        assert!(events[1].contains("block 42 is pruned"), "{}", events[1]);
+        assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
     }
 
     /// A source far ahead fills what the subscription remembers. A transition a lagging source
