@@ -44,17 +44,22 @@
 //! wallets are registered and the SDK is connected. The on-demand FFI
 //! entry points stay available for pull-to-refresh.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use dash_async::ThreadRegistry;
+use dash_async::{ThreadRegistry, WorkerConfig};
+use dpp::prelude::Identifier;
+use tokio::sync::watch;
 
 use crate::error::PlatformWalletError;
 use crate::manager::sync_loop::{start_sync_loop, Admission, SyncCoordinator, SyncLoop};
-use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
+use crate::manager::transition_watch::{watch_contact_requests, SdkTransitions};
+use crate::manager::{
+    coordinator_worker_config, QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET,
+};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
@@ -138,20 +143,31 @@ pub struct DashPaySyncManager {
     /// real "no more host-visible persister stores" barrier that
     /// cancel-only [`stop`](Self::stop) does not provide.
     sync: SyncLoop,
+    /// The network the contact request watcher subscribes on.
+    sdk: Arc<dash_sdk::Sdk>,
+    /// Owns the contact request watcher's thread, as it owns the loop's.
+    registry: Arc<ThreadRegistry<WalletWorker>>,
+    /// The identities of every wallet as the latest pass found them: the
+    /// ones the contact request watcher subscribes for.
+    watched_identities: watch::Sender<BTreeSet<Identifier>>,
 }
 
 impl DashPaySyncManager {
     pub fn new(
         wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
+        sdk: Arc<dash_sdk::Sdk>,
         registry: Arc<ThreadRegistry<WalletWorker>>,
     ) -> Self {
         Self {
             wallets,
             sync: SyncLoop::new(
                 WalletWorker::DashPaySync,
-                registry,
+                Arc::clone(&registry),
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
+            sdk,
+            registry,
+            watched_identities: watch::Sender::new(BTreeSet::new()),
         }
     }
 
@@ -196,7 +212,11 @@ impl DashPaySyncManager {
     /// and identity-sync coordinators.
     ///
     /// The first pass runs immediately; subsequent passes fire every
-    /// [`interval`](Self::interval).
+    /// [`interval`](Self::interval), and sooner when the network commits a
+    /// contact request for one of the wallets' identities: a watcher
+    /// started with the loop asks for a pass then. On a network that
+    /// does not serve the subscription the watcher stays quiet and the
+    /// interval is all there is.
     ///
     /// **Blocks briefly on restart**: the shared registry synchronously
     /// reaps a still-draining prior-generation thread, spinning up to the
@@ -208,7 +228,38 @@ impl DashPaySyncManager {
         // with this size and owns the whole lifecycle: teardown latch,
         // cancellation token, thread spawn, and prior-generation reap under
         // one slot lock.
-        start_sync_loop(self, NonZeroUsize::new(DASHPAY_SYNC_STACK_BYTES), "dashpay");
+        start_sync_loop(
+            Arc::clone(&self),
+            NonZeroUsize::new(DASHPAY_SYNC_STACK_BYTES),
+            "dashpay",
+        );
+        // Only beside a running loop: a start the registry refused (teardown
+        // or a clear in progress) leaves nothing to wake.
+        if self.sync.is_running() {
+            self.start_contact_request_watch();
+        }
+    }
+
+    /// Start the watcher that wakes the loop on a committed contact
+    /// request. A no-op while one is running.
+    fn start_contact_request_watch(self: Arc<Self>) {
+        let handle = tokio::runtime::Handle::current();
+        let registry = Arc::clone(&self.registry);
+        // The watcher verifies proofs too (the block of every match and
+        // checkpoint, and the read a live start begins with), so it gets
+        // the loop's stack.
+        let cfg = WorkerConfig {
+            stack_size: NonZeroUsize::new(DASHPAY_SYNC_STACK_BYTES),
+            ..coordinator_worker_config()
+        };
+        registry.start_thread(WalletWorker::ContactRequestWatch, cfg, move |cancel| {
+            handle.block_on(watch_contact_requests(
+                SdkTransitions(Arc::clone(&self.sdk)),
+                self.watched_identities.subscribe(),
+                || self.sync.wake(),
+                cancel,
+            ));
+        });
     }
 
     /// Stop the background sync loop. No-op if not running.
@@ -221,6 +272,7 @@ impl DashPaySyncManager {
     /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.sync.cancel_loop();
+        self.registry.cancel(WalletWorker::ContactRequestWatch);
     }
 
     /// Cancel the background loop **and wait for any in-flight sync pass
@@ -340,6 +392,7 @@ impl DashPaySyncManager {
             let wallets = self.wallets.load();
             wallets.iter().map(|(id, w)| (*id, Arc::clone(w))).collect()
         };
+        self.publish_watched_identities(&snapshot).await;
 
         let mut summary = DashPaySyncSummary::default();
         for (wallet_id, wallet) in snapshot {
@@ -364,6 +417,27 @@ impl DashPaySyncManager {
         self.sync.record_completed(now);
 
         summary
+    }
+
+    /// Tell the contact request watcher which identities this pass reads
+    /// contact requests for, so it subscribes for the same ones. Read at
+    /// the start of every pass, which is where a wallet or identity added
+    /// or removed since the pass before shows.
+    async fn publish_watched_identities(&self, wallets: &[(WalletId, Arc<PlatformWallet>)]) {
+        let mut identities = BTreeSet::new();
+        for (wallet_id, wallet) in wallets {
+            let wallet_manager = wallet.wallet_manager().read().await;
+            if let Some(info) = wallet_manager.get_wallet_info(wallet_id) {
+                identities.extend(info.identity_manager.identity_ids());
+            }
+        }
+        self.watched_identities.send_if_modified(|watched| {
+            let changed = *watched != identities;
+            if changed {
+                *watched = identities;
+            }
+            changed
+        });
     }
 
     /// Run one wallet's comprehensive DashPay refresh. The orchestration lives

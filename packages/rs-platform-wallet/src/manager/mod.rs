@@ -23,6 +23,7 @@ mod spv_quorums;
 pub use spv_quorums::claim_spv_quorum_lease;
 pub mod startup;
 mod sync_loop;
+mod transition_watch;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
@@ -87,6 +88,10 @@ pub enum WalletWorker {
     DpnsSync,
     /// Shielded (Orchard) note sync coordinator.
     ShieldedSync,
+    /// Watcher of committed contact requests, which wakes the DashPay sync
+    /// loop. Started and cancelled with that loop; it reads a state
+    /// transition subscription and stores nothing.
+    ContactRequestWatch,
     /// SPV runtime — the network event source feeding every persister-
     /// visible wallet event. Not a registry worker: `SpvRuntime::stop`
     /// owns its teardown task and bounds only the wait for it, and
@@ -727,6 +732,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // registry) so DashPay-only identities sync on every sweep.
         let dashpay_sync = Arc::new(DashPaySyncManager::new(
             Arc::clone(&wallets),
+            Arc::clone(&sdk),
             Arc::clone(&registry),
         ));
         // DPNS marketplace sync also sweeps the `wallets` map; it takes
@@ -2017,6 +2023,7 @@ mod tests {
             WalletWorker::IdentitySync,
             WalletWorker::PlatformAddressSync,
             WalletWorker::DashPaySync,
+            WalletWorker::ContactRequestWatch,
             WalletWorker::DpnsSync,
             #[cfg(feature = "shielded")]
             WalletWorker::ShieldedSync,
