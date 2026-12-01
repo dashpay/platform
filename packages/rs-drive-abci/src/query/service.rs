@@ -27,33 +27,35 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetAddressInfoRequest,
     GetAddressInfoResponse, GetAddressesBranchStateRequest, GetAddressesBranchStateResponse,
     GetAddressesInfosRequest, GetAddressesInfosResponse, GetAddressesTrunkStateRequest,
-    GetAddressesTrunkStateResponse, GetBlocksRequest, GetBlocksResponse, GetConsensusParamsRequest,
-    GetConsensusParamsResponse, GetContestedResourceIdentityVotesRequest,
-    GetContestedResourceIdentityVotesResponse, GetContestedResourceVoteStateRequest,
-    GetContestedResourceVoteStateResponse, GetContestedResourceVotersForIdentityRequest,
-    GetContestedResourceVotersForIdentityResponse, GetContestedResourcesRequest,
-    GetContestedResourcesResponse, GetContractDocumentRemovalsRequest,
-    GetContractDocumentRemovalsResponse, GetContractFeePotsRequest, GetContractFeePotsResponse,
-    GetContractGroupInfoRequest, GetContractGroupInfoResponse, GetContractGroupMembersRequest,
-    GetContractGroupMembersResponse, GetContractGroupsForContractRequest,
-    GetContractGroupsForContractResponse, GetContractModerationActionCountsRequest,
-    GetContractModerationActionCountsResponse, GetContractModerationEntriesRequest,
-    GetContractModerationEntriesResponse, GetContractModerationStatusRequest,
-    GetContractModerationStatusResponse, GetContractTeamActionSignersRequest,
-    GetContractTeamActionSignersResponse, GetContractTeamActionsRequest,
-    GetContractTeamActionsResponse, GetCurrentQuorumsInfoRequest, GetCurrentQuorumsInfoResponse,
-    GetDataContractHistoryRequest, GetDataContractHistoryResponse, GetDataContractRequest,
-    GetDataContractResponse, GetDataContractsByRangeRequest, GetDataContractsLatestVersionsRequest,
-    GetDataContractsLatestVersionsResponse, GetDataContractsRequest, GetDataContractsResponse,
-    GetDocumentHistoryRequest, GetDocumentHistoryResponse, GetDocumentsRequest,
-    GetDocumentsResponse, GetEmergencySwitchFlipsRequest, GetEmergencySwitchFlipsResponse,
-    GetEmergencySwitchesRequest, GetEmergencySwitchesResponse, GetEpochsInfoRequest,
-    GetEpochsInfoResponse, GetEvonodesProposedEpochBlocksByIdsRequest,
-    GetEvonodesProposedEpochBlocksByRangeRequest, GetEvonodesProposedEpochBlocksResponse,
-    GetFinalizedEpochInfosRequest, GetFinalizedEpochInfosResponse, GetGroupActionSignersRequest,
-    GetGroupActionSignersResponse, GetGroupActionsRequest, GetGroupActionsResponse,
-    GetGroupInfoRequest, GetGroupInfoResponse, GetGroupInfosRequest, GetGroupInfosResponse,
-    GetIdentitiesBalancesRequest, GetIdentitiesBalancesResponse, GetIdentitiesContractKeysRequest,
+    GetAddressesTrunkStateResponse, GetAssetLockOutpointInfoRequest,
+    GetAssetLockOutpointInfoResponse, GetBlocksRequest, GetBlocksResponse,
+    GetConsensusParamsRequest, GetConsensusParamsResponse,
+    GetContestedResourceIdentityVotesRequest, GetContestedResourceIdentityVotesResponse,
+    GetContestedResourceVoteStateRequest, GetContestedResourceVoteStateResponse,
+    GetContestedResourceVotersForIdentityRequest, GetContestedResourceVotersForIdentityResponse,
+    GetContestedResourcesRequest, GetContestedResourcesResponse,
+    GetContractDocumentRemovalsRequest, GetContractDocumentRemovalsResponse,
+    GetContractFeePotsRequest, GetContractFeePotsResponse, GetContractGroupInfoRequest,
+    GetContractGroupInfoResponse, GetContractGroupMembersRequest, GetContractGroupMembersResponse,
+    GetContractGroupsForContractRequest, GetContractGroupsForContractResponse,
+    GetContractModerationActionCountsRequest, GetContractModerationActionCountsResponse,
+    GetContractModerationEntriesRequest, GetContractModerationEntriesResponse,
+    GetContractModerationStatusRequest, GetContractModerationStatusResponse,
+    GetContractTeamActionSignersRequest, GetContractTeamActionSignersResponse,
+    GetContractTeamActionsRequest, GetContractTeamActionsResponse, GetCurrentQuorumsInfoRequest,
+    GetCurrentQuorumsInfoResponse, GetDataContractHistoryRequest, GetDataContractHistoryResponse,
+    GetDataContractRequest, GetDataContractResponse, GetDataContractsByRangeRequest,
+    GetDataContractsLatestVersionsRequest, GetDataContractsLatestVersionsResponse,
+    GetDataContractsRequest, GetDataContractsResponse, GetDocumentHistoryRequest,
+    GetDocumentHistoryResponse, GetDocumentsRequest, GetDocumentsResponse,
+    GetEmergencySwitchFlipsRequest, GetEmergencySwitchFlipsResponse, GetEmergencySwitchesRequest,
+    GetEmergencySwitchesResponse, GetEpochsInfoRequest, GetEpochsInfoResponse,
+    GetEvonodesProposedEpochBlocksByIdsRequest, GetEvonodesProposedEpochBlocksByRangeRequest,
+    GetEvonodesProposedEpochBlocksResponse, GetFinalizedEpochInfosRequest,
+    GetFinalizedEpochInfosResponse, GetGroupActionSignersRequest, GetGroupActionSignersResponse,
+    GetGroupActionsRequest, GetGroupActionsResponse, GetGroupInfoRequest, GetGroupInfoResponse,
+    GetGroupInfosRequest, GetGroupInfosResponse, GetIdentitiesBalancesRequest,
+    GetIdentitiesBalancesResponse, GetIdentitiesContractKeysRequest,
     GetIdentitiesContractKeysResponse, GetIdentitiesTokenBalancesRequest,
     GetIdentitiesTokenBalancesResponse, GetIdentitiesTokenInfosRequest,
     GetIdentitiesTokenInfosResponse, GetIdentityBalanceAndRevisionRequest,
@@ -124,6 +126,26 @@ type QueryMethod<RQ, RS> = fn(
     &PlatformVersion,
 ) -> Result<QueryValidationResult<RS>, Error>;
 
+// A stale Platform snapshot cannot catch up with Drive's committed height. Bound
+// each wait so the caller reloads the snapshot instead of retaining a worker forever.
+fn wait_for_matching_committed_height(
+    snapshot_height: u64,
+    mut committed_height: impl FnMut() -> u64,
+    mut wait: impl FnMut(),
+) -> bool {
+    for _ in 0..100 {
+        let height = committed_height();
+        if height > snapshot_height {
+            return false;
+        }
+        if height == snapshot_height {
+            return true;
+        }
+        wait();
+    }
+    false
+}
+
 impl QueryService {
     /// Creates new QueryService
     pub fn new(platform: Arc<Platform<DefaultCoreRPC>>) -> Self {
@@ -164,27 +186,18 @@ impl QueryService {
                 // them could lead to data races. `committed_block_height_guard` counter that represents
                 // the latest the height of latest committed Drive state and logic bellow ensures
                 // that query is executed only after/before both states are updated.
-                let mut needs_restart = false;
-
-                loop {
-                    let committed_block_height_guard = platform
-                        .committed_block_height_guard
-                        .load(Ordering::Relaxed);
-                    let mut counter = 0;
-                    if platform_state.last_committed_block_height() == committed_block_height_guard
-                    {
-                        break;
-                    } else {
-                        counter += 1;
-                        sleep(Duration::from_millis(10))
-                    }
-
-                    // We try for up to 1 second
-                    if counter >= 100 {
-                        query_counter += 1;
-                        needs_restart = true;
-                        break;
-                    }
+                // Try for up to 1 second before reloading the state snapshot.
+                let needs_restart = !wait_for_matching_committed_height(
+                    platform_state.last_committed_block_height(),
+                    || {
+                        platform
+                            .committed_block_height_guard
+                            .load(Ordering::Relaxed)
+                    },
+                    || sleep(Duration::from_millis(10)),
+                );
+                if needs_restart {
+                    query_counter += 1;
                 }
 
                 if query_counter > 3 {
@@ -401,6 +414,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_balance_and_revision,
             "get_identity_balance_and_revision",
+        )
+        .await
+    }
+
+    async fn get_asset_lock_outpoint_info(
+        &self,
+        request: Request<GetAssetLockOutpointInfoRequest>,
+    ) -> Result<Response<GetAssetLockOutpointInfoResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_asset_lock_outpoint_info,
+            "get_asset_lock_outpoint_info",
         )
         .await
     }
@@ -1493,6 +1518,62 @@ fn validate_path_elements_request(request: &GetPathElementsRequest) -> Result<()
 mod tests {
     use super::*;
     use dapi_grpc::platform::v0::get_path_elements_request::GetPathElementsRequestV0;
+
+    #[test]
+    fn should_continue_immediately_when_committed_heights_match() {
+        assert!(wait_for_matching_committed_height(
+            10,
+            || 10,
+            || panic!("matching heights must not wait"),
+        ));
+    }
+
+    #[test]
+    fn should_stop_waiting_when_committed_heights_catch_up() {
+        let mut polls = 0;
+        let mut waits = 0;
+        assert!(wait_for_matching_committed_height(
+            10,
+            || {
+                polls += 1;
+                if polls == 4 {
+                    10
+                } else {
+                    9
+                }
+            },
+            || waits += 1,
+        ));
+        assert_eq!(polls, 4);
+        assert_eq!(waits, 3);
+    }
+
+    #[test]
+    fn should_reload_immediately_when_committed_height_is_ahead() {
+        let mut waits = 0;
+        assert!(!wait_for_matching_committed_height(
+            10,
+            || 11,
+            || waits += 1,
+        ));
+        assert_eq!(waits, 0);
+    }
+
+    #[test]
+    fn should_request_a_new_snapshot_after_100_committed_height_mismatches() {
+        let mut polls = 0;
+        let mut waits = 0;
+        assert!(!wait_for_matching_committed_height(
+            10,
+            || {
+                polls += 1;
+                9
+            },
+            || waits += 1,
+        ));
+        assert_eq!(polls, 100);
+        assert_eq!(waits, 100);
+    }
 
     mod state_transition_execution_proofs {
         use super::*;

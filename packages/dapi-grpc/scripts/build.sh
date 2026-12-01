@@ -57,6 +57,7 @@ for service in core drive platform; do
 done
 
 (cd "$STAGING" && "$PACKAGE_DIR/scripts/patch-protobuf-js.sh")
+python3 "$PACKAGE_DIR/scripts/patch-asset-lock-clients.py" "$STAGING/clients"
 # Generation and patching have all succeeded. Preserve handwritten files by
 # replacing the staged copy of the complete client tree.
 mv "$PACKAGE_DIR/clients" "$STAGING/previous"

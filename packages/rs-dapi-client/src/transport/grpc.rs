@@ -463,6 +463,17 @@ impl_transport_request_grpc!(
     get_data_contracts_latest_versions
 );
 
+impl_transport_request_grpc!(
+    // Protocol 15 nodes do not uniformly implement this RPC; require the first protocol
+    // version guaranteed to carry it.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetAssetLockOutpointInfoRequest,
+    platform_proto::GetAssetLockOutpointInfoResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_asset_lock_outpoint_info
+);
+
 // rpc getContractGroupInfo(GetContractGroupInfoRequest) returns (GetContractGroupInfoResponse);
 impl_transport_request_grpc!(
     // A 4.x node does not know the method.
