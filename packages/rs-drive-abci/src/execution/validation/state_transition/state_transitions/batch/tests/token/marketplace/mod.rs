@@ -1936,6 +1936,7 @@ async fn should_refuse_a_fill_of_a_token_the_contract_does_not_define() {
 mod offers {
     use super::*;
     use dpp::fee::fee_result::FeeResult;
+    use dpp::state_transition::batch_transition::token_place_bid_transition::v0::v0_methods::TokenPlaceBidTransitionV0Methods;
     use dpp::state_transition::batch_transition::token_place_bid_transition::v0::TokenPlaceBidTransitionV0;
     use drive::state_transition_action::batch::batched_transition::token_transition::token_place_bid_transition_action::TokenPlaceBidTransitionActionV0;
 
@@ -2764,6 +2765,39 @@ mod offers {
         );
     }
 
+    /// The proof of an executed offer does not prove the same offer re-signed with a limit below
+    /// the escrow it took: the node would have refused that one. 1,000 base units at `PRICE`
+    /// hold 10,000 credits; a claim with the limit at 10,000 verifies, one at 9,999 does not.
+    #[tokio::test]
+    async fn should_not_prove_an_offer_whose_signed_limit_is_below_its_escrow() {
+        let mut market = tradeable_market();
+        let (place, order_id) = market.place_bid(1_000, PRICE).await;
+        market.executes(&place);
+        assert_eq!(market.credit_escrow(order_id), Some(10_000));
+        let with_limit = |max_total_price: Credits| {
+            let StateTransition::Batch(BatchTransition::V1(mut batch)) = place.clone() else {
+                panic!("expected a batch of token transitions");
+            };
+            let BatchedTransition::Token(TokenTransition::PlaceBid(place_bid)) =
+                &mut batch.transitions[0]
+            else {
+                panic!("expected an offer");
+            };
+            place_bid.set_max_total_price(max_total_price);
+            StateTransition::Batch(BatchTransition::V1(batch))
+        };
+        let contract = market.contract.clone();
+        assert_matches!(
+            market.verify_proof_of_as(&place, &with_limit(10_000), &contract),
+            Ok(StateTransitionProofResult::VerifiedDocuments(documents))
+                if documents.get(&order_id).is_some_and(Option::is_some)
+        );
+        assert_matches!(
+            market.verify_proof_of_as(&place, &with_limit(9_999), &contract),
+            Err(DriveError::Proof(ProofError::UnexpectedResultProof(_)))
+        );
+    }
+
     /// A limit the escrow at the token's decimals when the offer executes fits places the offer
     /// at those decimals: signed at 8 with room for 100,000,000 credits, the offer is placed at 4
     /// and holds exactly that.
@@ -3050,6 +3084,7 @@ mod history {
     };
     use dpp::document::DocumentV0Getters;
     use dpp::platform_value::Value;
+    use dpp::state_transition::batch_transition::token_place_bid_transition::v0::v0_methods::TokenPlaceBidTransitionV0Methods;
     use drive::query::DriveDocumentQuery;
     use drive::query::SingleDocumentDriveQuery;
 
@@ -3259,6 +3294,42 @@ mod history {
             market.prove_and_try_verify(&other),
             Err(DriveError::Proof(ProofError::UnexpectedResultProof(_)))
         ));
+    }
+
+    /// A closed offer is proved by its `orderPlaced` record, whose decimals priced the escrow
+    /// it took: that escrow is at most the buyer's signed limit, so the record of an offer that
+    /// took 10,000 credits proves the placement signed with a limit of 10,000 and not one
+    /// re-signed with 9,999, which the node would have refused.
+    #[tokio::test]
+    async fn should_not_prove_a_closed_offer_whose_signed_limit_is_below_its_escrow() {
+        let mut market = tradeable_market();
+        let (place, order_id) = market.place_bid(1_000, PRICE).await;
+        market.assert_executes(&place, &BlockInfo::default());
+        let sale = market.fill_bid(order_id, 1, 1_000, 1, false).await;
+        market.assert_executes(&sale, &BlockInfo::default());
+        let with_limit = |max_total_price: Credits| {
+            let StateTransition::Batch(BatchTransition::V1(mut batch)) = place.clone() else {
+                panic!("expected a batch of token transitions");
+            };
+            let BatchedTransition::Token(TokenTransition::PlaceBid(place_bid)) =
+                &mut batch.transitions[0]
+            else {
+                panic!("expected an offer");
+            };
+            place_bid.set_max_total_price(max_total_price);
+            StateTransition::Batch(BatchTransition::V1(batch))
+        };
+        let contract = market.contract.clone();
+        assert_matches!(
+            market.verify_proof_of_as(&place, &with_limit(10_000), &contract),
+            Ok(StateTransitionProofResult::VerifiedTokenActionWithDocument(
+                _
+            ))
+        );
+        assert_matches!(
+            market.verify_proof_of_as(&place, &with_limit(9_999), &contract),
+            Err(DriveError::Proof(ProofError::UnexpectedResultProof(_)))
+        );
     }
 
     /// A closed order's `orderPlaced` record holds the decimals the token had when the order

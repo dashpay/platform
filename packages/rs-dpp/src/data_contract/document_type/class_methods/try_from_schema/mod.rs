@@ -56,6 +56,7 @@ mod common;
 mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;
+mod typed_keywords;
 mod v0;
 mod v1;
 mod v2;

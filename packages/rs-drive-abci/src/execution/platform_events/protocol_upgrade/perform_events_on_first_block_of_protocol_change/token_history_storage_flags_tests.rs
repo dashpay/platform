@@ -29,6 +29,12 @@ fn pv14() -> &'static PlatformVersion {
     PlatformVersion::get(14).expect("PV14")
 }
 
+/// The protocol version that installs the token history contract v3. Pinned, so a later
+/// protocol version does not retarget the cases that describe this upgrade.
+fn pv16() -> &'static PlatformVersion {
+    PlatformVersion::get(16).expect("PV16")
+}
+
 fn block(epoch: u16) -> BlockInfo {
     BlockInfo {
         time_ms: 1_000_000 + u64::from(epoch) * 1000,
@@ -374,7 +380,7 @@ fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
             8058,
             8011,
         ),
-        (PlatformVersion::latest(), 3u32, 14436, 14488, 14441),
+        (pv16(), 3u32, 14436, 14488, 14441),
     ] {
         for (flags, epoch) in [
             (StorageFlags::new_single_epoch(3, Some([0; 32])), 3),
@@ -860,7 +866,7 @@ fn should_leave_historical_pv13_dispatch_token_history_unchanged() {
 /// untouched, and a history document of a type v3 adds can be written afterwards.
 #[test]
 fn should_carry_flagged_token_history_through_the_upgrades_to_14_and_16() {
-    let pv16 = PlatformVersion::get(16).expect("PV16");
+    let pv16 = pv16();
     let flags = StorageFlags::MultiEpochOwned(3, BTreeMap::from([(5, 50)]), [99; 32]);
     let platform = historical_platform();
     insert_claim(&platform);
