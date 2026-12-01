@@ -2,6 +2,7 @@ use std::sync::Arc;
 use grovedb::TransactionArg;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::token::InvalidTokenOrderValueError;
+use dpp::consensus::state::token::TokenOrderPriceLimitError;
 use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use dpp::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
 use dpp::identifier::Identifier;
@@ -29,7 +30,10 @@ impl TokenPlaceBidTransitionActionV0 {
     /// (the token market contract declares them `generatedFrom` `sys.tokens.decimals` of the
     /// order's token), and they price every sale into it. An offer worth more than an order holds
     /// bumps the nonce with `InvalidTokenOrderValueError`, and one naming a token its contract
-    /// does not define with `ContractHasNoTokensError` or `InvalidTokenPositionError`. The token's
+    /// does not define with `ContractHasNoTokensError` or `InvalidTokenPositionError`, and one whose
+    /// escrow is more than the buyer's signed `max_total_price` with `TokenOrderPriceLimitError`,
+    /// so a conventions update between signing and execution cannot raise what the buyer pays
+    /// past what they signed. The token's
     /// other rules (tradeable, the minimum fill) are checked with the batch's advanced structure,
     /// and the buyer's credits with the batch's fees, which count the escrow as a purchase.
     #[allow(clippy::too_many_arguments)]
@@ -54,6 +58,7 @@ impl TokenPlaceBidTransitionActionV0 {
             base,
             amount,
             price,
+            max_total_price,
         } = value;
 
         let mut drive_operations = vec![];
@@ -70,13 +75,11 @@ impl TokenPlaceBidTransitionActionV0 {
                 platform_version,
             )?;
 
-        let mut fee_result = Drive::calculate_fee(
+        let mut fee_result = drive.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            drive.config.epochs_per_era,
             platform_version,
-            None,
         )?;
 
         let bump = |errors: Vec<ConsensusError>, fee_result: FeeResult| {
@@ -117,6 +120,12 @@ impl TokenPlaceBidTransitionActionV0 {
             platform_version,
         )?;
         fee_result.checked_add_assign(order_id_fee)?;
+        if escrow > *max_total_price {
+            return bump(
+                vec![TokenOrderPriceLimitError::new(order_id, escrow, *max_total_price).into()],
+                fee_result,
+            );
+        }
         let order_document = TokenOrder {
             id: order_id,
             side: TokenOrderSide::Bid,

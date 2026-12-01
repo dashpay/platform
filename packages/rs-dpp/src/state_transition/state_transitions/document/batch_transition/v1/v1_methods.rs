@@ -1627,6 +1627,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
         token_contract_position: u16,
         amount: TokenAmount,
         price: Credits,
+        max_total_price: Credits,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
         user_fee_increase: UserFeeIncrease,
@@ -1644,6 +1645,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
             }),
             amount,
             price,
+            max_total_price,
         });
 
         let batch_transition: BatchTransition = BatchTransitionV1 {

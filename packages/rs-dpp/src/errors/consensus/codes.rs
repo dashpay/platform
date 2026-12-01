@@ -127,6 +127,7 @@ impl ErrorWithCode for BasicError {
             Self::NonTransferableTokenPaymentMustBurnError(_) => 10280,
             Self::NonTransferableTokenTradeableError(_) => 10281,
             Self::DataContractCompiledMaxSizeExceededError(_) => 10282,
+            Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
             Self::InvalidTokenOrderPriceError(_) => 10462,
             Self::InvalidTokenOrderFillRangeError(_) => 10463,
             Self::InvalidTokenOrderValueError(_) => 10465,
@@ -181,6 +182,9 @@ impl ErrorWithCode for BasicError {
             Self::DocumentReferencePreimageInvalidError(_) => 10423,
             Self::DocumentPropertyNotGeneratedError(_) => 10424,
             Self::DocumentTypePrivateError(_) => 10425,
+            Self::InvalidPrivateDocumentEntryCountError(_) => 10426,
+            Self::InvalidPrivateDocumentEntrySizeError(_) => 10427,
+            Self::DuplicatePrivateDocumentEntryError(_) => 10428,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,
@@ -319,6 +323,7 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyBudgetExhaustedError(_) => 20015,
             Self::PublicKeyExpiredError(_) => 20016,
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
+            Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
         }
     }
 }
@@ -398,6 +403,10 @@ impl ErrorWithCode for StateError {
             Self::ReferencedDocumentRuleReadInvalidError(_) => 40148,
             Self::ReferencedDocumentPrecededError(_) => 40149,
             Self::ReferencedDocumentTypePrivateError(_) => 40150,
+            Self::DocumentTypeNotPrivateError(_) => 40151,
+            Self::PrivateDocumentEntrySizeMismatchError(_) => 40152,
+            Self::ReferencedDocumentTypeRequirementNotMetError(_) => 40153,
+            Self::DocumentSumOverflowError(_) => 40154,
             Self::TokenNotTradeableError(_) => 40750,
             Self::TokenOrderNotFoundError(_) => 40751,
             Self::TokenOrderFillAmountError(_) => 40753,
@@ -547,6 +556,15 @@ impl ErrorWithCode for StateError {
 
             // Decision Proposal Errors: 41300-41349
             Self::DecisionProposalEndDateOutOfRangeError(_) => 41300,
+
+            // Emergency Switch Errors: 41400-41449
+            Self::StateTransitionRefusedByEmergencySwitchError(_) => 41400,
+            Self::EmergencySwitchDoesNotExistError(_) => 41401,
+            Self::EmergencySwitchVoterNotEvonodeError(_) => 41402,
+            Self::EmergencySwitchFlipUnchangedError(_) => 41403,
+            Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
+            Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
+            Self::EmergencySwitchAlreadyOffError(_) => 41406,
         }
     }
 }

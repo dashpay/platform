@@ -15,6 +15,7 @@ use drive_token_method_versions::DriveTokenMethodVersions;
 use drive_verify_method_versions::DriveVerifyMethodVersions;
 use drive_vote_method_versions::DriveVoteMethodVersions;
 use grovedb_version::version::GroveVersion;
+use versioned_feature_core::OptionalFeatureVersion;
 
 pub mod drive_address_funds_method_versions;
 pub mod drive_contract_group_method_versions;
@@ -31,6 +32,7 @@ pub mod drive_verify_method_versions;
 pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
+pub mod v11;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -166,6 +168,12 @@ pub struct DriveFeesMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DrivePlatformSystemMethodVersions {
     pub estimation_costs: DriveSystemEstimationCostsMethodVersions,
+    /// Reads the chain locked Core height at which Platform first saw a Core fork active.
+    /// `None` (not active) before protocol version 15.
+    pub fetch_core_fork_activation_height: OptionalFeatureVersion,
+    /// Records the chain locked Core height at which Platform first saw a Core fork active.
+    /// `None` (not active) before protocol version 15.
+    pub store_core_fork_activation_height: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -183,6 +191,15 @@ pub struct DriveOperationsMethodVersion {
 pub struct DriveBatchOperationsMethodVersion {
     pub convert_drive_operations_to_grove_operations: FeatureVersion,
     pub apply_drive_operations: FeatureVersion,
+    /// How `DocumentOperationType::into_low_level_drive_operations_after_ttl_drain` builds a
+    /// document operation of a batch that `apply_drive_operations` or
+    /// `convert_drive_operations_to_grove_operations` lowers against the batch's earlier
+    /// operations. 0: only a delete of a type that keeps history is built against them. 1
+    /// (protocol version 16): every document insert, update and delete is, so a delete does not
+    /// take a tree an earlier write of the batch fills for empty, two deletes that empty a tree
+    /// together remove it, and an insert into a tree an earlier delete of the batch empties keeps
+    /// the tree.
+    pub lower_document_operation: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

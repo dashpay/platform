@@ -9,8 +9,8 @@ use platform_serialization_derive::{
 use platform_value::Identifier;
 use thiserror::Error;
 
-/// The credits a fill moves are past the limit the filler set: more than its maximum for a
-/// purchase, less than its minimum for a sale.
+/// The credits an order transition moves are past the limit its signer set: more than its
+/// maximum for a purchase or for the escrow of a new offer, less than its minimum for a sale.
 #[derive(
     Error,
     Debug,
@@ -24,9 +24,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error(
-    "The fill of token order {order_id} moves {total} credits, past the filler's limit of {limit}"
-)]
+#[error("Token order {order_id} moves {total} credits, past the signer's limit of {limit}")]
 #[platform_serialize(unversioned)]
 pub struct TokenOrderPriceLimitError {
     /*

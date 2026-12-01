@@ -13,8 +13,6 @@ use dpp::prelude::Revision;
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
-
 impl Drive {
     /// Update revision for specific identity
     #[inline(always)]
@@ -27,13 +25,8 @@ impl Drive {
         apply: bool,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
-        let mut estimated_costs_only_with_layer_info = if apply {
-            None::<EstimatedLayers>
-        } else {
-            Some(EstimatedLayers::new())
-        };
+        let mut estimated_costs_only_with_layer_info = (!apply).then(EstimatedLayers::new);
 
         let batch_operations = vec![self.update_identity_revision_operation_v0(
             identity_id,
@@ -51,13 +44,11 @@ impl Drive {
             &mut drive_operations,
             &platform_version.drive,
         )?;
-        let fees = Drive::calculate_fee(
+        let fees = self.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            previous_fee_versions,
         )?;
 
         Ok(fees)

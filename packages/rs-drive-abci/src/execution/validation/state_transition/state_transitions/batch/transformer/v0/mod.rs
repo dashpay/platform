@@ -43,6 +43,7 @@ use dpp::consensus::basic::document::{
 };
 use dpp::consensus::basic::value_error::ValueError;
 use dpp::consensus::basic::BasicError;
+use dpp::ProtocolError;
 
 use dpp::consensus::state::contract_moderation::ContractModerationCounterpartyRole;
 use dpp::consensus::state::document::document_not_found_error::DocumentNotFoundError;
@@ -75,6 +76,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_purcha
 use dpp::state_transition::{StateTransitionHasUserFeeIncrease, StateTransitionOwned};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::DocumentCreateTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_delete_transition_action::DocumentDeleteTransitionAction;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_erase_transition_action::DocumentEraseTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_index_only_delete_transition_action::DocumentIndexOnlyDeleteTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentReplaceTransitionAction;
 use drive::state_transition_action::batch::BatchTransitionAction;
@@ -876,8 +878,8 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                 Ok(batched_action)
             }
             // The token marketplace arms below are refused before they are reached on protocol
-            // versions 1 through 14: the batch's `is_allowed` gate rejects each order kind unpaid
-            // until protocol version 15.
+            // versions 1 through 15: the batch's `is_allowed` gate rejects each order kind unpaid
+            // until protocol version 16.
             TokenTransition::PlaceAsk(token_place_ask) => {
                 let (batched_action, fee_result) = TokenPlaceAskTransitionAction::try_from_borrowed_token_place_ask_transition_with_contract_lookup(drive, owner_id, token_place_ask, approximate_for_costs, transaction, block_info, user_fee_increase, |_identifier| {
                     Ok(data_contract_fetch_info.clone())
@@ -1019,6 +1021,30 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
 
         match transition {
             DocumentTransition::Create(document_create_transition) => {
+                // A type summing a property it lists as transient, which registration refuses
+                // from protocol version 15 and a contract registered earlier may hold: its
+                // documents are stored without the value, so a create, contested or not, would
+                // reach Drive with nothing for the type's sums to read. Refused with the error
+                // registration refuses the type with, before anything is written. Edited in
+                // place: the method's gate, `validate_no_transient_summed_property`, is `None`
+                // before protocol version 15, so it refuses nothing there
+                if let Ok(document_type) = data_contract_fetch_info
+                    .contract
+                    .document_type_for_name(document_create_transition.base().document_type_name())
+                {
+                    match document_type.validate_no_transient_summed_property(platform_version) {
+                        Ok(()) => {}
+                        Err(ProtocolError::ConsensusError(error)) => {
+                            return Self::failed_per_transition_action(
+                                document_create_transition.base(),
+                                owner_id,
+                                vec![*error],
+                                platform_version,
+                            );
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
                 let (mut document_create_action, fee_result) = DocumentCreateTransitionAction::try_from_document_borrowed_create_transition_with_contract_lookup(
                     drive, owner_id, transaction,
                     document_create_transition, block_info, user_fee_increase, |_identifier| {
@@ -1193,6 +1219,18 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             }
             DocumentTransition::Delete(document_delete_transition) => {
                 let (batched_action, fee_result) = DocumentDeleteTransitionAction::try_from_document_borrowed_delete_transition_with_contract_lookup(document_delete_transition, owner_id, user_fee_increase, |_identifier| {
+                    Ok(data_contract_fetch_info.clone())
+                })?;
+
+                execution_context
+                    .add_operation(ValidationOperation::PrecalculatedOperation(fee_result));
+
+                Ok(batched_action)
+            }
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(document_erase_transition) => {
+                let (batched_action, fee_result) = DocumentEraseTransitionAction::try_from_document_borrowed_erase_transition_with_contract_lookup(document_erase_transition, owner_id, user_fee_increase, |_identifier| {
                     Ok(data_contract_fetch_info.clone())
                 })?;
 

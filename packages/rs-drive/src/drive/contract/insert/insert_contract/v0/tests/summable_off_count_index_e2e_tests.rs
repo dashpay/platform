@@ -169,7 +169,6 @@ fn insert_post(
             true,
             None,
             pv,
-            None,
         )
         .expect("insert the post");
     post.id().to_buffer()
@@ -1029,7 +1028,6 @@ fn should_refuse_a_batch_writing_two_likes_of_a_type_keeping_counters() {
                 &BlockInfo::default(),
                 None,
                 pv,
-                None,
             )
             .map(|_| ());
         assert!(refused(result), "apply: {apply}");
@@ -1062,7 +1060,7 @@ fn should_refuse_a_batch_writing_two_likes_of_a_type_keeping_counters() {
             operations.reverse();
         }
         let result = drive
-            .apply_drive_operations(operations, true, &BlockInfo::default(), None, pv, None)
+            .apply_drive_operations(operations, true, &BlockInfo::default(), None, pv)
             .map(|_| ());
         assert!(
             refused(result),
@@ -1090,23 +1088,15 @@ fn should_refuse_a_batch_writing_two_likes_of_a_type_keeping_counters() {
     }
 
     drive
-        .apply_drive_operations(
-            vec![add(&likes[0])],
-            true,
-            &BlockInfo::default(),
-            None,
-            pv,
-            None,
-        )
+        .apply_drive_operations(vec![add(&likes[0])], true, &BlockInfo::default(), None, pv)
         .expect("one like a batch applies");
     let a_posts = level(&contract, &[b"postAuthor", &AUTHOR_A, b"postId"]);
     let counter = read_grove_element(&drive, &a_posts, &post).expect("the counter");
     assert!(matches!(counter, Element::SumItem(1, _)), "got {counter:?}");
 }
 
-/// The generations of the batch conversion through its dispatcher: v1
-/// (protocol version 14) and v2 (15) refuse a batch writing two likes, while
-/// v0, every earlier version's, converts it as it always has.
+/// Counter-checking converters, selected from protocol version 14, refuse two
+/// likes in one batch; generation 0 converts them as it always has.
 #[test]
 fn should_refuse_two_likes_only_from_the_convert_generation_that_checks_counter_moves() {
     let (drive, contract) = setup(true);
@@ -1122,27 +1112,20 @@ fn should_refuse_two_likes_only_from_the_convert_generation_that_checks_counter_
             .collect::<Vec<_>>()
     };
     let latest = platform_version();
-    for refusing in [
-        PlatformVersion::get(14).expect("expected protocol version 14"),
-        latest,
-    ] {
+    for version in [PlatformVersion::get(14).unwrap(), latest] {
         let refused = drive.convert_drive_operations_to_grove_operations(
             operations(),
             &BlockInfo::default(),
             None,
-            refusing,
+            version,
         );
         assert!(
             matches!(
                 refused,
                 Err(Error::Drive(DriveError::CorruptedCodeExecution(_)))
             ),
-            "generation {} refuses the batch",
-            refusing
-                .drive
-                .methods
-                .batch_operations
-                .convert_drive_operations_to_grove_operations
+            "counter-checking converters refuse the batch at protocol {}",
+            version.protocol_version
         );
     }
     let mut first_generation = latest.clone();
@@ -1238,8 +1221,8 @@ fn should_sum_likes_by_the_source_index_name() {
             .verify_point_lookup_sum_proof(&proof, platform_version())
             .expect("the sum proof verifies");
         assert_live_root_hash(&drive, root_hash);
-        let proved: i64 = entries.iter().filter_map(|entry| entry.sum).sum();
-        assert_eq!(proved, total, "{clauses:?}");
+        let proved: i128 = entries.iter().filter_map(|entry| entry.sum).sum();
+        assert_eq!(proved, i128::from(total), "{clauses:?}");
     }
 }
 
@@ -2198,8 +2181,8 @@ fn should_sum_and_average_likes_from_the_last_property_s_tree() {
                 .verify_point_lookup_sum_proof(&proof, pv)
                 .expect("the sum proof verifies");
             assert_live_root_hash(&drive, root_hash);
-            let proved: i64 = entries.iter().filter_map(|entry| entry.sum).sum();
-            assert_eq!(proved, likes, "proved {clauses:?}");
+            let proved: i128 = entries.iter().filter_map(|entry| entry.sum).sum();
+            assert_eq!(proved, i128::from(likes), "proved {clauses:?}");
 
             let average = |prove| {
                 drive
@@ -2248,13 +2231,13 @@ fn should_sum_and_average_likes_from_the_last_property_s_tree() {
             .verify_point_lookup_count_and_sum_proof(&proof, pv)
             .expect("the average proof verifies");
             assert_live_root_hash(&drive, root_hash);
-            let proved = entries.iter().fold((0u64, 0i64), |(count, sum), entry| {
+            let proved = entries.iter().fold((0u64, 0i128), |(count, sum), entry| {
                 (
                     count + entry.count.unwrap_or_default(),
                     sum + entry.sum.unwrap_or_default(),
                 )
             });
-            assert_eq!(proved, (posts, likes), "proved {clauses:?}");
+            assert_eq!(proved, (posts, i128::from(likes)), "proved {clauses:?}");
         }
     }
 }

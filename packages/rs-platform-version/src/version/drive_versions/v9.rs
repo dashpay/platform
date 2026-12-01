@@ -124,6 +124,8 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             estimation_costs: DriveSystemEstimationCostsMethodVersions {
                 for_total_system_credits_update: 0,
             },
+            fetch_core_fork_activation_height: None,
+            store_core_fork_activation_height: None,
         },
         operations: DriveOperationsMethodVersion {
             rollback_transaction: 0,
@@ -138,6 +140,7 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
         batch_operations: DriveBatchOperationsMethodVersion {
             convert_drive_operations_to_grove_operations: 1, // changed: refuses a batch moving one document type's summableOffCountIndex counters for more than one document
             apply_drive_operations: 1, // changed: a batch carrying a storage refund forfeiture (a moderator's document deletion) refunds nobody; every write of one identity balance, fee pot or prefunded specialized balance in a batch is merged into one, a batch writing one token balance or supply twice is refused, a batch moving one document type's summableOffCountIndex counters for more than one document is refused, and repaid identity debt and returned missing-proposer allocations go to the applying block's processing fee pool after ordinary writes in the same transaction, unbilled
+            lower_document_operation: 0,
         },
         platform_state: DrivePlatformStateMethodVersions {
             fetch_platform_state_bytes: 0,

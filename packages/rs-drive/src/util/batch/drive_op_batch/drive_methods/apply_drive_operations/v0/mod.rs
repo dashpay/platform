@@ -14,7 +14,6 @@ use dpp::version::PlatformVersion;
 use crate::util::batch::drive_op_batch::finalize_task::{
     DriveOperationFinalizationTasks, DriveOperationFinalizeTask,
 };
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 
 impl Drive {
     /// Applies a list of high level DriveOperations to the drive, and calculates the fee for them.
@@ -41,7 +40,6 @@ impl Drive {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
         if operations.is_empty() {
             return Ok(FeeResult::default());
@@ -64,11 +62,7 @@ impl Drive {
             )?;
         }
         let mut low_level_operations = vec![];
-        let mut estimated_costs_only_with_layer_info = if apply {
-            None::<EstimatedLayers>
-        } else {
-            Some(EstimatedLayers::new())
-        };
+        let mut estimated_costs_only_with_layer_info = (!apply).then(EstimatedLayers::new);
 
         let mut finalize_tasks: Vec<DriveOperationFinalizeTask> = Vec::new();
 
@@ -81,6 +75,7 @@ impl Drive {
                 &mut drive_op.into_low_level_drive_operations_after_ttl_drain(
                     self,
                     &mut estimated_costs_only_with_layer_info,
+                    None,
                     block_info,
                     transaction,
                     platform_version,
@@ -111,13 +106,11 @@ impl Drive {
             }
         }
 
-        Drive::calculate_fee(
+        self.calculate_fee(
             None,
             Some(cost_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            previous_fee_versions,
         )
     }
 }

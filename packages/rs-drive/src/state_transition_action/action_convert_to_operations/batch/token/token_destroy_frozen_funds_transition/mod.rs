@@ -24,7 +24,7 @@ impl DriveHighLevelBatchOperationConverter for TokenDestroyFrozenFundsTransition
             .convert_to_high_level_operations
             .token_destroy_frozen_funds_transition
         {
-            // Generation 0 burns the frozen balance alone. Only protocol version 15's transformer
+            // Generation 0 burns the frozen balance alone. Only protocol version 16's transformer
             // reads listings (`fetch_frozen_listings` is `None` before), so an action carrying
             // some never reaches it; refusing one keeps the amount the shared history builders
             // derive from the action (`destroyed_amount`) equal to what this generation burns.
@@ -34,7 +34,7 @@ impl DriveHighLevelBatchOperationConverter for TokenDestroyFrozenFundsTransition
                 )))
             }
             0 => self.into_high_level_batch_drive_operations_v0(owner_id),
-            // From protocol version 15: also destroys what the frozen identity's open listings
+            // From protocol version 16: also destroys what the frozen identity's open listings
             // hold in escrow, and deletes their `ask` documents.
             1 => self.into_high_level_batch_drive_operations_v1(owner_id),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
@@ -82,8 +82,8 @@ mod tests {
     const NONCE: u64 = 4;
     const AMOUNT: TokenAmount = 999;
 
-    fn pv14() -> &'static PlatformVersion {
-        PlatformVersion::get(14).expect("expected protocol version 14")
+    fn pv15() -> &'static PlatformVersion {
+        PlatformVersion::get(15).expect("expected protocol version 15")
     }
 
     /// The signer proposes (`proposer`) or completes a group action, which performs it when
@@ -219,13 +219,13 @@ mod tests {
         )
     }
 
-    /// Generation 0, which protocol version 14 selects: the signer's nonce, the burn of the
+    /// Generation 0, which protocol version 15 selects: the signer's nonce, the burn of the
     /// frozen balance and its history. An action carrying listings, which no transformer builds
-    /// before protocol version 15, is refused rather than converted with a history the shared
+    /// before protocol version 16, is refused rather than converted with a history the shared
     /// builders would not reconstruct.
     #[test]
-    fn should_burn_the_frozen_balance_alone_at_protocol_version_14() {
-        let operations = convert(action(None, true, vec![]), pv14());
+    fn should_burn_the_frozen_balance_alone_at_protocol_version_16() {
+        let operations = convert(action(None, true, vec![]), pv15());
         assert_eq!(operations.len(), 3, "{operations:?}");
         assert!(is_nonce(&operations[0]));
         assert!(is_burn_of_the_balance(&operations[1]));
@@ -240,7 +240,7 @@ mod tests {
             .into_high_level_batch_drive_operations(
                 &Epoch::new(0).expect("expected an epoch"),
                 Identifier::from(SIGNER),
-                pv14(),
+                pv15(),
             );
             assert!(
                 matches!(
@@ -257,7 +257,7 @@ mod tests {
     /// its power, closes the action and burns.
     #[test]
     fn should_record_the_group_action_at_protocol_version_14() {
-        let operations = convert(action(Some(in_group(true)), false, vec![]), pv14());
+        let operations = convert(action(Some(in_group(true)), false, vec![]), pv15());
         assert_eq!(operations.len(), 2, "{operations:?}");
         assert!(is_nonce(&operations[0]));
         assert!(matches!(
@@ -277,7 +277,7 @@ mod tests {
             })
         ));
 
-        let operations = convert(action(Some(in_group(false)), true, vec![]), pv14());
+        let operations = convert(action(Some(in_group(false)), true, vec![]), pv15());
         assert_eq!(operations.len(), 4, "{operations:?}");
         assert!(is_nonce(&operations[0]));
         assert!(matches!(
@@ -292,11 +292,11 @@ mod tests {
         assert!(is_history_of(&operations[3], AMOUNT));
     }
 
-    /// Generation 1, which protocol version 15 selects: without listings, generation 0's
+    /// Generation 1, which protocol version 16 selects: without listings, generation 0's
     /// operations, in a group too; with listings, one holding destroy of the balance and every
     /// listing's escrow, a `DeleteDocument` per listing and the history of everything destroyed.
     #[test]
-    fn should_destroy_the_listings_with_the_balance_at_protocol_version_15() {
+    fn should_destroy_the_listings_with_the_balance_at_protocol_version_16() {
         let latest = PlatformVersion::latest();
         for (group, perform_action) in [
             (None, true),
@@ -305,7 +305,7 @@ mod tests {
         ] {
             let action = action(group, perform_action, vec![]);
             let at_15 = convert(action.clone(), latest);
-            let at_14 = convert(action, pv14());
+            let at_14 = convert(action, pv15());
             assert_eq!(format!("{at_15:?}"), format!("{at_14:?}"));
         }
 
@@ -326,7 +326,7 @@ mod tests {
     /// escrow) and destroys nothing; the signature that completes it closes the action,
     /// destroys the holding, deletes the listings and records the total.
     #[test]
-    fn should_record_the_listings_in_a_group_action_at_protocol_version_15() {
+    fn should_record_the_listings_in_a_group_action_at_protocol_version_16() {
         let latest = PlatformVersion::latest();
         let listings = || vec![listing(1, 300), listing(2, 200)];
 
@@ -374,7 +374,7 @@ mod tests {
     fn should_emit_the_history_the_shared_builders_reconstruct() {
         let block_info = BlockInfo::default();
         for (platform_version, listings, destroyed) in [
-            (pv14(), vec![], AMOUNT),
+            (pv15(), vec![], AMOUNT),
             (
                 PlatformVersion::latest(),
                 vec![listing(1, 300), listing(2, 200)],

@@ -226,6 +226,9 @@ impl DocumentTypeV1Getters for DocumentTypeV2 {
 }
 
 impl DocumentTypeV2Getters for DocumentTypeV2 {
+    fn documents_can_be_erased(&self) -> bool {
+        self.documents_can_be_erased
+    }
     fn documents_countable(&self) -> bool {
         self.documents_countable || self.range_countable
     }
@@ -240,6 +243,10 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
 
     fn range_summable(&self) -> bool {
         self.range_summable
+    }
+
+    fn uses_big_sums(&self) -> bool {
+        self.big_sums
     }
 
     fn index_only(&self) -> bool {

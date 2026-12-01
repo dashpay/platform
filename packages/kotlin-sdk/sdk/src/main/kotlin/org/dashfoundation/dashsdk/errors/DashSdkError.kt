@@ -1,7 +1,12 @@
 package org.dashfoundation.dashsdk.errors
 
 import org.dashfoundation.dashsdk.ffi.DashSDKException
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 // Display text for the persister failures, whose native message is a nested
 // Rust error chain (operation, backend classification, the store's own
@@ -83,6 +88,13 @@ sealed class DashSdkError(
 
     class DriveInternalError(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
+
+    /** The transition may have executed; reconcile it before submitting again. */
+    class StateTransitionResultUnconfirmed(message: String, cause: Throwable? = null) :
+        DashSdkError(message, cause) {
+        override val userMessage: String get() =
+            "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again."
+    }
 
     class InternalError(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -236,9 +248,72 @@ sealed class DashSdkError(
         class AssetLockInsufficientFunds(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
 
-        /** Code 60: the full drain exceeds the input cap; no partial drain was submitted. */
+        /**
+         * Code 60: the asset lock exceeds the input cap, either a full drain or a fixed
+         * amount held only in many small coins. Nothing was submitted, and no partial drain.
+         */
         class AssetLockTooManyInputs(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
+
+        /**
+         * Code 61: a shielded fund-from-asset-lock resume named a different Orchard
+         * recipient than the one the tracked lock recorded when it was built. Nothing
+         * was submitted or paid; resume with the recorded recipient. Locks tracked
+         * before the recipient was recorded carry none and accept the caller's.
+         */
+        class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 63: a key of the DashPay invitation claim is already
+         * registered to another identity ([identityId], base58; `null` when
+         * Platform refused the broadcast without naming it). Definitive for
+         * these keys.
+         */
+        class InvitationKeysAlreadyRegistered(
+            val identityId: String?,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            if (identityId == null) {
+                "A key of this invitation claim is already registered to another identity."
+            } else {
+                "A key of this invitation claim is already registered to identity $identityId."
+            },
+            cause,
+        )
+
+        /**
+         * Code 64: the invitation's identity ([identityId], base58) is this
+         * wallet's: the wallet already records it in one of its registration
+         * slots (no key the identity holds decides this). Nothing was recorded, and nothing
+         * was broadcast unless a node that lagged behind let the claim
+         * through; load the identity like any of the wallet's own.
+         */
+        class InvitationClaimedByThisWallet(
+            val identityId: String,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "This invitation was already claimed by this wallet as identity $identityId.",
+            cause,
+        )
+
+        /**
+         * Code 65: the invitation claim could not verify Platform's answers
+         * yet. Nothing was broadcast; retry once synced.
+         */
+        class InvitationNotReady(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
+         * Code 66: the asset lock is not usable yet (not propagated, or not
+         * chain-locked for a ChainLock proof). Retry later.
+         */
+        class AssetLockNotChainLocked(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
 
         /**
          * `ErrorShieldedNoRecordedAnchor` (native code 19). A shielded spend
@@ -254,32 +329,55 @@ sealed class DashSdkError(
         }
 
         /**
+         * `ErrorShieldedMerkleWitnessUnavailable` (native code 88). A shielded
+         * spend selected a note no checkpoint of the wallet's local commitment
+         * tree covers yet, or a token pool transfer or unshield selected a note
+         * past the leaves its pool's scan kept. Refused before any proof or
+         * broadcast, with the notes released, so this **is** retryable. For a
+         * credit pool note, the next shielded sync checkpoints the tree. For a
+         * token pool note, a sync gets past it only when its scan reads the
+         * missing positions; a gap before the point the scan resumes from
+         * returns this after every sync until a scan starts at or before it (a
+         * shielded Clear restarts the scan from position 0). The message is the
+         * wallet's diagnostic, which says how to get past it, with no "try
+         * again shortly" prefix. Only those cases:
+         * a store that cannot produce the path arrives as the generic wallet
+         * failure, not as this.
+         * ← Swift `PlatformWalletError.shieldedMerkleWitnessUnavailable`.
+         */
+        class ShieldedMerkleWitnessUnavailable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
          * `ErrorShieldedSpendUnconfirmed` (native code 18). A shielded spend
-         * (transfer / unshield / withdraw / shield) was broadcast and
-         * accepted, but its execution result couldn't be confirmed — it may
-         * already be on chain. Rust intentionally KEEPS the spent notes'
-         * reservations, so the caller must NOT retry (a retry would rebuild
-         * the bundle against other notes and could double-spend); the next
-         * shielded sync reconciles the outcome. The Android analog of
+         * (transfer / unshield / withdraw / shield from Platform addresses)
+         * may have reached a node and its result is not proved (a failed
+         * result wait, a node's refusal or a consensus verdict, stale address
+         * nonce included), so it may already be on chain. Do NOT retry: a
+         * retry signs a second transition. Spends keep their notes reserved
+         * for the wallet to resolve; a shield stays pending until the
+         * shielded scan observes its note. The Android analog of
          * Swift's `PlatformWalletError.shieldedSpendUnconfirmed`, which the
          * iOS send flow surfaces as a non-retryable "may have gone through"
          * outcome rather than an error.
          */
         class ShieldedSpendUnconfirmed(message: String, cause: Throwable? = null) :
             PlatformWallet(
-                "$message (do NOT retry: the spend may already be on chain; " +
-                    "the wallet keeps the spent notes reserved until the next " +
-                    "shielded sync reconciles the outcome)",
+                "$message (do NOT retry: it may already be on chain or may " +
+                    "still execute, and a retry signs a second transition)",
                 cause,
             )
 
         /**
          * `ErrorMasternodeWithdrawalUnconfirmed` (native code 42). A
-         * masternode (evonode) identity credit withdrawal was broadcast and
-         * accepted, but its execution result couldn't be confirmed — it may
-         * already have executed, and the identity nonce was consumed for it,
-         * so a blind retry could submit a SECOND withdrawal. Do NOT retry;
-         * re-read the identity's claimable balance and reconcile first. The
+         * masternode (evonode) identity credit withdrawal may have reached a
+         * node and its remaining balance is not proved (a failed result wait,
+         * a node's refusal or a consensus verdict included). It may have
+         * executed; a retry signs a second withdrawal with the next identity
+         * nonce. Do NOT retry; re-read the claimable balance first. Only a
+         * failure before anything was sent keeps an ordinary code. The
          * Android analog of Swift's
          * `PlatformWalletError.masternodeWithdrawalUnconfirmed`.
          */
@@ -292,10 +390,10 @@ sealed class DashSdkError(
 
         /**
          * `ErrorShieldedBroadcastFailed` (native code 16). A DEFINITIVE
-         * non-execution outcome — relay/CheckTx rejected the transaction
-         * before it entered the chain, and any note reservations were
-         * released. Safe to retry (the opposite of the ambiguous
-         * [ShieldedSpendUnconfirmed]).
+         * non-execution outcome: the transition never left the wallet
+         * (refused before anything was sent), so it can never execute, and
+         * any note reservations were released. Safe to retry (the opposite
+         * of the ambiguous [ShieldedSpendUnconfirmed]).
          */
         class ShieldedBroadcastFailed(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause) {
@@ -322,16 +420,15 @@ sealed class DashSdkError(
         )
 
         /**
-         * `ErrorTransactionBroadcastUnconfirmed` (native code 20). A core
-         * transaction broadcast had an AMBIGUOUS outcome — it may already be
-         * on the network. The wallet keeps the spent inputs reserved so a
-         * retry can't double-spend; the reservation TTL or a later sync
-         * reconciles the outcome. Do **NOT** auto-retry.
+         * `ErrorTransactionBroadcastUnconfirmed` (native code 20). A Core
+         * transaction or Platform state transition may already have executed,
+         * but its result is unconfirmed. Reconcile the original operation
+         * before submitting again. Do **NOT** auto-retry.
          */
         class TransactionBroadcastUnconfirmed(message: String, cause: Throwable? = null) :
             PlatformWallet(
-                "$message (do NOT retry: the transaction may already be on the network; " +
-                    "the wallet keeps its inputs reserved until a sync reconciles the outcome)",
+                "$message (do NOT retry: the submission may already have executed; " +
+                    "reconcile the original operation before submitting again)",
                 cause,
             )
 
@@ -492,7 +589,16 @@ sealed class DashSdkError(
             cause,
         )
 
-        /** The purchasing identity cannot cover price plus the fee reserve. */
+        /**
+         * `ErrorInsufficientIdentityCredits` (native code 39). The identity
+         * cannot cover the required credits: a DPNS purchase's price plus its
+         * fee reserve, or an identity-funded shield's amount plus its
+         * admission fee floor. For a shield, [requiredCredits] minus the
+         * amount is that floor, not the fee that would be charged; the metered
+         * fee can be lower. An identity-funded shield reports this before
+         * signing or broadcasting; other operations can report it after
+         * Platform rejects a submitted transition.
+         */
         class InsufficientIdentityCredits(
             val identityId: String,
             val requiredCredits: ULong,
@@ -624,6 +730,21 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorIdentityBalanceUnavailable` (native code 58). Platform
+         * returned no balance for a managed identity (not yet visible, or a
+         * lagging node), or the balance could not be read with a proof, so
+         * the operation that needed it (a shield from the identity's
+         * balance, Type 21, for one) was refused before anything was saved,
+         * signed or broadcast. The read may be retried as it is. Mirrors
+         * Swift's `PlatformWalletError.identityBalanceUnavailable` in
+         * `PlatformWalletResult.swift`.
+         */
+        class IdentityBalanceUnavailable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
          * `ErrorShutdownIncomplete` (native code 27). A sync pass or an SPV
          * teardown was still running; nothing was wiped. Retry the stop or
          * clear. An SPV start refused with this needs an SPV stop first.
@@ -644,6 +765,276 @@ sealed class DashSdkError(
         }
 
         /**
+         * `ErrorPrivateContactRequestNeedsPrivateReply` (native code 68). The
+         * contact requests with that identity came or went privately
+         * (protocol version 15), so a public request to it, in reply or as a
+         * rotation, would publish the relationship. The public accept and
+         * send refuse it and nothing was sent. Accept it with
+         * `PlatformWalletManager.acceptContactRequestReplyingInKind` (which
+         * picks the reply itself) or `acceptPrivateContactRequest`, or send
+         * with `PlatformWalletManager.sendPrivateContactRequest`. Not
+         * retryable as-is: the same public call is refused again.
+         * ← Swift `PlatformWalletError.privateContactRequestNeedsPrivateReply`
+         * (`PlatformWalletResult.swift`).
+         */
+        class PrivateContactRequestNeedsPrivateReply(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedBuildRequired` (native code 69). The operation needs
+         * the shielded pool and the native library was built without the
+         * `shielded` feature (`./build_android.sh --no-shielded`): today,
+         * accepting a contact request that came privately with
+         * `PlatformWalletManager.acceptContactRequestReplyingInKind`. Nothing
+         * was sent; a public or adopted reply works on such a build. Not
+         * retryable on the same build.
+         * ← Swift `PlatformWalletError.shieldedBuildRequired`.
+         */
+        class ShieldedBuildRequired(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorProtocolVersionNotActive` (native code 70). The SDK did not
+         * send the request: the network is proven at a protocol version below
+         * the one that serves it, for example DashPay's private contact
+         * request store before protocol version 15. Expected on such a
+         * network, so a host may stay quiet about it; it lifts when the
+         * network upgrades. A refusal that may lift sooner (the version could
+         * not be confirmed) arrives as [Generic] instead, and an SDK pinned
+         * below the version as [SdkPinnedBelowProtocolVersion].
+         * ← Swift `PlatformWalletError.protocolVersionNotActive`.
+         */
+        class ProtocolVersionNotActive(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPrivateContactRequestPending` (native code 71). A private
+         * contact request to that identity is pending: in flight (another
+         * private send or reply reserved it), paid for and not yet read back
+         * from the store, or a private payment the shielded store's journal
+         * keeps unresolved holds the pair. Nothing new was paid. Pending, not
+         * failed: do not submit it again. A `Dashpay.syncPrivateContactRequests`
+         * that reads the entry back frees it, as does the payment proven never
+         * to execute; an endpoint's refusal of the payment does not.
+         * `Dashpay.privateRepliesPending` reads whether the pair is still held.
+         * An unfinished private store read is [PrivateContactStoreNotRead].
+         * ← Swift `PlatformWalletError.privateContactRequestPending`.
+         */
+        class PrivateContactRequestPending(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPrivateContactPaymentsNotRestored` (native code 72). The
+         * wallet, not one contact, is held: its private payments are not
+         * restored from the shielded store's journal, so no contact request,
+         * public or private, is sent or accepted, nothing signed or
+         * broadcast. The wallet was published with no shielded store
+         * configured (configure it when the manager is activated, before
+         * loading or creating wallets, and again after a failure), it bound a
+         * shielded account in an earlier process, its last restoration failed
+         * or waits for a busy store, or the identity was loaded marking a
+         * private payment that may be unresolved.
+         * `PlatformWalletManager.configureShielded` or binding the wallet's
+         * shielded account restores them; a private sync does not.
+         * `Dashpay.privateContactReadiness` reads whether they are and
+         * whether the last restoration failed, and
+         * `Dashpay.privatePaymentsRestoreFailure` why.
+         * ← Swift `PlatformWalletError.privateContactPaymentsNotRestored`.
+         */
+        class PrivateContactPaymentsNotRestored(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPrivateContactRecoveryUnsupported` (native code 73). The
+         * wallet's storage cannot keep a private payment's recovery state
+         * across a restart (it does not declare the private contact request
+         * scan state together with atomic changesets), so a private send or
+         * reply is refused before anything is sealed or paid. A
+         * configuration error of the store, not something a retry fixes.
+         * ← Swift `PlatformWalletError.privateContactRecoveryUnsupported`.
+         */
+        class PrivateContactRecoveryUnsupported(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPrivateContactStoreNotRead` (native code 74). DashPay's
+         * private contact request store could not be read to its end for the
+         * identity before a contact request or acceptance, public or private,
+         * was decided: a node behind the store already seen, or keys that
+         * kept changing, stop the read. Nothing was reserved, sent or paid;
+         * calling again continues the read. Not a pending request.
+         * ← Swift `PlatformWalletError.privateContactStoreNotRead`.
+         */
+        class PrivateContactStoreNotRead(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
+         * `ErrorSdkPinnedBelowProtocolVersion` (native code 75). The SDK is
+         * pinned below the protocol version the request needs, so it did not
+         * send it, whatever the network runs. A network upgrade does not lift
+         * it; only raising or removing the SDK's protocol version pin does: a
+         * developer's setting.
+         * ← Swift `PlatformWalletError.sdkPinnedBelowProtocolVersion`.
+         */
+        class SdkPinnedBelowProtocolVersion(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPublicContactRequestUnconfirmed` (native code 76). A public
+         * contact request to that identity was broadcast and may have been
+         * delivered, and no proof settled its outcome yet, so the wallet
+         * holds the pair and signed nothing new to it, public or private.
+         * The send or accept that broadcast it threw
+         * [TransactionBroadcastUnconfirmed] (20). Not retryable as it is: a
+         * DashPay sync settles it (the request found: recorded as sent; its
+         * nonce proved used: the pair freed), and
+         * `Dashpay.publicContactRequestsUnconfirmed` reads whether it still
+         * stands. Also thrown by a public send or accept made while another
+         * public request to that identity is being sent: one is sent at a
+         * time, and nothing is signed for the second. Not a private request
+         * pending ([PrivateContactRequestPending]).
+         * ← Swift `PlatformWalletError.publicContactRequestUnconfirmed`.
+         */
+        class PublicContactRequestUnconfirmed(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedPlanChanged` (native code 77). A shielded spend run
+         * against a plan (`platform_wallet_manager_shielded_plan_spend`, then
+         * a `_with_plan` spend) selected different notes or a different fee
+         * than the plan, as the wallet's notes changed since, or is priced at
+         * another protocol version than the plan. Nothing is built or
+         * broadcast and no note stays reserved: plan again and confirm the
+         * new fee.
+         * ← Swift `PlatformWalletError.shieldedPlanChanged`.
+         */
+        class ShieldedPlanChanged(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedSpendTooManyNotes` (native code 78). The wallet's
+         * notes cover a shielded spend, or its plan, only with more notes
+         * than one shielded transition spends
+         * (`max_shielded_actions_per_transition`). Nothing was reserved, built or
+         * broadcast: a smaller amount fits, or the notes can be merged first.
+         * ← Swift `PlatformWalletError.shieldedSpendTooManyNotes`.
+         */
+        class ShieldedSpendTooManyNotes(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedWithdrawalAmountOutOfRange` (native code 79). A
+         * shielded withdrawal, or its plan, reserves an amount for Core below
+         * the protocol minimum for its Core fee rate or above the maximum.
+         * Nothing was reserved, built or broadcast: another amount fits.
+         * ← Swift `PlatformWalletError.shieldedWithdrawalAmountOutOfRange`.
+         */
+        class ShieldedWithdrawalAmountOutOfRange(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
+         * network runs a protocol version this SDK has no tables for, so a
+         * shielded transfer, unshield, withdrawal or identity top-up from the
+         * pool, or its plan, cannot be priced. Nothing is built or broadcast
+         * and no note stays reserved. A retry does not help: ask the user to
+         * update the app.
+         * ← Swift `PlatformWalletError.networkProtocolVersionUnsupported`.
+         */
+        class NetworkProtocolVersionUnsupported(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorIdentityLookupFailed` (native code 80). Platform could not be
+         * asked for an identity the operation names (the lookup failed, which
+         * is not Platform's answer that it does not exist, code 7). Nothing
+         * was signed, reserved or broadcast, so the operation may be retried
+         * as it is and is never a possibly delivered one.
+         * ← Swift `PlatformWalletError.identityLookupFailed`.
+         */
+        class IdentityLookupFailed(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
+         * `ErrorBalanceHistoryInconsistentHeights` (native code 83). The
+         * Platform address balance history kept getting one page of
+         * Platform's address balance changes proved below a height it had
+         * already read, within Rust's per-page retry bound, so it returned
+         * no history rather than a partial one. Every attempt got a
+         * successfully fetched, proof-verified reply below that height;
+         * errors from the SDK itself (its own stale-node rejection,
+         * transport or proof failures) keep their own mapping. Nothing
+         * changed: load the history again.
+         * ← Swift `PlatformWalletError.balanceHistoryInconsistentHeights`.
+         */
+        class BalanceHistoryInconsistentHeights(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
+         * `ErrorShieldedOperationInProgress` (native code 84). A shielded
+         * Clear was refused because a shielded operation is in flight on the
+         * wallet manager: a bind, an account being added, a token pool
+         * transfer or unshield, a DashPay profile write, a tip address
+         * preparation, or another Clear. Rust does not make Clear wait for
+         * it. Clear returned at once and changed nothing (the sync loop keeps
+         * running, no registration, note or tree leaf was touched), so the
+         * host keeps its Room rows and offers Clear again once the operation
+         * has finished.
+         * ← Swift `PlatformWalletError.shieldedOperationInProgress`.
+         */
+        class ShieldedOperationInProgress(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
+         * `ErrorShieldedTipPending` (native code 85). A shielded tip was
+         * refused before anything was built or sent: another tip from this
+         * wallet is being sent, or an earlier shielded payment to the same
+         * recipient may still execute. This call sent nothing. Not
+         * retryable: the earlier payment may be the same tip and may pay
+         * the recipient. A shielded sync resolves it as executed or as
+         * unable to execute, and the refusal ends either way, so send again
+         * only once that payment is known to have failed. Distinct from
+         * [ShieldedSpendUnconfirmed] (18), which says this payment itself
+         * may have left the wallet.
+         * ← Swift `PlatformWalletError.shieldedTipPending`.
+         */
+        class ShieldedTipPending(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedTipRecipientMismatch` (native code 86). A shielded
+         * tip was started from a saved contact, and the contact's username
+         * now belongs to another identity. Nothing was sent. Not retryable:
+         * the user picks the recipient again, and a tip to the name's new
+         * owner is started from the name, not from the contact.
+         * ← Swift `PlatformWalletError.shieldedTipRecipientMismatch`.
+         */
+        class ShieldedTipRecipientMismatch(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedBalanceBusy` (native code 87). A local shielded
+         * balance read did not finish within its wait budget (the wallet's
+         * state or its shielded store was held, by a scan for instance), or
+         * a shielded Clear was running. Nothing failed and nothing changed:
+         * keep the last state shown and read again later.
+         * The only error of `shieldedIdentityBalance` that means retry.
+         * ← Swift `PlatformWalletError.shieldedBalanceBusy`.
+         */
+        class ShieldedBalanceBusy(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
+
+        /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
          * the Rust-supplied message.
@@ -659,7 +1050,7 @@ sealed class DashSdkError(
         /**
          * Offset the JNI bridge adds to a `PlatformWalletFFIResultCode`
          * before throwing it as a `DashSDKException`, keeping it clear of the
-         * rs-sdk-ffi `DashSDKErrorCode` range (1–10). Must stay in lockstep
+         * rs-sdk-ffi `DashSDKErrorCode` range (1–11, 99). Must stay in lockstep
          * with `support::PWFFI_CODE_OFFSET` in `rs-unified-sdk-jni`.
          */
         const val PLATFORM_WALLET_CODE_OFFSET = 1000
@@ -689,6 +1080,7 @@ sealed class DashSdkError(
                 8 -> Timeout(message, e)
                 9 -> NotImplemented(message, e)
                 10 -> DriveInternalError(message, e)
+                11 -> StateTransitionResultUnconfirmed(message, e)
                 else -> InternalError(message, e)
             }
         }
@@ -758,6 +1150,7 @@ sealed class DashSdkError(
             16 -> PlatformWallet.ShieldedBroadcastFailed(message, cause) // ErrorShieldedBroadcastFailed
             18 -> PlatformWallet.ShieldedSpendUnconfirmed(message, cause) // ErrorShieldedSpendUnconfirmed
             19 -> PlatformWallet.ShieldedNoRecordedAnchor(message, cause) // ErrorShieldedNoRecordedAnchor
+            88 -> PlatformWallet.ShieldedMerkleWitnessUnavailable(message, cause) // ErrorShieldedMerkleWitnessUnavailable
             20 -> PlatformWallet.TransactionBroadcastUnconfirmed(message, cause) // ErrorTransactionBroadcastUnconfirmed
             42 -> PlatformWallet.MasternodeWithdrawalUnconfirmed(message, cause) // ErrorMasternodeWithdrawalUnconfirmed
             22 -> PlatformWallet.CoreInsufficientFunds(message, cause) // ErrorCoreInsufficientFunds
@@ -768,6 +1161,25 @@ sealed class DashSdkError(
             27 -> PlatformWallet.ShutdownIncomplete(message, cause) // ErrorShutdownIncomplete
             29 -> PlatformWallet.AssetLockInsufficientFunds(message, cause) // ErrorAssetLockInsufficientFunds
             60 -> PlatformWallet.AssetLockTooManyInputs(message, cause) // ErrorAssetLockTooManyInputs
+            61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
+            63 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.InvitationKeysAlreadyRegistered(
+                        identityId = detail.optionalString("identityId"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            64 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.InvitationClaimedByThisWallet(
+                        identityId = requireNotNull(detail.optionalString("identityId")),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            65 -> PlatformWallet.InvitationNotReady(message, cause) // ErrorInvitationNotReady
+            66 -> PlatformWallet.AssetLockNotChainLocked(message, cause) // ErrorAssetLockNotChainLocked
             // The deferred-token trio sits at the contiguous block 34-36 because
             // 27-33 are claimed elsewhere: 27 ErrorShutdownIncomplete
             // (dashpay/platform#4268, merged), 29 ErrorAssetLockInsufficientFunds
@@ -778,31 +1190,31 @@ sealed class DashSdkError(
             35 -> PlatformWallet.ReservationTokenConsumed(message, cause) // ErrorReservationTokenConsumed
             36 -> PlatformWallet.ReservationWalletMismatch(message, cause) // ErrorReservationWalletMismatch
             37 -> PlatformWallet.DocumentNotForSale(message, cause)
-            38 -> parseMarketplaceDetail(message)?.let { detail ->
+            38 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.DocumentPriceChanged(
-                        documentId = detail.getString("documentId"),
+                        documentId = detail.requiredString("documentId"),
                         expectedCredits = detail.requiredULong("expected"),
                         actualCredits = detail.requiredULong("actual"),
                         cause = cause,
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
-            39 -> parseMarketplaceDetail(message)?.let { detail ->
+            39 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InsufficientIdentityCredits(
-                        identityId = detail.getString("identityId"),
+                        identityId = detail.requiredString("identityId"),
                         requiredCredits = detail.requiredULong("required"),
                         availableCredits = detail.requiredULong("available"),
                         cause = cause,
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
-            40 -> parseMarketplaceDetail(message)?.let { detail ->
+            40 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.ContestedNameNotTradable(
-                        label = detail.getString("label"),
-                        endsAtMs = detail.getLong("endsAtMs"),
+                        label = detail.requiredString("label"),
+                        endsAtMs = detail.requiredLong("endsAtMs"),
                         cause = cause,
                     )
                 }.getOrNull()
@@ -838,7 +1250,29 @@ sealed class DashSdkError(
             55 -> PlatformWallet.ShieldedIdentityDebitPending(message, cause)
             56 -> PlatformWallet.ShieldedRecoveryCorrupted(message, cause)
             57 -> PlatformWallet.ShieldedRecoveryKeysRequired(message, cause)
+            58 -> PlatformWallet.IdentityBalanceUnavailable(message, cause) // ErrorIdentityBalanceUnavailable
             59 -> PlatformWallet.SpvProcessRestartRequired(message, cause) // ErrorSpvProcessRestartRequired
+            // ErrorPrivateContactRequestNeedsPrivateReply: the explicitly
+            // public accept or send refused a contact that went private.
+            68 -> PlatformWallet.PrivateContactRequestNeedsPrivateReply(message, cause)
+            69 -> PlatformWallet.ShieldedBuildRequired(message, cause) // ErrorShieldedBuildRequired
+            70 -> PlatformWallet.ProtocolVersionNotActive(message, cause) // ErrorProtocolVersionNotActive
+            71 -> PlatformWallet.PrivateContactRequestPending(message, cause) // ErrorPrivateContactRequestPending
+            72 -> PlatformWallet.PrivateContactPaymentsNotRestored(message, cause) // ErrorPrivateContactPaymentsNotRestored
+            73 -> PlatformWallet.PrivateContactRecoveryUnsupported(message, cause) // ErrorPrivateContactRecoveryUnsupported
+            74 -> PlatformWallet.PrivateContactStoreNotRead(message, cause) // ErrorPrivateContactStoreNotRead
+            75 -> PlatformWallet.SdkPinnedBelowProtocolVersion(message, cause) // ErrorSdkPinnedBelowProtocolVersion
+            76 -> PlatformWallet.PublicContactRequestUnconfirmed(message, cause) // ErrorPublicContactRequestUnconfirmed
+            77 -> PlatformWallet.ShieldedPlanChanged(message, cause) // ErrorShieldedPlanChanged
+            78 -> PlatformWallet.ShieldedSpendTooManyNotes(message, cause) // ErrorShieldedSpendTooManyNotes
+            79 -> PlatformWallet.ShieldedWithdrawalAmountOutOfRange(message, cause) // ErrorShieldedWithdrawalAmountOutOfRange
+            80 -> PlatformWallet.IdentityLookupFailed(message, cause) // ErrorIdentityLookupFailed
+            81 -> PlatformWallet.NetworkProtocolVersionUnsupported(message, cause) // ErrorNetworkProtocolVersionUnsupported
+            83 -> PlatformWallet.BalanceHistoryInconsistentHeights(message, cause) // ErrorBalanceHistoryInconsistentHeights
+            84 -> PlatformWallet.ShieldedOperationInProgress(message, cause) // ErrorShieldedOperationInProgress
+            85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending
+            86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
+            87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
@@ -852,11 +1286,32 @@ sealed class DashSdkError(
         private fun isSigningKeyUnavailable(message: String): Boolean =
             message.contains(PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER)
 
-        private fun parseMarketplaceDetail(message: String): JSONObject? =
-            runCatching { JSONObject(message) }.getOrNull()
+        // kotlinx.serialization keeps each number's source text, so a `u64`
+        // above Long.MAX_VALUE still decodes exactly. Android's org.json
+        // turned such a token into a Double, whose text ("9.2E18") no longer
+        // parsed as ULong, and the typed error degraded to Generic.
+        private fun parseErrorDetail(message: String): JsonObject? =
+            runCatching { Json.parseToJsonElement(message).jsonObject }.getOrNull()
 
-        private fun JSONObject.requiredULong(name: String): ULong =
-            get(name).toString().toULong()
+        private fun JsonObject.requiredString(name: String): String {
+            val value = getValue(name).jsonPrimitive
+            require(value.isString) { "$name is not a string" }
+            return value.content
+        }
+
+        private fun JsonObject.requiredULong(name: String): ULong =
+            getValue(name).jsonPrimitive.content.toULong()
+
+        private fun JsonObject.requiredLong(name: String): Long =
+            getValue(name).jsonPrimitive.content.toLong()
+
+        /** A string, or `null` when the key is JSON `null` or absent. */
+        private fun JsonObject.optionalString(name: String): String? {
+            val value = get(name)
+            if (value == null || value is JsonNull) return null
+            require(value is JsonPrimitive && value.isString) { "$name is not a string" }
+            return value.content
+        }
     }
 }
 

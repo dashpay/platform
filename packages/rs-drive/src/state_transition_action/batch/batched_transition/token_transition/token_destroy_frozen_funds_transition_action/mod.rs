@@ -21,7 +21,7 @@ pub enum TokenDestroyFrozenFundsTransitionAction {
 
 impl TokenDestroyFrozenFundsTransitionAction {
     /// Everything the transition destroys, which its history and group-action events record:
-    /// the frozen balance and what its listings hold in escrow. Before protocol version 15 the
+    /// the frozen balance and what its listings hold in escrow. Before protocol version 16 the
     /// transformer reads no listings, so it is the balance alone.
     ///
     /// # Returns
@@ -137,6 +137,7 @@ mod tests {
             storage_flags: None,
             cost: Default::default(),
             fee: None,
+            parsed_under_protocol_version: PlatformVersion::latest().protocol_version,
         });
         TokenBaseTransitionAction::V0(TokenBaseTransitionActionV0 {
             token_id: Identifier::from(TEST_TOKEN_ID),

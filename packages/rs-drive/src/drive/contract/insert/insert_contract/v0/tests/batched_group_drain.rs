@@ -20,12 +20,12 @@
 //! batch state transition carries at most one document transition, and two
 //! transitions in the same block become two separate GroveDB batches
 //! (`execute_event` calls `apply_drive_operations` once per state transition).
-//! From protocol version 15, `apply_drive_operations` 2 builds every operation
-//! of a batch against the batch's operations built before it, so two deletes
-//! that jointly empty a group see each other and the group is removed. The cases
-//! that specify the drain run at the latest version; the phantom generation 1
-//! leaves (protocol version 14 and earlier) stays characterized as it actually
-//! is, the inverse shapes run at both generations and must refuse loudly or
+//! From protocol version 16, `lower_document_operation` 1 builds every document
+//! operation of a batch against the batch's operations built before it, so two
+//! deletes that jointly empty a group see each other and the group is removed.
+//! The cases that specify the drain run at the latest version; the phantom
+//! `lower_document_operation` 0 leaves (protocol version 15 and earlier) stays
+//! characterized as it actually is, the inverse shapes run at both and must refuse loudly or
 //! apply correctly, and the sequential controls drain correctly. They specify one hazard raising the cap would have had to fix,
 //! not the whole shape: a real multi-transition batch would also fold several
 //! writes to the same identity-contract nonce key into one batch.
@@ -179,6 +179,7 @@ fn delete_op<'a>(
 ) -> DriveOperation<'a> {
     DriveOperation::DocumentOperation(DocumentOperationType::DeleteDocument {
         document_id,
+        deleter_id: None,
         contract_info: DataContractInfo::BorrowedDataContract(contract),
         document_type_info: DocumentTypeInfo::DocumentTypeNameAsStr(doctype),
     })
@@ -232,7 +233,6 @@ fn apply_batch_at(
             &BlockInfo::default(),
             None,
             platform_version,
-            None,
         )
         .expect("the batch must apply");
 }
@@ -581,20 +581,20 @@ fn assert_baseline(drive: &Drive, contract: &DataContract, axis: Axis) {
 /// storage, grovedb's integrity sweep reports nothing, and the proved page
 /// both equals the unproved one and reconstructs the live root hash.
 ///
-/// It applies the batch the way protocol version 14 does: generation 1 of
-/// `apply_drive_operations`, which every released version runs. Generation 2
-/// (protocol version 15) builds each operation against the batch's earlier
-/// ones and removes the group; the cases below specify that.
+/// It applies the batch the way protocol version 15 does: `lower_document_operation`
+/// 0, which every released version runs. `lower_document_operation` 1 (protocol
+/// version 16) builds each document operation against the batch's earlier ones
+/// and removes the group; the cases below specify that.
 #[test]
 fn a_batched_drain_leaves_a_phantom_group_that_verifies_and_proves() {
-    let generation_1 = PlatformVersion::get(14).expect("expected protocol version 14");
+    let generation_1 = PlatformVersion::get(15).expect("expected protocol version 15");
     assert_eq!(
         generation_1
             .drive
             .methods
             .batch_operations
-            .apply_drive_operations,
-        1
+            .lower_document_operation,
+        0
     );
     for axis in AXES {
         let (drive, contract, docs) = setup_g_two_h_one(axis);
@@ -673,13 +673,13 @@ fn a_batched_drain_leaves_a_phantom_group_that_verifies_and_proves() {
     }
 }
 
-/// **A latent defect before protocol version 15.** Both of `G`'s documents are deleted in one
+/// **A latent defect before protocol version 16.** Both of `G`'s documents are deleted in one
 /// `apply_drive_operations` call. Neither delete can see the other, so neither
 /// removes `G`'s group tree: `G` stays in the ranked secondary with a zero
 /// aggregate and no documents behind it, on all three axes, with
 /// `verify_grovedb` clean and the proof reconstructing the live root hash.
 ///
-/// From protocol version 15 the second delete is built against the first and the
+/// From protocol version 16 the second delete is built against the first and the
 /// group is removed; this case runs at the latest version. Before 15 the defect
 /// stands (see `a_batched_drain_leaves_a_phantom_group_that_verifies_and_proves`)
 /// and is unreachable because `max_transitions_in_documents_batch` is 1; see the
@@ -709,12 +709,12 @@ fn deleting_a_groups_last_two_documents_in_one_batch_removes_the_group() {
     }
 }
 
-/// **A latent defect before protocol version 15**, same as
+/// **A latent defect before protocol version 16**, same as
 /// [`deleting_a_groups_last_two_documents_in_one_batch_removes_the_group`],
 /// with the two deletes in the opposite order — the group's emptiness is
 /// mis-observed either way, so the defect is not an artefact of one ordering.
 ///
-/// Removed from protocol version 15; this case runs at the latest version.
+/// Removed from protocol version 16; this case runs at the latest version.
 #[test]
 fn reverse_ordered_batched_deletes_remove_the_group_too() {
     for axis in AXES {
@@ -739,12 +739,12 @@ fn reverse_ordered_batched_deletes_remove_the_group_too() {
     }
 }
 
-/// **A latent defect before protocol version 15**, same as
+/// **A latent defect before protocol version 16**, same as
 /// [`deleting_a_groups_last_two_documents_in_one_batch_removes_the_group`], on
 /// a Drive configured the way a shipped node is — so it cannot be dismissed as
 /// an artefact of the test harness's `batching_consistency_verification: true`.
 ///
-/// Removed from protocol version 15; this case runs at the latest version.
+/// Removed from protocol version 16; this case runs at the latest version.
 #[test]
 fn batched_deletes_remove_the_group_under_the_shipped_batching_config() {
     for axis in AXES {
@@ -774,7 +774,7 @@ fn batched_deletes_remove_the_group_under_the_shipped_batching_config() {
     }
 }
 
-/// **A latent defect before protocol version 15.** The batched drain and the identical drain applied
+/// **A latent defect before protocol version 16.** The batched drain and the identical drain applied
 /// one delete at a time must land the same logical index; they do not.
 ///
 /// The comparison is over entries and primary aggregates rather than the root
@@ -784,7 +784,7 @@ fn batched_deletes_remove_the_group_under_the_shipped_batching_config() {
 /// deterministic for nodes replaying identical history, so it is not itself a
 /// consensus hazard — but it makes the app hash the wrong instrument here.
 ///
-/// Removed from protocol version 15; this case runs at the latest version.
+/// Removed from protocol version 16; this case runs at the latest version.
 #[test]
 fn batched_and_sequential_drains_agree_on_the_logical_state() {
     for axis in AXES {
@@ -855,19 +855,18 @@ fn update_document_singly(drive: &Drive, contract: &DataContract, axis: Axis, do
             StorageFlags::optional_default_as_cow(),
             None,
             platform_version(),
-            None,
         )
         .expect("the single-document update must succeed");
 }
 
-/// **A latent defect before protocol version 15**, reached through `UpdateDocument` rather than
+/// **A latent defect before protocol version 16**, reached through `UpdateDocument` rather than
 /// `DeleteDocument`: one batch moves both of `G`'s documents into `H`. `H`
 /// correctly gains all three contributions, but `G` survives as a zero-valued
 /// phantom, so the defect is not specific to deletes — any operation that
 /// empties a group while a sibling operation in the same batch has not been
 /// observed reproduces it.
 ///
-/// Removed from protocol version 15; this case runs at the latest version.
+/// Removed from protocol version 16; this case runs at the latest version.
 #[test]
 fn moving_a_groups_last_two_documents_to_another_group_in_one_batch_drains_it() {
     for axis in AXES {
@@ -1002,7 +1001,7 @@ fn apply_and_observe(
     at: &PlatformVersion,
 ) -> (Result<(), Error>, Observation) {
     let applied = drive
-        .apply_drive_operations(operations, true, &BlockInfo::default(), None, at, None)
+        .apply_drive_operations(operations, true, &BlockInfo::default(), None, at)
         .map(|_| ());
     let observation = observe(drive, contract, axis, arrival, departure);
     (applied, observation)
@@ -1053,12 +1052,13 @@ fn assert_refusal_is_loud(error: &Error, consistency_verification: bool, label: 
     }
 }
 
-/// The batch generations the refill cases run at: generation 1 (protocol
-/// version 14, which builds each operation blind to the batch) and the latest
-/// (which builds each document operation against the batch's earlier ones).
+/// The lowerings the refill cases run at: protocol version 15
+/// (`lower_document_operation` 0, which builds each operation blind to the
+/// batch) and the latest (1, which builds each document operation against the
+/// batch's earlier ones).
 fn batch_generations() -> [&'static PlatformVersion; 2] {
     [
-        PlatformVersion::get(14).expect("expected protocol version 14"),
+        PlatformVersion::get(15).expect("expected protocol version 15"),
         platform_version(),
     ]
 }

@@ -14,7 +14,7 @@ pub use v0::*;
 use crate::drive::contract::DataContractFetchInfo;
 use crate::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionAction;
 
-/// Token fill bid transition action: a sale into an open offer (protocol version 15)
+/// Token fill bid transition action: a sale into an open offer (protocol version 16)
 #[derive(Debug, Clone, From)]
 pub enum TokenFillBidTransitionAction {
     /// v0

@@ -1,4 +1,4 @@
-//! The terms of a new token order (protocol version 15), checked alike for a listing
+//! The terms of a new token order (protocol version 16), checked alike for a listing
 //! (`TokenPlaceAsk`) and an offer (`TokenPlaceBid`).
 
 use crate::balances::credits::TokenAmount;

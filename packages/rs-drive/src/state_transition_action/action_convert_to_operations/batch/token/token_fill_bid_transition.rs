@@ -113,6 +113,8 @@ impl DriveHighLevelBatchOperationConverter for TokenFillBidTransitionAction {
                         ));
                         ops.push(DocumentOperation(DocumentOperationType::DeleteDocument {
                             document_id: order_id,
+                            // The token market contract keeps no history, so the delete writes no record.
+                            deleter_id: None,
                             contract_info,
                             document_type_info,
                         }));

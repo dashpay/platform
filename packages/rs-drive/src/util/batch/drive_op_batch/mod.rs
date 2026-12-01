@@ -9,6 +9,7 @@ pub(crate) mod finalize_task;
 mod group;
 mod identity;
 mod prefunded_specialized_balance;
+mod private_document;
 mod shielded;
 mod system;
 mod token;
@@ -38,6 +39,7 @@ pub use document::UpdateOperationInfo;
 pub use group::GroupOperationType;
 pub use identity::IdentityOperationType;
 pub use prefunded_specialized_balance::PrefundedSpecializedBalanceOperationType;
+pub use private_document::PrivateDocumentOperationType;
 pub use shielded::ShieldedPoolOperationType;
 pub use system::SystemOperationType;
 pub use token::TokenOperationType;
@@ -117,6 +119,8 @@ pub enum DriveOperation<'a> {
     AddressFundsOperation(AddressFundsOperationType),
     /// A shielded pool operation
     ShieldedPoolOperation(ShieldedPoolOperationType),
+    /// An operation on the store of a private document type
+    PrivateDocumentOperation(PrivateDocumentOperationType),
     /// A vote poll operation: the opening of a yes/no vote poll
     VotePollOperation(VotePollOperationType),
     /// A single low level groveDB operation
@@ -197,6 +201,15 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
                     platform_version,
                 )
             }
+            DriveOperation::PrivateDocumentOperation(private_document_operation_type) => {
+                private_document_operation_type.into_low_level_drive_operations(
+                    drive,
+                    estimated_costs_only_with_layer_info,
+                    block_info,
+                    transaction,
+                    platform_version,
+                )
+            }
             DriveOperation::VotePollOperation(vote_poll_operation_type) => vote_poll_operation_type
                 .into_low_level_drive_operations(
                     drive,
@@ -269,6 +282,29 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
 }
 
 impl DriveOperation<'_> {
+    /// The batch's owner handover (protocol version 15): `None` for a batch that updates no
+    /// document, and otherwise the owners of the contracts offering gas sponsorship on the
+    /// documents it updates, for whom an owner change is a full handover.
+    pub(crate) fn owner_handover(
+        operations: &[DriveOperation],
+        drive: &Drive,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<BTreeSet<[u8; 32]>>, Error> {
+        let mut owner_handover = None;
+        for operation in operations {
+            if let DriveOperation::DocumentOperation(document_operation) = operation {
+                document_operation.add_to_owner_handover(
+                    &mut owner_handover,
+                    drive,
+                    transaction,
+                    platform_version,
+                )?;
+            }
+        }
+        Ok(owner_handover)
+    }
+
     /// Whether the batch this operation is in refunds nobody for the storage its document
     /// operations remove: see [`ContractModerationOperationType::ForfeitStorageRefunds`].
     pub fn forfeits_storage_refunds(&self) -> bool {
@@ -305,49 +341,12 @@ impl DriveOperation<'_> {
         }
     }
 
-    /// Converts a member of a batch whose document TTL cleanup is complete against the operations
-    /// the batch built before it, and appends its own to them (protocol version 15): a document
-    /// operation is built with them as pending
-    /// ([`DocumentOperationType::append_low_level_drive_operations_after_ttl_drain`]), any other
-    /// as before.
-    pub(crate) fn append_low_level_drive_operations_after_ttl_drain(
-        self,
-        drive: &Drive,
-        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
-        block_info: &BlockInfo,
-        batch_operations: &mut Vec<LowLevelDriveOperation>,
-        transaction: TransactionArg,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
-        match self {
-            Self::DocumentOperation(operation) => operation
-                .append_low_level_drive_operations_after_ttl_drain(
-                    drive,
-                    estimated_costs_only_with_layer_info,
-                    block_info,
-                    batch_operations,
-                    transaction,
-                    platform_version,
-                ),
-            operation => {
-                let operations = operation.into_low_level_drive_operations(
-                    drive,
-                    estimated_costs_only_with_layer_info,
-                    block_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-                Ok(())
-            }
-        }
-    }
-
     /// Convert a member of a batch whose document TTL cleanup is complete.
     pub(crate) fn into_low_level_drive_operations_after_ttl_drain(
         self,
         drive: &Drive,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        previous_batch_operations: Option<&mut Vec<LowLevelDriveOperation>>,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
@@ -357,6 +356,7 @@ impl DriveOperation<'_> {
                 .into_low_level_drive_operations_after_ttl_drain(
                     drive,
                     estimated_costs_only_with_layer_info,
+                    previous_batch_operations,
                     block_info,
                     transaction,
                     platform_version,
@@ -405,7 +405,7 @@ impl Drive {
     /// (`max_transitions_in_documents_batch`) and only transitions write
     /// indexOnly documents, so no consensus batch moves a counter twice; this
     /// keeps it so for every caller of the batch methods, estimation
-    /// included. Only protocol version 14's batch methods call it.
+    /// included. `apply_drive_operations` 1 and 2 (protocol versions 14 and 15) call it.
     pub(crate) fn refuse_repeated_counter_moves(
         &self,
         operations: &[DriveOperation],
@@ -948,7 +948,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to insert contract and document");
 
@@ -1068,7 +1067,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1179,7 +1177,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1314,7 +1311,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1425,7 +1421,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1485,7 +1480,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to update documents");
 
@@ -1642,7 +1636,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1696,7 +1689,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to update documents");
 
@@ -2155,7 +2147,6 @@ mod tests {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("add token balance");
         }
@@ -2209,7 +2200,6 @@ mod tests {
             &BlockInfo::default(),
             None,
             platform_version,
-            None,
         );
 
         assert!(
@@ -2250,7 +2240,6 @@ mod tests {
             &BlockInfo::default(),
             None,
             platform_version,
-            None,
         );
 
         assert!(

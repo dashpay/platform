@@ -35,8 +35,20 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
-use platform_wallet::ContactRequest;
-use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
+use dash_sdk::platform::dashpay::PrivateContactRequest;
+use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
+use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
+use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
+use dpp::identity::{Identity, KeyID};
+use dpp::platform_value::BinaryData;
+use dpp::prelude::{DataContract, Identifier};
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+use platform_wallet::{ContactRequest, PlatformWalletError, PrivateDocumentKeyPaths};
+use rs_sdk_ffi::{
+    MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
+    VTableSigner,
+};
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
 use crate::core_wallet::classify_broadcast_result;
@@ -179,7 +191,7 @@ impl ContactRequestHandleArray {
     }
 
     /// Copy a slice of contact requests into the global handle storage.
-    fn from_requests(requests: Vec<ContactRequest>) -> Self {
+    pub(crate) fn from_requests(requests: Vec<ContactRequest>) -> Self {
         if requests.is_empty() {
             return Self::empty();
         }
@@ -314,22 +326,9 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     } else {
         Some(unwrap_result_or_return!(CStr::from_ptr(account_label).to_str()).to_string())
     };
-    let proof: Option<Vec<u8>> = if auto_accept_proof.is_null() || auto_accept_proof_len == 0 {
-        None
-    } else {
-        // Defense-in-depth: bound the copy at the DIP-15 auto-accept proof
-        // ceiling (102 bytes) BEFORE allocating, so a malformed binding or a
-        // hostile (ptr, len) pair can't force an oversized allocation. The SDK
-        // re-validates the exact 38..=102 range after this.
-        if auto_accept_proof_len > 102 {
-            return crate::error::PlatformWalletFFIResult::err(
-                crate::error::PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                format!(
-                    "auto_accept_proof length {auto_accept_proof_len} exceeds the DIP-15 maximum of 102 bytes"
-                ),
-            );
-        }
-        Some(std::slice::from_raw_parts(auto_accept_proof, auto_accept_proof_len).to_vec())
+    let proof = match read_auto_accept_proof(auto_accept_proof, auto_accept_proof_len) {
+        Ok(proof) => proof,
+        Err(result) => return result,
     };
 
     let signer_addr = signer_handle as usize;
@@ -367,6 +366,31 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     let request = unwrap_result_or_return!(result);
     *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request);
     PlatformWalletFFIResult::ok()
+}
+
+/// Copy an optional auto-accept proof from `(ptr, len)`; `(null, 0)` omits it.
+///
+/// Defense-in-depth: the copy is bounded at the DIP-15 auto-accept proof
+/// ceiling (102 bytes) BEFORE allocating, so a malformed binding or a hostile
+/// (ptr, len) pair can't force an oversized allocation. The SDK re-validates
+/// the exact 38..=102 range after this.
+///
+/// # Safety
+/// A non-null `ptr` must point to `len` readable bytes.
+pub(crate) unsafe fn read_auto_accept_proof(
+    ptr: *const u8,
+    len: usize,
+) -> Result<Option<Vec<u8>>, PlatformWalletFFIResult> {
+    if ptr.is_null() || len == 0 {
+        return Ok(None);
+    }
+    if len > 102 {
+        return Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!("auto_accept_proof length {len} exceeds the DIP-15 maximum of 102 bytes"),
+        ));
+    }
+    Ok(Some(std::slice::from_raw_parts(ptr, len).to_vec()))
 }
 
 /// Send a contact request from a scanned DIP-15 auto-accept QR
@@ -647,9 +671,10 @@ pub unsafe extern "C" fn platform_wallet_reserve_dashpay_payment_address(
     let address = match result {
         Ok(address) => address,
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            return PlatformWalletFFIResult::err(
+            return PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             );
         }
         Err(e) => return e.into(),
@@ -757,9 +782,10 @@ pub unsafe extern "C" fn platform_wallet_send_dashpay_payment(
     let (txid, _entry, fee_duffs) = match result {
         Ok(v) => v,
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            return PlatformWalletFFIResult::err(
+            return PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             );
         }
         Err(e) => return e.into(),
@@ -896,9 +922,10 @@ pub unsafe extern "C" fn platform_wallet_prepare_dashpay_payment(
     let payment = match result {
         Ok(payment) => payment,
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            return PlatformWalletFFIResult::err(
+            return PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             );
         }
         Err(e) => return e.into(),
@@ -921,8 +948,7 @@ pub unsafe extern "C" fn platform_wallet_prepare_dashpay_payment(
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::NotFound,
             "wallet is no longer registered in the manager (removed or re-created while the \
-             payment was being signed); no payment handle was published"
-                .to_string(),
+             payment was being signed); no payment handle was published",
         );
     }
     let fee = payment.fee_duffs();
@@ -978,16 +1004,18 @@ pub unsafe extern "C" fn platform_wallet_send_prepared_dashpay_payment(
         unwrap_option_or_return!(PREPARED_DASHPAY_PAYMENT_STORAGE.remove(payment_handle));
     if out_txid.is_null() {
         abandon_prepared(prepared);
+        let message = "out_txid is null; the payment was NOT broadcast and was abandoned";
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorNullPointer,
-            "out_txid is null; the payment was NOT broadcast and was abandoned".to_string(),
+            message,
         );
     }
     let Some(wallet) = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, Clone::clone) else {
         abandon_prepared(prepared);
+        let message = "invalid platform wallet handle";
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidHandle,
-            "invalid platform wallet handle".to_string(),
+            message,
         );
     };
     if !wallet
@@ -997,7 +1025,7 @@ pub unsafe extern "C" fn platform_wallet_send_prepared_dashpay_payment(
         abandon_prepared(prepared);
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            "payment was prepared by a different wallet generation".to_string(),
+            "payment was prepared by a different wallet generation",
         );
     }
 
@@ -1049,7 +1077,6 @@ fn prepared_send_outcome(
 
 /// A txid as the 32 bytes the FFI hands out.
 fn txid_bytes(txid: &dashcore::Txid) -> [u8; 32] {
-    use dashcore::hashes::Hash;
     txid.to_raw_hash().to_byte_array()
 }
 
@@ -1107,10 +1134,24 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<key_wallet::bip32::ExtendedPubKey, platform_wallet::PlatformWalletError> {
         use key_wallet::signer::ExtendedPubKeySigner;
+        // A missing mnemonic stays the key-unavailable outcome: the private sync's seed check
+        // derives through here before any page is read.
         self.signer
             .extended_public_key(path)
             .await
-            .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
+            .map_err(private_document_signer_error)
+    }
+
+    async fn extended_public_keys(
+        &self,
+        paths: &[key_wallet::bip32::DerivationPath],
+    ) -> Result<Vec<key_wallet::bip32::ExtendedPubKey>, platform_wallet::PlatformWalletError> {
+        // One Keychain read for every path, so a private document read does not
+        // re-derive the seed per scanning key. A missing mnemonic stays the
+        // key-unavailable outcome, as for `receiving_xpub`.
+        self.signer
+            .extended_public_keys(paths)
+            .map_err(private_document_signer_error)
     }
 
     async fn ecdh_shared_secret(
@@ -1223,6 +1264,116 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             private_data: opened.private_data,
         })
     }
+
+    async fn scan_private_document_page(
+        &self,
+        keys: &PrivateDocumentKeyPaths,
+        data_contract_id: Identifier,
+        document_type_name: &str,
+        start_position: u64,
+        page: &PrivateDocumentEntries,
+    ) -> Result<PrivateDocumentScan, PlatformWalletError> {
+        self.signer
+            .scan_private_document_page(
+                &keys.recipients,
+                &keys.senders,
+                data_contract_id,
+                document_type_name,
+                start_position,
+                page,
+            )
+            .map_err(private_document_signer_error)
+    }
+
+    async fn scan_private_document_pages(
+        &self,
+        keys: &PrivateDocumentKeyPaths,
+        data_contract_id: Identifier,
+        document_type_name: &str,
+        pages: &[(u64, &PrivateDocumentEntries)],
+    ) -> Result<Vec<PrivateDocumentScan>, PlatformWalletError> {
+        // One Keychain read for the batch, not one per page.
+        self.signer
+            .scan_private_document_pages(
+                &keys.recipients,
+                &keys.senders,
+                data_contract_id,
+                document_type_name,
+                pages,
+            )
+            .map_err(private_document_signer_error)
+    }
+
+    async fn seal_private_contact_request(
+        &self,
+        sender_encryption_key_path: &key_wallet::bip32::DerivationPath,
+        dashpay_contract: &DataContract,
+        sender: &Identity,
+        sender_encryption_key_id: KeyID,
+        signing_key_id: KeyID,
+        signature: &[u8; 65],
+        recipient: &Identity,
+        recipient_key_id: KeyID,
+        request: &PrivateContactRequest,
+        esk_seed: &[u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> Result<BinaryData, PlatformWalletError> {
+        self.signer
+            .seal_private_contact_request(
+                sender_encryption_key_path,
+                dashpay_contract,
+                sender,
+                sender_encryption_key_id,
+                signing_key_id,
+                signature,
+                recipient,
+                recipient_key_id,
+                request,
+                esk_seed,
+                platform_version,
+            )
+            .map_err(private_document_signer_error)
+    }
+
+    async fn seal_private_document_entry(
+        &self,
+        sender_encryption_key_path: &key_wallet::bip32::DerivationPath,
+        request: &PrivateDocumentEntryRequest<'_>,
+        esk_seed: &[u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> Result<BinaryData, PlatformWalletError> {
+        self.signer
+            .seal_private_document_entry(
+                sender_encryption_key_path,
+                request,
+                esk_seed,
+                platform_version,
+            )
+            .map_err(private_document_signer_error)
+    }
+}
+
+/// A signer failure of a private document operation, or of the receiving xpub
+/// derivation the private sync's seed check makes first, as a wallet error: the
+/// SDK's refusal of a private contact request stays typed, and its refusal of
+/// a private document entry converts by variant
+/// (`From<PrivateDocumentSealError>`, the refused request an
+/// `InvalidParameter`); a missing mnemonic is the key-unavailable
+/// outcome (FFI code 31), carried as the signer's typed completion is, with
+/// the reserved marker at position 0 of a `ProtocolError::Generic` payload
+/// (`NotFound` renders it there), so the structural discriminator restores
+/// it; the rest are reported as the other provider methods report theirs.
+fn private_document_signer_error(error: MnemonicResolverSignerError) -> PlatformWalletError {
+    match error {
+        MnemonicResolverSignerError::PrivateContactRequest(error) => {
+            PlatformWalletError::Sdk(error)
+        }
+        MnemonicResolverSignerError::PrivateDocument(error) => error.into(),
+        error @ MnemonicResolverSignerError::NotFound => PlatformWalletError::Sdk(
+            dash_sdk::Error::Protocol(ProtocolError::Generic(error.to_string())),
+        ),
+        error => PlatformWalletError::InvalidIdentityData(error.to_string()),
+    }
 }
 
 /// Drain the persisted deferred-crypto queue using the Keychain signer for the
@@ -1321,9 +1472,10 @@ pub unsafe extern "C" fn platform_wallet_drain_pending_contact_crypto(
         // a host recognizes the wrong-seed condition identically whether it
         // checked up front or was refused at the drain.
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            PlatformWalletFFIResult::err(
+            PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             )
         }
         Err(e) => PlatformWalletFFIResult::err(
@@ -1487,9 +1639,10 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet(
     match result {
         Ok(()) => PlatformWalletFFIResult::ok(),
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            PlatformWalletFFIResult::err(
+            PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             )
         }
         Err(e) => PlatformWalletFFIResult::err(
@@ -1604,9 +1757,10 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet_cached(
             PlatformWalletFFIResult::ok()
         }
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            PlatformWalletFFIResult::err(
+            PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             )
         }
         Err(e) => PlatformWalletFFIResult::err(
@@ -1653,6 +1807,306 @@ pub unsafe extern "C" fn platform_wallet_drainable_contact_crypto_count(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod private_store_scan_errors {
+        use super::*;
+        use platform_wallet::ContactCryptoProvider;
+        use rs_sdk_ffi::{
+            dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
+            mnemonic_resolver_result,
+        };
+        use std::ffi::c_void;
+        use std::str::FromStr;
+
+        unsafe extern "C" fn no_mnemonic(
+            _ctx: *const c_void,
+            _wallet_id_bytes: *const u8,
+            _out_buf: *mut c_char,
+            _out_capacity: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            mnemonic_resolver_result::NOT_FOUND
+        }
+
+        unsafe extern "C" fn noop_destroy(_ctx: *mut c_void) {}
+
+        /// A scan of the private store whose resolver holds no mnemonic for the
+        /// wallet reaches the host as the key-unavailable outcome (code 31), as
+        /// a signer's missing key does, so the host routes it to key repair
+        /// instead of reading a generic failure.
+        #[test]
+        fn should_report_a_missing_mnemonic_while_scanning_as_key_unavailable() {
+            let resolver = unsafe {
+                dash_sdk_mnemonic_resolver_create(std::ptr::null_mut(), no_mnemonic, noop_destroy)
+            };
+            let provider = unsafe {
+                resolver_contact_crypto_provider(resolver, [0u8; 32], key_wallet::Network::Testnet)
+            };
+            let keys = PrivateDocumentKeyPaths {
+                recipients: vec![(
+                    Identifier::from([0xB0; 32]),
+                    vec![(
+                        2,
+                        key_wallet::bip32::DerivationPath::from_str("m/9'/1'/5'/0'/0'/1'/2'")
+                            .expect("valid path"),
+                    )],
+                )],
+                senders: Vec::new(),
+            };
+            let page = PrivateDocumentEntries {
+                chunk_power: None,
+                entries: Vec::new(),
+                total_count: 0,
+            };
+            let error = runtime()
+                .block_on(provider.scan_private_document_page(
+                    &keys,
+                    Identifier::from([0xD0; 32]),
+                    "privateContactRequest",
+                    0,
+                    &page,
+                ))
+                .expect_err("no mnemonic, no keys");
+            let result = PlatformWalletFFIResult::from(error);
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
+            );
+
+            // Another resolver failure keeps the code it had.
+            let other = PlatformWalletFFIResult::from(private_document_signer_error(
+                MnemonicResolverSignerError::BufferTooSmall,
+            ));
+            assert_ne!(
+                other.code,
+                PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
+            );
+
+            unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+        }
+    }
+
+    /// A test wallet's mnemonic, counting how often the resolver reads it.
+    unsafe extern "C" fn counting_resolve(
+        ctx: *const std::ffi::c_void,
+        _wallet_id_bytes: *const u8,
+        out_buf: *mut c_char,
+        out_capacity: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        const PHRASE: &str =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon about";
+        (*(ctx as *const std::sync::atomic::AtomicUsize))
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let phrase = PHRASE.as_bytes();
+        if phrase.len() + 1 > out_capacity {
+            return rs_sdk_ffi::mnemonic_resolver_result::BUFFER_TOO_SMALL;
+        }
+        std::ptr::copy_nonoverlapping(phrase.as_ptr() as *const c_char, out_buf, phrase.len());
+        *out_buf.add(phrase.len()) = 0;
+        *out_len = phrase.len();
+        rs_sdk_ffi::mnemonic_resolver_result::SUCCESS
+    }
+
+    unsafe extern "C" fn missing_resolve(
+        _ctx: *const std::ffi::c_void,
+        _wallet_id_bytes: *const u8,
+        _out_buf: *mut c_char,
+        _out_capacity: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND
+    }
+
+    unsafe extern "C" fn noop_destroy(_ctx: *mut std::ffi::c_void) {}
+
+    /// A page of entries no key of the wallet opens.
+    fn store_page(start: u64, len: u64, total_count: u64) -> PrivateDocumentEntries {
+        PrivateDocumentEntries {
+            chunk_power: None,
+            entries: (start..start + len)
+                .map(|position| {
+                    dash_sdk::platform::private_document_entries::PrivateDocumentEntry {
+                        position,
+                        block_height: position,
+                        block_time_ms: position,
+                        data: vec![position as u8; 589],
+                    }
+                })
+                .collect(),
+            total_count,
+        }
+    }
+
+    /// The resolver-backed provider scans DashPay's private store, which a
+    /// public send or accept reads first: a page, and a batch of pages with
+    /// one Keychain read for the batch. A missing mnemonic is the
+    /// key-unavailable error, never an empty page.
+    #[test]
+    fn should_scan_a_page_and_a_batch_with_one_resolve_each() {
+        use platform_wallet::ContactCryptoProvider;
+        use std::str::FromStr;
+
+        let path =
+            |path: &str| key_wallet::bip32::DerivationPath::from_str(path).expect("a valid path");
+        let identity_id = Identifier::from([0xB0; 32]);
+        let keys = PrivateDocumentKeyPaths {
+            recipients: vec![(identity_id, vec![(2, path("m/9'/1'/5'/0'/0'/1'/2'"))])],
+            senders: vec![(identity_id, 1, path("m/9'/1'/5'/0'/0'/0'/1'"))],
+        };
+        let contract_id = Identifier::from([0x44; 32]);
+        let resolves = std::sync::atomic::AtomicUsize::new(0);
+        let resolver = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                &resolves as *const std::sync::atomic::AtomicUsize as *mut std::ffi::c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(resolver, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let reads = || resolves.load(std::sync::atomic::Ordering::SeqCst);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+
+        let first = store_page(0, 4, 6);
+        let page = runtime
+            .block_on(provider.scan_private_document_page(
+                &keys,
+                contract_id,
+                "privateContactRequest",
+                0,
+                &first,
+            ))
+            .expect("the provider scans a page");
+        assert_eq!(reads(), 1);
+        assert!(page.is_of_store(&contract_id, "privateContactRequest"));
+        assert_eq!(page.next_position, 4);
+        assert!(page.received.is_empty() && page.sent.is_empty() && page.rejected.is_empty());
+
+        let second = store_page(4, 2, 6);
+        let batch = runtime
+            .block_on(provider.scan_private_document_pages(
+                &keys,
+                contract_id,
+                "privateContactRequest",
+                &[(0, &first), (4, &second)],
+            ))
+            .expect("the provider scans a batch");
+        assert_eq!(reads(), 2, "one Keychain read for the batch");
+        assert_eq!(
+            batch
+                .iter()
+                .map(|scan| (scan.next_position, scan.is_complete()))
+                .collect::<Vec<_>>(),
+            vec![(4, false), (6, true)]
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+
+        let missing = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                missing_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(missing, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let refused = runtime.block_on(provider.scan_private_document_pages(
+            &keys,
+            contract_id,
+            "privateContactRequest",
+            &[(0, &first)],
+        ));
+        assert!(
+            matches!(refused, Err(PlatformWalletError::Sdk(_))),
+            "the key is unavailable: {refused:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
+    }
+
+    /// A private sync whose resolver has no mnemonic is refused at its seed check, before any
+    /// page is read, with the key-unavailable code (31), as the page scan is, so a host routes
+    /// it to key repair rather than reporting an unknown failure.
+    #[test]
+    fn should_report_a_missing_mnemonic_at_the_private_sync_seed_check_as_key_unavailable() {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::v0::IdentityV0;
+        use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+        let manager = crate::test_fixtures::mock_manager();
+        let wallet = runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                key_wallet::Network::Testnet,
+                &[7; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("a wallet");
+        let key = dpp::secp256k1::PublicKey::from_secret_key(
+            &dpp::secp256k1::SecretKey::from_secret_bytes([3; 32]).expect("a secret key"),
+        );
+        let identity = Identity::V0(IdentityV0 {
+            id: Identifier::from([0xB1; 32]),
+            public_keys: [(
+                1,
+                IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                    id: 1,
+                    purpose: Purpose::ENCRYPTION,
+                    security_level: SecurityLevel::MEDIUM,
+                    contract_bounds: None,
+                    key_type: KeyType::ECDSA_SECP256K1,
+                    read_only: false,
+                    data: BinaryData::new(key.serialize().to_vec()),
+                    disabled_at: None,
+                }),
+            )]
+            .into_iter()
+            .collect(),
+            balance: 0,
+            revision: 0,
+        });
+        runtime().block_on(async {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .identity_manager
+                .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
+                .expect("the identity");
+        });
+
+        let missing = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                missing_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(
+                missing,
+                wallet.wallet_id(),
+                key_wallet::Network::Testnet,
+            )
+        };
+        let refused = runtime().block_on(
+            wallet
+                .identity()
+                .dashpay()
+                .sync_private_contact_requests(&provider, 1),
+        );
+        let error = refused.expect_err("the mnemonic is missing");
+        assert_eq!(
+            PlatformWalletFFIResult::from(error).code,
+            PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
+    }
 
     // Marshalling-boundary coverage for the verify entry point, replacing what
     // the removed attach FFI's input-validation tests upheld. The crypto
@@ -1959,7 +2413,6 @@ mod tests {
         TestCore,
         platform_wallet::test_support::WalletSigner,
     ) {
-        use dashcore::hashes::Hash;
         use key_wallet::account::account_type::StandardAccountType;
         use platform_wallet::test_support::{funded_spv_core_wallet, test_platform_wallet_manager};
         use platform_wallet::PreparedDashPayPayment;
@@ -1999,7 +2452,6 @@ mod tests {
     /// stale payment.
     #[test]
     fn should_carry_the_txid_for_every_send_outcome_that_built_it() {
-        use dashcore::hashes::Hash;
         use platform_wallet::PlatformWalletError;
         let local = dashcore::Txid::from_byte_array([0x42; 32]);
 
@@ -2066,6 +2518,11 @@ mod tests {
         };
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         assert_eq!(fee, 7, "nothing is written on a refusal");
+        assert_eq!(
+            r.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!r.retryable);
         assert_inputs_released(&core, &signer, 61);
 
         let mut txid = [0xAAu8; 32];
@@ -2092,6 +2549,11 @@ mod tests {
         };
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
         assert_eq!((txid, fee), ([0xAAu8; 32], 7));
+        assert_eq!(
+            r.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!r.retryable);
         assert_inputs_released(&core, &signer, 63);
         assert_eq!(
             platform_wallet_abandon_prepared_dashpay_payment(payment).code,
@@ -2133,6 +2595,11 @@ mod tests {
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
         assert_eq!((txid, fee), ([0xAAu8; 32], 7));
         assert_inputs_released(&core, &signer, 69);
+        assert_eq!(
+            r.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!r.retryable);
         assert_eq!(
             platform_wallet_abandon_prepared_dashpay_payment(payment).code,
             PlatformWalletFFIResultCode::NotFound

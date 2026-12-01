@@ -7,8 +7,13 @@
 //!
 //! ## What the manager takes at construction
 //!
-//! `platform_wallet_manager_create_with_persistence_capabilities(...)`.
-//! The mnemonic resolver and signer are **SDK-level, per-call** handles
+//! `platform_wallet_manager_create_with_sdk(...)`: the SDK handle, the
+//! persistence vtable with its capabilities and extension, and the event
+//! vtable with its extension. When the SDK's context provider takes quorum
+//! keys from an SPV client, as the adaptive provider does, the manager
+//! serves them from its own SPV client for as long as it lives, and only one
+//! manager can serve an SDK. The mnemonic resolver and signer are
+//! **SDK-level, per-call** handles
 //! (see `mnemonic.rs` / `signer.rs`) — they are NOT wired into the
 //! manager, matching `PlatformWalletManager.swift`, which holds only a
 //! persistence handler + event handler.
@@ -40,12 +45,14 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::credits::parse_credit_rows;
+use crate::dpns_marketplace::read_id32 as read_named_id32;
 use crate::events::{build_event_extension, build_event_vtable, KotlinEventCtx};
 use crate::persistence::{
-    build_extension, build_vtable, restrict_account_writers, KotlinPersistenceCtx,
+    build_extension, build_vtable, restrict_account_writers, slice_or_empty, KotlinPersistenceCtx,
 };
-use crate::support::{guard, take_pwffi_error, throw_pwffi_result, throw_sdk_exception};
-use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
+use crate::support::{guard, take_pwffi_error, throw_pwffi_result, throw_sdk_exception, JVM};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{
     jboolean, jbyteArray, jdoubleArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE,
     JNI_TRUE,
@@ -56,15 +63,21 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::event_handler::{EventHandlerCallbacks, EventHandlerCallbacksExtension};
 use platform_wallet_ffi::handle::Handle;
-use platform_wallet_ffi::persistence::{PersistenceCallbacks, PersistenceCapabilitiesFFI};
+use platform_wallet_ffi::manager::effective_persistence_capabilities;
+use platform_wallet_ffi::persistence::{
+    PersistenceCallbacks, PersistenceCallbacksExtension, PersistenceCapabilitiesFFI,
+};
 use platform_wallet_ffi::types::IdentifierArray;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 #[cfg(feature = "shielded")]
+use jni::sys::jintArray;
+#[cfg(feature = "shielded")]
 use rs_sdk_ffi::MnemonicResolverHandle;
-use rs_sdk_ffi::{dash_sdk_get_inner_sdk_ptr, SDKHandle};
+use rs_sdk_ffi::{FFINetwork, SDKHandle};
 
 // ── Manager bundle ────────────────────────────────────────────────────
 
@@ -81,8 +94,10 @@ struct ManagerBundle {
 
 /// Create a `PlatformWalletManager`.
 ///
-/// `sdk_handle` is the `SDKHandle` jlong from `SdkNative.createTrusted`;
-/// we resolve its inner `Sdk` pointer via `dash_sdk_get_inner_sdk_ptr`.
+/// `sdk_handle` is the `SDKHandle` jlong from `SdkNative.createTrusted` or
+/// `SdkNative.createAdaptive`, borrowed only for this call. A manager on an
+/// adaptive SDK serves it the quorum keys of its own SPV client; a second
+/// manager on that SDK, while the first lives, is refused.
 /// `persistence_bridge` / `event_bridge` are the Kotlin
 /// `NativePersistenceBridge` / `NativeWalletEventBridge` objects, held as
 /// `GlobalRef`s for the manager's lifetime.
@@ -102,67 +117,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
             throw_sdk_exception(env, 1, "SDK handle is 0");
             return 0;
         }
-        // Resolve the inner Sdk pointer the manager stores.
-        let inner = unsafe { dash_sdk_get_inner_sdk_ptr(sdk_handle as *const SDKHandle) };
-        if inner.is_null() {
-            throw_sdk_exception(env, 1, "dash_sdk_get_inner_sdk_ptr returned NULL");
+        let Some(BridgePersistence {
+            context: persistence_ctx,
+            callbacks: persistence,
+            extension: persistence_extension,
+            declared: persistence_capabilities,
+        }) = bridge_persistence(env, &persistence_bridge)
+        else {
             return 0;
-        }
-
-        // Read the backend's explicit semantic attestation before installing
-        // any trampolines. NativePersistenceBridge defaults both methods to
-        // zero, so a no-op subclass remains fail-closed even though JNI wires a
-        // structurally complete callback table.
-        let declared_capabilities_version = match env
-            .call_method(
-                &persistence_bridge,
-                "persistenceCapabilitiesVersion",
-                "()I",
-                &[],
-            )
-            .and_then(|value| value.i())
-        {
-            Ok(value) => value as u32,
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "reading persistence capability version failed");
-                return 0;
-            }
-        };
-        let declared_capabilities_bits = match env
-            .call_method(
-                &persistence_bridge,
-                "persistenceCapabilitiesBits",
-                "()J",
-                &[],
-            )
-            .and_then(|value| value.j())
-        {
-            Ok(value) => value as u64,
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "reading persistence capability mask failed");
-                return 0;
-            }
-        };
-
-        // Box the persistence context (GlobalRef → boxed KotlinPersistenceCtx).
-        let persistence_global = match env.new_global_ref(&persistence_bridge) {
-            Ok(g) => g,
-            Err(_) => {
-                throw_sdk_exception(env, 99, "NewGlobalRef(persistence bridge) failed");
-                return 0;
-            }
-        };
-        let persistence_ctx =
-            Box::into_raw(Box::new(KotlinPersistenceCtx::new(persistence_global)));
-        let mut persistence: PersistenceCallbacks = build_vtable(persistence_ctx as *mut c_void);
-        restrict_account_writers(env, &persistence_bridge, &mut persistence);
-        let persistence_extension = build_extension(env, &persistence_bridge);
-        let persistence_capabilities = PersistenceCapabilitiesFFI {
-            version: declared_capabilities_version,
-            reserved: 0,
-            bits: declared_capabilities_bits,
         };
 
         // Box the event context.
@@ -181,11 +143,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
         let event_extension: EventHandlerCallbacksExtension = build_event_extension();
 
         let mut manager_handle: Handle = 0;
-        // SAFETY: `inner` is a live Sdk pointer for the duration of this
-        // call; the manager clones the Sdk and reads both vtables by value.
+        // SAFETY: Kotlin keeps `sdk_handle` alive for the duration of this
+        // call; the manager clones the Sdk it holds and reads both vtables by
+        // value. The SDK's SPV slot is claimed before the contexts are taken,
+        // so every failure leaves them to the reclaim below.
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_create_with_extensions(
-                inner,
+            platform_wallet_ffi::platform_wallet_manager_create_with_sdk(
+                sdk_handle as *mut SDKHandle,
                 &persistence as *const PersistenceCallbacks,
                 &mut event_callbacks as *const EventHandlerCallbacks,
                 &persistence_capabilities as *const PersistenceCapabilitiesFFI,
@@ -208,6 +172,116 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
 
         let bundle = Box::new(ManagerBundle { manager_handle });
         Box::into_raw(bundle) as jlong
+    })
+}
+
+/// `WalletManagerNative.nativeEffectivePersistenceCapabilityBits`: the
+/// persistence capabilities a manager created with `persistence_bridge`
+/// would attest, without creating one. The declaration, the vtable, the
+/// account-writer restriction and the extension (with its `bridge_overrides`
+/// probes) are built exactly as `nativeCreate` builds them, so an
+/// instrumented test can check which bridge overrides keep a capability.
+/// Throws and returns 0 when the declaration cannot be read.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_nativeEffectivePersistenceCapabilityBits(
+    mut env: JNIEnv,
+    _class: JClass,
+    persistence_bridge: JObject,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(BridgePersistence {
+            callbacks,
+            extension,
+            declared,
+            ..
+        }) = bridge_persistence(env, &persistence_bridge)
+        else {
+            return 0;
+        };
+        // SAFETY: `extension` is a live, fully sized extension; the vtable's
+        // `release_fn` frees the context before this returns.
+        let effective =
+            unsafe { effective_persistence_capabilities(callbacks, &declared, &extension) };
+        effective.bits() as jlong
+    })
+}
+
+/// The persistence a manager is created with from a Kotlin
+/// `NativePersistenceBridge`: the bridge's declared capabilities, a vtable
+/// over a boxed context holding a global reference to it (with the account
+/// writers it does not override removed), and the extension its overrides
+/// wire. `nativeCreate` creates its manager from it and
+/// `nativeEffectivePersistenceCapabilityBits` asks what that manager would
+/// attest, so the two cannot drift apart.
+struct BridgePersistence {
+    /// The boxed context the vtable points at. Its `release_fn` frees it
+    /// once a manager (or `effective_persistence_capabilities`) takes the
+    /// vtable; a caller that hands it to neither frees it.
+    context: *mut KotlinPersistenceCtx,
+    callbacks: PersistenceCallbacks,
+    extension: PersistenceCallbacksExtension,
+    declared: PersistenceCapabilitiesFFI,
+}
+
+/// Build [`BridgePersistence`] for `persistence_bridge`. The backend's
+/// explicit semantic attestation is read before any trampoline is installed:
+/// `NativePersistenceBridge` defaults both methods to zero, so a no-op
+/// subclass stays fail-closed even though JNI wires a structurally complete
+/// callback table. Throws and returns `None` when the declaration cannot be
+/// read or the global reference made.
+fn bridge_persistence(env: &mut JNIEnv, persistence_bridge: &JObject) -> Option<BridgePersistence> {
+    let version = match env
+        .call_method(
+            persistence_bridge,
+            "persistenceCapabilitiesVersion",
+            "()I",
+            &[],
+        )
+        .and_then(|value| value.i())
+    {
+        Ok(value) => value as u32,
+        Err(_) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 99, "reading persistence capability version failed");
+            return None;
+        }
+    };
+    let bits = match env
+        .call_method(
+            persistence_bridge,
+            "persistenceCapabilitiesBits",
+            "()J",
+            &[],
+        )
+        .and_then(|value| value.j())
+    {
+        Ok(value) => value as u64,
+        Err(_) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 99, "reading persistence capability mask failed");
+            return None;
+        }
+    };
+    let global = match env.new_global_ref(persistence_bridge) {
+        Ok(global) => global,
+        Err(_) => {
+            throw_sdk_exception(env, 99, "NewGlobalRef(persistence bridge) failed");
+            return None;
+        }
+    };
+    let context = Box::into_raw(Box::new(KotlinPersistenceCtx::new(global)));
+    let mut callbacks: PersistenceCallbacks = build_vtable(context as *mut c_void);
+    restrict_account_writers(env, persistence_bridge, &mut callbacks);
+    let extension = build_extension(env, persistence_bridge);
+    Some(BridgePersistence {
+        context,
+        callbacks,
+        extension,
+        declared: PersistenceCapabilitiesFFI {
+            version,
+            reserved: 0,
+            bits,
+        },
     })
 }
 
@@ -1835,12 +1909,35 @@ fn decode_funding_recipients(
 /// Decode the credit-outputs BLOB for a wallet-signed platform-address
 /// transfer into `AddressBalanceEntryFFI` rows.
 ///
-/// BLOB layout (big-endian): `u32 rowCount` then per row
-/// `u8 addressType (0 P2PKH only), u8[20] hash, u64 credits`. The row's
-/// `balance` carries the credits to route to that recipient; `nonce` /
-/// `account_index` / `address_index` are left `0` (the FFI only reads the
-/// address + amount for a transfer output). Returns `None` (after throwing)
-/// on a malformed / truncated blob.
+/// The blob uses the shared credit-row format parsed by
+/// [`parse_credit_rows`]: `u32 rowCount` then per row
+/// `u8 addressType (0 P2PKH only), u8[20] hash, u64 credits`, big-endian.
+/// The row's `balance` carries the credits to route to that recipient;
+/// `nonce` / `account_index` / `address_index` / `as_of_height` are left `0`
+/// (the FFI only reads the address + amount for a transfer output).
+fn decode_transfer_outputs(
+    bytes: &[u8],
+) -> Result<Vec<platform_wallet_ffi::AddressBalanceEntryFFI>, String> {
+    let rows = parse_credit_rows(bytes, "outputs blob")?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(address_type, hash, credits)| platform_wallet_ffi::AddressBalanceEntryFFI {
+                address: platform_wallet_ffi::PlatformAddressFFI { address_type, hash },
+                balance: credits,
+                nonce: 0,
+                account_index: 0,
+                address_index: 0,
+                // Request path names only outputs/amounts — 0 per the FFI doc
+                // (the height pin is a persistence-round-trip concern).
+                as_of_height: 0,
+            },
+        )
+        .collect())
+}
+
+/// [`decode_transfer_outputs`] over a Java `byte[]`. Returns `None` (after
+/// throwing) on a null array or a malformed / truncated blob.
 fn decode_credit_outputs(
     env: &mut JNIEnv,
     arr: &JByteArray,
@@ -1853,81 +1950,13 @@ fn decode_credit_outputs(
             return None;
         }
     };
-    let mut cursor = 0usize;
-    let read = |cursor: &mut usize, n: usize| -> Option<Vec<u8>> {
-        if *cursor + n > bytes.len() {
-            return None;
+    match decode_transfer_outputs(&bytes) {
+        Ok(outputs) => Some(outputs),
+        Err(msg) => {
+            throw_sdk_exception(env, 1, &msg);
+            None
         }
-        let s = bytes[*cursor..*cursor + n].to_vec();
-        *cursor += n;
-        Some(s)
-    };
-    let Some(count_bytes) = read(&mut cursor, 4) else {
-        throw_sdk_exception(env, 1, "outputs blob truncated (row count)");
-        return None;
-    };
-    let count = u32::from_be_bytes(count_bytes.as_slice().try_into().ok()?) as usize;
-    // Length-before-allocation guard: rows are a fixed 29 bytes, so a
-    // header claiming more than the remaining payload holds is malformed
-    // — prevents a huge `with_capacity` abort from a raw-JNI blob.
-    if count
-        .checked_mul(29)
-        .is_none_or(|need| bytes.len() - cursor < need)
-    {
-        throw_sdk_exception(
-            env,
-            1,
-            &format!("outputs blob claims {count} rows but body is too short"),
-        );
-        return None;
     }
-    let mut outputs = Vec::with_capacity(count);
-    for i in 0..count {
-        let Some(type_byte) = read(&mut cursor, 1) else {
-            throw_sdk_exception(env, 1, &format!("outputs blob truncated at row {i} type"));
-            return None;
-        };
-        let Some(hash_bytes) = read(&mut cursor, 20) else {
-            throw_sdk_exception(env, 1, &format!("outputs blob truncated at row {i} hash"));
-            return None;
-        };
-        let Some(credit_bytes) = read(&mut cursor, 8) else {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!("outputs blob truncated at row {i} credits"),
-            );
-            return None;
-        };
-        let mut hash = [0u8; 20];
-        hash.copy_from_slice(&hash_bytes);
-        let credits = u64::from_be_bytes(credit_bytes.as_slice().try_into().ok()?);
-        // The Kotlin encoder writes this field from a signed long; a set
-        // sign bit means a negative amount crossed the boundary — reject
-        // rather than treat it as a huge unsigned credit value.
-        if credits & (1 << 63) != 0 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!("outputs blob row {i} credits amount out of range"),
-            );
-            return None;
-        }
-        outputs.push(platform_wallet_ffi::AddressBalanceEntryFFI {
-            address: platform_wallet_ffi::PlatformAddressFFI {
-                address_type: type_byte[0],
-                hash,
-            },
-            balance: credits,
-            nonce: 0,
-            account_index: 0,
-            address_index: 0,
-            // Request path names only outputs/amounts — 0 per the FFI doc
-            // (the height pin is a persistence-round-trip concern).
-            as_of_height: 0,
-        });
-    }
-    Some(outputs)
 }
 
 /// Serialize a `PlatformAddressChangeSetFFI` into a `byte[]` blob:
@@ -1950,6 +1979,400 @@ unsafe fn encode_changeset(
         }
     }
     blob
+}
+
+/// Which recipient-ownership rule an asset-lock funding call asks
+/// `platform-wallet` to enforce. The JNI bodies are otherwise identical, so
+/// the choice is a single parameter rather than four copies of the
+/// get/fund/free/destroy sequence.
+#[derive(Clone, Copy)]
+enum FundRecipientScope {
+    /// Every recipient must belong to `platformAccountIndex`
+    /// (`platform_address_wallet_*fund_from_asset_lock_signer`).
+    Owned,
+    /// Explicit-amount recipients may be any P2PKH address; the single
+    /// remainder must still belong to `platformAccountIndex`
+    /// (`platform_address_wallet_*fund_from_asset_lock_external_signer`).
+    External,
+}
+
+/// Run one asset-lock funding FFI against a transient platform-address
+/// wallet handle and return its changeset as a `byte[]` blob.
+///
+/// Resolves the handle (`platform_wallet_get_platform`), calls `fund` with it
+/// and an empty changeset, encodes + frees the changeset on success, then
+/// destroys the handle. The FFI error (if any) is thrown; a destroy error is
+/// thrown only when nothing was thrown before it. Returns null when an
+/// exception is pending.
+fn run_address_funding<F>(env: &mut JNIEnv, wallet_handle: jlong, fund: F) -> jbyteArray
+where
+    F: FnOnce(
+        Handle,
+        *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    ) -> PlatformWalletFFIResult,
+{
+    let mut addr_handle: Handle = 0;
+    let result = unsafe {
+        platform_wallet_ffi::platform_wallet_get_platform(
+            wallet_handle as Handle,
+            &mut addr_handle as *mut Handle,
+        )
+    };
+    if take_pwffi_error(env, result) {
+        return ptr::null_mut();
+    }
+
+    let mut changeset = platform_wallet_ffi::PlatformAddressChangeSetFFI {
+        updated: ptr::null_mut(),
+        updated_count: 0,
+    };
+    let fund_result = fund(
+        addr_handle,
+        &mut changeset as *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    );
+
+    let out = if take_pwffi_error(env, fund_result) {
+        ptr::null_mut()
+    } else {
+        let blob = unsafe { encode_changeset(&changeset) };
+        unsafe {
+            platform_wallet_ffi::platform_address_wallet_free_changeset(
+                &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
+            )
+        };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    };
+
+    let destroy_result =
+        unsafe { platform_wallet_ffi::platform_address_wallet_destroy(addr_handle) };
+    if !env.exception_check().unwrap_or(false) {
+        let _ = take_pwffi_error(env, destroy_result);
+    } else {
+        unsafe { platform_wallet_ffi_result_free(&mut { destroy_result }) };
+    }
+
+    out
+}
+
+/// Signature shared by the two fresh-build address-funding FFIs.
+type FundFromAssetLockFfi = unsafe extern "C" fn(
+    Handle,
+    u64,
+    u32,
+    u32,
+    *const platform_wallet_ffi::FundingAddressEntryFFI,
+    usize,
+    *const platform_wallet_ffi::FeeStrategyStepFFI,
+    usize,
+    *mut rs_sdk_ffi::SignerHandle,
+    *mut rs_sdk_ffi::MnemonicResolverHandle,
+    *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    platform_wallet_ffi::AssetLockBuiltFn,
+    *mut c_void,
+) -> PlatformWalletFFIResult;
+
+/// Signature shared by the two resume address-funding FFIs.
+type ResumeFundFromAssetLockFfi = unsafe extern "C" fn(
+    Handle,
+    *const platform_wallet_ffi::OutPointFFI,
+    u32,
+    *const platform_wallet_ffi::FundingAddressEntryFFI,
+    usize,
+    *const platform_wallet_ffi::FeeStrategyStepFFI,
+    usize,
+    *mut rs_sdk_ffi::SignerHandle,
+    *mut rs_sdk_ffi::MnemonicResolverHandle,
+    *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult;
+
+/// The fresh-build FFI that enforces `scope`'s recipient rule.
+fn fund_ffi_for(scope: FundRecipientScope) -> FundFromAssetLockFfi {
+    match scope {
+        FundRecipientScope::Owned => {
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer
+        }
+        FundRecipientScope::External => {
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer
+        }
+    }
+}
+
+/// The resume FFI that enforces `scope`'s recipient rule.
+fn resume_ffi_for(scope: FundRecipientScope) -> ResumeFundFromAssetLockFfi {
+    match scope {
+        FundRecipientScope::Owned => {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer
+        }
+        FundRecipientScope::External => {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer
+        }
+    }
+}
+
+/// `AssetLockBuiltFn` trampoline into a Kotlin `AssetLockBuiltBridge`.
+///
+/// Calls `bridge.onAssetLockBuilt(byte[36])` with the raw outpoint
+/// (`txid_le[32] || vout_le[4]`). Rust invokes it at most once, on the
+/// funding call's worker thread, after the lock transaction is signed and
+/// before its row is persisted or it is broadcast. The thread is attached as
+/// a daemon; a Kotlin exception is cleared and a panic caught, because the
+/// callback cannot fail the funding (fire-and-forget, like
+/// `seed_pool_progress_trampoline`).
+///
+/// # Safety
+/// `context`, when non-null, must be a live `GlobalRef` pointer for the
+/// duration of the funding call; `out_point_36`, when non-null, must point
+/// to 36 readable bytes for the duration of this call.
+unsafe extern "C" fn asset_lock_built_trampoline(context: *mut c_void, out_point_36: *const u8) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if context.is_null() || out_point_36.is_null() {
+            return;
+        }
+        let Some(vm) = JVM.get() else { return };
+        let Ok(mut env) = vm.attach_current_thread_as_daemon() else {
+            return;
+        };
+        // SAFETY: `context` is a live GlobalRef pinned for the call duration.
+        let bridge = &*(context as *const GlobalRef);
+        // SAFETY: the FFI hands 36 valid bytes for the duration of this call.
+        let bytes = std::slice::from_raw_parts(out_point_36, 36);
+        let call = env.with_local_frame(4, |env| -> Result<(), jni::errors::Error> {
+            let arr = env.byte_array_from_slice(bytes)?;
+            env.call_method(
+                bridge.as_obj(),
+                "onAssetLockBuilt",
+                "([B)V",
+                &[JValue::Object(&arr)],
+            )?;
+            Ok(())
+        });
+        if call.is_err() {
+            let _ = env.exception_clear();
+        }
+    }));
+}
+
+/// Test-only driver for [`asset_lock_built_trampoline`], bound by
+/// `AssetLockBuiltTrampolineDriver` in the Kotlin androidTest source set.
+///
+/// The funding path reaches the trampoline only after a wallet has built a
+/// lock, so the wallet-free binding tests could not run it. This export
+/// pins each bridge in a `GlobalRef` (as `fund_from_asset_lock` does) and
+/// invokes the production trampoline for each, in order, on ONE freshly
+/// spawned native thread with `out_point` as the payload, joining before it
+/// returns. A throwing bridge followed by a recording one therefore checks
+/// the exception is cleared on the same worker.
+///
+/// Compiled only with `debug_assertions` (`build_android.sh --profile dev`,
+/// which CI's emulator job uses); the release library does not export it.
+#[cfg(debug_assertions)]
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AssetLockBuiltTrampolineDriver_invokeOnNativeThread(
+    mut env: JNIEnv,
+    _this: JObject,
+    bridges: JObjectArray,
+    out_point: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        let bytes = match env.convert_byte_array(&out_point) {
+            Ok(bytes) if bytes.len() == 36 => bytes,
+            _ => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "outPoint must be exactly 36 bytes");
+                return;
+            }
+        };
+        let pinned = (|| -> jni::errors::Result<Vec<GlobalRef>> {
+            let len = env.get_array_length(&bridges)?;
+            (0..len)
+                .map(|i| {
+                    let bridge = env.get_object_array_element(&bridges, i)?;
+                    env.new_global_ref(bridge)
+                })
+                .collect()
+        })();
+        let globals = match pinned {
+            Ok(globals) => globals,
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "bridges could not be pinned");
+                return;
+            }
+        };
+        // Raw pointers are `!Send`; the addresses cross as `usize`. `globals`
+        // outlives the join, so each pointer stays live for the worker.
+        let contexts: Vec<usize> = globals
+            .iter()
+            .map(|global| global as *const GlobalRef as usize)
+            .collect();
+        let worker = std::thread::spawn(move || {
+            for context in contexts {
+                // SAFETY: `context` is a live GlobalRef (pinned by `globals`
+                // until after the join) and `bytes` holds 36 bytes.
+                unsafe { asset_lock_built_trampoline(context as *mut c_void, bytes.as_ptr()) };
+            }
+        });
+        let joined = worker.join();
+        drop(globals);
+        if joined.is_err() {
+            throw_sdk_exception(
+                env,
+                99,
+                "asset-lock-built trampoline driver thread panicked",
+            );
+        }
+    })
+}
+
+/// Shared body of `walletFundFromAssetLock` / `walletFundFromAssetLockExternal`.
+///
+/// `on_built` is the optional Kotlin `AssetLockBuiltBridge`; it is held as a
+/// `GlobalRef` until the blocking FFI call has returned, so the trampoline
+/// can never see a freed reference.
+#[allow(clippy::too_many_arguments)]
+fn fund_from_asset_lock(
+    env: &mut JNIEnv,
+    scope: FundRecipientScope,
+    wallet_handle: jlong,
+    amount_duffs: jlong,
+    account_index: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: &JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+    on_built: &JObject,
+) -> jbyteArray {
+    // Reject sign errors at the boundary — negatives would otherwise
+    // bit-cast to huge unsigned values on the FFI call.
+    if amount_duffs <= 0 {
+        throw_sdk_exception(env, 1, "amountDuffs must be positive");
+        return ptr::null_mut();
+    }
+    if account_index < 0 {
+        throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+        return ptr::null_mut();
+    }
+    if platform_account_index < 0 {
+        throw_sdk_exception(env, 1, "platformAccountIndex must be non-negative");
+        return ptr::null_mut();
+    }
+
+    let Some(entries) = decode_funding_recipients(env, recipients_blob) else {
+        return ptr::null_mut();
+    };
+
+    // Box the GlobalRef so the trampoline gets a stable `*const GlobalRef`.
+    let built_global: Option<Box<GlobalRef>> = if on_built.is_null() {
+        None
+    } else {
+        match env.new_global_ref(on_built) {
+            Ok(g) => Some(Box::new(g)),
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
+                return ptr::null_mut();
+            }
+        }
+    };
+    let (built_fn, built_ctx): (platform_wallet_ffi::AssetLockBuiltFn, *mut c_void) =
+        match built_global.as_ref() {
+            Some(g) => (
+                Some(asset_lock_built_trampoline),
+                g.as_ref() as *const GlobalRef as *mut c_void,
+            ),
+            None => (None, ptr::null_mut()),
+        };
+
+    let ffi = fund_ffi_for(scope);
+    let out = run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+        ffi(
+            addr_handle,
+            amount_duffs as u64,
+            account_index as u32,
+            platform_account_index as u32,
+            entries.as_ptr(),
+            entries.len(),
+            // The fee strategy is derived Rust-side; these are ignored.
+            ptr::null(),
+            0,
+            signer_handle as *mut rs_sdk_ffi::SignerHandle,
+            core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+            changeset,
+            built_fn,
+            built_ctx,
+        )
+    });
+    // The FFI can no longer fire the callback; release the bridge now.
+    drop(built_global);
+    out
+}
+
+/// Shared body of `walletResumeFundFromAssetLock` /
+/// `walletResumeFundFromAssetLockExternal`.
+#[allow(clippy::too_many_arguments)]
+fn resume_fund_from_asset_lock(
+    env: &mut JNIEnv,
+    scope: FundRecipientScope,
+    wallet_handle: jlong,
+    out_point_txid: &JByteArray,
+    out_point_vout: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: &JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    // Reject sign errors at the boundary — negatives would otherwise
+    // bit-cast to huge u32s on the FFI call.
+    if out_point_vout < 0 {
+        throw_sdk_exception(env, 1, "outPointVout must be non-negative");
+        return ptr::null_mut();
+    }
+    if platform_account_index < 0 {
+        throw_sdk_exception(env, 1, "platformAccountIndex must be non-negative");
+        return ptr::null_mut();
+    }
+
+    let txid = match env.convert_byte_array(out_point_txid) {
+        Ok(b) if b.len() == 32 => b,
+        Ok(_) => {
+            throw_sdk_exception(env, 1, "outPointTxid must be exactly 32 bytes");
+            return ptr::null_mut();
+        }
+        Err(_) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, "outPointTxid was null/invalid");
+            return ptr::null_mut();
+        }
+    };
+    let mut txid_arr = [0u8; 32];
+    txid_arr.copy_from_slice(&txid);
+    let out_point = platform_wallet_ffi::OutPointFFI {
+        txid: txid_arr,
+        vout: out_point_vout as u32,
+    };
+
+    let Some(entries) = decode_funding_recipients(env, recipients_blob) else {
+        return ptr::null_mut();
+    };
+
+    let ffi = resume_ffi_for(scope);
+    run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+        ffi(
+            addr_handle,
+            &out_point as *const platform_wallet_ffi::OutPointFFI,
+            platform_account_index as u32,
+            entries.as_ptr(),
+            entries.len(),
+            // The fee strategy is derived Rust-side; these are ignored.
+            ptr::null(),
+            0,
+            signer_handle as *mut rs_sdk_ffi::SignerHandle,
+            core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+            changeset,
+        )
+    })
 }
 
 /// Fund Platform addresses from a Core L1 asset lock built from the
@@ -1983,81 +2406,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     core_signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        // Reject sign errors at the boundary — negatives would otherwise
-        // bit-cast to huge unsigned values on the FFI call.
-        if amount_duffs <= 0 {
-            throw_sdk_exception(env, 1, "amountDuffs must be positive");
-            return ptr::null_mut();
-        }
-        if account_index < 0 {
-            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
-            return ptr::null_mut();
-        }
-        if platform_account_index < 0 {
-            throw_sdk_exception(env, 1, "platformAccountIndex must be non-negative");
-            return ptr::null_mut();
-        }
-
-        let Some(entries) = decode_funding_recipients(env, &recipients_blob) else {
-            return ptr::null_mut();
-        };
-
-        // Resolve the transient platform-address wallet handle.
-        let mut addr_handle: Handle = 0;
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_get_platform(
-                wallet_handle as Handle,
-                &mut addr_handle as *mut Handle,
-            )
-        };
-        if take_pwffi_error(env, result) {
-            return ptr::null_mut();
-        }
-
-        let mut changeset = platform_wallet_ffi::PlatformAddressChangeSetFFI {
-            updated: ptr::null_mut(),
-            updated_count: 0,
-        };
-        let fund_result = unsafe {
-            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer(
-                addr_handle,
-                amount_duffs as u64,
-                account_index as u32,
-                platform_account_index as u32,
-                entries.as_ptr(),
-                entries.len(),
-                // The fee strategy is derived Rust-side; these are ignored.
-                ptr::null(),
-                0,
-                signer_handle as *mut rs_sdk_ffi::SignerHandle,
-                core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
-                &mut changeset as *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-
-        let out = if take_pwffi_error(env, fund_result) {
-            ptr::null_mut()
-        } else {
-            let blob = unsafe { encode_changeset(&changeset) };
-            unsafe {
-                platform_wallet_ffi::platform_address_wallet_free_changeset(
-                    &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-                )
-            };
-            env.byte_array_from_slice(&blob)
-                .map(|a| a.into_raw())
-                .unwrap_or(ptr::null_mut())
-        };
-
-        let destroy_result =
-            unsafe { platform_wallet_ffi::platform_address_wallet_destroy(addr_handle) };
-        if !env.exception_check().unwrap_or(false) {
-            let _ = take_pwffi_error(env, destroy_result);
-        } else {
-            unsafe { platform_wallet_ffi_result_free(&mut { destroy_result }) };
-        }
-
-        out
+        fund_from_asset_lock(
+            env,
+            FundRecipientScope::Owned,
+            wallet_handle,
+            amount_duffs,
+            account_index,
+            platform_account_index,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+            &JObject::null(),
+        )
     })
 }
 
@@ -2081,94 +2441,96 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     core_signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        // Reject sign errors at the boundary — negatives would otherwise
-        // bit-cast to huge u32s on the FFI call.
-        if out_point_vout < 0 {
-            throw_sdk_exception(env, 1, "outPointVout must be non-negative");
-            return ptr::null_mut();
-        }
-        if platform_account_index < 0 {
-            throw_sdk_exception(env, 1, "platformAccountIndex must be non-negative");
-            return ptr::null_mut();
-        }
+        resume_fund_from_asset_lock(
+            env,
+            FundRecipientScope::Owned,
+            wallet_handle,
+            &out_point_txid,
+            out_point_vout,
+            platform_account_index,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+        )
+    })
+}
 
-        let txid = match env.convert_byte_array(&out_point_txid) {
-            Ok(b) if b.len() == 32 => b,
-            Ok(_) => {
-                throw_sdk_exception(env, 1, "outPointTxid must be exactly 32 bytes");
-                return ptr::null_mut();
-            }
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "outPointTxid was null/invalid");
-                return ptr::null_mut();
-            }
-        };
-        let mut txid_arr = [0u8; 32];
-        txid_arr.copy_from_slice(&txid);
-        let out_point = platform_wallet_ffi::OutPointFFI {
-            txid: txid_arr,
-            vout: out_point_vout as u32,
-        };
+/// Pay a third party's Platform address from a Core L1 asset lock built
+/// from the wallet's balance, keeping the remainder on one of the wallet's
+/// own addresses. Sibling of [`walletFundFromAssetLock`] with the same
+/// parameters and blob layouts; calls
+/// `platform_address_wallet_fund_from_asset_lock_external_signer`, whose
+/// pre-flight lets explicit-amount recipients be any P2PKH address while the
+/// single remainder must still belong to `platformAccountIndex`.
+///
+/// The returned changeset holds only the wallet's own addresses (in
+/// practice the remainder); the third party's credit has no local row.
+///
+/// `onAssetLockBuilt` is a Kotlin `AssetLockBuiltBridge` (or null). Rust calls
+/// its `onAssetLockBuilt(byte[36])` at most once, with the new lock's raw
+/// outpoint, before the lock is persisted or broadcast (see
+/// [`asset_lock_built_trampoline`]); it lets the host bind the recipients it
+/// persisted to the lock it must later resume.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletFundFromAssetLockExternal(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    amount_duffs: jlong,
+    account_index: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+    on_asset_lock_built: JObject,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        fund_from_asset_lock(
+            env,
+            FundRecipientScope::External,
+            wallet_handle,
+            amount_duffs,
+            account_index,
+            platform_account_index,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+            &on_asset_lock_built,
+        )
+    })
+}
 
-        let Some(entries) = decode_funding_recipients(env, &recipients_blob) else {
-            return ptr::null_mut();
-        };
-
-        let mut addr_handle: Handle = 0;
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_get_platform(
-                wallet_handle as Handle,
-                &mut addr_handle as *mut Handle,
-            )
-        };
-        if take_pwffi_error(env, result) {
-            return ptr::null_mut();
-        }
-
-        let mut changeset = platform_wallet_ffi::PlatformAddressChangeSetFFI {
-            updated: ptr::null_mut(),
-            updated_count: 0,
-        };
-        let fund_result = unsafe {
-            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer(
-                addr_handle,
-                &out_point as *const platform_wallet_ffi::OutPointFFI,
-                platform_account_index as u32,
-                entries.as_ptr(),
-                entries.len(),
-                // The fee strategy is derived Rust-side; these are ignored.
-                ptr::null(),
-                0,
-                signer_handle as *mut rs_sdk_ffi::SignerHandle,
-                core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
-                &mut changeset as *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-
-        let out = if take_pwffi_error(env, fund_result) {
-            ptr::null_mut()
-        } else {
-            let blob = unsafe { encode_changeset(&changeset) };
-            unsafe {
-                platform_wallet_ffi::platform_address_wallet_free_changeset(
-                    &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-                )
-            };
-            env.byte_array_from_slice(&blob)
-                .map(|a| a.into_raw())
-                .unwrap_or(ptr::null_mut())
-        };
-
-        let destroy_result =
-            unsafe { platform_wallet_ffi::platform_address_wallet_destroy(addr_handle) };
-        if !env.exception_check().unwrap_or(false) {
-            let _ = take_pwffi_error(env, destroy_result);
-        } else {
-            unsafe { platform_wallet_ffi_result_free(&mut { destroy_result }) };
-        }
-
-        out
+/// Resume a stuck external-recipient funding from an already-tracked lock by
+/// outpoint. Sibling of [`walletResumeFundFromAssetLock`] (same parameters
+/// and layouts) with the relaxed recipient rule of
+/// [`walletFundFromAssetLockExternal`]; calls
+/// `platform_address_wallet_resume_fund_from_asset_lock_external_signer`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletResumeFundFromAssetLockExternal(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    out_point_txid: JByteArray,
+    out_point_vout: jni::sys::jint,
+    platform_account_index: jni::sys::jint,
+    recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        resume_fund_from_asset_lock(
+            env,
+            FundRecipientScope::External,
+            wallet_handle,
+            &out_point_txid,
+            out_point_vout,
+            platform_account_index,
+            &recipients_blob,
+            signer_handle,
+            core_signer_handle,
+        )
     })
 }
 
@@ -2278,6 +2640,104 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     })
 }
 
+/// Shared body of the AUTO and EXPLICIT platform-address withdrawal exports:
+/// reject negative `jint`s (they would bit-cast to huge `u32`s), read the Core
+/// address, open the wallet's platform-address handle, call
+/// `platform_address_wallet_withdraw_to_address` and return the changeset
+/// blob. `inputs` is `None` for AUTO selection and the decoded rows for
+/// EXPLICIT. No fee strategy is passed, so the FFI applies its default
+/// `DeductFromInput(0)`.
+fn withdraw_platform_address_credits(
+    env: &mut JNIEnv,
+    wallet_handle: jlong,
+    account_index: jni::sys::jint,
+    inputs: Option<&[platform_wallet_ffi::ExplicitInputFFI]>,
+    core_address: &JString,
+    core_fee_per_byte: jni::sys::jint,
+    signer_handle: jlong,
+) -> jbyteArray {
+    if account_index < 0 {
+        throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+        return ptr::null_mut();
+    }
+    if core_fee_per_byte < 0 {
+        throw_sdk_exception(env, 1, "coreFeePerByte must be non-negative");
+        return ptr::null_mut();
+    }
+    let Some(core_address_c) = read_cstring_required(env, core_address, "core_address") else {
+        return ptr::null_mut();
+    };
+    let (selection, inputs_ptr, inputs_len) = match inputs {
+        None => (
+            platform_wallet_ffi::InputSelectionType::Auto,
+            ptr::null(),
+            0,
+        ),
+        Some(rows) => (
+            platform_wallet_ffi::InputSelectionType::Explicit,
+            rows.as_ptr(),
+            rows.len(),
+        ),
+    };
+
+    let mut addr_handle: Handle = 0;
+    let result = unsafe {
+        platform_wallet_ffi::platform_wallet_get_platform(
+            wallet_handle as Handle,
+            &mut addr_handle as *mut Handle,
+        )
+    };
+    if take_pwffi_error(env, result) {
+        return ptr::null_mut();
+    }
+
+    let mut changeset = platform_wallet_ffi::PlatformAddressChangeSetFFI {
+        updated: ptr::null_mut(),
+        updated_count: 0,
+    };
+    let withdraw_result = unsafe {
+        platform_wallet_ffi::platform_address_wallet_withdraw_to_address(
+            addr_handle,
+            account_index as u32,
+            selection,
+            inputs_ptr,
+            inputs_len,
+            ptr::null(),
+            0,
+            core_address_c.as_ptr(),
+            core_fee_per_byte as u32,
+            ptr::null(), // fee strategy: FFI default `DeductFromInput(0)`
+            0,
+            signer_handle as *mut rs_sdk_ffi::SignerHandle,
+            &mut changeset as *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+        )
+    };
+
+    let out = if take_pwffi_error(env, withdraw_result) {
+        ptr::null_mut()
+    } else {
+        let blob = unsafe { encode_changeset(&changeset) };
+        unsafe {
+            platform_wallet_ffi::platform_address_wallet_free_changeset(
+                &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
+            )
+        };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    };
+
+    let destroy_result =
+        unsafe { platform_wallet_ffi::platform_address_wallet_destroy(addr_handle) };
+    if !env.exception_check().unwrap_or(false) {
+        let _ = take_pwffi_error(env, destroy_result);
+    } else {
+        unsafe { platform_wallet_ffi_result_free(&mut { destroy_result }) };
+    }
+
+    out
+}
+
 /// Withdraw platform-address credits (full account balance, AUTO input
 /// selection) to a Core L1 address, wallet-signed. The address is
 /// network-checked Rust-side against the wallet's own network. Returns the
@@ -2297,77 +2757,95 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        // Reject sign errors at the boundary — negatives would otherwise
-        // bit-cast to huge u32s on the FFI call.
-        if account_index < 0 {
-            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+        withdraw_platform_address_credits(
+            env,
+            wallet_handle,
+            account_index,
+            None,
+            &core_address,
+            core_fee_per_byte,
+            signer_handle,
+        )
+    })
+}
+
+/// Decode the withdrawal-inputs blob into FFI rows.
+///
+/// The blob uses the shared credit-row format parsed by
+/// [`crate::credits::parse_credit_rows`] (the same rows as the transfer
+/// outputs blob): `u32 rowCount` then per row `u8 addressType, u8[20] hash,
+/// u64 credits`, big-endian.
+///
+/// Only malformed framing and a set sign bit on `credits` (a negative Kotlin
+/// `Long`, which would otherwise read as a huge `u64`) are rejected here.
+/// Everything else is validated once by its owner: the address type and
+/// duplicate addresses by `parse_explicit_inputs` in `rs-platform-wallet-ffi`,
+/// an empty list by `rs-platform-wallet`, and the input count and minimum
+/// input amount by `rs-dpp`. The messages never echo a hash or amount.
+fn decode_withdrawal_inputs(
+    bytes: &[u8],
+) -> Result<Vec<platform_wallet_ffi::ExplicitInputFFI>, String> {
+    let rows = parse_credit_rows(bytes, "withdrawal inputs blob")?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(address_type, hash, credits)| platform_wallet_ffi::ExplicitInputFFI {
+                address: platform_wallet_ffi::PlatformAddressFFI { address_type, hash },
+                balance: credits,
+            },
+        )
+        .collect())
+}
+
+/// Withdraw exactly the listed amounts from the listed platform addresses
+/// (EXPLICIT input selection) to a Core L1 address, wallet-signed. Port of
+/// Swift's `ManagedPlatformAddressWallet.withdraw(accountIndex:coreAddress:
+/// inputs:…)`; sibling of [`walletPlatformAddressWithdraw`], which withdraws
+/// the full balance. `inputs_blob` is decoded by [`decode_withdrawal_inputs`].
+///
+/// The amount and fee semantics (gross input sum, Core fee, which input pays
+/// the transition fee) are documented once, on the Kotlin
+/// `ManagedPlatformWallet.withdrawCredits(coreAddress, inputs, …)`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletPlatformAddressWithdrawExplicit(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    account_index: jni::sys::jint,
+    inputs_blob: JByteArray,
+    core_address: JString,
+    core_fee_per_byte: jni::sys::jint,
+    signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if inputs_blob.is_null() {
+            throw_sdk_exception(env, 1, "withdrawal inputs blob was null");
             return ptr::null_mut();
         }
-        if core_fee_per_byte < 0 {
-            throw_sdk_exception(env, 1, "coreFeePerByte must be non-negative");
-            return ptr::null_mut();
-        }
-
-        let Some(core_address_c) = read_cstring_required(env, &core_address, "core_address") else {
-            return ptr::null_mut();
+        let blob_bytes = match env.convert_byte_array(&inputs_blob) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "withdrawal inputs blob was invalid");
+                return ptr::null_mut();
+            }
         };
-
-        let mut addr_handle: Handle = 0;
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_get_platform(
-                wallet_handle as Handle,
-                &mut addr_handle as *mut Handle,
-            )
+        let inputs = match decode_withdrawal_inputs(&blob_bytes) {
+            Ok(rows) => rows,
+            Err(msg) => {
+                throw_sdk_exception(env, 1, &msg);
+                return ptr::null_mut();
+            }
         };
-        if take_pwffi_error(env, result) {
-            return ptr::null_mut();
-        }
-
-        let mut changeset = platform_wallet_ffi::PlatformAddressChangeSetFFI {
-            updated: ptr::null_mut(),
-            updated_count: 0,
-        };
-        let withdraw_result = unsafe {
-            platform_wallet_ffi::platform_address_wallet_withdraw_to_address(
-                addr_handle,
-                account_index as u32,
-                platform_wallet_ffi::InputSelectionType::Auto,
-                ptr::null(),
-                0,
-                ptr::null(),
-                0,
-                core_address_c.as_ptr(),
-                core_fee_per_byte as u32,
-                ptr::null(),
-                0,
-                signer_handle as *mut rs_sdk_ffi::SignerHandle,
-                &mut changeset as *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-
-        let out = if take_pwffi_error(env, withdraw_result) {
-            ptr::null_mut()
-        } else {
-            let blob = unsafe { encode_changeset(&changeset) };
-            unsafe {
-                platform_wallet_ffi::platform_address_wallet_free_changeset(
-                    &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-                )
-            };
-            env.byte_array_from_slice(&blob)
-                .map(|a| a.into_raw())
-                .unwrap_or(ptr::null_mut())
-        };
-
-        let destroy_result =
-            unsafe { platform_wallet_ffi::platform_address_wallet_destroy(addr_handle) };
-        if !env.exception_check().unwrap_or(false) {
-            let _ = take_pwffi_error(env, destroy_result);
-        } else {
-            unsafe { platform_wallet_ffi_result_free(&mut { destroy_result }) };
-        }
-
-        out
+        withdraw_platform_address_credits(
+            env,
+            wallet_handle,
+            account_index,
+            Some(&inputs),
+            &core_address,
+            core_fee_per_byte,
+            signer_handle,
+        )
     })
 }
 
@@ -2628,6 +3106,76 @@ sync_start_stop!(
     platform_wallet_ffi::platform_wallet_manager_identity_sync_is_running
 );
 
+/// Add or replace the identity-token sync registry row for one identity:
+/// `identity_id` is 32 bytes, `token_ids` is the watched token ids laid out
+/// back to back (`32 * N` bytes, empty for none). The next sync pass reads
+/// these balances and persists them through `onPersistTokenBalanceUpsert`.
+/// Mirrors Swift's `PlatformWalletManager.registerIdentityForTokenSync`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_identitySyncRegisterIdentity(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    identity_id: JByteArray,
+    token_ids: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        let Some(identity) = read_named_id32(env, &identity_id, "identityId") else {
+            return;
+        };
+        let tokens = match env.convert_byte_array(&token_ids) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "tokenIds byte[] was null/invalid");
+                return;
+            }
+        };
+        if tokens.len() % 32 != 0 {
+            throw_sdk_exception(
+                env,
+                1,
+                &format!(
+                    "tokenIds must be a multiple of 32 bytes, got {}",
+                    tokens.len()
+                ),
+            );
+            return;
+        }
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_identity_sync_register_identity(
+                manager_handle as Handle,
+                identity.as_ptr(),
+                tokens.as_ptr(),
+                tokens.len() / 32,
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Run one identity-token sync pass across every registered identity,
+/// blocking the calling thread until it completes. If a pass is already in
+/// flight, waits for it to finish, then runs its own pass. Throws when no
+/// pass ran because the manager is shutting down or the wait budget ran out.
+/// Kotlin wraps it in `Dispatchers.IO`.
+/// Mirrors Swift's `PlatformWalletManager.syncIdentityTokensNow()`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_identitySyncSyncNow(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) {
+    guard(&mut env, (), |env| {
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_identity_sync_sync_now(
+                manager_handle as Handle,
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
 /// Whether the manager has frozen a durable sync watermark this manager's
 /// lifetime (dashpay/platform#4069). `true` means a persistence `store()`
 /// was rejected — the one remaining fault trigger; the lossless persistence
@@ -2846,8 +3394,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_s
 /// disk but its contents are reset so the next `shieldedBind` +
 /// sync cold-rebuilds from index 0. Throws `DashSDKException` on a
 /// store-reset failure — the host must NOT wipe its own persistence
-/// unless this succeeds. Mirrors Swift's
-/// `PlatformWalletManager.clearShieldedStorage()`.
+/// unless this succeeds. While a shielded operation is in flight it
+/// throws at once with code 1084 (`ErrorShieldedOperationInProgress`),
+/// nothing changed. Mirrors Swift's
+/// `PlatformWalletManager.clearShielded()`.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_shieldedClear(
@@ -2860,6 +3410,61 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_s
             platform_wallet_ffi::platform_wallet_manager_shielded_clear(manager_handle as Handle)
         };
         let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// The ordinary (non-identity) shielded accounts bound on `walletId`, in
+/// ascending order, as an `int[]`: the list a host passes back to
+/// `shieldedBind` after `shieldedClear`, which keeps the keys the wallet
+/// handle holds. Empty for a wallet never bound; throws `DashSDKException`
+/// for an unknown wallet. Bridges
+/// `platform_wallet_manager_shielded_ordinary_accounts`.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_shieldedOrdinaryAccounts(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+) -> jintArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_id32(env, &wallet_id) else {
+            return ptr::null_mut();
+        };
+        // A bind takes at most 64 accounts, so 64 holds every list.
+        let mut accounts = [0u32; 64];
+        let mut count = 0usize;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_shielded_ordinary_accounts(
+                manager_handle as Handle,
+                id.as_ptr(),
+                accounts.as_mut_ptr(),
+                accounts.len(),
+                &mut count,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        // `shieldedBind` takes only non-negative ints, so an account it
+        // bound fits one. Refuse instead of bit-casting one that does not:
+        // the negative int would be refused when passed back to the bind.
+        let Ok(values) = accounts[..count]
+            .iter()
+            .map(|&account| i32::try_from(account))
+            .collect::<Result<Vec<i32>, _>>()
+        else {
+            throw_sdk_exception(env, 1, "a shielded account index does not fit a JVM int");
+            return ptr::null_mut();
+        };
+        let array = match env.new_int_array(values.len() as i32) {
+            Ok(array) => array,
+            Err(_) => return ptr::null_mut(),
+        };
+        if env.set_int_array_region(&array, 0, &values).is_err() {
+            return ptr::null_mut();
+        }
+        array.into_raw()
     })
 }
 
@@ -2957,8 +3562,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_s
         let (_peer_cstrings, peer_ptrs) = match read_cstring_array(env, &peers) {
             Ok(v) => v,
             Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "peers array was null/invalid");
+                // A pending JVM error (out of memory) is the caller's to
+                // see as it is; anything else is a bad argument.
+                if !env.exception_check().unwrap_or(false) {
+                    throw_sdk_exception(env, 1, "peers array was null/invalid");
+                }
                 return;
             }
         };
@@ -3175,12 +3783,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_s
 
 /// Map the Kotlin `Network.ffiValue` int (0=Mainnet,1=Testnet,2=Devnet,
 /// 3=Regtest) to `FFINetwork`.
-fn ffi_network(value: jni::sys::jint) -> dash_network::ffi::FFINetwork {
+fn ffi_network(value: jni::sys::jint) -> FFINetwork {
     match value {
-        0 => dash_network::ffi::FFINetwork::Mainnet,
-        2 => dash_network::ffi::FFINetwork::Devnet,
-        3 => dash_network::ffi::FFINetwork::Regtest,
-        _ => dash_network::ffi::FFINetwork::Testnet,
+        0 => FFINetwork::Mainnet,
+        2 => FFINetwork::Devnet,
+        3 => FFINetwork::Regtest,
+        _ => FFINetwork::Testnet,
     }
 }
 
@@ -3219,6 +3827,889 @@ fn core_selection_strategy(
         5 => Some(platform_wallet_ffi::CoreSelectionStrategyFFI::All),
         _ => None,
     }
+}
+
+// ── TXO-store reconcile ───────────────────────────────────────────────
+//
+// Each export bridges exactly ONE platform-wallet call over the reconcile
+// policy in `platform_wallet::manager::txo_reconcile`: the schedule
+// (`platform_wallet_manager_txo_reconcile_due_wallets`), the start gate and
+// its release (`…_txo_reconcile_begin` / `…_finish`), the held heal page
+// (`platform_wallet_txo_reconcile_heal_page`), the held spend verdicts
+// (`platform_wallet_txo_reconcile_classify_outpoints`), the release of the
+// engine guard either is held under (`…_held_verdicts_free`), the two
+// applied reports (`…_heal_page_applied` / `…_classify_page_applied`) and
+// the stale-page retry (`platform_wallet_txo_reconcile_retry_stale_page`).
+// The cadence, the gates, the heal verdicts, every classification rule, the
+// page budget and where a run resumes live there. Nothing here decides
+// anything; it moves values and serde-shaped JSON in and out.
+
+/// The account tuple that owns one inventory row — the raw `AccountSpecFFI`
+/// tag layout minus the xpub, in the field names the Kotlin `EngineUtxoRow`
+/// and `PlatformWalletPersistenceHandler.fetchAccount` resolve a Room
+/// account by. The DashPay identity halves are emitted only when set
+/// (all-zero on every non-DashPay account); the Kotlin side defaults them.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UtxoAccountTuple {
+    type_tag: u8,
+    standard_tag: u8,
+    index: u32,
+    registration_index: u32,
+    key_class: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_identity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    friend_identity_id: Option<String>,
+}
+
+impl UtxoAccountTuple {
+    fn from_entry(e: &platform_wallet_ffi::WalletUtxoEntryFFI) -> Self {
+        let identity = |id: &[u8; 32]| (*id != [0u8; 32]).then(|| hex::encode(id));
+        UtxoAccountTuple {
+            type_tag: e.type_tag as u8,
+            standard_tag: e.standard_tag as u8,
+            index: e.index,
+            registration_index: e.registration_index,
+            key_class: e.key_class,
+            user_identity_id: identity(&e.user_identity_id),
+            friend_identity_id: identity(&e.friend_identity_id),
+        }
+    }
+}
+
+/// 32 bytes from their hex form, or `None` when it is not exactly that.
+fn hex32(s: &str) -> Option<[u8; 32]> {
+    hex::decode(s).ok()?.try_into().ok()
+}
+
+/// One row of a heal page — the typed contract the Kotlin `EngineUtxoRow`
+/// decodes, strictly (an unknown or missing key throws there rather than
+/// healing a defaulted row). `txid` is lower hex in the same byte order the
+/// changeset path hands Kotlin, so hex→bytes reproduces the `txos.txid`
+/// blob; `address` is the engine's own Base58Check rendering, empty when
+/// the script has no address form; `healVerdict` is the engine's
+/// `TXO_HEAL_VERDICT_*` for the row, the only thing that says whether the
+/// store may heal it in.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UtxoPageRow {
+    #[serde(flatten)]
+    account: UtxoAccountTuple,
+    txid: String,
+    vout: u32,
+    amount: u64,
+    address: String,
+    script_hex: String,
+    height: u32,
+    is_confirmed: bool,
+    is_instantlocked: bool,
+    is_coinbase: bool,
+    is_locked: bool,
+    heal_verdict: u8,
+}
+
+impl UtxoPageRow {
+    /// The row for one heal-page entry, carrying the engine's own address,
+    /// flags and verdict, or `None` when the entry's script is a null
+    /// pointer with a non-zero length: healing that row with an empty
+    /// script would store a coin nothing can spend.
+    ///
+    /// # Safety
+    ///
+    /// `r.utxo.address` must be null or a valid NUL-terminated string, and
+    /// `r.utxo.script_pubkey` null or valid for `r.utxo.script_pubkey_len`
+    /// bytes — the heal page's contract for every row it returns.
+    unsafe fn from_heal_row(r: &platform_wallet_ffi::TxoHealRowFFI) -> Option<Self> {
+        let e = &r.utxo;
+        if e.script_pubkey.is_null() && e.script_pubkey_len > 0 {
+            return None;
+        }
+        let script = slice_or_empty(e.script_pubkey, e.script_pubkey_len);
+        // Never null per the accessor's contract; treated as empty if it
+        // ever is (the engine's verdict on such a row is `invalid`).
+        let address = cstr_opt(e.address).unwrap_or_default();
+        Some(UtxoPageRow {
+            account: UtxoAccountTuple::from_entry(e),
+            txid: hex::encode(e.outpoint.txid),
+            vout: e.outpoint.vout,
+            amount: e.value_duffs,
+            address,
+            script_hex: hex::encode(script),
+            height: e.height,
+            is_confirmed: e.is_confirmed,
+            is_instantlocked: e.is_instantlocked,
+            is_coinbase: e.is_coinbase,
+            is_locked: e.is_locked,
+            heal_verdict: r.verdict,
+        })
+    }
+}
+
+/// One heal page: the rows, whether more pages follow, and whether the run
+/// had already used its page budget, in which case nothing was read. The
+/// run keeps its own place in the inventory, so the page carries no
+/// cursor. The Kotlin `EngineUtxoPage` requires all three keys.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UtxoPage {
+    utxos: Vec<UtxoPageRow>,
+    has_more: bool,
+    budget_spent: bool,
+}
+
+impl UtxoPage {
+    /// The page for `utxos`. `has_more` is the engine's, which is already
+    /// false on an empty page.
+    fn new(utxos: Vec<UtxoPageRow>, has_more: bool) -> Self {
+        UtxoPage {
+            utxos,
+            has_more,
+            budget_spent: false,
+        }
+    }
+
+    /// No page: the run had used its budget.
+    fn budget_spent() -> Self {
+        UtxoPage {
+            utxos: Vec::new(),
+            has_more: false,
+            budget_spent: true,
+        }
+    }
+}
+
+/// One store row the host asks the engine to classify: the account the
+/// STORE files the coin under, the outpoint, and the script the store
+/// recorded. The engine checks that claim against its own pools rather
+/// than trusting it, which is why the tuple and script travel with every
+/// query instead of the outpoint alone.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutpointQuery {
+    #[serde(flatten)]
+    account: UtxoAccountTuple,
+    txid: String,
+    vout: u32,
+    script_hex: String,
+}
+
+impl OutpointQuery {
+    /// The FFI query for this row and the script bytes it must point at.
+    /// The script pointer is left null: the caller fills it once the
+    /// owned scripts have stopped moving. The error names the malformed
+    /// field, as the SDK exception the batch fails with.
+    fn to_ffi(
+        &self,
+    ) -> Result<(platform_wallet_ffi::OutpointOwnershipQueryFFI, Vec<u8>), &'static str> {
+        // An absent identity half is all-zero; a present one this layer did
+        // not emit (malformed hex) fails the batch.
+        let identity = |hex_id: &Option<String>| match hex_id {
+            None => Some([0u8; 32]),
+            Some(h) => hex32(h),
+        };
+        const MALFORMED_IDENTITY: &str = "outpoint query carries a malformed identity id";
+        let user_identity_id =
+            identity(&self.account.user_identity_id).ok_or(MALFORMED_IDENTITY)?;
+        let friend_identity_id =
+            identity(&self.account.friend_identity_id).ok_or(MALFORMED_IDENTITY)?;
+        let txid = hex32(&self.txid).ok_or("outpoint query carries a malformed txid")?;
+        let script = hex::decode(&self.script_hex)
+            .map_err(|_| "outpoint query carries a malformed script")?;
+        let query = platform_wallet_ffi::OutpointOwnershipQueryFFI {
+            type_tag: self.account.type_tag,
+            standard_tag: self.account.standard_tag,
+            index: self.account.index,
+            registration_index: self.account.registration_index,
+            key_class: self.account.key_class,
+            user_identity_id,
+            friend_identity_id,
+            outpoint: platform_wallet_ffi::OutPointFFI {
+                txid,
+                vout: self.vout,
+            },
+            script_pubkey: ptr::null(),
+            script_pubkey_len: 0,
+        };
+        Ok((query, script))
+    }
+}
+
+/// The wallets whose TXO-store reconcile is due now, as a flat `byte[]` of
+/// concatenated 32-byte ids. Bridges
+/// `platform_wallet_manager_txo_reconcile_due_wallets`: the steady-state
+/// edge and the cadence live there. Reporting a wallet consumes none of its
+/// cadence, so one the host skips is reported again. Called on every SPV
+/// progress poll, running or not. Backs `PlatformWalletManager`'s progress
+/// poll.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoReconcileDueWallets(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let mut out = IdentifierArray {
+            items: ptr::null_mut(),
+            count: 0,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_txo_reconcile_due_wallets(
+                manager_handle as Handle,
+                &mut out as *mut IdentifierArray,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        identifier_array_to_flat(env, out)
+    })
+}
+
+/// Claim one wallet for a TXO-store reconcile run and check that it may
+/// start. Returns `TXO_RECONCILE_GATE_RUN` (0) or a `TXO_RECONCILE_SKIP_*`
+/// reason; on 0 the claim holds until `walletManagerTxoReconcileFinish`.
+/// The claim keeps the scan tip the run is measured against; the host
+/// never sees it. Bridges
+/// `platform_wallet_manager_txo_reconcile_begin`, where every gate lives.
+///
+/// On 0 `outStart[0]` is where the run starts, a `TXO_RECONCILE_START_*`
+/// (0 a new cycle at the heal pass, 1 the heal pass where the last run
+/// stopped, 2 the classify pass), and for 2 `outStoreAfter[0]` is the
+/// store cursor to start after, as the host handed it to
+/// `walletManagerTxoReconcileClassifyPageApplied` (empty: the first row);
+/// otherwise it is null. The out-arrays are checked before the claim is
+/// taken, and a claim this export could not hand to Kotlin is released
+/// before it returns.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoReconcileBegin(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    out_start: jni::sys::jintArray,
+    out_store_after: jni::sys::jobjectArray,
+) -> jint {
+    guard(&mut env, -1, |env| {
+        let Some(wid) = read_id32(env, &wallet_id) else {
+            return -1;
+        };
+        const OUTS: &str = "outStart must be an IntArray(1), outStoreAfter an Array<ByteArray?>(1)";
+        if out_start.is_null() || out_store_after.is_null() {
+            throw_sdk_exception(env, 1, OUTS);
+            return -1;
+        }
+        // SAFETY: non-null arrays from the Kotlin caller.
+        let out_start = unsafe { jni::objects::JIntArray::from_raw(out_start) };
+        let out_store_after = unsafe { JObjectArray::from_raw(out_store_after) };
+        // Checked before the claim is taken: a wrong-sized array would
+        // otherwise fail a write below with the wallet already claimed.
+        if !has_out_slot(env.get_array_length(&out_start))
+            || !has_out_slot(env.get_array_length(&out_store_after))
+        {
+            throw_sdk_exception(env, 1, OUTS);
+            return -1;
+        }
+        let mut gate = 0u8;
+        let mut start = platform_wallet_ffi::TXO_RECONCILE_START_HEAL;
+        let mut store_after = [0u8; platform_wallet_ffi::TXO_RECONCILE_STORE_CURSOR_MAX];
+        let mut store_after_len = 0usize;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_txo_reconcile_begin(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                &mut gate as *mut u8,
+                &mut start as *mut u8,
+                store_after.as_mut_ptr(),
+                &mut store_after_len as *mut usize,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return -1;
+        }
+        if gate != platform_wallet_ffi::TXO_RECONCILE_GATE_RUN {
+            // A skip holds no claim.
+            return jint::from(gate);
+        }
+        // Kotlin releases the claim only after a RUN reaches it. Until then
+        // every exit — a failed write, a panic `guard` catches — finishes
+        // the run as one that did not go ahead. The finish resolves the
+        // manager in the native handle registry, which is safe here: begin
+        // holds no engine guard, so this cannot join the registry/engine
+        // lock cycle a held-verdicts release must stay out of.
+        let claim = UntilHandedOver::new(move || unsafe {
+            let _ = platform_wallet_ffi::platform_wallet_manager_txo_reconcile_finish(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                platform_wallet_ffi::TXO_RECONCILE_FINISH_NOT_RUN,
+            );
+        });
+        if env
+            .set_int_array_region(&out_start, 0, &[jint::from(start)])
+            .is_err()
+        {
+            return -1;
+        }
+        let after = if start == platform_wallet_ffi::TXO_RECONCILE_START_CLASSIFY {
+            let len = store_after_len.min(store_after.len());
+            match env.byte_array_from_slice(&store_after[..len]) {
+                Ok(bytes) => JObject::from(bytes),
+                Err(_) => return -1,
+            }
+        } else {
+            JObject::null()
+        };
+        if env
+            .set_object_array_element(&out_store_after, 0, after)
+            .is_err()
+        {
+            return -1;
+        }
+        claim.hand_over();
+        jint::from(gate)
+    })
+}
+
+/// Whether a Kotlin out-array of `length` (as `get_array_length` returned
+/// it) has the one slot an export writes.
+fn has_out_slot(length: jni::errors::Result<jni::sys::jsize>) -> bool {
+    matches!(length, Ok(n) if n >= 1)
+}
+
+/// Something a JNI export obtained natively and has not handed to Kotlin
+/// yet. Dropped before [`Self::hand_over`] — an early return, or a panic
+/// unwinding into `guard` — it runs `release` once.
+struct UntilHandedOver<F: FnOnce()> {
+    release: Option<F>,
+}
+
+impl<F: FnOnce()> UntilHandedOver<F> {
+    fn new(release: F) -> Self {
+        Self {
+            release: Some(release),
+        }
+    }
+
+    /// Kotlin owns it now.
+    fn hand_over(mut self) {
+        self.release = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for UntilHandedOver<F> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
+/// Release the claim a 0 from `walletManagerTxoReconcileBegin` granted,
+/// and, as a backstop, any engine guard the run still holds; `ran` is
+/// whether the run went ahead, which restarts the wallet's cadence, and is
+/// passed on as `TXO_RECONCILE_FINISH_RAN` or `TXO_RECONCILE_FINISH_NOT_RUN`
+/// (Kotlin never defers a run). Bridges
+/// `platform_wallet_manager_txo_reconcile_finish`. Resolves the manager
+/// handle, so Kotlin frees the last page's guard first
+/// (`txoReconcileHeldVerdictsFree`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoReconcileFinish(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    ran: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let Some(wid) = read_id32(env, &wallet_id) else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_txo_reconcile_finish(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                if ran != JNI_FALSE {
+                    platform_wallet_ffi::TXO_RECONCILE_FINISH_RAN
+                } else {
+                    platform_wallet_ffi::TXO_RECONCILE_FINISH_NOT_RUN
+                },
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Release the engine guard `walletManagerTxoHealPageJson` or
+/// `walletManagerTxoReconcileClassifyOutpoints` handed out as `outHeld[0]`,
+/// once its page is applied. Takes no manager handle and touches no handle
+/// registry, so it completes whatever is queued there. 0 is a no-op; each
+/// value is released once. Bridges
+/// `platform_wallet_txo_reconcile_held_verdicts_free`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_txoReconcileHeldVerdictsFree(
+    mut env: JNIEnv,
+    _class: JClass,
+    held: jlong,
+) {
+    guard(&mut env, (), |_env| unsafe {
+        platform_wallet_ffi::platform_wallet_txo_reconcile_held_verdicts_free(
+            held as *mut platform_wallet_ffi::TxoReconcileHeldVerdictsFFI,
+        )
+    })
+}
+
+/// Whether a TXO-store reconcile run classifies a page again after it came
+/// back stale for the `staleInARow`-th time in a row (counting this one).
+/// Bridges `platform_wallet_txo_reconcile_retry_stale_page`, which holds the
+/// limit. A negative count is no count at all and reads as 0.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_txoReconcileRetryStalePage(
+    mut env: JNIEnv,
+    _class: JClass,
+    stale_in_a_row: jint,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |_env| {
+        let count = u32::try_from(stale_in_a_row).unwrap_or(0);
+        if platform_wallet_ffi::platform_wallet_txo_reconcile_retry_stale_page(count) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+/// The rows of one heal page, or `None` when the engine handed back a null
+/// pointer with a non-zero count, or a row whose script is one: those rows
+/// must not be dropped or emptied while `hasMore` / `budgetSpent` are
+/// still trusted, or the page would be reported applied without them.
+///
+/// # Safety
+///
+/// A non-null `entries` must be valid for `count` rows, each satisfying
+/// the pointer contract [`UtxoPageRow::from_heal_row`] documents.
+unsafe fn heal_page_rows(
+    entries: *const platform_wallet_ffi::TxoHealRowFFI,
+    count: usize,
+) -> Option<Vec<UtxoPageRow>> {
+    if entries.is_null() && count > 0 {
+        return None;
+    }
+    slice_or_empty(entries, count)
+        .iter()
+        .map(|r| UtxoPageRow::from_heal_row(r))
+        .collect()
+}
+
+/// One bounded page of the engine's UTXO inventory across every funds
+/// account of one wallet, each row with the engine's heal verdict, for the
+/// wallet's claimed reconcile run. Bridges
+/// `platform_wallet_txo_reconcile_heal_page`.
+///
+/// Paged rather than swept whole because inventory size is
+/// chain-controlled: anyone who knows a watched address can keep sending
+/// dust outputs to it, and a periodic full-inventory read would let them
+/// decide how much a phone allocates at every steady-state transition and
+/// every cadence pass. Nothing bigger than one page is ever formatted,
+/// copied across JNI, or parsed.
+///
+/// Returns a JSON object `{"utxos":[...],"hasMore":<bool>,"budgetSpent":<bool>}`.
+/// The run keeps its own place in the inventory: each page starts after
+/// the last one reported with `walletManagerTxoReconcileHealPageApplied`,
+/// or where the wallet's last run stopped, so the host passes no cursor;
+/// a page read again before it is reported is the same page. Keep going
+/// while `hasMore` is true. `budgetSpent` is true, with no rows and
+/// nothing held, once the run has read its budget of pages: stop the run;
+/// the wallet's next run picks up where it stopped. `limit` caps the rows
+/// in one page; non-positive passes 0, which means the engine's own
+/// default, and the engine clamps its own maximum — this layer holds no
+/// copy of either bound. The verdicts are measured against the run's own
+/// tip, which the engine keeps; the caller passes no height.
+///
+/// The page comes back with the engine's wallet-manager read lock still
+/// held, so no fork can drop a coin it offers before the page is written.
+/// The guard is `outHeld[0]` (0 when nothing is held), written last, only
+/// once the page is ready to return, and released with
+/// `txoReconcileHeldVerdictsFree` under the rules
+/// `walletManagerTxoReconcileClassifyOutpoints` gives.
+///
+/// Rows carry the engine's own address, flags and verdict. Nothing is
+/// derived here: an address computed in this shim could disagree with the
+/// one the engine credited the coin under, and the store keys its address
+/// rows by that string.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoHealPageJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    limit: jint,
+    out_held: jlongArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(out) = clear_out_held(env, out_held) else {
+            return ptr::null_mut();
+        };
+        let Some(wid) = read_id32(env, &wallet_id) else {
+            return ptr::null_mut();
+        };
+        // 0 means "the engine's default page"; the engine also clamps its
+        // own maximum, so a host asking for more simply gets less.
+        let page_limit = if limit <= 0 { 0usize } else { limit as usize };
+
+        let mut entries: *const platform_wallet_ffi::TxoHealRowFFI = ptr::null();
+        let mut count: usize = 0;
+        let mut has_more = false;
+        let mut budget_spent = false;
+        let mut held: *mut platform_wallet_ffi::TxoReconcileHeldVerdictsFFI = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_txo_reconcile_heal_page(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                page_limit,
+                &mut entries,
+                &mut count,
+                &mut has_more,
+                &mut budget_spent,
+                &mut held,
+            )
+        };
+        // Every exit before the hand-over frees the guard — see
+        // `walletManagerTxoReconcileClassifyOutpoints`.
+        let unsent = until_held_handed_over(held);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        // SAFETY: the heal page returned `count` rows at `entries` (or
+        // null/0), each satisfying the pointer contract `from_heal_row`
+        // documents; they are read before the page is freed.
+        let rows = unsafe { heal_page_rows(entries, count) };
+        // A null or empty page is a no-op to free.
+        unsafe {
+            platform_wallet_ffi::platform_wallet_txo_reconcile_heal_page_free(
+                entries as *mut platform_wallet_ffi::TxoHealRowFFI,
+                count,
+            )
+        };
+        let Some(rows) = rows else {
+            throw_sdk_exception(
+                env,
+                99,
+                "txo heal page returned a null pointer with a non-zero count, for the page or a row's script",
+            );
+            return ptr::null_mut();
+        };
+        let page = if budget_spent {
+            UtxoPage::budget_spent()
+        } else {
+            UtxoPage::new(rows, has_more)
+        };
+        let json = match serde_json::to_string(&page) {
+            Ok(json) => json,
+            Err(e) => {
+                throw_sdk_exception(env, 1, &format!("inventory page encode failed: {e}"));
+                return ptr::null_mut();
+            }
+        };
+        let Ok(page) = env.new_string(json).map(|s| s.into_raw()) else {
+            return ptr::null_mut();
+        };
+        if !send_held(env, &out, held, unsent) {
+            return ptr::null_mut();
+        }
+        page
+    })
+}
+
+/// Classify a batch of store rows against the engine's live state for the
+/// wallet's claimed reconcile run — the reverse half of the reconcile
+/// transport, and the reason the heal page carries no spent-outpoint list.
+/// The host pages its OWN mirror rows and asks about them a batch at a
+/// time, so neither side builds a set over the whole engine inventory.
+/// Bridges `platform_wallet_txo_reconcile_classify_outpoints`.
+///
+/// `queriesJson` is a JSON array of store rows: the account tuple the
+/// store files each coin under, its `txid` (lower hex, wire order) and
+/// `vout`, and the `scriptHex` the store recorded for it. The account and
+/// script are the store's CLAIM — the engine checks both against its own
+/// pools rather than trusting them, which is why a bare outpoint is not
+/// enough.
+///
+/// Returns one verdict byte per query, positionally: see the
+/// `OUTPOINT_CLASS_*` constants (0 unknown, 1 unspent, 2 known-uncredited,
+/// 3 not-owned). A query whose account tag this build cannot map keeps
+/// `unknown` and the rest are still answered.
+///
+/// The answers come back with the engine's wallet-manager read lock still
+/// held, so no fork can drop a spender they name before the page is
+/// applied. The guard is `outHeld[0]` (0 when nothing is held), written
+/// last, only once the answers are ready to return; release it with
+/// `txoReconcileHeldVerdictsFree` once the page is applied and before the
+/// next call that takes this manager handle — those resolve the handle in
+/// the native registry, which must never be waited for while the guard is
+/// held. Call outside the persistence callback exclusion and never from a
+/// persistence callback: the engine calls those under its write lock.
+///
+/// Classify every store page the run reads, an empty one (`[]`) too: each
+/// call is one page of the run's budget, and names the page
+/// `walletManagerTxoReconcileClassifyPageApplied` reports. Once the run
+/// has used its budget, `outBudgetSpent[0]` is true, every answer is
+/// unknown and nothing is held.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoReconcileClassifyOutpoints(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    queries_json: JString,
+    out_budget_spent: jni::sys::jbooleanArray,
+    out_held: jlongArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(out) = clear_out_held(env, out_held) else {
+            return ptr::null_mut();
+        };
+        const BUDGET_OUT: &str = "outBudgetSpent must be a BooleanArray(1)";
+        if out_budget_spent.is_null() {
+            throw_sdk_exception(env, 1, BUDGET_OUT);
+            return ptr::null_mut();
+        }
+        // SAFETY: a non-null `jbooleanArray` from the Kotlin caller.
+        let out_budget_spent = unsafe { jni::objects::JBooleanArray::from_raw(out_budget_spent) };
+        if !has_out_slot(env.get_array_length(&out_budget_spent))
+            || env
+                .set_boolean_array_region(&out_budget_spent, 0, &[JNI_FALSE])
+                .is_err()
+        {
+            throw_sdk_exception(env, 1, BUDGET_OUT);
+            return ptr::null_mut();
+        }
+        let Some(wid) = read_id32(env, &wallet_id) else {
+            return ptr::null_mut();
+        };
+        let raw = match env.get_string(&queries_json) {
+            Ok(s) => String::from(s),
+            Err(_) => {
+                throw_sdk_exception(env, 1, "outpoint queries must be a String");
+                return ptr::null_mut();
+            }
+        };
+        let parsed: Vec<OutpointQuery> = match serde_json::from_str(&raw) {
+            Ok(q) => q,
+            Err(e) => {
+                throw_sdk_exception(env, 1, &format!("malformed outpoint queries: {e}"));
+                return ptr::null_mut();
+            }
+        };
+        // Scripts are owned here for the duration of the call — the query
+        // struct borrows them by pointer.
+        let mut scripts: Vec<Vec<u8>> = Vec::with_capacity(parsed.len());
+        let mut queries: Vec<platform_wallet_ffi::OutpointOwnershipQueryFFI> =
+            Vec::with_capacity(parsed.len());
+        for q in &parsed {
+            match q.to_ffi() {
+                Ok((query, script)) => {
+                    scripts.push(script);
+                    // Its script pointer is filled below, once `scripts`
+                    // has stopped reallocating.
+                    queries.push(query);
+                }
+                Err(message) => {
+                    throw_sdk_exception(env, 1, message);
+                    return ptr::null_mut();
+                }
+            }
+        }
+        for (query, script) in queries.iter_mut().zip(scripts.iter()) {
+            query.script_pubkey = if script.is_empty() {
+                ptr::null()
+            } else {
+                script.as_ptr()
+            };
+            query.script_pubkey_len = script.len();
+        }
+
+        // Caller-allocated answers, one byte per query.
+        let mut classes = vec![platform_wallet_ffi::OUTPOINT_CLASS_UNKNOWN; queries.len()];
+        let mut budget_spent = false;
+        let mut held: *mut platform_wallet_ffi::TxoReconcileHeldVerdictsFFI = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_txo_reconcile_classify_outpoints(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                queries.as_ptr(),
+                queries.len(),
+                classes.as_mut_ptr(),
+                &mut budget_spent,
+                &mut held,
+            )
+        };
+        // From here every exit — an error, a failed write, a panic that
+        // `guard` catches — frees the guard, until Kotlin owns it.
+        let unsent = until_held_handed_over(held);
+        // `scripts` must outlive the call above; this keeps that explicit
+        // against a future reorder.
+        drop(scripts);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        if budget_spent
+            && env
+                .set_boolean_array_region(&out_budget_spent, 0, &[JNI_TRUE])
+                .is_err()
+        {
+            return ptr::null_mut();
+        }
+        let Ok(answers) = env.byte_array_from_slice(&classes).map(|a| a.into_raw()) else {
+            return ptr::null_mut();
+        };
+        if !send_held(env, &out, held, unsent) {
+            return ptr::null_mut();
+        }
+        answers
+    })
+}
+
+/// The host has applied (and released the guard of) the heal page it last
+/// read: the run's next heal page starts after it, and so does the
+/// wallet's next run if this one stops here. Returns whether the run has
+/// budget left for another page. Bridges
+/// `platform_wallet_txo_reconcile_heal_page_applied`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoReconcileHealPageApplied(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let Some(wid) = read_id32(env, &wallet_id) else {
+            return JNI_FALSE;
+        };
+        let mut may_continue = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_txo_reconcile_heal_page_applied(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                &mut may_continue,
+            )
+        };
+        page_applied_answer(env, result, may_continue)
+    })
+}
+
+/// The host has applied (and released the guard of) the store page it last
+/// classified. `nextAfter` is the host's own store cursor past that page,
+/// at most `TXO_RECONCILE_STORE_CURSOR_MAX` bytes, which
+/// `walletManagerTxoReconcileBegin` hands back to the wallet's next run;
+/// null when that was the store's last page, which ends the cycle.
+/// Returns whether the run has budget left for another page. Bridges
+/// `platform_wallet_txo_reconcile_classify_page_applied`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletManagerTxoReconcileClassifyPageApplied(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    next_after: JByteArray,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let Some(wid) = read_id32(env, &wallet_id) else {
+            return JNI_FALSE;
+        };
+        let after = if next_after.is_null() {
+            None
+        } else {
+            match env.convert_byte_array(&next_after) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => return JNI_FALSE,
+            }
+        };
+        let mut may_continue = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_txo_reconcile_classify_page_applied(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                after.as_ref().map_or(ptr::null(), |bytes| bytes.as_ptr()),
+                after.as_ref().map_or(0, Vec::len),
+                after.is_none(),
+                &mut may_continue,
+            )
+        };
+        page_applied_answer(env, result, may_continue)
+    })
+}
+
+/// The answer a `…PageApplied` export returns: whether the run has budget
+/// left for another page, false (with the SDK exception pending) when the
+/// report failed.
+fn page_applied_answer(
+    env: &mut JNIEnv,
+    result: PlatformWalletFFIResult,
+    may_continue: bool,
+) -> jboolean {
+    if take_pwffi_error(env, result) || !may_continue {
+        return JNI_FALSE;
+    }
+    JNI_TRUE
+}
+
+/// Validate `outHeld` as a `LongArray(1)` and write "nothing held" to it,
+/// before any other check of a held read can return, so a reused array
+/// never carries a token from an earlier call into this one, whichever way
+/// this call ends. Throws and returns `None` on a null or short array.
+fn clear_out_held<'local>(
+    env: &mut JNIEnv<'local>,
+    out_held: jlongArray,
+) -> Option<jni::objects::JLongArray<'local>> {
+    const HELD_OUT: &str = "outHeld must be a LongArray(1)";
+    if out_held.is_null() {
+        throw_sdk_exception(env, 1, HELD_OUT);
+        return None;
+    }
+    // SAFETY: a non-null `jlongArray` from the Kotlin caller.
+    let out = unsafe { jni::objects::JLongArray::from_raw(out_held) };
+    if !has_out_slot(env.get_array_length(&out))
+        || env.set_long_array_region(&out, 0, &[0]).is_err()
+    {
+        throw_sdk_exception(env, 1, HELD_OUT);
+        return None;
+    }
+    Some(out)
+}
+
+/// The guard for a held-verdicts token `walletManagerTxoHealPageJson` or
+/// `walletManagerTxoReconcileClassifyOutpoints` has not handed to Kotlin
+/// yet: dropped before the hand-over — an early return, or a panic
+/// unwinding into `guard` — it frees the token at once (null frees
+/// nothing). Left to `walletManagerTxoReconcileFinish` instead, it would be
+/// released only by a call that resolves the manager handle in the native
+/// registry while the guard is still held, the registry/engine lock cycle
+/// the token exists to avoid.
+fn until_held_handed_over(
+    held: *mut platform_wallet_ffi::TxoReconcileHeldVerdictsFFI,
+) -> UntilHandedOver<impl FnOnce()> {
+    // SAFETY: `held` came from the native held read and is freed here only
+    // if it was never handed over, so nothing else frees it.
+    UntilHandedOver::new(move || unsafe {
+        platform_wallet_ffi::platform_wallet_txo_reconcile_held_verdicts_free(held)
+    })
+}
+
+/// Write `held` to `outHeld[0]`, last, once the call's answer is ready to
+/// return, and hand it to Kotlin, which frees it with
+/// `txoReconcileHeldVerdictsFree`. `false` — the token freed here, by
+/// `unsent` — when the write failed.
+fn send_held(
+    env: &mut JNIEnv,
+    out: &jni::objects::JLongArray,
+    held: *mut platform_wallet_ffi::TxoReconcileHeldVerdictsFFI,
+    unsent: UntilHandedOver<impl FnOnce()>,
+) -> bool {
+    if env.set_long_array_region(out, 0, &[held as jlong]).is_err() {
+        return false;
+    }
+    unsent.hand_over();
+    true
 }
 
 /// Read a 32-byte id from a Java `byte[]`; throws + returns None on the
@@ -3319,8 +4810,10 @@ fn read_cstring_opt(env: &mut JNIEnv, s: &JString) -> Result<Option<std::ffi::CS
 
 /// Read a Java `String[]` into owned `CString`s plus a parallel `*const
 /// c_char` pointer vec. The returned `Vec<CString>` OWNS the memory the
-/// pointer vec references — both must outlive the FFI call. Null / invalid
-/// elements are skipped (mirrors the FFI's per-peer tolerance).
+/// pointer vec references — both must outlive the FFI call. A null element,
+/// or one that cannot become a C string (an interior NUL), is passed as an
+/// empty string: the count the caller gave is kept, so the FFI can tell a
+/// list of unusable entries from an empty one.
 fn read_cstring_array(
     env: &mut JNIEnv,
     arr: &JObjectArray,
@@ -3331,21 +4824,21 @@ fn read_cstring_array(
     let len = env.get_array_length(arr)? as usize;
     let mut owned: Vec<std::ffi::CString> = Vec::with_capacity(len);
     for i in 0..len {
-        let element = env.get_object_array_element(arr, i as i32)?;
-        if element.is_null() {
-            continue;
-        }
-        let jstr = JString::from(element);
-        let s: String = match env.get_string(&jstr) {
-            Ok(v) => v.into(),
-            Err(_) => {
-                let _ = env.exception_clear();
-                continue;
+        // One local frame per element: the element and the two class
+        // references `get_string` takes would otherwise stay in the native
+        // frame until the call returns, three per entry of the list.
+        let entry = env.with_local_frame(4, |env| -> Result<_, jni::errors::Error> {
+            let element = env.get_object_array_element(arr, i as i32)?;
+            if element.is_null() {
+                return Ok(std::ffi::CString::default());
             }
-        };
-        if let Ok(c) = std::ffi::CString::new(s) {
-            owned.push(c);
-        }
+            // A string the JVM cannot hand over (out of memory) fails the
+            // whole call: the caller must not start with part of the list.
+            let jstr = JString::from(element);
+            let s: String = env.get_string(&jstr)?.into();
+            Ok(std::ffi::CString::new(s).unwrap_or_default())
+        })?;
+        owned.push(entry);
     }
     let ptrs: Vec<*const std::os::raw::c_char> = owned.iter().map(|c| c.as_ptr()).collect();
     Ok((owned, ptrs))
@@ -4002,4 +5495,603 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_s
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The TXO-reconcile transport codecs against the golden payloads the
+    //! Kotlin `PlatformWalletPersistenceHandlerTest` reads too, so the
+    //! serde models here and the kotlinx models there cannot drift apart
+    //! silently.
+
+    use super::*;
+    use platform_wallet_ffi::{
+        AccountTypeTagFFI, StandardAccountTypeTagFFI, TxoHealRowFFI, WalletUtxoEntryFFI,
+        TXO_HEAL_VERDICT_ELIGIBLE, TXO_HEAL_VERDICT_IMMATURE, TXO_HEAL_VERDICT_INVALID,
+    };
+    use std::ffi::CString;
+
+    /// The checked-in transport payloads, shared byte-for-byte with the
+    /// Kotlin tests (`theInventoryDecoderReadsTheGoldenRustPage`,
+    /// `classificationQueriesMatchTheGoldenRustInput`). Referenced from the
+    /// single canonical copy in the Kotlin SDK's test resources.
+    const GOLDEN: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kotlin-sdk/sdk/src/test/resources/golden/txo_reconcile_transport_v1.json"
+    ));
+
+    fn golden() -> serde_json::Value {
+        serde_json::from_str(GOLDEN).expect("golden fixture must parse")
+    }
+
+    /// A txid whose bytes count up from `first`, so a byte-order slip shows.
+    fn txid(first: u8) -> [u8; 32] {
+        std::array::from_fn(|i| first + i as u8)
+    }
+
+    fn p2pkh(fill: u8) -> Vec<u8> {
+        let mut script = vec![0x76, 0xa9, 0x14];
+        script.extend([fill; 20]);
+        script.extend([0x88, 0xac]);
+        script
+    }
+
+    /// One heal-page row plus the buffers it points into, kept alive with it.
+    struct Coin {
+        row: TxoHealRowFFI,
+        _address: CString,
+        script: Vec<u8>,
+    }
+
+    impl Coin {
+        fn entry(&self) -> &WalletUtxoEntryFFI {
+            &self.row.utxo
+        }
+    }
+
+    struct CoinSpec {
+        type_tag: AccountTypeTagFFI,
+        standard_tag: StandardAccountTypeTagFFI,
+        index: u32,
+        registration_index: u32,
+        key_class: u32,
+        identities: [[u8; 32]; 2],
+        txid: [u8; 32],
+        vout: u32,
+        value: u64,
+        address: &'static str,
+        script: Vec<u8>,
+        height: u32,
+        /// confirmed, instantlocked, coinbase, locked.
+        flags: [bool; 4],
+        heal_verdict: u8,
+    }
+
+    impl CoinSpec {
+        fn build(self) -> Coin {
+            let address = CString::new(self.address).expect("fixture address has no NUL");
+            let script = self.script;
+            let entry = WalletUtxoEntryFFI {
+                type_tag: self.type_tag,
+                standard_tag: self.standard_tag,
+                index: self.index,
+                registration_index: self.registration_index,
+                key_class: self.key_class,
+                user_identity_id: self.identities[0],
+                friend_identity_id: self.identities[1],
+                outpoint: platform_wallet_ffi::OutPointFFI {
+                    txid: self.txid,
+                    vout: self.vout,
+                },
+                value_duffs: self.value,
+                address: address.as_ptr() as *mut c_char,
+                // Null when empty, as the accessor hands it over.
+                script_pubkey: if script.is_empty() {
+                    ptr::null_mut()
+                } else {
+                    script.as_ptr() as *mut u8
+                },
+                script_pubkey_len: script.len(),
+                height: self.height,
+                is_confirmed: self.flags[0],
+                is_instantlocked: self.flags[1],
+                is_coinbase: self.flags[2],
+                is_locked: self.flags[3],
+            };
+            Coin {
+                row: TxoHealRowFFI {
+                    utxo: entry,
+                    verdict: self.heal_verdict,
+                },
+                _address: address,
+                script,
+            }
+        }
+    }
+
+    const NO_IDENTITY: [[u8; 32]; 2] = [[0u8; 32]; 2];
+    const DASHPAY_IDENTITIES: [[u8; 32]; 2] = [[0xa1; 32], [0xb2; 32]];
+
+    /// The four golden coins: a zero-valued BIP44 account, non-default
+    /// account fields with every flag set, a registration index with no
+    /// address form, and a DashPay account with both identity halves.
+    fn golden_coins() -> Vec<Coin> {
+        vec![
+            CoinSpec {
+                type_tag: AccountTypeTagFFI::Standard,
+                standard_tag: StandardAccountTypeTagFFI::Bip44,
+                index: 0,
+                registration_index: 0,
+                key_class: 0,
+                identities: NO_IDENTITY,
+                txid: txid(0x00),
+                vout: 0,
+                value: 19_549,
+                address: "yStxXHHzhAx58JhaPBNhn3xsH93UwBM2nd",
+                script: p2pkh(0x5b),
+                height: 1_534_921,
+                flags: [true, false, false, false],
+                heal_verdict: TXO_HEAL_VERDICT_ELIGIBLE,
+            }
+            .build(),
+            CoinSpec {
+                type_tag: AccountTypeTagFFI::Standard,
+                standard_tag: StandardAccountTypeTagFFI::Bip32,
+                index: 2,
+                registration_index: 0,
+                key_class: 0,
+                identities: NO_IDENTITY,
+                txid: txid(0x20),
+                vout: 7,
+                value: 5_000_000_000,
+                address: "yGoldenFixtureBip32Addr",
+                script: p2pkh(0xc3),
+                height: 1_400_000,
+                flags: [true, true, true, true],
+                heal_verdict: TXO_HEAL_VERDICT_ELIGIBLE,
+            }
+            .build(),
+            CoinSpec {
+                type_tag: AccountTypeTagFFI::IdentityTopUp,
+                standard_tag: StandardAccountTypeTagFFI::Bip44,
+                index: 0,
+                registration_index: 4,
+                key_class: 0,
+                identities: NO_IDENTITY,
+                txid: txid(0x40),
+                vout: 1,
+                value: 100_000,
+                address: "",
+                script: Vec::new(),
+                height: 0,
+                flags: [false, false, false, false],
+                heal_verdict: TXO_HEAL_VERDICT_INVALID,
+            }
+            .build(),
+            CoinSpec {
+                type_tag: AccountTypeTagFFI::DashpayReceivingFunds,
+                standard_tag: StandardAccountTypeTagFFI::Bip44,
+                index: 1,
+                registration_index: 0,
+                key_class: 0,
+                identities: DASHPAY_IDENTITIES,
+                txid: txid(0x60),
+                vout: 3,
+                value: 250_000,
+                address: "yGoldenFixtureDashPayAddr",
+                script: p2pkh(0xd4),
+                height: 1_534_000,
+                flags: [true, true, false, false],
+                heal_verdict: TXO_HEAL_VERDICT_IMMATURE,
+            }
+            .build(),
+        ]
+    }
+
+    fn rows(coins: &[Coin]) -> Vec<UtxoPageRow> {
+        coins
+            .iter()
+            // SAFETY: every pointer in a `Coin` entry points into that coin's
+            // own live buffers.
+            .map(|c| {
+                unsafe { UtxoPageRow::from_heal_row(&c.row) }.expect("golden rows have scripts")
+            })
+            .collect()
+    }
+
+    // ── Inventory page (Rust → Kotlin) ────────────────────────────────
+
+    #[test]
+    fn a_null_heal_page_with_a_non_zero_count_fails_closed() {
+        // SAFETY: a null pointer is never dereferenced.
+        assert!(
+            unsafe { heal_page_rows(ptr::null(), 3) }.is_none(),
+            "a null page claiming rows must not read as an empty page"
+        );
+        // SAFETY: as above; null with no rows is the engine's empty page.
+        let empty = unsafe { heal_page_rows(ptr::null(), 0) }.expect("null/0 is an empty page");
+        assert!(empty.is_empty());
+        // Moving the buffers out of each coin leaves their heap storage,
+        // and so the rows' pointers, where they were.
+        let (page, _buffers): (Vec<TxoHealRowFFI>, Vec<_>) = golden_coins()
+            .into_iter()
+            .map(|c| (c.row, (c._address, c.script)))
+            .unzip();
+        // SAFETY: every row points into `_buffers`, alive for the call.
+        let read =
+            unsafe { heal_page_rows(page.as_ptr(), page.len()) }.expect("a non-null page is read");
+        assert_eq!(read.len(), page.len());
+    }
+
+    #[test]
+    fn should_fail_the_heal_page_when_a_row_has_a_null_script_with_a_length() {
+        let (mut page, _buffers): (Vec<TxoHealRowFFI>, Vec<_>) = golden_coins()
+            .into_iter()
+            .map(|c| (c.row, (c._address, c.script)))
+            .unzip();
+        page[1].utxo.script_pubkey = ptr::null_mut();
+        assert!(page[1].utxo.script_pubkey_len > 0);
+        // SAFETY: every other pointer points into `_buffers`, alive for the
+        // call; the null script is never dereferenced.
+        assert!(
+            unsafe { heal_page_rows(page.as_ptr(), page.len()) }.is_none(),
+            "a row with a null script and a non-zero length must not heal with an empty script"
+        );
+    }
+
+    #[test]
+    fn inventory_page_serializes_to_the_golden_page() {
+        let page = UtxoPage::new(rows(&golden_coins()), true);
+        assert_eq!(
+            serde_json::to_value(&page).expect("page serializes"),
+            golden()["inventoryPage"],
+            "the inventory page drifted from the golden fixture the Kotlin decoder is tested against"
+        );
+    }
+
+    #[test]
+    fn each_row_carries_the_engines_heal_verdict_unchanged() {
+        let value = serde_json::to_value(UtxoPage::new(rows(&golden_coins()), true))
+            .expect("page serializes");
+        let verdicts: Vec<u64> = value["utxos"]
+            .as_array()
+            .expect("utxos is an array")
+            .iter()
+            .map(|row| {
+                row["healVerdict"]
+                    .as_u64()
+                    .expect("healVerdict is a number")
+            })
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                TXO_HEAL_VERDICT_ELIGIBLE,
+                TXO_HEAL_VERDICT_ELIGIBLE,
+                TXO_HEAL_VERDICT_INVALID,
+                TXO_HEAL_VERDICT_IMMATURE
+            ]
+            .map(u64::from),
+            "the shim passes the verdict through; it never decides one"
+        );
+    }
+
+    #[test]
+    fn a_last_page_reports_no_more_and_carries_no_cursor() {
+        let last = UtxoPage::new(rows(&golden_coins()), false);
+        let value = serde_json::to_value(&last).expect("page serializes");
+        assert_eq!(value["hasMore"], serde_json::Value::Bool(false));
+        assert_eq!(value["budgetSpent"], serde_json::Value::Bool(false));
+        assert!(value.get("cursor").is_none(), "the run keeps its own place");
+    }
+
+    #[test]
+    fn a_budget_spent_page_carries_no_rows() {
+        let value = serde_json::to_value(UtxoPage::budget_spent()).expect("page serializes");
+        assert_eq!(
+            value,
+            serde_json::json!({"utxos": [], "hasMore": false, "budgetSpent": true})
+        );
+    }
+
+    // ── Classification queries (Kotlin → Rust) ────────────────────────
+
+    fn golden_queries() -> serde_json::Value {
+        golden()["outpointQueries"].clone()
+    }
+
+    #[test]
+    fn golden_queries_decode_to_the_inventory_coins() {
+        let parsed: Vec<OutpointQuery> =
+            serde_json::from_value(golden_queries()).expect("golden queries deserialize");
+        let coins = golden_coins();
+        assert_eq!(parsed.len(), coins.len());
+
+        for (q, coin) in parsed.iter().zip(&coins) {
+            let e = coin.entry();
+            // The tuple the store sends is the tuple the inventory emitted.
+            assert_eq!(q.account, UtxoAccountTuple::from_entry(e));
+            let (ffi, script) = q.to_ffi().expect("golden query converts");
+            assert_eq!(ffi.type_tag, e.type_tag as u8);
+            assert_eq!(ffi.standard_tag, e.standard_tag as u8);
+            assert_eq!(ffi.index, e.index);
+            assert_eq!(ffi.registration_index, e.registration_index);
+            assert_eq!(ffi.key_class, e.key_class);
+            assert_eq!(ffi.user_identity_id, e.user_identity_id);
+            assert_eq!(ffi.friend_identity_id, e.friend_identity_id);
+            assert_eq!(
+                ffi.outpoint.txid, e.outpoint.txid,
+                "same byte order both ways"
+            );
+            assert_eq!(ffi.outpoint.vout, e.outpoint.vout);
+            assert_eq!(script, coin.script);
+            assert!(
+                ffi.script_pubkey.is_null(),
+                "the caller fills the script pointer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_query_missing_any_required_field_fails_the_batch() {
+        // Mirrors Kotlin's `FakeEngine.RUST_REQUIRED_QUERY_KEYS`: every field
+        // without a serde default, zero-valued ones included (kotlinx drops a
+        // property equal to its declared default, which once sent BIP44
+        // account-0 queries without `standardTag`).
+        for key in [
+            "typeTag",
+            "standardTag",
+            "index",
+            "registrationIndex",
+            "keyClass",
+            "txid",
+            "vout",
+            "scriptHex",
+        ] {
+            let mut batch = golden_queries();
+            batch[0]
+                .as_object_mut()
+                .expect("query is an object")
+                .remove(key);
+            let err = serde_json::from_value::<Vec<OutpointQuery>>(batch)
+                .err()
+                .unwrap_or_else(|| panic!("a query without `{key}` must not deserialize"));
+            assert!(
+                err.to_string().contains(&format!("missing field `{key}`")),
+                "{key}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_query_fields_are_rejected_by_name() {
+        let dashpay = 3;
+        let cases: [(&str, serde_json::Value, &str); 5] = [
+            (
+                "userIdentityId",
+                "a1".repeat(31).into(),
+                "outpoint query carries a malformed identity id",
+            ),
+            (
+                "friendIdentityId",
+                "zz".repeat(32).into(),
+                "outpoint query carries a malformed identity id",
+            ),
+            (
+                "txid",
+                "60".repeat(31).into(),
+                "outpoint query carries a malformed txid",
+            ),
+            (
+                "txid",
+                "6".repeat(64 + 1).into(),
+                "outpoint query carries a malformed txid",
+            ),
+            (
+                "scriptHex",
+                "76a".into(),
+                "outpoint query carries a malformed script",
+            ),
+        ];
+        for (key, value, expected) in cases {
+            let mut batch = golden_queries();
+            batch[dashpay][key] = value;
+            let parsed: Vec<OutpointQuery> =
+                serde_json::from_value(batch).expect("still well-formed JSON");
+            assert_eq!(
+                parsed[dashpay].to_ffi().err(),
+                Some(expected),
+                "{key} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn should_route_each_fund_scope_to_its_own_ffi() {
+        let owned: FundFromAssetLockFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer;
+        let external: FundFromAssetLockFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            fund_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            fund_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    #[test]
+    fn should_route_each_resume_scope_to_its_own_ffi() {
+        let owned: ResumeFundFromAssetLockFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer;
+        let external: ResumeFundFromAssetLockFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            resume_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            resume_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    /// Encode rows the way Kotlin's `encodeWithdrawalInputs` does.
+    fn blob(rows: &[(u8, [u8; 20], i64)]) -> Vec<u8> {
+        let mut out = (rows.len() as u32).to_be_bytes().to_vec();
+        for (address_type, hash, credits) in rows {
+            out.push(*address_type);
+            out.extend_from_slice(hash);
+            out.extend_from_slice(&credits.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn should_decode_inputs_in_blob_order() {
+        let rows = decode_withdrawal_inputs(&blob(&[(0, [7u8; 20], 1_000), (0, [3u8; 20], 2_000)]))
+            .expect("valid blob");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].address.address_type, 0);
+        assert_eq!(rows[0].address.hash, [7u8; 20]);
+        assert_eq!(rows[0].balance, 1_000);
+        assert_eq!(rows[1].address.hash, [3u8; 20]);
+        assert_eq!(rows[1].balance, 2_000);
+    }
+
+    #[test]
+    fn should_pass_policy_checks_through_to_their_owners() {
+        // An empty list (rs-platform-wallet), P2SH (rs-platform-wallet-ffi)
+        // and zero credits (rs-dpp) are each rejected by their owner, not here.
+        assert!(decode_withdrawal_inputs(&blob(&[]))
+            .expect("marshals")
+            .is_empty());
+        let rows = decode_withdrawal_inputs(&blob(&[(1, [0u8; 20], 0)])).expect("marshals");
+        assert_eq!(rows[0].address.address_type, 1);
+        assert_eq!(rows[0].balance, 0);
+    }
+
+    #[test]
+    fn should_reject_negative_withdrawal_input_credits() {
+        assert!(decode_withdrawal_inputs(&blob(&[(0, [0u8; 20], -1)])).is_err());
+        assert!(decode_withdrawal_inputs(&blob(&[(0, [0u8; 20], i64::MIN)])).is_err());
+    }
+
+    #[test]
+    fn should_accept_the_largest_positive_withdrawal_input_credits() {
+        let rows = decode_withdrawal_inputs(&blob(&[(0, [0u8; 20], i64::MAX)])).expect("valid");
+        assert_eq!(rows[0].balance, i64::MAX as u64);
+    }
+
+    #[test]
+    fn should_reject_a_withdrawal_inputs_blob_with_bad_framing() {
+        assert!(decode_withdrawal_inputs(&[]).is_err());
+        assert!(decode_withdrawal_inputs(&[0, 0, 0]).is_err());
+        let mut short = blob(&[(0, [0u8; 20], 5)]);
+        short.pop();
+        assert!(decode_withdrawal_inputs(&short).is_err());
+        // Bytes after the last row are ignored, as on every credit-row route.
+        let mut long = blob(&[(0, [0u8; 20], 5)]);
+        long.push(0);
+        assert_eq!(decode_withdrawal_inputs(&long).expect("valid").len(), 1);
+        // A header claiming more rows than the body holds must not allocate.
+        assert!(decode_withdrawal_inputs(&u32::MAX.to_be_bytes()).is_err());
+    }
+
+    #[test]
+    fn should_decode_transfer_outputs_with_zeroed_request_metadata() {
+        let outputs =
+            decode_transfer_outputs(&blob(&[(0, [7u8; 20], 1_000), (0, [3u8; 20], 2_000)]))
+                .expect("valid blob");
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].address.address_type, 0);
+        assert_eq!(outputs[0].address.hash, [7u8; 20]);
+        assert_eq!(outputs[0].balance, 1_000);
+        assert_eq!(outputs[1].address.hash, [3u8; 20]);
+        assert_eq!(outputs[1].balance, 2_000);
+        for out in &outputs {
+            assert_eq!(
+                (
+                    out.nonce,
+                    out.account_index,
+                    out.address_index,
+                    out.as_of_height
+                ),
+                (0, 0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn should_reject_malformed_or_negative_transfer_outputs() {
+        assert!(decode_transfer_outputs(&[0, 0, 0]).is_err());
+        let mut short = blob(&[(0, [0u8; 20], 5)]);
+        short.pop();
+        assert!(decode_transfer_outputs(&short).is_err());
+        assert!(decode_transfer_outputs(&u32::MAX.to_be_bytes()).is_err());
+        let err = decode_transfer_outputs(&blob(&[(0, [0u8; 20], -1)])).unwrap_err();
+        assert!(err.starts_with("outputs blob"), "{err}");
+    }
+
+    mod until_handed_over {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::{has_out_slot, until_held_handed_over, UntilHandedOver};
+
+        /// A begin claim or a held-verdicts token (`until_held_handed_over`)
+        /// not handed to Kotlin is released once.
+        #[test]
+        fn an_unreturned_claim_is_released_once_on_drop() {
+            let released = Cell::new(0);
+            drop(UntilHandedOver::new(|| released.set(released.get() + 1)));
+            assert_eq!(released.get(), 1);
+        }
+
+        #[test]
+        fn an_unsent_null_held_token_frees_nothing() {
+            // The native free is a no-op on null, which is what an errored
+            // held read leaves behind.
+            drop(until_held_handed_over(std::ptr::null_mut()));
+        }
+
+        #[test]
+        fn a_claim_handed_to_kotlin_is_not_released() {
+            let released = Cell::new(0);
+            UntilHandedOver::new(|| released.set(released.get() + 1)).hand_over();
+            assert_eq!(released.get(), 0);
+        }
+
+        #[test]
+        fn a_panic_before_the_hand_over_releases_the_claim() {
+            let released = AtomicUsize::new(0);
+            let unwound = std::panic::catch_unwind(|| {
+                let _claim = UntilHandedOver::new(|| {
+                    released.fetch_add(1, Ordering::SeqCst);
+                });
+                panic!("writing outStart failed");
+            });
+            assert!(unwound.is_err());
+            assert_eq!(
+                released.load(Ordering::SeqCst),
+                1,
+                "released while unwinding"
+            );
+        }
+
+        #[test]
+        fn an_out_array_needs_one_slot() {
+            assert!(has_out_slot(Ok(1)));
+            assert!(has_out_slot(Ok(2)));
+            assert!(
+                !has_out_slot(Ok(0)),
+                "an empty array is refused before the claim"
+            );
+            assert!(!has_out_slot(Err(jni::errors::Error::NullPtr("array"))));
+        }
+    }
 }

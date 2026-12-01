@@ -1,7 +1,9 @@
 # Token Marketplace
 
-From protocol version 15 a token can be tradeable: its holders can sell it to each other on
-Platform at a price they set, and anyone can make an offer for it. Nobody has to trust the other
+From protocol version 16 a token can be tradeable: its holders can sell it to each other on
+Platform at a price they set, and anyone can make an offer for it. Nothing of the market exists
+before that version: no escrow tree, no token market contract and no tradeable token. Nobody has
+to trust the other
 side. The tokens a seller lists and the credits a buyer offers are held in escrow until the order
 is filled or cancelled, so a fill always delivers what the order promised.
 
@@ -53,8 +55,8 @@ created tradeable becomes tradeable only if its issuer kept the right to change 
 
 | Rule | Refused with | Where |
 |---|---|---|
-| `Tradeable` before protocol version 15 | `StateTransitionNotActiveError` (10603), as `TokenTradeModeTradeable` on a contract and `TokenConfigUpdateMarketplaceTradeModeTradeable` on an update | Contract create and update, and the batch carrying the update, before anything is charged. Software older than protocol version 15 cannot decode the mode, so this is the refusal it gives too |
-| `Tradeable` on a [non-transferable token](non-transferable-tokens.md) | `NonTransferableTokenTradeableError` (10281) | Contract create and update before anything is charged, and the advanced structure validation of a `TokenConfigUpdate`, which charges the signer and runs in check_tx too, so the mempool refuses the update |
+| `Tradeable` before protocol version 16 | `StateTransitionNotActiveError` (10603), as `TokenTradeModeTradeable` on a contract and `TokenConfigUpdateMarketplaceTradeModeTradeable` on an update | Contract create and update, and the batch carrying the update, before anything is charged. Software older than protocol version 15 cannot decode the mode, so this is the refusal it gives too. Protocol version 15 decodes the mode and gives the same refusal: it has no transitions that place or fill an order, so no contract stores the mode before they exist |
+| `Tradeable` on a [non-transferable token](non-transferable-tokens.md), from protocol version 16 | `NonTransferableTokenTradeableError` (10281) | Contract create and update before anything is charged, and the advanced structure validation of a `TokenConfigUpdate`, which charges the signer and runs in check_tx too, so the mempool refuses the update |
 
 A non-transferable token cannot be tradeable because filling a listing or an offer moves the token
 from the seller to the buyer, which is the transfer the token refuses. `transferable` is fixed
@@ -63,8 +65,8 @@ when the token is created, so the trade mode is the only half of the rule an upd
 ## Where orders and escrow live
 
 Open orders are documents of the token market system contract
-(`AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`), registered at genesis from protocol version 15
-and inserted by the upgrade to 15. It has two document types, `ask` (a listing) and `bid` (an
+(`AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`), registered at genesis from protocol version 16
+and inserted by the upgrade to 16. It has two document types, `ask` (a listing) and `bid` (an
 offer), each with three indexes:
 
 | Index | Properties | Serves |
@@ -110,7 +112,7 @@ What an order holds is kept outside the contract:
 ## Listings
 
 Three token transitions of a batch work with listings. Each is refused before protocol version
-15, unpaid, by the batch's `is_allowed` gate (`StateTransitionNotActiveError` 10603, as
+16, unpaid, by the batch's `is_allowed` gate (`StateTransitionNotActiveError` 10603, as
 `TokenPlaceAsk`, `TokenFillAsk` or `TokenCancelOrder`).
 
 | Transition | Fields | Effect |
@@ -188,19 +190,30 @@ The proof a node returns for each transition:
 
 ## Offers
 
-Two more token transitions work with offers, refused before protocol version 15 like the listing
+Two more token transitions work with offers, refused before protocol version 16 like the listing
 ones (as `TokenPlaceBid` and `TokenFillBid`). A `TokenCancelOrder` with the `bid` side withdraws
 an offer.
 
 | Transition | Fields | Effect |
 |---|---|---|
-| `TokenPlaceBid` | `amount`, `price` | Moves what the offer is worth from the buyer's credits into escrow and records a `bid` |
+| `TokenPlaceBid` | `amount`, `price`, `maxTotalPrice` | Moves what the offer is worth, at most `maxTotalPrice`, from the buyer's credits into escrow and records a `bid` |
 | `TokenFillBid` | `orderId`, `minAmount`, `maxAmount`, `minTotalReceived` | Moves part or all of the amount still wanted from the seller to the buyer, and its price from the escrow to the seller |
 
 An offer holds what it is worth, its amount at its price rounded up, and its `escrow` property
 says what is left. Like a listing it records the token's decimals when it is placed, and its
 escrow and every sale into it are worked out at them: what an offer commits depends on the
-token's decimals when it executes, which the transition does not name. Each sale is paid the change in the offer's running total rounded down, so the
+token's decimals when it executes, which the transition does not name. The buyer bounds it with
+`maxTotalPrice`: an offer whose escrow at the token's decimals is more is refused
+(`TokenOrderPriceLimitError`, 40754, paid, in check_tx too), so a conventions update between
+signing and execution never takes more than the buyer signed for:
+
+```text
+1,000 base units at 1,000,000,000 credits per whole token, maxTotalPrice 10,000
+  token at 8 decimals when placed   escrow 10,000          placed
+  token at 4 decimals when placed   escrow 100,000,000     refused, nothing escrowed
+```
+
+Each sale is paid the change in the offer's running total rounded down, so the
 payments never add up past the escrow; when the offer closes, by a sale that takes everything
 still wanted or by a cancel, whatever is left goes back to the buyer:
 
@@ -219,6 +232,7 @@ as it does for a listing, and a sale is refused when it would be paid less than
 | The contract defines the token | `ContractHasNoTokensError`, `InvalidTokenPositionError` |
 | The amount at least the token's `minFill`, and what the offer is worth at the token's decimals at most `i64::MAX` credits | `InvalidTokenOrderFillRangeError` (10463), `InvalidTokenOrderValueError` (10465), in check_tx too |
 | The token is tradeable (to place or sell into) | `TokenNotTradeableError` (40750), in check_tx too |
+| The offer's escrow at most its `maxTotalPrice` | `TokenOrderPriceLimitError` (40754), in check_tx too |
 | A seller does not sell into their own offer | `TokenOrderSelfFillError` (40756) |
 | The seller holds the amount the sale takes | `IdentityDoesNotHaveEnoughTokenBalanceError` |
 | The token is not paused (to place or sell into) | `TokenIsPausedError` |
@@ -235,7 +249,7 @@ by the seller's token balance.
 ## Frozen accounts
 
 A frozen account's open listings cannot be filled, and the tokens they hold sit in escrow, out of
-the frozen balance. From protocol version 15 a `TokenDestroyFrozenFunds` destroys them with the
+the frozen balance. From protocol version 16 a `TokenDestroyFrozenFunds` destroys them with the
 balance: it reads the frozen identity's open listings of the token, oldest first, at most
 `max_frozen_listings_destroyed_per_transition` (16), destroys what they hold in escrow, deletes
 their `ask` documents and records the whole amount destroyed in its `destroyFrozenFunds` history
@@ -244,14 +258,14 @@ credits, which are not the token's to destroy, and stay; it can still withdraw t
 
 ```text
 Frozen identity: balance 5,000, listings of 3,000 and 2,000
-Before (protocol version 14 rules): the destroy burns 5,000; the 5,000 in escrow stays
-From protocol version 15:           the destroy burns all 10,000 and deletes both listings
+Before (protocol version 15 rules): the destroy burns 5,000; the 5,000 in escrow stays
+From protocol version 16:           the destroy burns all 10,000 and deletes both listings
 ```
 
 ## History
 
 A token that keeps transfer history (`keepsHistory.keepsTransferHistory`, the default) also
-records its marketplace events, from protocol version 15, in the token history contract v3. The
+records its marketplace events, from protocol version 16, in the token history contract v3. The
 signer of each transition owns the record and pays its storage, as for a transfer.
 
 | Document type | Written by | Properties |

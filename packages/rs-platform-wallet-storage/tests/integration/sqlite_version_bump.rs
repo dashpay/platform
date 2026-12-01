@@ -48,8 +48,8 @@ fn one_external_info(seed_byte: u8) -> AddressInfo {
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type == AddressPoolType::External && !pool.addresses.is_empty() {
-                return pool.addresses.values().next().cloned().unwrap();
+            if pool.pool_type() == AddressPoolType::External && !pool.addresses().is_empty() {
+                return pool.addresses().values().next().cloned().unwrap();
             }
         }
     }
@@ -214,7 +214,6 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
             }];
         }
         Domain::Invitations => {
-            use dashcore::hashes::Hash;
             use dashcore::{OutPoint, Txid};
             use platform_wallet::changeset::{
                 InvitationChangeSet, InvitationEntry, InvitationStatus,
@@ -342,7 +341,6 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
 }
 
 fn asset_lock_changeset() -> AssetLockChangeSet {
-    use dashcore::hashes::Hash;
     use dashcore::{OutPoint, Transaction, Txid};
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use platform_wallet::changeset::AssetLockEntry;
@@ -367,6 +365,7 @@ fn asset_lock_changeset() -> AssetLockChangeSet {
             funding_type: AssetLockFundingType::IdentityTopUp,
             identity_index: 0,
             operation_id: None,
+            shielded_recipient: None,
             amount_duffs: 1,
             status: AssetLockStatus::Built,
             proof: None,

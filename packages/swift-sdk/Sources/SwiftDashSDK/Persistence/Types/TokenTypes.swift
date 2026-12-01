@@ -242,7 +242,7 @@ public enum TokenDistributionRecipient: String, CaseIterable, Codable, Sendable 
 // MARK: - Token Trade Mode
 
 /// Trading modes for tokens. Raw values are the variant names of rs-dpp's
-/// `TokenTradeMode`. `tradeable` is valid from protocol version 15.
+/// `TokenTradeMode`. `tradeable` is valid from protocol version 16.
 ///
 /// Contract JSON carries `NotTradeable` as a bare string and `Tradeable` as
 /// an object holding its `minFill`, `{"Tradeable": {"minFill": 1000}}`: the

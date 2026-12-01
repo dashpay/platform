@@ -16,7 +16,7 @@ pub struct TokenDestroyFrozenFundsTransitionActionV0 {
     pub frozen_identity_id: Identifier,
     /// The amount that will be burned
     pub amount: TokenAmount,
-    /// The frozen identity's open listings destroyed with its balance (protocol version 15);
+    /// The frozen identity's open listings destroyed with its balance (protocol version 16);
     /// `None` when there are none to destroy, and always before
     pub frozen_listings: Option<FrozenListings>,
     /// A public note
@@ -24,7 +24,7 @@ pub struct TokenDestroyFrozenFundsTransitionActionV0 {
 }
 
 /// A frozen identity's open listings a `TokenDestroyFrozenFunds` destroys with its balance
-/// (protocol version 15), never empty
+/// (protocol version 16), never empty
 #[derive(Debug, Clone)]
 pub struct FrozenListings {
     /// The listings, oldest first

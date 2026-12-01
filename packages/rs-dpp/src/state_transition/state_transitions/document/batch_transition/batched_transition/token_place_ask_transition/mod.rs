@@ -12,7 +12,7 @@ use derive_more::{Display, From};
 use serde::{Deserialize, Serialize};
 pub use v0::TokenPlaceAskTransitionV0;
 
-/// A versioned `TokenPlaceAskTransition` (protocol version 15, the token marketplace).
+/// A versioned `TokenPlaceAskTransition` (protocol version 16, the token marketplace).
 #[derive(Debug, Clone, Encode, Decode, PartialEq, Display, From, DecodeUntrusted)]
 #[cfg_attr(
     feature = "serde-conversion",

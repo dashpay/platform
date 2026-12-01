@@ -19,7 +19,9 @@ use dashcore::signer::double_sha;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
 };
-use platform_version::version::feature_initial_protocol_versions::YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION;
+use platform_version::version::feature_initial_protocol_versions::{
+    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+};
 use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
 #[cfg(any(
@@ -34,10 +36,13 @@ mod state_transition_types;
 pub mod state_transition_factory;
 
 pub mod errors;
+#[cfg(feature = "state-transition-validation")]
+use crate::util::ecdsa;
 #[cfg(feature = "state-transition-signing")]
 use crate::util::hash::ripemd160_sha256;
 use crate::util::hash::{hash_double_to_vec, hash_single};
 
+mod emergency_switches;
 pub mod proof_result;
 mod serialization;
 pub mod state_transitions;
@@ -163,6 +168,10 @@ use crate::state_transition::identity_update_transition::{
 use crate::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use crate::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use crate::state_transition::masternode_vote_transition::MasternodeVoteTransitionSignable;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::{
+    PrivateDocumentCreateFromShieldedPoolTransition,
+    PrivateDocumentCreateFromShieldedPoolTransitionSignable,
+};
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::state_transition::shield_from_asset_lock_transition::{
     ShieldFromAssetLockTransition, ShieldFromAssetLockTransitionSignable,
@@ -229,6 +238,7 @@ macro_rules! call_method {
             StateTransition::TokenShieldedTransferWithShieldedFee(st) => st.$method($args),
             StateTransition::TokenUnshieldWithShieldedFee(st) => st.$method($args),
             StateTransition::TokenPurchaseFromShieldedPool(st) => st.$method($args),
+            StateTransition::PrivateDocumentCreateFromShieldedPool(st) => st.$method($args),
             StateTransition::ShieldFromAssetLock(st) => st.$method($args),
             StateTransition::ShieldedWithdrawal(st) => st.$method($args),
             StateTransition::IdentityCreateFromShieldedPool(st) => st.$method($args),
@@ -262,6 +272,7 @@ macro_rules! call_method {
             StateTransition::TokenShieldedTransferWithShieldedFee(st) => st.$method(),
             StateTransition::TokenUnshieldWithShieldedFee(st) => st.$method(),
             StateTransition::TokenPurchaseFromShieldedPool(st) => st.$method(),
+            StateTransition::PrivateDocumentCreateFromShieldedPool(st) => st.$method(),
             StateTransition::ShieldFromAssetLock(st) => st.$method(),
             StateTransition::ShieldedWithdrawal(st) => st.$method(),
             StateTransition::IdentityCreateFromShieldedPool(st) => st.$method(),
@@ -298,6 +309,7 @@ macro_rules! call_getter_method_identity_signed {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => None,
             StateTransition::TokenUnshieldWithShieldedFee(_) => None,
             StateTransition::TokenPurchaseFromShieldedPool(_) => None,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,
             StateTransition::ShieldFromAssetLock(_) => None,
             StateTransition::ShieldedWithdrawal(_) => None,
             StateTransition::IdentityCreateFromShieldedPool(_) => None,
@@ -331,6 +343,7 @@ macro_rules! call_getter_method_identity_signed {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => None,
             StateTransition::TokenUnshieldWithShieldedFee(_) => None,
             StateTransition::TokenPurchaseFromShieldedPool(_) => None,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,
             StateTransition::ShieldFromAssetLock(_) => None,
             StateTransition::ShieldedWithdrawal(_) => None,
             StateTransition::IdentityCreateFromShieldedPool(_) => None,
@@ -367,6 +380,7 @@ macro_rules! call_method_identity_signed {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => {}
             StateTransition::TokenUnshieldWithShieldedFee(_) => {}
             StateTransition::TokenPurchaseFromShieldedPool(_) => {}
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
             StateTransition::ShieldFromAssetLock(_) => {}
             StateTransition::ShieldedWithdrawal(_) => {}
             StateTransition::IdentityCreateFromShieldedPool(_) => {}
@@ -400,6 +414,7 @@ macro_rules! call_method_identity_signed {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => {}
             StateTransition::TokenUnshieldWithShieldedFee(_) => {}
             StateTransition::TokenPurchaseFromShieldedPool(_) => {}
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
             StateTransition::ShieldFromAssetLock(_) => {}
             StateTransition::ShieldedWithdrawal(_) => {}
             StateTransition::IdentityCreateFromShieldedPool(_) => {}
@@ -464,6 +479,9 @@ macro_rules! call_errorable_method_identity_signed {
             )),
             StateTransition::TokenPurchaseFromShieldedPool(_) => Err(ProtocolError::CorruptedCodeExecution(
                 "token purchase from shielded pool transition can not be called for identity signing".to_string(),
+            )),
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Err(ProtocolError::CorruptedCodeExecution(
+                "private document create from shielded pool transition can not be called for identity signing".to_string(),
             )),
             StateTransition::ShieldFromAssetLock(_) => Err(ProtocolError::CorruptedCodeExecution(
                 "shield from asset lock transition can not be called for identity signing".to_string(),
@@ -531,6 +549,9 @@ macro_rules! call_errorable_method_identity_signed {
             )),
             StateTransition::TokenPurchaseFromShieldedPool(_) => Err(ProtocolError::CorruptedCodeExecution(
                 "token purchase from shielded pool transition can not be called for identity signing".to_string(),
+            )),
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Err(ProtocolError::CorruptedCodeExecution(
+                "private document create from shielded pool transition can not be called for identity signing".to_string(),
             )),
             StateTransition::ShieldFromAssetLock(_) => Err(ProtocolError::CorruptedCodeExecution(
                 "shield from asset lock transition can not be called for identity signing".to_string(),
@@ -644,6 +665,7 @@ pub enum StateTransition {
     TokenShieldedTransferWithShieldedFee(TokenShieldedTransferWithShieldedFeeTransition),
     TokenUnshieldWithShieldedFee(TokenUnshieldWithShieldedFeeTransition),
     TokenPurchaseFromShieldedPool(TokenPurchaseFromShieldedPoolTransition),
+    PrivateDocumentCreateFromShieldedPool(PrivateDocumentCreateFromShieldedPoolTransition),
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -991,6 +1013,14 @@ mod json_convertible_tests {
             "tokenPurchaseFromShieldedPool",
         );
     }
+    #[test]
+    fn umbrella_private_document_create_from_shielded_pool() {
+        let inner = crate::state_transition::private_document_create_from_shielded_pool_transition::json_convertible_tests::fixture();
+        assert_umbrella_round_trip(
+            StateTransition::PrivateDocumentCreateFromShieldedPool(inner),
+            "privateDocumentCreateFromShieldedPool",
+        );
+    }
 
     #[test]
     fn umbrella_shield_from_identity() {
@@ -1244,9 +1274,6 @@ impl StateTransition {
             StateTransition::IdentityCreateFromShieldedPool(st) => {
                 active_version_range_for_keys_in_creation(st.public_keys(), 12..=LATEST_VERSION)
             }
-            StateTransition::IdentityTopUp(_)
-            | StateTransition::IdentityCreditWithdrawal(_)
-            | StateTransition::IdentityCreditTransfer(_) => ALL_VERSIONS,
             // A vote that names a yes/no poll, as a yes/no vote or as a resource vote, exists
             // from protocol version 15. Binaries from before it cannot decode one, so an earlier
             // version rejects it without charging, exactly as they do, and no masternode vote
@@ -1259,16 +1286,13 @@ impl StateTransition {
                     }
                 },
                 Vote::YesNoVote(_) => YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
+                // A vote on an emergency switch exists from protocol version 16, in the same
+                // way: an earlier version rejects it without charging, and no masternode vote
+                // validator selected before 16 ever sees one.
+                Vote::EmergencySwitchVote(_) => {
+                    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+                }
             },
-            StateTransition::IdentityCreditTransferToAddresses(_)
-            | StateTransition::IdentityTopUpFromAddresses(_)
-            | StateTransition::AddressFundsTransfer(_)
-            | StateTransition::AddressFundingFromAssetLock(_)
-            | StateTransition::AddressCreditWithdrawal(_) => 11..=LATEST_VERSION,
-            StateTransition::Shield(_)
-            | StateTransition::ShieldedTransfer(_)
-            | StateTransition::Unshield(_)
-            | StateTransition::ShieldedWithdrawal(_) => 12..=LATEST_VERSION,
             // From protocol version 14 the bundle must bind its kind and its asset lock, which
             // only version 1 does. Version 0 is refused there on its version byte, before any
             // proof is verified: uncharged, with its asset lock left unspent, so a version 0 still
@@ -1278,14 +1302,34 @@ impl StateTransition {
                 ShieldFromAssetLockTransition::V0(_) => 12..=13,
                 ShieldFromAssetLockTransition::V1(_) => 14..=LATEST_VERSION,
             },
-            StateTransition::ShieldFromIdentity(_)
+            // These types are active in a range their contents cannot change, defined once on the
+            // type. Each is named here so a new type cannot compile without a range decision. The
+            // fallback is unreachable, since the type answers for every one of them; it would keep
+            // a gap inactive, never active.
+            StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_)
+            | StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityTopUpFromShieldedPool(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
-            | StateTransition::TokenPurchaseFromShieldedPool(_) => 14..=LATEST_VERSION,
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => self
+                .state_transition_type()
+                .fixed_active_version_range()
+                .unwrap_or(NO_VERSION),
         }
     }
 
@@ -1304,6 +1348,7 @@ impl StateTransition {
                 | StateTransition::TokenShieldedTransferWithShieldedFee(_)
                 | StateTransition::TokenUnshieldWithShieldedFee(_)
                 | StateTransition::TokenPurchaseFromShieldedPool(_)
+                | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
         )
     }
 
@@ -1352,6 +1397,9 @@ impl StateTransition {
                         BatchedTransitionRef::Document(DocumentTransition::Create(_)) => "Create",
                         BatchedTransitionRef::Document(DocumentTransition::Replace(_)) => "Replace",
                         BatchedTransitionRef::Document(DocumentTransition::Delete(_)) => "Delete",
+                        // Protocols through 14 publish no erase bounds, so their accepted batches
+                        // never reach this arm.
+                        BatchedTransitionRef::Document(DocumentTransition::Erase(_)) => "Erase",
                         BatchedTransitionRef::Document(DocumentTransition::Transfer(_)) => {
                             "Transfer"
                         }
@@ -1448,6 +1496,9 @@ impl StateTransition {
             }
             Self::TokenUnshieldWithShieldedFee(_) => "TokenUnshieldWithShieldedFee".to_string(),
             Self::TokenPurchaseFromShieldedPool(_) => "TokenPurchaseFromShieldedPool".to_string(),
+            Self::PrivateDocumentCreateFromShieldedPool(_) => {
+                "PrivateDocumentCreateFromShieldedPool".to_string()
+            }
             Self::ShieldFromAssetLock(_) => "ShieldFromAssetLock".to_string(),
             Self::ShieldedWithdrawal(_) => "ShieldedWithdrawal".to_string(),
             Self::IdentityCreateFromShieldedPool(_) => "IdentityCreateFromShieldedPool".to_string(),
@@ -1483,6 +1534,7 @@ impl StateTransition {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => None,
             StateTransition::TokenUnshieldWithShieldedFee(_) => None,
             StateTransition::TokenPurchaseFromShieldedPool(_) => None,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,
             StateTransition::ShieldFromAssetLock(st) => Some(st.signature()),
             StateTransition::ShieldedWithdrawal(_) => None,
             StateTransition::IdentityCreateFromShieldedPool(_) => None,
@@ -1504,6 +1556,7 @@ impl StateTransition {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => 0,
             StateTransition::TokenUnshieldWithShieldedFee(_) => 0,
             StateTransition::TokenPurchaseFromShieldedPool(_) => 0,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => 0,
             StateTransition::ShieldFromAssetLock(_) => 0,
             StateTransition::ShieldedWithdrawal(_) => 0,
             StateTransition::IdentityCreateFromShieldedPool(_) => 0,
@@ -1541,6 +1594,7 @@ impl StateTransition {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => 0,
             StateTransition::TokenUnshieldWithShieldedFee(_) => 0,
             StateTransition::TokenPurchaseFromShieldedPool(_) => 0,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => 0,
             StateTransition::ShieldedWithdrawal(_) => 0,
             StateTransition::IdentityCreateFromShieldedPool(_) => 0,
             StateTransition::ShieldFromIdentity(st) => st.user_fee_increase(),
@@ -1616,6 +1670,7 @@ impl StateTransition {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => None,
             StateTransition::TokenUnshieldWithShieldedFee(_) => None,
             StateTransition::TokenPurchaseFromShieldedPool(_) => None,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,
             StateTransition::ShieldFromAssetLock(_) => None,
             StateTransition::ShieldedWithdrawal(_) => None,
             StateTransition::IdentityCreateFromShieldedPool(_) => None,
@@ -1651,6 +1706,7 @@ impl StateTransition {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => None,
             StateTransition::TokenUnshieldWithShieldedFee(_) => None,
             StateTransition::TokenPurchaseFromShieldedPool(_) => None,
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,
             StateTransition::ShieldFromAssetLock(_) => None,
             StateTransition::ShieldedWithdrawal(_) => None,
             StateTransition::IdentityCreateFromShieldedPool(_) => None,
@@ -1734,6 +1790,7 @@ impl StateTransition {
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
             | StateTransition::IdentityTopUpFromShieldedPool(_) => false,
             StateTransition::ShieldFromIdentity(st) => {
                 st.set_signature(signature);
@@ -1801,6 +1858,7 @@ impl StateTransition {
             StateTransition::TokenShieldedTransferWithShieldedFee(_) => {}
             StateTransition::TokenUnshieldWithShieldedFee(_) => {}
             StateTransition::TokenPurchaseFromShieldedPool(_) => {}
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
             StateTransition::ShieldedWithdrawal(_) => {}
             StateTransition::IdentityCreateFromShieldedPool(_) => {}
             StateTransition::ShieldFromIdentity(st) => st.set_user_fee_increase(user_fee_increase),
@@ -1998,6 +2056,11 @@ impl StateTransition {
             StateTransition::TokenPurchaseFromShieldedPool(_) => {
                 return Err(ProtocolError::CorruptedCodeExecution(
                     "token purchase from shielded pool transition can not be called for identity signing".to_string(),
+                ))
+            }
+            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
+                return Err(ProtocolError::CorruptedCodeExecution(
+                    "private document create from shielded pool transition can not be called for identity signing".to_string(),
                 ))
             }
             StateTransition::ShieldFromAssetLock(_) => {
@@ -2363,6 +2426,7 @@ impl StateTransition {
     fn verify_ecdsa_hash_160_signature_by_public_key_hash(
         &self,
         public_key_hash: &[u8],
+        platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
         let Some(signature) = self.signature() else {
             return Err(ProtocolError::InvalidVerificationWrongNumberOfElements {
@@ -2378,15 +2442,19 @@ impl StateTransition {
         }
         let data = self.signable_bytes()?;
         let data_hash = double_sha(data);
-        signer::verify_hash_signature(&data_hash, signature.as_slice(), public_key_hash).map_err(
-            |e| {
-                ProtocolError::from(ConsensusError::SignatureError(
-                    SignatureError::InvalidStateTransitionSignatureError(
-                        InvalidStateTransitionSignatureError::new(e.to_string()),
-                    ),
-                ))
-            },
-        )
+        ecdsa::verify_hash_signature(
+            &data_hash,
+            signature.as_slice(),
+            public_key_hash,
+            platform_version,
+        )?
+        .map_err(|e| {
+            ProtocolError::from(ConsensusError::SignatureError(
+                SignatureError::InvalidStateTransitionSignatureError(
+                    InvalidStateTransitionSignatureError::new(e.to_string()),
+                ),
+            ))
+        })
     }
 
     #[cfg(feature = "state-transition-validation")]
@@ -2405,7 +2473,7 @@ impl StateTransition {
             ));
         }
         let data = self.signable_bytes()?;
-        signer::verify_data_signature(&data, signature.as_slice(), public_key).map_err(|e| {
+        ecdsa::verify_data_signature(&data, signature.as_slice(), public_key).map_err(|e| {
             // TODO: it shouldn't respond with consensus error
 
             ProtocolError::from(ConsensusError::SignatureError(
@@ -2513,6 +2581,9 @@ impl StateTransitionStructureValidation for StateTransition {
                 transition.validate_structure(platform_version)
             }
             StateTransition::TokenPurchaseFromShieldedPool(transition) => {
+                transition.validate_structure(platform_version)
+            }
+            StateTransition::PrivateDocumentCreateFromShieldedPool(transition) => {
                 transition.validate_structure(platform_version)
             }
             StateTransition::ShieldFromAssetLock(transition) => {
@@ -2879,6 +2950,50 @@ mod tests {
                 state_transition
             );
         }
+    }
+
+    /// A vote on an emergency switch does not decode before protocol version 16, so the
+    /// masternode vote validators selected before it never meet one.
+    #[test]
+    fn should_make_a_masternode_vote_on_an_emergency_switch_active_from_protocol_version_16() {
+        use crate::serialization::PlatformSerializable;
+        use crate::voting::emergency_switch::EmergencySwitch;
+        use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let version_16 = PlatformVersion::get(16).expect("protocol version 16");
+        let state_transition = StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
+            MasternodeVoteTransitionV0 {
+                pro_tx_hash: Identifier::from([3u8; 32]),
+                voter_identity_id: Identifier::from([4u8; 32]),
+                vote: Vote::EmergencySwitchVote(EmergencySwitchVote::new(
+                    EmergencySwitch::StopTransfersToCore,
+                    true,
+                )),
+                nonce: 2,
+                signature_public_key_id: 5,
+                signature: BinaryData::new(vec![9u8; 10]),
+            },
+        ));
+        assert_eq!(
+            state_transition.active_version_range(),
+            EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
+
+        let bytes = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize the vote");
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_15),
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError { .. }
+            ))
+        ));
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, version_16)
+                .expect("expected the vote to be active at 16"),
+            state_transition
+        );
     }
 
     #[test]
@@ -3311,6 +3426,165 @@ mod tests {
         }
     }
 
+    // An ECDSA_SECP256K1 signature whose S is in the upper half of the curve order is refused at
+    // every protocol version, as every released Platform refuses it. Its low-S twin, the
+    // signature the key made, verifies.
+    #[cfg(feature = "state-transition-signing")]
+    #[test]
+    fn should_refuse_a_high_s_ecdsa_signature_at_every_protocol_version() {
+        use crate::dashcore::hashes::hash160;
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [1; 32];
+        let key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ECDSA_SECP256K1,
+            data: get_compressed_public_ec_key(&private_key)
+                .expect("a valid ECDSA private key")
+                .to_vec()
+                .into(),
+            ..Default::default()
+        }
+        .into();
+
+        let mut signed = sample_transfer_st();
+        signed
+            .sign(&key, &private_key, &bls)
+            .expect("the key signs the transfer");
+
+        // S replaced by `n - S` and the recovery parity flipped.
+        let mut high_s = signed
+            .signature()
+            .expect("a signed transfer")
+            .as_slice()
+            .to_vec();
+        let s: [u8; 32] = high_s[33..].try_into().expect("a 65-byte signature");
+        let negated = crate::secp256k1::SecretKey::from_secret_bytes(s)
+            .expect("S is a valid scalar")
+            .negate();
+        high_s[33..].copy_from_slice(&negated.to_secret_bytes());
+        high_s[0] = 27 + ((high_s[0] - 27) ^ 1);
+        // A real twin: key recovery, which takes any S, recovers the key from it.
+        crate::dashcore::signer::verify_hash_signature(
+            &double_sha(signed.signable_bytes().expect("signable bytes")),
+            &high_s,
+            hash160::Hash::hash(key.data().as_slice()).as_byte_array(),
+        )
+        .expect("key recovery accepts the high-S twin");
+        let mut malleated = signed.clone();
+        malleated.set_signature(BinaryData::new(high_s));
+
+        let platform_versions = [
+            PlatformVersion::get(13).expect("protocol version 13"),
+            PlatformVersion::get(14).expect("protocol version 14"),
+            PlatformVersion::latest(),
+        ];
+        for platform_version in platform_versions {
+            signed
+                .verify_identity_signed_signature(&key, &bls, platform_version)
+                .expect("the signature the key made verifies");
+            let error = malleated
+                .verify_identity_signed_signature(&key, &bls, platform_version)
+                .expect_err("its high-S twin is refused");
+            assert!(
+                matches!(&error, ProtocolError::ConsensusError(consensus_error)
+                if matches!(&**consensus_error, ConsensusError::SignatureError(
+                    SignatureError::InvalidStateTransitionSignatureError(e)
+                ) if e.message() == "signature verification failed")),
+                "protocol version {}: {error:?}",
+                platform_version.protocol_version
+            );
+        }
+    }
+
+    // An ECDSA_HASH160 key is checked by recovering the public key, which takes any S and either
+    // header form. From protocol version 15 (`verify_hash_signature` 1) the two twins a third
+    // party can derive from a valid signature, the high-S one and the one whose header names an
+    // uncompressed key, are refused; protocol version 14 keeps accepting them for replay.
+    // Masternode votes, signed by an ECDSA_HASH160 VOTING key, take the same path.
+    #[cfg(feature = "state-transition-signing")]
+    #[test]
+    fn should_refuse_an_ecdsa_hash160_signature_twin_from_protocol_version_15() {
+        use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use crate::tests::utils::{high_s_twin, uncompressed_header_twin};
+        use secp256k1::{PublicKey as SecpPublicKey, SecretKey};
+
+        let bls = crate::bls::native_bls::NativeBlsModule;
+        let private_key = [0x21; 32];
+        let public_key = SecpPublicKey::from_secret_key(
+            &SecretKey::from_secret_bytes(private_key).expect("a valid ECDSA private key"),
+        );
+        let key_hash = ripemd160_sha256(&public_key.serialize());
+
+        let latest = PlatformVersion::latest();
+        let last_without_the_check = PlatformVersion::get(14).expect("protocol version 14");
+
+        for (transition, key_id, purpose, label) in [
+            (sample_transfer_st(), 11, Purpose::TRANSFER, "transfer"),
+            (
+                sample_masternode_vote_st(),
+                5,
+                Purpose::VOTING,
+                "masternode vote",
+            ),
+        ] {
+            let key: IdentityPublicKey = IdentityPublicKeyV0 {
+                id: key_id,
+                purpose,
+                security_level: SecurityLevel::CRITICAL,
+                key_type: KeyType::ECDSA_HASH160,
+                data: key_hash.to_vec().into(),
+                ..Default::default()
+            }
+            .into();
+
+            let mut signed = transition;
+            signed
+                .sign_by_private_key(&private_key, KeyType::ECDSA_HASH160, &bls)
+                .expect("the key signs");
+            let signature = signed.signature().expect("signed").to_vec();
+
+            for platform_version in [latest, last_without_the_check] {
+                signed
+                    .verify_identity_signed_signature(&key, &bls, platform_version)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "{label}: the low-S signature verifies at protocol version {}: {e:?}",
+                            platform_version.protocol_version
+                        )
+                    });
+            }
+            for (twin, twin_label) in [
+                (high_s_twin(&signature), "high-S twin"),
+                (
+                    uncompressed_header_twin(&signature),
+                    "uncompressed header twin",
+                ),
+            ] {
+                let mut malleated = signed.clone();
+                malleated.set_signature(BinaryData::new(twin));
+                malleated
+                    .verify_identity_signed_signature(&key, &bls, last_without_the_check)
+                    .unwrap_or_else(|e| {
+                        panic!("{label}: protocol version 14 accepts the {twin_label}: {e:?}")
+                    });
+                let error = malleated
+                    .verify_identity_signed_signature(&key, &bls, latest)
+                    .expect_err("the twin is refused");
+                assert!(
+                    matches!(&error, ProtocolError::ConsensusError(consensus_error)
+                    if matches!(&**consensus_error, ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    ))),
+                    "{label}, {twin_label}: {error:?}"
+                );
+            }
+        }
+    }
+
     fn sample_batch_st_with_delete() -> StateTransition {
         let base = DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
             id: Identifier::from([1u8; 32]),
@@ -3530,6 +3804,86 @@ mod tests {
         )
         .expect("expected protocol version 14 to decode a version 2 base");
         assert_eq!(recovered, version_2);
+    }
+
+    fn sample_format_1_batch_st_with_erase() -> StateTransition {
+        use crate::state_transition::batch_transition::batched_transition::document_erase_transition::DocumentEraseTransitionV0;
+        use crate::state_transition::batch_transition::batched_transition::{
+            BatchedTransition, DocumentEraseTransition,
+        };
+        use crate::state_transition::batch_transition::BatchTransitionV1;
+
+        let base = DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+            id: Identifier::from([1u8; 32]),
+            identity_contract_nonce: 3,
+            document_type_name: "note".to_string(),
+            data_contract_id: Identifier::from([2u8; 32]),
+        });
+        let erase =
+            DocumentTransition::Erase(DocumentEraseTransition::V0(DocumentEraseTransitionV0 {
+                base,
+            }));
+        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([8u8; 32]),
+            transitions: vec![BatchedTransition::Document(erase)],
+            user_fee_increase: 2,
+            signature_public_key_id: 7,
+            signature: BinaryData::new(vec![0xEE; 65]),
+        }))
+    }
+
+    /// The erase kind rides in the shipped batch formats, so a format 1 batch
+    /// carrying one keeps format 1's range and decodes under protocol 14 on
+    /// software that knows the kind. Agreement with software that cannot
+    /// decode it comes one step later: the basic-structure check refuses the
+    /// kind wherever the active version publishes no bounds for it.
+    #[cfg(all(feature = "state-transitions", feature = "validation"))]
+    #[test]
+    fn test_format_1_batch_with_erase_decodes_at_protocol_14_and_is_refused_by_structure() {
+        use crate::consensus::basic::BasicError;
+        use crate::consensus::ConsensusError;
+        use crate::serialization::PlatformSerializable;
+
+        let state_transition = sample_format_1_batch_st_with_erase();
+        assert_eq!(
+            state_transition.active_version_range(),
+            9..=LATEST_VERSION,
+            "format 1 arrived with tokens at protocol version 9; the erase kind does not move it"
+        );
+        let bytes = PlatformSerializable::serialize_to_bytes(&state_transition)
+            .expect("serialize succeeds");
+
+        let released = PlatformVersion::get(14).expect("protocol version 14 exists");
+        let decoded =
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, released)
+                .expect("a format 1 batch with an erase decodes under protocol version 14");
+        assert_eq!(decoded.name(), "DocumentsBatch([Erase])");
+        let StateTransition::Batch(batch) = decoded else {
+            panic!("expected a batch, got {decoded:?}");
+        };
+
+        let is_unsupported_version = |error: &ConsensusError| {
+            matches!(
+                error,
+                ConsensusError::BasicError(BasicError::UnsupportedVersionError(_))
+            )
+        };
+        let result = batch
+            .validate_base_structure(released)
+            .expect("no protocol err");
+        assert!(
+            result.errors.iter().any(is_unsupported_version),
+            "protocol version 14 must refuse the erase kind, got {:?}",
+            result.errors
+        );
+        let result = batch
+            .validate_base_structure(PlatformVersion::latest())
+            .expect("no protocol err");
+        assert!(
+            !result.errors.iter().any(is_unsupported_version),
+            "the latest protocol version must admit the erase kind, got {:?}",
+            result.errors
+        );
     }
 
     fn sample_batch_st_empty() -> StateTransition {

@@ -14,7 +14,7 @@ impl Drive {
     /// with the frozen balance: the oldest first, at most
     /// `max_frozen_listings_destroyed_per_transition`, read through the `ask` type's `byOwner`
     /// index. `VersionNotActive` where `fetch_frozen_listings` is `None` (before protocol
-    /// version 15): a destroy there reads no listings and does not call this.
+    /// version 16): a destroy there reads no listings and does not call this.
     ///
     /// # Parameters
     /// - `token_id`: the token whose listings are read.
@@ -71,12 +71,12 @@ mod tests {
     use dpp::identifier::Identifier;
     use dpp::version::PlatformVersion;
 
-    /// Before protocol version 15 the read is not active: it fails closed rather than answering
+    /// Before protocol version 16 the read is not active: it fails closed rather than answering
     /// with no listings, on a chain with no marketplace state (no escrow trees, no token market
     /// contract).
     #[test]
-    fn should_refuse_to_read_frozen_listings_before_protocol_version_15() {
-        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
+    fn should_refuse_to_read_frozen_listings_before_protocol_version_16() {
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let result = drive.fetch_frozen_token_listings(
             Identifier::from([5; 32]),

@@ -325,7 +325,7 @@ impl TokenTransitionAction {
             | TokenTransitionAction::ClaimToPoolAction(_)
             | TokenTransitionAction::DirectPurchaseToPoolAction(_) => Ok(false),
             // The marketplace's events are a token's transfers, recorded in the token history
-            // contract (v3, protocol version 15) when the token keeps transfer history.
+            // contract (v3, protocol version 16) when the token keeps transfer history.
             TokenTransitionAction::PlaceAskAction(_)
             | TokenTransitionAction::FillAskAction(_)
             | TokenTransitionAction::CancelOrderAction(_)
@@ -379,15 +379,13 @@ pub(crate) fn derive_order_id(
             "an order id's preimage is a few dozen bytes",
         ))
     })?;
-    let hash_fee = Drive::calculate_fee(
+    let hash_fee = drive.calculate_fee(
         None,
         Some(vec![LowLevelDriveOperation::FunctionOperation(
             FunctionOp::new_with_byte_count(HashFunction::Sha256_2, preimage_size),
         )]),
         &block_info.epoch,
-        drive.config.epochs_per_era,
         platform_version,
-        None,
     )?;
     Ok((side.order_id(token_id, maker_id, nonce), hash_fee))
 }

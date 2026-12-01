@@ -1,7 +1,9 @@
 use crate::util::estimated_layers::EstimatedLayers;
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
+use crate::state_transition_action::batch::storage_sponsor_of_document_type;
 use crate::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::ConsumedDocument;
 use crate::util::batch::drive_op_batch::DriveLowLevelOperationConverter;
 use crate::util::object_size_info::DocumentInfo::{DocumentRefAndSerialization, DocumentRefInfo};
@@ -11,6 +13,7 @@ use crate::util::object_size_info::{
 use crate::util::storage_flags::StorageFlags;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::document_event::DocumentEvent;
@@ -26,7 +29,7 @@ use dpp::voting::vote_info_storage::contested_document_vote_poll_stored_info::Co
 use dpp::ProtocolError;
 use grovedb::TransactionArg;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A wrapper for a document operation
 #[derive(Clone, Debug)]
@@ -129,6 +132,22 @@ pub enum DocumentOperationType<'a> {
     DeleteDocument {
         /// The document id
         document_id: Identifier,
+        /// The identity credited with the lifecycle record a keep-history
+        /// delete writes; `None` credits nobody.
+        deleter_id: Option<Identifier>,
+        /// Data Contract info to potentially be resolved if needed
+        contract_info: DataContractInfo<'a>,
+        /// Document type
+        document_type_info: DocumentTypeInfo<'a>,
+    },
+    /// Removes a bounded chunk of the retained revisions of an already deleted
+    /// keep-history document, dropping the history subtree and the lifecycle
+    /// record with the terminal chunk. Whether the type allows erasure and who
+    /// may start one are decided in transition validation, like a delete's
+    /// ownership; this operation assumes both.
+    EraseDocument {
+        /// The document id
+        document_id: Identifier,
         /// Data Contract info to potentially be resolved if needed
         contract_info: DataContractInfo<'a>,
         /// Document type
@@ -223,9 +242,8 @@ fn force_delete_consumed_document_operations(
     platform_version: &PlatformVersion,
 ) -> Result<Vec<LowLevelDriveOperation>, Error> {
     match consumed_document.read {
-        Some(read) => drive.force_delete_read_document_for_contract_operations(
-            read.document,
-            read.storage_flags,
+        Some(document) => drive.force_delete_read_document_for_contract_operations(
+            document,
             contract,
             document_type,
             previous_batch_operations,
@@ -238,9 +256,10 @@ fn force_delete_consumed_document_operations(
             consumed_document.document_id,
             contract,
             document_type,
+            block_info,
+            None,
             previous_batch_operations,
             estimated_costs_only_with_layer_info,
-            block_info.time_ms,
             transaction,
             platform_version,
         ),
@@ -262,6 +281,7 @@ impl DriveLowLevelOperationConverter for DocumentOperationType<'_> {
         self.into_low_level_drive_operations_after_ttl_drain(
             drive,
             estimated_costs_only_with_layer_info,
+            None,
             block_info,
             transaction,
             platform_version,
@@ -270,6 +290,76 @@ impl DriveLowLevelOperationConverter for DocumentOperationType<'_> {
 }
 
 impl DocumentOperationType<'_> {
+    /// Adds this operation's part to the owner handover of the batch it is in (see
+    /// `GroveDbOpBatch::owner_handover`): nothing unless it updates a document, and then the
+    /// owner of the update's contract when the document type offers gas sponsorship, the
+    /// identity that may hold the storage of a document someone else owns.
+    ///
+    /// An update naming only its contract's id reads the contract here, at no charge: lowering
+    /// the operation fetches it again and bills that. A contract that is not stored has no
+    /// sponsor, and the lowering answers for it.
+    pub(crate) fn add_to_owner_handover(
+        &self,
+        owner_handover: &mut Option<BTreeSet<[u8; 32]>>,
+        drive: &Drive,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let storage_sponsor = match self {
+            Self::UpdateDocument {
+                contract_info,
+                document_type_info,
+                ..
+            } => {
+                let fetched_contract;
+                let contract = match contract_info {
+                    DataContractInfo::DataContractFetchInfo(fetch_info) => {
+                        Some(&fetch_info.contract)
+                    }
+                    DataContractInfo::BorrowedDataContract(contract) => Some(*contract),
+                    DataContractInfo::OwnedDataContract(contract) => Some(contract),
+                    DataContractInfo::DataContractId(contract_id) => {
+                        // Not cached here, so the lowering's fetch finds the cache as it
+                        // would have
+                        fetched_contract = drive.get_contract_with_fetch_info(
+                            contract_id.to_buffer(),
+                            false,
+                            transaction,
+                            platform_version,
+                        )?;
+                        fetched_contract
+                            .as_ref()
+                            .map(|fetch_info| &fetch_info.contract)
+                    }
+                };
+                match contract {
+                    Some(contract) => storage_sponsor_of_document_type(
+                        contract,
+                        document_type_info.clone().resolve(contract)?,
+                    ),
+                    None => None,
+                }
+            }
+            Self::MultipleDocumentOperationsForSameContractDocumentType {
+                document_operations,
+            } if document_operations
+                .operations
+                .iter()
+                .any(|operation| matches!(operation, DocumentOperation::UpdateOperation(_))) =>
+            {
+                storage_sponsor_of_document_type(
+                    document_operations.contract,
+                    document_operations.document_type,
+                )
+            }
+            _ => return Ok(()),
+        };
+        owner_handover
+            .get_or_insert_with(BTreeSet::new)
+            .extend(storage_sponsor);
+        Ok(())
+    }
+
     /// Run all direct TTL cleanup before any operation in this batch is built.
     pub(crate) fn prepare_time_range_ttl(
         &self,
@@ -463,477 +553,42 @@ impl DocumentOperationType<'_> {
             }
             // These write to system contracts.
             Self::AddWithdrawalDocument { .. } | Self::DocumentHistory { .. } => Ok(()),
+            // An erase acts on a document whose delete already removed every
+            // index reference, so there is nothing left to drain.
+            Self::EraseDocument { .. } => Ok(()),
         }
-    }
-
-    /// Converts a member of a batch whose document TTL cleanup is complete against the operations
-    /// the batch built before it, and appends its own to them (protocol version 15,
-    /// `apply_drive_operations` 2). Every document insert, update and deletion is built with the
-    /// batch's earlier operations as pending: a deletion does not take a tree an earlier write
-    /// of the batch fills for empty, two deletions that empty a tree together remove it, and an
-    /// insert into a tree an earlier deletion of the batch empties keeps the tree.
-    /// `into_low_level_drive_operations_after_ttl_drain` builds an operation on its own.
-    pub(crate) fn append_low_level_drive_operations_after_ttl_drain(
-        self,
-        drive: &Drive,
-        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
-        block_info: &BlockInfo,
-        batch_operations: &mut Vec<LowLevelDriveOperation>,
-        transaction: TransactionArg,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
-        match self {
-            DocumentOperationType::AddDocument {
-                owned_document_info,
-                contract_info,
-                document_type_info,
-                override_document,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = document_type_info.resolve(contract)?;
-                let operations = drive.add_document_for_contract_operations_without_ttl_drain(
-                    DocumentAndContractInfo {
-                        owned_document_info,
-                        contract,
-                        document_type,
-                    },
-                    override_document,
-                    block_info,
-                    &mut Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-            }
-            DocumentOperationType::UpdateDocument {
-                owned_document_info,
-                contract_info,
-                document_type_info,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = document_type_info.resolve(contract)?;
-                let operations = drive.update_document_for_contract_operations_without_ttl_drain(
-                    DocumentAndContractInfo {
-                        owned_document_info,
-                        contract,
-                        document_type,
-                    },
-                    block_info,
-                    &mut Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-            }
-            DocumentOperationType::AddDocumentAndDeleteConsumed {
-                owned_document_info,
-                contract_info,
-                document_type_info,
-                consumed_documents,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = document_type_info.resolve(contract)?;
-                let operations = drive.add_document_for_contract_operations_without_ttl_drain(
-                    DocumentAndContractInfo {
-                        owned_document_info,
-                        contract,
-                        document_type,
-                    },
-                    false,
-                    block_info,
-                    &mut Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-                for (document_id, document_type_name) in consumed_documents {
-                    let consumed_document_type =
-                        DocumentTypeInfo::DocumentTypeName(document_type_name).resolve(contract)?;
-                    let operations = drive.force_delete_document_for_contract_operations(
-                        document_id,
-                        contract,
-                        consumed_document_type,
-                        Some(&mut *batch_operations),
-                        estimated_costs_only_with_layer_info,
-                        block_info.time_ms,
-                        transaction,
-                        platform_version,
-                    )?;
-                    batch_operations.extend(operations);
-                }
-            }
-            // As `AddDocumentAndDeleteConsumed`, each consumed document deleted from what its
-            // lookup read when the read was kept.
-            DocumentOperationType::AddDocumentAndDeleteReadConsumed {
-                owned_document_info,
-                contract_info,
-                document_type_info,
-                consumed_documents,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = document_type_info.resolve(contract)?;
-                let operations = drive.add_document_for_contract_operations_without_ttl_drain(
-                    DocumentAndContractInfo {
-                        owned_document_info,
-                        contract,
-                        document_type,
-                    },
-                    false,
-                    block_info,
-                    &mut Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-                for consumed_document in consumed_documents {
-                    let consumed_document_type = DocumentTypeInfo::DocumentTypeName(
-                        consumed_document.document_type_name.clone(),
-                    )
-                    .resolve(contract)?;
-                    let operations = force_delete_consumed_document_operations(
-                        drive,
-                        consumed_document,
-                        contract,
-                        consumed_document_type,
-                        Some(&mut *batch_operations),
-                        estimated_costs_only_with_layer_info,
-                        block_info,
-                        transaction,
-                        platform_version,
-                    )?;
-                    batch_operations.extend(operations);
-                }
-            }
-            DocumentOperationType::DeleteDocument {
-                document_id,
-                contract_info,
-                document_type_info,
-            } => {
-                Self::append_deletion(
-                    drive,
-                    document_id,
-                    contract_info,
-                    document_type_info,
-                    false,
-                    estimated_costs_only_with_layer_info,
-                    block_info,
-                    batch_operations,
-                    transaction,
-                    platform_version,
-                )?;
-            }
-            DocumentOperationType::ForceDeleteDocument {
-                document_id,
-                contract_info,
-                document_type_info,
-            } => {
-                Self::append_deletion(
-                    drive,
-                    document_id,
-                    contract_info,
-                    document_type_info,
-                    true,
-                    estimated_costs_only_with_layer_info,
-                    block_info,
-                    batch_operations,
-                    transaction,
-                    platform_version,
-                )?;
-            }
-            // As `ForceDeleteDocument`, from what the consuming create's lookup read when the read
-            // was kept.
-            DocumentOperationType::ForceDeleteReadDocument {
-                consumed_document,
-                contract_info,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = DocumentTypeInfo::DocumentTypeName(
-                    consumed_document.document_type_name.clone(),
-                )
-                .resolve(contract)?;
-                let operations = force_delete_consumed_document_operations(
-                    drive,
-                    consumed_document,
-                    contract,
-                    document_type,
-                    Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    block_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-            }
-            DocumentOperationType::DeleteIndexOnlyDocument {
-                document_id,
-                owner_id,
-                data,
-                contract_info,
-                document_type_info,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = document_type_info.resolve(contract)?;
-                let document = Drive::index_only_document_from_values(document_id, owner_id, data)?;
-                let operations = drive
-                    .delete_index_only_document_for_contract_operations_without_ttl_drain(
-                        document,
-                        contract,
-                        document_type,
-                        Some(&mut *batch_operations),
-                        estimated_costs_only_with_layer_info,
-                        block_info.time_ms,
-                        transaction,
-                        platform_version,
-                    )?;
-                batch_operations.extend(operations);
-            }
-            // A group of operations for one document type: each built against the batch's
-            // operations so far, the group's earlier ones included.
-            DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType {
-                document_operations,
-            } => {
-                let DocumentOperationsForContractDocumentType {
-                    operations,
-                    contract,
-                    document_type,
-                } = document_operations;
-                for document_operation in operations {
-                    let operations = match document_operation {
-                        DocumentOperation::AddOperation {
-                            owned_document_info,
-                            override_document,
-                        } => drive.add_document_for_contract_operations_without_ttl_drain(
-                            DocumentAndContractInfo {
-                                owned_document_info,
-                                contract,
-                                document_type,
-                            },
-                            override_document,
-                            block_info,
-                            &mut Some(&mut *batch_operations),
-                            estimated_costs_only_with_layer_info,
-                            transaction,
-                            platform_version,
-                        )?,
-                        DocumentOperation::UpdateOperation(UpdateOperationInfo {
-                            document,
-                            serialized_document,
-                            owner_id,
-                            storage_flags,
-                        }) => {
-                            let document_info =
-                                if let Some(serialized_document) = serialized_document {
-                                    DocumentRefAndSerialization((
-                                        document,
-                                        serialized_document,
-                                        storage_flags,
-                                    ))
-                                } else {
-                                    DocumentRefInfo((document, storage_flags))
-                                };
-                            drive.update_document_for_contract_operations_without_ttl_drain(
-                                DocumentAndContractInfo {
-                                    owned_document_info: OwnedDocumentInfo {
-                                        document_info,
-                                        owner_id,
-                                    },
-                                    contract,
-                                    document_type,
-                                },
-                                block_info,
-                                &mut Some(&mut *batch_operations),
-                                estimated_costs_only_with_layer_info,
-                                transaction,
-                                platform_version,
-                            )?
-                        }
-                    };
-                    batch_operations.extend(operations);
-                }
-            }
-            DocumentOperationType::AddContestedDocument {
-                owned_document_info,
-                contested_document_resource_vote_poll,
-                contract_info,
-                document_type_info,
-                insert_without_check,
-                also_insert_vote_poll_stored_info,
-            } => {
-                let contract_resolved_info = contract_info.resolve(
-                    drive,
-                    block_info,
-                    transaction,
-                    batch_operations,
-                    platform_version,
-                )?;
-                let contract = contract_resolved_info.as_ref();
-                let document_type = document_type_info.resolve(contract)?;
-                let operations = drive.add_contested_document_for_contract_operations(
-                    DocumentAndContractInfo {
-                        owned_document_info,
-                        contract,
-                        document_type,
-                    },
-                    contested_document_resource_vote_poll,
-                    insert_without_check,
-                    block_info,
-                    also_insert_vote_poll_stored_info,
-                    &mut Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-            }
-            DocumentOperationType::AddWithdrawalDocument {
-                owned_document_info,
-            } => {
-                let contract = drive
-                    .cache
-                    .system_data_contracts
-                    .load_withdrawals(platform_version)?;
-                let document_type = contract
-                    .document_type_for_name(withdrawal::NAME)
-                    .map_err(ProtocolError::DataContractError)?;
-                let operations = drive.add_document_for_contract_operations_without_ttl_drain(
-                    DocumentAndContractInfo {
-                        owned_document_info,
-                        contract: &contract,
-                        document_type,
-                    },
-                    false,
-                    block_info,
-                    &mut Some(&mut *batch_operations),
-                    estimated_costs_only_with_layer_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-            }
-            // A document history entry is built as before. Its API takes no earlier operations,
-            // and none can share its trees: a transition records at most one entry, keyed by its
-            // signer's nonce, and a batch carries one transition
-            // (`SystemLimits::max_transitions_in_documents_batch`). Listed rather than matched
-            // with a wildcard, so a new operation type has to decide how it is built.
-            operation @ DocumentOperationType::DocumentHistory { .. } => {
-                let operations = operation.into_low_level_drive_operations_after_ttl_drain(
-                    drive,
-                    estimated_costs_only_with_layer_info,
-                    block_info,
-                    transaction,
-                    platform_version,
-                )?;
-                batch_operations.extend(operations);
-            }
-        }
-        Ok(())
-    }
-
-    /// Appends the deletion of `document_id`, built against the batch's operations so far;
-    /// `force` skips the owner's `canBeDeleted` guard (`ForceDeleteDocument`).
-    #[allow(clippy::too_many_arguments)]
-    fn append_deletion(
-        drive: &Drive,
-        document_id: Identifier,
-        contract_info: DataContractInfo,
-        document_type_info: DocumentTypeInfo,
-        force: bool,
-        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
-        block_info: &BlockInfo,
-        batch_operations: &mut Vec<LowLevelDriveOperation>,
-        transaction: TransactionArg,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
-        let contract_resolved_info = contract_info.resolve(
-            drive,
-            block_info,
-            transaction,
-            batch_operations,
-            platform_version,
-        )?;
-        let contract = contract_resolved_info.as_ref();
-        let document_type = document_type_info.resolve(contract)?;
-        let operations = if force {
-            drive.force_delete_document_for_contract_operations(
-                document_id,
-                contract,
-                document_type,
-                Some(&mut *batch_operations),
-                estimated_costs_only_with_layer_info,
-                block_info.time_ms,
-                transaction,
-                platform_version,
-            )?
-        } else {
-            drive.delete_document_for_contract_operations_without_ttl_drain(
-                document_id,
-                contract,
-                document_type,
-                Some(&mut *batch_operations),
-                estimated_costs_only_with_layer_info,
-                block_info.time_ms,
-                transaction,
-                platform_version,
-            )?
-        };
-        batch_operations.extend(operations);
-        Ok(())
     }
 
     pub(crate) fn into_low_level_drive_operations_after_ttl_drain(
         self,
         drive: &Drive,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        previous_batch_operations: Option<&mut Vec<LowLevelDriveOperation>>,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
+        // Whether every document operation is built against the batch's earlier operations
+        // (`lower_document_operation` 1, protocol version 16), or only a delete of a type that
+        // keeps history (0).
+        let builds_against_batch = match platform_version
+            .drive
+            .methods
+            .batch_operations
+            .lower_document_operation
+        {
+            0 => false,
+            1 => true,
+            version => {
+                return Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                    method:
+                        "DocumentOperationType::into_low_level_drive_operations_after_ttl_drain"
+                            .to_string(),
+                    known_versions: vec![0, 1],
+                    received: version,
+                }))
+            }
+        };
         match self {
             DocumentOperationType::AddDocument {
                 owned_document_info,
@@ -961,7 +616,7 @@ impl DocumentOperationType<'_> {
                     document_and_contract_info,
                     override_document,
                     block_info,
-                    &mut None,
+                    &mut previous_batch_operations.filter(|_| builds_against_batch),
                     estimated_costs_only_with_layer_info,
                     transaction,
                     platform_version,
@@ -1059,7 +714,7 @@ impl DocumentOperationType<'_> {
                     .update_document_for_contract_operations_without_ttl_drain(
                         document_and_contract_info,
                         block_info,
-                        &mut None,
+                        &mut previous_batch_operations.filter(|_| builds_against_batch),
                         estimated_costs_only_with_layer_info,
                         transaction,
                         platform_version,
@@ -1133,9 +788,10 @@ impl DocumentOperationType<'_> {
                         document_id,
                         contract,
                         consumed_document_type,
+                        block_info,
+                        None,
                         Some(&mut drive_operations),
                         estimated_costs_only_with_layer_info,
-                        block_info.time_ms,
                         transaction,
                         platform_version,
                     )?;
@@ -1199,6 +855,56 @@ impl DocumentOperationType<'_> {
             }
             DocumentOperationType::DeleteDocument {
                 document_id,
+                deleter_id,
+                contract_info,
+                document_type_info,
+            } => {
+                let mut drive_operations: Vec<LowLevelDriveOperation> = vec![];
+                let contract_resolved_info = contract_info.resolve(
+                    drive,
+                    block_info,
+                    transaction,
+                    &mut drive_operations,
+                    platform_version,
+                )?;
+                let contract = contract_resolved_info.as_ref();
+                let document_type = document_type_info.resolve(contract)?;
+                let previous_batch_operations =
+                    if builds_against_batch || document_type.documents_keep_history() {
+                        previous_batch_operations
+                    } else {
+                        None
+                    };
+
+                let mut operations = drive
+                    .delete_document_for_contract_operations_without_ttl_drain(
+                        document_id,
+                        contract,
+                        document_type,
+                        block_info,
+                        deleter_id,
+                        previous_batch_operations,
+                        estimated_costs_only_with_layer_info,
+                        transaction,
+                        platform_version,
+                    )?;
+                // Protocols through 14 return only the delete's operations.
+                // Generation 1 deletes retain the contract fetch they bill.
+                if platform_version
+                    .drive
+                    .methods
+                    .document
+                    .delete
+                    .delete_document_for_contract_operations
+                    == 0
+                {
+                    return Ok(operations);
+                }
+                drive_operations.append(&mut operations);
+                Ok(drive_operations)
+            }
+            DocumentOperationType::EraseDocument {
+                document_id,
                 contract_info,
                 document_type_info,
             } => {
@@ -1213,16 +919,17 @@ impl DocumentOperationType<'_> {
                 let contract = contract_resolved_info.as_ref();
                 let document_type = document_type_info.resolve(contract)?;
 
-                drive.delete_document_for_contract_operations_without_ttl_drain(
+                let mut operations = drive.erase_document_for_contract_operations(
                     document_id,
                     contract,
                     document_type,
-                    None,
+                    block_info,
                     estimated_costs_only_with_layer_info,
-                    block_info.time_ms,
                     transaction,
                     platform_version,
-                )
+                )?;
+                drive_operations.append(&mut operations);
+                Ok(drive_operations)
             }
             DocumentOperationType::ForceDeleteDocument {
                 document_id,
@@ -1240,15 +947,25 @@ impl DocumentOperationType<'_> {
                 let contract = contract_resolved_info.as_ref();
                 let document_type = document_type_info.resolve(contract)?;
 
+                // Only history deletes use pending siblings to share the lazy lifecycle container.
+                // Released force-delete handlers refuse history types.
+                let previous_batch_operations =
+                    if builds_against_batch || document_type.documents_keep_history() {
+                        previous_batch_operations
+                    } else {
+                        None
+                    };
+
                 // The deletion a document's own owner runs, without its `canBeDeleted` guard;
                 // it removes the expirations tree entry of a type with a `ttl` itself.
                 drive.force_delete_document_for_contract_operations(
                     document_id,
                     contract,
                     document_type,
+                    block_info,
                     None,
+                    previous_batch_operations,
                     estimated_costs_only_with_layer_info,
-                    block_info.time_ms,
                     transaction,
                     platform_version,
                 )
@@ -1271,12 +988,21 @@ impl DocumentOperationType<'_> {
                 )
                 .resolve(contract)?;
 
+                // Only history deletes use pending siblings to share the lazy lifecycle container.
+                // Released force-delete handlers refuse history types.
+                let previous_batch_operations =
+                    if builds_against_batch || document_type.documents_keep_history() {
+                        previous_batch_operations
+                    } else {
+                        None
+                    };
+
                 force_delete_consumed_document_operations(
                     drive,
                     consumed_document,
                     contract,
                     document_type,
-                    None,
+                    previous_batch_operations,
                     estimated_costs_only_with_layer_info,
                     block_info,
                     transaction,
@@ -1324,6 +1050,9 @@ impl DocumentOperationType<'_> {
                     document_type,
                 } = document_operations;
 
+                // A group is built against its own operations alone, at every
+                // `lower_document_operation`: an insert built against the batch can rewrite the
+                // batch's earlier operations, so the group's could not be told apart from them.
                 let mut drive_operations = vec![];
                 for document_operation in operations {
                     match document_operation {

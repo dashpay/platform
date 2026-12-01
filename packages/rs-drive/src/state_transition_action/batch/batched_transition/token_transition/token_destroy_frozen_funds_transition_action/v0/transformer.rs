@@ -90,13 +90,11 @@ impl TokenDestroyFrozenFundsTransitionActionV0 {
             platform_version,
         )?;
 
-        let mut fee_result = Drive::calculate_fee(
+        let mut fee_result = drive.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            drive.config.epochs_per_era,
             platform_version,
-            None,
         )?;
 
         let Some(token_amount) = maybe_token_amount else {
@@ -249,13 +247,11 @@ impl TokenDestroyFrozenFundsTransitionActionV0 {
             platform_version,
         )?;
 
-        let mut fee_result = Drive::calculate_fee(
+        let mut fee_result = drive.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            drive.config.epochs_per_era,
             platform_version,
-            None,
         )?;
 
         let Some(token_amount) = maybe_token_amount else {
@@ -338,7 +334,7 @@ impl TokenDestroyFrozenFundsTransitionActionV0 {
 
 /// The frozen identity's open listings a destroy takes with its balance, with the token market
 /// contract their `ask` documents are deleted from; `None` when there are none. From protocol
-/// version 15 the listings are destroyed with the balance, as what they hold sits in escrow, out
+/// version 16 the listings are destroyed with the balance, as what they hold sits in escrow, out
 /// of the balance's reach; earlier versions read none. The read is billed to `fee_result`.
 ///
 /// A group destroy reads them at the signature that proposes it, whose event records the amount,
@@ -359,7 +355,7 @@ fn read_frozen_listings(
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<Option<FrozenListings>, Error> {
-    // Before protocol version 15 there are no listings to destroy, and nothing is read: the
+    // Before protocol version 16 there are no listings to destroy, and nothing is read: the
     // frozen balance alone is destroyed, as it always was.
     if platform_version
         .drive

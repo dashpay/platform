@@ -13,15 +13,17 @@ mod token_destroy_frozen_funds_tests {
         destroy_frozen_funds_of_a_frozen_identity(PlatformVersion::latest()).await;
     }
 
-    /// The destroy at protocol version 14, which mainnet runs: the shared transformer reads no
-    /// listings there (`fetch_frozen_listings` is `None`, and reading them would fail with
-    /// `VersionNotActive`), and the frozen balance alone is burned.
+    /// The destroy at protocol versions 14 and 15, which the released lines run: the shared
+    /// transformer reads no listings there (`fetch_frozen_listings` is `None`, and reading them
+    /// would fail with `VersionNotActive`), and the frozen balance alone is burned.
     #[tokio::test]
-    async fn should_destroy_frozen_funds_through_the_transformer_at_protocol_version_14() {
-        destroy_frozen_funds_of_a_frozen_identity(
-            PlatformVersion::get(14).expect("expected protocol version 14"),
-        )
-        .await;
+    async fn should_destroy_frozen_funds_through_the_transformer_before_protocol_version_16() {
+        for protocol_version in [14, 15] {
+            destroy_frozen_funds_of_a_frozen_identity(
+                PlatformVersion::get(protocol_version).expect("expected the protocol version"),
+            )
+            .await;
+        }
     }
 
     /// Mints 5,000 to a second identity, freezes it and destroys its frozen funds at
