@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **62**
+Capabilities tracked: **64**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 41 | 19 | 1 | 1 |
-| Swift | Example app | 7 | 40 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 7 | 1 |
-| Kotlin | Example app | 7 | 35 | 9 | 11 |
+| Swift | SDK | 43 | 19 | 1 | 1 |
+| Swift | Example app | 8 | 41 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 9 | 1 |
+| Kotlin | Example app | 7 | 35 | 11 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 40 |
-| Kotlin | 9 | 18 | 35 |
+| Swift | 2 | 20 | 42 |
+| Kotlin | 9 | 18 | 37 |
 
 ## Capability status
 
@@ -38,6 +38,7 @@ Capabilities tracked: **62**
 | `dashpay.private_contact_request_scan_state` | partial / partial / required | partial / not-applicable / required |
 | `identity.asset_lock_resume` | supported / partial / required | partial / partial / required |
 | `core.compact_filter_rescan` | supported / partial / not_applicable | partial / partial / not_applicable |
+| `dpns.contest_fund_to_join` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
 | `dpns.contested_names_by_identity` | supported / partial / not_applicable | partial / partial / required |
 | `dpns.give_up_name` | supported / partial / required | supported / partial / required |
 | `persistence.sync_fault_latch` | supported / not-applicable / not_applicable | supported / not-applicable / not_applicable |
@@ -55,6 +56,7 @@ Capabilities tracked: **62**
 | `documents.private_document_entry_create` | partial / partial / required | partial / partial / required |
 | `tokens.config_update_refreshed_contract` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `tokens.marketplace_trade_mode_update` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
+| `tokens.config_update_simple_values` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `tokens.max_supply_proposal_discovery` | partial / partial / not_applicable | partial / partial / not_applicable |
 | `core.immature_balance_display` | supported / supported / not_applicable | supported / supported / not_applicable |
 | `security.key_security_policy_alias_split` | not-applicable / not-applicable / not_applicable | supported / supported / tested |
