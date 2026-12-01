@@ -1,7 +1,9 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::DPPVersion;
-use crate::version::drive_abci_versions::drive_abci_validation_versions::v13::DRIVE_ABCI_VALIDATION_VERSIONS_V13;
+use crate::version::drive_abci_versions::drive_abci_validation_versions::{
+    DriveAbciStateTransitionValidationVersions, DriveAbciValidationVersions,
+};
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::PlatformVersion;
@@ -23,7 +25,18 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
         ..PLATFORM_V16.dpp
     },
     drive_abci: DriveAbciVersion {
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V13,
+        validation_and_processing: DriveAbciValidationVersions {
+            state_transitions: DriveAbciStateTransitionValidationVersions {
+                // Checks the leaves of shared roles on contract create and update; the slot
+                // joins protocol version 16's validation table when permissions activate
+                data_contract_reference_validation: 1,
+                ..PLATFORM_V16
+                    .drive_abci
+                    .validation_and_processing
+                    .state_transitions
+            },
+            ..PLATFORM_V16.drive_abci.validation_and_processing
+        },
         ..PLATFORM_V16.drive_abci
     },
     system_limits: SYSTEM_LIMITS_V6,
