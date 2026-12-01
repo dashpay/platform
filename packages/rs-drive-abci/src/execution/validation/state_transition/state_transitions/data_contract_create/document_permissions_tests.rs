@@ -1067,3 +1067,45 @@ async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
         result => panic!("expected a paid refusal of the new use, got {result:?}"),
     }
 }
+
+/// A where entry another contract's type cannot hold is refused with the same structured error
+/// whether a type names the role or not: the referring property is named bare, as the property
+/// it is, in both.
+#[tokio::test]
+async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_or_not() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let with_alias = |named: bool| {
+        let mut leaf = profile_by_owner();
+        leaf["where"] = json!({ "ghost": "alias" });
+        let mut contract = club_naming(registry, leaf);
+        let event = &mut contract["documentSchemas"]["event"];
+        event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 2 });
+        event["required"] = json!(["title", "startsAt", "alias"]);
+        event["immutable"] = json!(["alias"]);
+        if !named {
+            if let Some(permissions) = event["permissions"].as_object_mut() {
+                permissions.remove("registeredPost");
+            }
+        }
+        contract
+    };
+    for (nonce, named) in [(2u64, true), (3, false)] {
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&with_alias(named)), nonce).await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(
+                        StateError::ReferencedDocumentPropertyAgreementInvalidError(error),
+                    ),
+                ..
+            } => {
+                assert_eq!(error.referring_property(), "alias", "named: {named}");
+                assert_eq!(error.referenced_property(), "ghost", "named: {named}");
+            }
+            result => panic!("named: {named}: expected a refused where entry, got {result:?}"),
+        }
+    }
+}

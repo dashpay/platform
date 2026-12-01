@@ -54,6 +54,7 @@ use crate::document::property_names::{CREATOR_ID, OWNER_ID};
 use crate::version::PlatformVersion;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// The contract-wide registration checks of document permissions, versioned on
 /// `validate_permissions`: `None` refuses nothing, on versions that parse no permissions.
@@ -357,13 +358,44 @@ struct SourceContract<'a> {
 }
 
 /// A `where` entry of a role leaf that cannot hold on the side it reads of the found document:
-/// the entry as written (the value it compares the property with, or its condition), the
-/// property of the found document it reads, and why.
+/// the entry, the property of the found document it reads, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleWhereRefusal {
-    pub entry: String,
+    pub entry: RoleWhereEntry,
     pub referenced: String,
     pub reason: String,
+}
+
+/// The `where` entry of a [`RoleWhereRefusal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleWhereEntry {
+    /// An equality, by the value it compares the found document's property with: a property of
+    /// the acted-on document, or `$ownerId`, the slot holding the acting identity.
+    Equality(String),
+    /// Any other condition, as written.
+    Condition(String),
+}
+
+impl RoleWhereEntry {
+    /// The referring side as a structured error names it: the property, or the writer slot, an
+    /// equality compares with, or the condition as written.
+    pub fn referring(&self) -> &str {
+        match self {
+            RoleWhereEntry::Equality(referring) | RoleWhereEntry::Condition(referring) => referring,
+        }
+    }
+}
+
+impl fmt::Display for RoleWhereEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RoleWhereEntry::Equality(referring) if referring == OWNER_ID => {
+                write!(f, "\"{ACTOR_ID}\"")
+            }
+            RoleWhereEntry::Equality(referring) => write!(f, "\"{referring}\""),
+            RoleWhereEntry::Condition(condition) => write!(f, "{condition}"),
+        }
+    }
 }
 
 /// Why a `where` entry of the role leaf `leaf` cannot hold on the side it reads of `source`, the
@@ -384,7 +416,7 @@ pub fn role_where_referenced_side_error(
 ) -> Result<Option<RoleWhereRefusal>, DataContractError> {
     const FLOATS: &str =
         "the referenced typed array holds floats, which a where entry does not compare";
-    let refusal = |entry: String, referenced: &str, reason: &str| {
+    let refusal = |entry: RoleWhereEntry, referenced: &str, reason: &str| {
         Some(RoleWhereRefusal {
             entry,
             referenced: referenced.to_string(),
@@ -392,11 +424,7 @@ pub fn role_where_referenced_side_error(
         })
     };
     for (referring, referenced) in leaf.property_agreement().into_iter().flatten() {
-        let entry = if referring == OWNER_ID {
-            format!("\"{ACTOR_ID}\"")
-        } else {
-            format!("\"{referring}\"")
-        };
+        let entry = RoleWhereEntry::Equality(referring.clone());
         if referenced.starts_with('$') && !is_referenced_system_agreement_property(referenced) {
             return Ok(refusal(
                 entry,
@@ -429,7 +457,7 @@ pub fn role_where_referenced_side_error(
         }
     }
     for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
-        let entry = condition.to_string();
+        let entry = RoleWhereEntry::Condition(condition.to_string());
         if let Some(reason) = unread_side_error(source, referenced, source_records_creator_id) {
             return Ok(refusal(entry, referenced, reason));
         }

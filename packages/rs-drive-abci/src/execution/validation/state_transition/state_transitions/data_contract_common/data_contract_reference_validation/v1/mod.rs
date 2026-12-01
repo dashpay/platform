@@ -890,7 +890,7 @@ fn referenced_where_error_v1(
         Some(refusal) => SimpleConsensusValidationResult::new_with_error(
             ReferencedDocumentPropertyAgreementInvalidError::new(
                 declaration_path.to_string(),
-                refusal.entry,
+                refusal.entry.referring().to_string(),
                 refusal.referenced,
                 refusal.reason,
             )
