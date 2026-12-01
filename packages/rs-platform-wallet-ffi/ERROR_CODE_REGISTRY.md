@@ -119,7 +119,7 @@ These are shipped ABI. Do not renumber.
 | 98 | `NotFound` | Sentinel — `Option` returned as an error |
 | 99 | `ErrorUnknown` | Sentinel — unmapped/flattened errors |
 
-**Next allocatable integer: 91**: 27–90 are all claimed (27, 29, 31, 34–42
+**Next allocatable integer: 93**: 27–92 are all claimed (27, 29, 31, 34–42
 and 46 merged; 83–87 released in v5.1.0; 43–45 proposed by active #4313 at head `0302b188ab`; 47 and
 48 proposed by active #4356 (47 renumbered from 42, 48 from 43 — see their
 rows below); 49–54 proposed by active #4586 (the persister
@@ -149,7 +149,10 @@ shielded Clear refusal; 85–87 released in v5.1.0 (the shielded tips branch) fo
 `ErrorShieldedMerkleWitnessUnavailable`; 89 and 90 proposed by #5931 for
 the unbound identity top-up's recipient (`ErrorAssetLockRecipientUnknown`,
 `ErrorAssetLockConsumptionUnknown`, rows below; it held 81 and 82, which
-#5865 and #5647 also held); 28, 30,
+#5865 and #5647 also held; #6373 also proposes 89, for
+`ErrorWithdrawalAmountOutOfRange`, and moves to 92 if this PR merges first); 91 held
+by #5853 (`ErrorShieldedIdentityCreateInputsConsumed`) with no row here yet; 92
+held for #6373's `ErrorWithdrawalAmountOutOfRange`; 28, 30,
 32 and 33 reserved). **28, 30,
 32 and 33 are RESERVED, not free**: 28 and 30 were vacated when the
 reservation trio moved to 34–36; 32 and 33 lapsed when their in-repo owners

@@ -2159,24 +2159,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 None,
             )
             .await
-            .map_err(|error| match error {
-                PlatformWalletError::WalletNotFound(_)
-                | PlatformWalletError::AssetLockProofWait(_) => {
-                    tracing::warn!(
-                        %out_point,
-                        %error,
-                        "asset lock accepted by the network, but its wallet or row was \
-                         removed before the status write"
-                    );
-                    PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
-                        "asset lock {out_point} was sent, but wallet {} or its row was removed \
-                         before the send was recorded; resume it instead of funding another: \
-                         {error}",
-                        hex::encode(self.wallet_id)
-                    ))
-                }
-                other => other,
-            })?;
+            .map_err(|error| self.after_acceptance(&out_point, "the send was recorded", error))?;
         if let Some(cs_broadcast) = advanced {
             self.queue_asset_lock_changeset(cs_broadcast);
         }
@@ -2188,7 +2171,54 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// wait for the InstantSend/ChainLock proof of an already-broadcast asset
     /// lock, upgrade it when Platform would reject it, and attach it to the
     /// tracked row.
+    ///
+    /// Every caller has had the lock accepted by the network, so a missing
+    /// wallet or row (or a failed lookup of it) here is reported as the
+    /// unknown outcome [`PlatformWalletError::TransactionBroadcastUnconfirmed`],
+    /// never as `WalletNotFound`, which reads as nothing sent. A finality
+    /// timeout and a confirmed use keep their own errors.
     pub(crate) async fn wait_for_funded_asset_lock_proof(
+        &self,
+        out_point: &OutPoint,
+        account_index: u32,
+    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+        self.wait_for_accepted_asset_lock_proof(out_point, account_index)
+            .await
+            .map_err(|error| self.after_acceptance(out_point, "its proof was recorded", error))
+    }
+
+    /// Converts an error met after the network accepted `out_point`.
+    ///
+    /// `WalletNotFound` and `AssetLockProofWait` (the row is gone, or could
+    /// not be read) mean the wallet or its row was removed or unreadable while
+    /// the lock was already out, so they become the unknown outcome
+    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`]: a retry that
+    /// funds another lock would pay twice. Every other error is kept.
+    fn after_acceptance(
+        &self,
+        out_point: &OutPoint,
+        before: &str,
+        error: PlatformWalletError,
+    ) -> PlatformWalletError {
+        match error {
+            PlatformWalletError::WalletNotFound(_) | PlatformWalletError::AssetLockProofWait(_) => {
+                tracing::warn!(
+                    %out_point,
+                    %error,
+                    "asset lock accepted by the network, but its wallet or row was \
+                     removed or unreadable before {before}"
+                );
+                PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
+                    "asset lock {out_point} was sent, but wallet {} or its row was removed \
+                     before {before}; resume it instead of funding another: {error}",
+                    hex::encode(self.wallet_id)
+                ))
+            }
+            other => other,
+        }
+    }
+
+    async fn wait_for_accepted_asset_lock_proof(
         &self,
         out_point: &OutPoint,
         account_index: u32,
@@ -4397,6 +4427,53 @@ mod tests {
             ),
             "unexpected error: {error:?}"
         );
+    }
+
+    /// The proof wait after an accepted send reports a removed row or
+    /// wallet as the unknown outcome too, not as not found: the lock is out,
+    /// and a retry that funds another would pay twice.
+    #[tokio::test]
+    async fn should_not_report_an_accepted_lock_as_not_found_while_awaiting_its_proof() {
+        for remove_wallet in [false, true] {
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let (manager, signer, _persistence) = funded_asset_lock_manager(broadcaster).await;
+            let (_path, out_point) = manager
+                .broadcast_funded_asset_lock(
+                    1_000_000,
+                    0,
+                    AssetLockFundingType::IdentityRegistration,
+                    0,
+                    &signer,
+                )
+                .await
+                .expect("the send is accepted");
+            {
+                let mut wm = manager.wallet_manager.write().await;
+                if remove_wallet {
+                    wm.remove_wallet(&manager.wallet_id)
+                        .expect("wallet removed");
+                } else {
+                    wm.get_wallet_info_mut(&manager.wallet_id)
+                        .expect("wallet present")
+                        .tracked_asset_locks
+                        .remove(&out_point)
+                        .expect("row present");
+                }
+            }
+
+            let error = manager
+                .wait_for_funded_asset_lock_proof(&out_point, 0)
+                .await
+                .expect_err("the proof wait finds no wallet or row");
+            assert!(
+                matches!(
+                    &error,
+                    PlatformWalletError::TransactionBroadcastUnconfirmed(message)
+                        if message.contains("was sent")
+                ),
+                "remove_wallet={remove_wallet}: unexpected error: {error:?}"
+            );
+        }
     }
 
     /// A caller cancelled while an abandon's generation check waits on the
