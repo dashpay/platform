@@ -51,6 +51,7 @@ run time: which switches exist at a protocol version is
 | `KeyTypeBip13ScriptHash` | Adding a key of that type (it signs nothing). |
 | `KeyTypeEddsa25519Hash160` | Adding a key of that type (it signs nothing). |
 | `ShieldedPools` | Every state transition that carries a shielded bundle, for the credit pool or for a token's pool, whichever way the value moves: shielding, shielded transfers, unshielding, shielded withdrawals, identities created or topped up from the pool, and in a batch the token actions on a token's pool and documents paid for from one. |
+| `AssetLockFunding` | Every state transition funded by an asset lock: creating an identity from one, topping an identity up from one, funding platform addresses from one and shielding one. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.
@@ -59,7 +60,8 @@ Things worth knowing before anyone flips one:
 
 - **"ECDSA is broken" is three switches**: both ECDSA key types and
   `PlatformAddressSpends`, because platform addresses are spent with ECDSA
-  signatures that are not identity keys.
+  signatures that are not identity keys. A fourth, `AssetLockFunding`, stops
+  the ECDSA signature of the one-time key that claims an asset lock.
 - **A key type that goes off freezes every identity whose keys are all of that
   type.** Such an identity cannot sign the update that would add a key of
   another type. Bringing it back takes a protocol version with a recovery path.
@@ -78,6 +80,18 @@ Things worth knowing before anyone flips one:
   version turns them back on or gives a way out.
 - **A refused shielded transition costs nothing**: the switch is checked before
   the bundle's proof, and an asset lock that was to be shielded stays unspent.
+- **`AssetLockFunding` closes the way in from Dash Core**, as
+  `StopTransfersToCore` closes the way out. It is for a flaw in how an asset
+  lock is checked, which would make credits no Dash was locked for. Credits
+  already on Platform keep moving: identities are still created and topped up
+  from platform addresses and from the shielded pool.
+- **A refused asset lock is not used.** The switch is checked before the proof
+  is, so the same lock funds a transition once the pause ends. Dash that was
+  locked on Core during a pause waits until then. If the switch goes off, it
+  waits for the protocol version that turns funding back on, and until then no
+  new credits enter Platform.
+- **What Core pays Platform in a block is not gated.** It is consensus, like
+  everything a block does by itself.
 
 ## Flipping a switch
 
