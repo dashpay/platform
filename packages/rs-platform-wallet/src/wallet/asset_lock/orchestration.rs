@@ -695,6 +695,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     identity_index: actual_identity_index,
                     status,
                     identity_recipient: recorded_identity,
+                    ..
                 } = self
                     .tracked_resume_metadata(&out_point)
                     .await
@@ -907,6 +908,7 @@ mod tests {
             identity_index: 0,
             status,
             identity_recipient,
+            shielded_recipient: None,
         };
         let unbound = AssetLockFundingType::IdentityTopUpNotBound;
 

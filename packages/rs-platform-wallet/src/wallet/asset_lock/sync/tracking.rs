@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
+use crate::changeset::changeset::ShieldedRecipientRaw;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
@@ -926,6 +927,7 @@ pub(crate) struct TrackedResumeMetadata {
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
+    pub shielded_recipient: Option<ShieldedRecipientRaw>,
 }
 
 impl TrackedResumeMetadata {
@@ -935,16 +937,20 @@ impl TrackedResumeMetadata {
             identity_index: lock.identity_index,
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
+            shielded_recipient: lock.shielded_recipient,
         }
     }
 
     /// Whether `other` is the lock this row was, as far as a resume's
-    /// authorization can tell: same role, same index, same recipient.
-    /// Status is left out; it is what a resume moves.
+    /// authorization can tell: same role, same index, same identity or
+    /// shielded recipient. Status is left out; it is what a resume moves.
+    /// The transaction is left out too: a row at the same outpoint carries
+    /// the same txid, so the same transaction.
     pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
         self.funding_type == other.funding_type
             && self.identity_index == other.identity_index
             && self.identity_recipient == other.identity_recipient
+            && self.shielded_recipient == other.shielded_recipient
     }
 }
 

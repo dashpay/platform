@@ -2057,6 +2057,7 @@ mod tests {
     use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
     use crate::changeset::{
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+        SHIELDED_RECIPIENT_SIZE,
     };
     use crate::error::PlatformWalletError;
     use crate::test_support::{
@@ -4733,38 +4734,47 @@ mod tests {
     /// another identity recreated it), the retry sends nothing.
     #[tokio::test(start_paused = true)]
     async fn a_deferred_retry_stands_down_when_the_row_was_replaced_meanwhile() {
-        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
-            TRANSPORT_COMES_UP_AFTER_THE_CEILING,
-        ));
-        let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+        // The replacement records another identity recipient, or another
+        // shielded one.
+        for replace_shielded in [false, true] {
+            let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
+                TRANSPORT_COMES_UP_AFTER_THE_CEILING,
+            ));
+            let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
 
-        let _ = fixture
-            .manager
-            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
-            .await;
-        assert!(fixture.retry_deferred());
-        assert_eq!(broadcaster.attempts().len(), 1);
+            let _ = fixture
+                .manager
+                .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
+                .await;
+            assert!(fixture.retry_deferred());
+            assert_eq!(broadcaster.attempts().len(), 1);
 
-        {
-            let mut wm = fixture.wallet_manager.write().await;
-            let lock = wm
-                .get_wallet_info_mut(&fixture.wallet_id)
-                .expect("wallet must remain registered")
-                .tracked_asset_locks
-                .get_mut(&fixture.out_point)
-                .expect("tracked");
-            lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
-            assert_eq!(lock.status, AssetLockStatus::Built);
+            {
+                let mut wm = fixture.wallet_manager.write().await;
+                let lock = wm
+                    .get_wallet_info_mut(&fixture.wallet_id)
+                    .expect("wallet must remain registered")
+                    .tracked_asset_locks
+                    .get_mut(&fixture.out_point)
+                    .expect("tracked");
+                if replace_shielded {
+                    lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
+                } else {
+                    lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+                }
+                assert_eq!(lock.status, AssetLockStatus::Built);
+            }
+
+            tokio::time::sleep(Duration::from_secs(400)).await;
+            assert_eq!(
+                broadcaster.attempts().len(),
+                1,
+                "replace_shielded={replace_shielded}: the retry saw another lock at the \
+                 outpoint and sent nothing"
+            );
+            assert!(!fixture.retry_deferred());
+            assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
         }
-
-        tokio::time::sleep(Duration::from_secs(400)).await;
-        assert_eq!(
-            broadcaster.attempts().len(),
-            1,
-            "the retry saw another lock at the outpoint and sent nothing"
-        );
-        assert!(!fixture.retry_deferred());
-        assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
     }
 
     /// A lock consumed while its resume is suspended stays consumed.
