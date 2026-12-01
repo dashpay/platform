@@ -76,7 +76,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::runtime::{block_on_worker, runtime};
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
     ShieldedIdentityDebitRecoveryRecordFFI, ShieldedShieldPreflightFFI, ShieldedSpendPlanFFI,
@@ -1370,6 +1370,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
         check_ptr!(send_to_address_on_creation_failure_bytes);
         check_ptr!(signer_identity_handle);
         check_ptr!(out_identity_id);
+
+        // Blocking on the runtime panics on one of its threads (a host calling
+        // from a wallet callback): refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime(IDENTITY_CREATE_FROM_POOL_OPERATION) {
+            return result;
+        }
         if identity_pubkeys_count == 0 {
             return PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -1608,6 +1614,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
         check_ptr!(wallet_id_bytes);
         check_ptr!(signer_address_handle);
 
+        // Blocking on the runtime panics on one of its threads (a host calling
+        // from a wallet callback): refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime("shielded shield") {
+            return result;
+        }
+
         let mut wallet_id = [0u8; 32];
         std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
 
@@ -1700,6 +1712,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
         check_ptr!(wallet_id_bytes);
         check_ptr!(identity_id);
         check_ptr!(signer_identity_handle);
+
+        // Blocking on the runtime panics on one of its threads (a host calling
+        // from a wallet callback): refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime("shielded shield from identity") {
+            return result;
+        }
 
         let mut wallet_id = [0u8; 32];
         std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -2706,8 +2724,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
     // would abort the process instead of surfacing to the host as a typed error. A shield
     // reserves no notes, but the transition may already have been broadcast when the panic
     // struck, so the same ambiguous spend-unconfirmed contract applies (matching
-    // `map_spend_result`'s mapping for this operation); a later manual retry self-heals through
-    // the address-nonce check.
+    // `map_spend_result`'s mapping for this operation): the host reconciles the original attempt
+    // before it submits another shield, since a fresh nonce could authorize a second one.
     catch_spend_panic("shielded shield to recipient", || {
         shielded_shield_to_recipient_inner(
             handle,
@@ -5748,11 +5766,15 @@ mod tests {
         fixture.assert_nothing_armed_or_recorded();
     }
 
-    /// A panic inside each of these exports (here the blocking runtime call,
-    /// made from inside a runtime) comes back as code 18, `MaybeSent` and not
-    /// retryable, instead of crossing the C ABI; no output is written.
+    /// A panic inside each of these exports comes back as code 18, `MaybeSent`
+    /// and not retryable, instead of crossing the C ABI. A call from a runtime
+    /// thread, which would panic, is refused first and unclassified. Neither
+    /// writes an output.
     #[test]
-    fn should_catch_a_panic_in_every_shield_and_identity_create_export() {
+    fn should_catch_a_panic_and_refuse_a_runtime_thread_in_every_shield_and_identity_create_export()
+    {
+        use crate::runtime::PANIC_ON_NEXT_USE;
+
         let fixture = IdentityShieldFixture::new(u64::MAX / 2);
         let pubkey = [0x11u8; 20];
         let key = IdentityPubkeyFFI {
@@ -5775,44 +5797,58 @@ mod tests {
         let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
         let mut balance = 7u64;
         let mut identity_id = [9u8; 32];
-        let results = tokio::runtime::Runtime::new()
+        let mut call = |export: usize| unsafe {
+            match export {
+                0 => platform_wallet_manager_shielded_shield(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    0,
+                    0,
+                    1,
+                    fixture.signer,
+                ),
+                1 => platform_wallet_manager_shielded_shield_from_identity(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    0,
+                    fixture.identity_id.as_ptr(),
+                    1,
+                    fixture.signer,
+                    &mut balance,
+                ),
+                _ => platform_wallet_manager_shielded_identity_create_from_pool(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    resolver,
+                    0,
+                    0,
+                    &key,
+                    1,
+                    1,
+                    fallback.as_ptr(),
+                    fixture.signer,
+                    &mut identity_id,
+                ),
+            }
+        };
+        let results = [0, 1, 2].map(|export| {
+            PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
+            call(export)
+        });
+        let refused = tokio::runtime::Runtime::new()
             .expect("runtime")
-            .block_on(async {
-                unsafe {
-                    [
-                        platform_wallet_manager_shielded_shield(
-                            fixture.handle,
-                            fixture.wallet_id.as_ptr(),
-                            0,
-                            0,
-                            1,
-                            fixture.signer,
-                        ),
-                        platform_wallet_manager_shielded_shield_from_identity(
-                            fixture.handle,
-                            fixture.wallet_id.as_ptr(),
-                            0,
-                            fixture.identity_id.as_ptr(),
-                            1,
-                            fixture.signer,
-                            &mut balance,
-                        ),
-                        platform_wallet_manager_shielded_identity_create_from_pool(
-                            fixture.handle,
-                            fixture.wallet_id.as_ptr(),
-                            resolver,
-                            0,
-                            0,
-                            &key,
-                            1,
-                            1,
-                            fallback.as_ptr(),
-                            fixture.signer,
-                            &mut identity_id,
-                        ),
-                    ]
-                }
-            });
+            .block_on(async { [0, 1, 2].map(&mut call) });
+        for result in &refused {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::Unknown
+            );
+            assert!(message_of(result).contains("inside a wallet callback"));
+        }
         for (result, operation) in results.iter().zip([
             "shielded shield",
             "shielded shield from identity",

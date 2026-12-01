@@ -34,7 +34,6 @@ const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// runtime). An export that blocks on the runtime would panic there, and
 /// the iOS profiles build with `panic = "abort"`. The caller moves the call
 /// to another thread.
-#[cfg(feature = "shielded")]
 pub(crate) fn ensure_not_on_runtime(operation: &str) -> Result<(), PlatformWalletFFIResult> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(PlatformWalletFFIResult::err(
@@ -48,6 +47,14 @@ pub(crate) fn ensure_not_on_runtime(operation: &str) -> Result<(), PlatformWalle
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes this thread's next [`runtime`] call panic, so a test can drive a
+    /// panic through an export.
+    pub(crate) static PANIC_ON_NEXT_USE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// Get the shared tokio runtime.
 ///
 /// All async FFI functions use this runtime. Prefer
@@ -55,6 +62,10 @@ pub(crate) fn ensure_not_on_runtime(operation: &str) -> Result<(), PlatformWalle
 /// work runs on a worker thread with the larger stack configured
 /// here, rather than the (small) calling thread.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    #[cfg(test)]
+    if PANIC_ON_NEXT_USE.with(|panic| panic.replace(false)) {
+        panic!("injected runtime panic");
+    }
     static RT: once_cell::sync::Lazy<tokio::runtime::Runtime> = once_cell::sync::Lazy::new(|| {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()

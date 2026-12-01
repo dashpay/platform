@@ -85,7 +85,7 @@ Every `PlatformWalletFFIResult` carries `payment_delivery`
 | `payment_delivery` | Meaning | Host action |
 |---|---|---|
 | `None` (0) | success | — |
-| `NotSent` (1) | nothing was dispatched, or the wallet proved the payment can never execute (`ShieldedSpendNotExecuted`) | nothing to wait for; whether the same call may be run again is `retryable` |
+| `NotSent` (1) | nothing was dispatched, or the wallet proved the payment can never execute (`ShieldedSpendNotExecuted`) | nothing of this attempt to wait for; an earlier payment it was refused for (`ShieldedTipPending`, for one) may still have to settle. Whether the same call may be run again is `retryable` |
 | `MaybeSent` (2) | the payment may have left the wallet | wait for sync, never offer a second payment |
 | `LockHeld` (3) | the payment holds the tracked asset lock in `held_asset_lock` | resume that lock, never fund a new one |
 | `Unknown` (4) | no wallet error classified the failure (an FFI-boundary refusal, or an export with no wallet error) | unclassified: never retry automatically |

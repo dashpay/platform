@@ -984,8 +984,9 @@ pub enum PlatformWalletFFIResultCode {
 /// derives one from a result code.
 ///
 /// Hosts decide "retry", "wait" or "resume" from this, never from lists of
-/// result codes: after `NotSent` there is nothing to wait for (`retryable`
-/// says whether the call may be run again), `MaybeSent` waits for sync and
+/// result codes: `NotSent` is about this attempt alone (an earlier payment it
+/// was refused for may still have to settle; `retryable` says whether the call
+/// may be run again), `MaybeSent` waits for sync and
 /// never offers a second payment, `LockHeld` resumes the held asset lock and
 /// never pays again.
 #[repr(C)]
@@ -994,7 +995,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// The result is a success.
     None = 0,
     /// Nothing was dispatched, or the wallet proved the payment can never
-    /// execute. Whether the same call may be run again is `retryable`.
+    /// execute. An earlier payment this one was refused for may still have to
+    /// settle. Whether the same call may be run again is `retryable`.
     NotSent = 1,
     /// The payment may have left the wallet, and may execute or already has.
     MaybeSent = 2,

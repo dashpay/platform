@@ -1781,7 +1781,8 @@ impl PlatformWalletError {
     /// The answer hosts act on after a failed payment (Core asset-lock
     /// funding, identity top-up, Platform address transfer and withdrawal,
     /// shielded spend and shield): [`PaymentDelivery::NotSent`] leaves
-    /// nothing to wait for, [`PaymentDelivery::MaybeSent`] waits for sync and never offers a
+    /// nothing of this attempt to wait for (an earlier payment it was refused
+    /// for may still have to settle), [`PaymentDelivery::MaybeSent`] waits for sync and never offers a
     /// second payment, and [`PaymentDelivery::LockHeld`] names the tracked
     /// asset lock the payment goes on from (resume it, never fund a new one).
     /// An error raised before anything was dispatched is
@@ -2311,7 +2312,8 @@ impl PlatformWalletError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentDelivery {
     /// Nothing was dispatched, or the payment was proved never to execute
-    /// ([`PlatformWalletError::ShieldedSpendNotExecuted`]). Whether the same
+    /// ([`PlatformWalletError::ShieldedSpendNotExecuted`]). It is about this
+    /// attempt alone: an earlier payment may still have to settle. Whether the same
     /// call may be run again is [`PlatformWalletError::is_retryable`].
     NotSent,
     /// The payment may have left the wallet and may execute, or already has:
