@@ -20,7 +20,7 @@ use dapi_grpc::tonic::Status;
 use dash_platform_queries::subscriptions::{FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters};
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::block_proof::{
-    BlockProofError, check_checkpoint, header_time_ms, proof_parts,
+    BlockProofError, check_block_facts, check_checkpoint, proof_parts,
 };
 use futures::Stream;
 use std::collections::HashMap;
@@ -645,22 +645,13 @@ impl BlockFacts {
         }
     }
 
-    /// Check that `header` signs the block read: its height, time and protocol version, and
-    /// the roots its transactions and their results hash to. A client checks each match
-    /// against the header; once the roots are the same, every match of the block holds.
+    /// Check that `header` signs the block read: its height, time and protocol version, as a
+    /// client checks them, and the roots its transactions and their results hash to. A
+    /// client checks each match's paths against the header; once the roots are the same,
+    /// every match of the block holds.
     fn check(&self, header: &Header) -> Result<(), BlockProofError> {
+        check_block_facts(header, self.height, self.time_ms, self.protocol_version)?;
         let height = header.height;
-        let fields = [
-            ("height", height == self.height),
-            ("time", header_time_ms(header)? == self.time_ms),
-            (
-                "protocol version",
-                header.app_version == u64::from(self.protocol_version),
-            ),
-        ];
-        if let Some((field, _)) = fields.iter().find(|(_, signed)| !signed) {
-            return Err(BlockProofError::FieldMismatch { height, field });
-        }
         if header.data_hash != self.data_hash {
             return Err(BlockProofError::TransactionsRootMismatch { height });
         }

@@ -475,10 +475,10 @@ impl StateTransitionSubscription {
         let (cause, ban, evict) = match message {
             Some(Some(Ok(response))) => {
                 self.idle.heard();
-                self.unverified = Some(response.clone());
-                let accepted = self.accept(response).await;
-                self.unverified = None;
-                match accepted {
+                // Verified where it is held, so a call cancelled meanwhile leaves it for the
+                // next.
+                self.unverified = Some(response);
+                match self.accept_unverified().await {
                     Ok(event) => return Ok(event),
                     Err(Refusal::NodeFault(fault)) => (fault, true, false),
                     Err(Refusal::AskAnotherNode(cause)) => (cause, false, true),
@@ -607,75 +607,42 @@ impl StateTransitionSubscription {
         }
     }
 
-    /// The event a response carries; none for a checkpoint below the place to resume from.
-    /// Nothing changes until the response is taken: a call cancelled while it is verified
-    /// leaves it to be verified again, as the first message if it was one.
-    async fn accept(
-        &mut self,
-        response: SubscribeToStateTransitionsResponse,
-    ) -> Result<Option<SubscriptionEvent>, Refusal> {
-        let Some(Version::V0(response)) = response.version else {
-            return Err(node_fault("unknown response version").into());
-        };
-        // Every stream opens with the checkpoint that says where it starts.
+    /// Verify the message `unverified` holds, where it is, then take it: the event it carries,
+    /// none for a checkpoint below the place to resume from. Verifying can wait for the key
+    /// of a quorum to be fetched. A call cancelled meanwhile leaves the message for the next
+    /// call, which verifies it again, as the first message of its stream if it was one:
+    /// nothing changes until it is taken.
+    async fn accept_unverified(&mut self) -> Result<Option<SubscriptionEvent>, Refusal> {
         let first_message = self
             .stream
             .as_ref()
             .map_or(FirstMessage::Sent, |stream| stream.first_message);
-        match (first_message, &response.responses) {
-            (FirstMessage::Sent, _)
-            | (FirstMessage::AnyCheckpoint, Some(Responses::Checkpoint(_))) => {}
-            (FirstMessage::CheckpointUpTo(height), Some(Responses::Checkpoint(checkpoint)))
-                if checkpoint.block_height <= height
-                    && checkpoint.block_height.saturating_add(MAX_START_ABOVE_TIP) > height => {}
-            _ => {
-                return Err(node_fault(
-                    "the stream did not open with a checkpoint at its start, or within what \
-                     a node may start below it",
-                )
-                .into())
+        let provider = self.sdk.prove().then(|| self.sdk.context_provider_arc());
+        let filters = self.filters.len();
+        let verified = match &self.unverified {
+            Some(response) => {
+                verify_message(response, first_message, filters, provider.as_deref()).await
             }
-        }
-        let event = match response.responses {
-            Some(Responses::Checkpoint(checkpoint)) => {
-                self.verify_checkpoint(&checkpoint, first_message).await?;
-                self.accept_checkpoint(checkpoint.block_height)
-            }
-            Some(Responses::StateTransition(matched)) => {
-                self.accept_transition(matched).await.map(Some)
-            }
-            None => Err(node_fault("unknown response kind").into()),
+            None => return Ok(None),
         };
+        let response = self.unverified.take();
+        verified?;
         if let Some(stream) = self.stream.as_mut() {
             stream.first_message = FirstMessage::Sent;
         }
-        event
-    }
-
-    /// Check that the chain reached the height of `checkpoint`: the quorum signed the block
-    /// there. A checkpoint is taken without that proof only where it can never move the place
-    /// to resume from past a block that does not exist: as the first message of a stream
-    /// opened at a height, which is at most the height before it, or at height 0, before
-    /// every block.
-    async fn verify_checkpoint(
-        &mut self,
-        checkpoint: &Checkpoint,
-        first_message: FirstMessage,
-    ) -> Result<(), Refusal> {
-        if !self.sdk.prove() {
-            return Ok(());
-        }
-        let Some(proof) = &checkpoint.block_proof else {
-            if checkpoint.block_height == 0
-                || matches!(first_message, FirstMessage::CheckpointUpTo(_))
-            {
-                return Ok(());
-            }
-            return Err(node_fault("a checkpoint without the proof of its block").into());
+        let responses = match response.and_then(|response| response.version) {
+            Some(Version::V0(response)) => response.responses,
+            None => None,
         };
-        let provider = self.sdk.context_provider_arc();
-        let header = verified_header(&provider, proof).await?;
-        check_checkpoint(header, checkpoint.block_height).map_err(block_proof_fault)
+        match responses {
+            Some(Responses::Checkpoint(checkpoint)) => {
+                self.accept_checkpoint(checkpoint.block_height)
+            }
+            Some(Responses::StateTransition(matched)) => {
+                take_transition(matched, provider.is_some()).map(Some)
+            }
+            None => Err(node_fault("unknown response kind").into()),
+        }
     }
 
     /// Take a checkpoint at `block_height`. The place to resume from only moves up: a stream
@@ -712,75 +679,147 @@ impl StateTransitionSubscription {
         self.resume_from = Some(resume_from);
         Ok(Some(SubscriptionEvent::Checkpoint { block_height }))
     }
+}
 
-    async fn accept_transition(
-        &mut self,
-        matched: StateTransitionMatch,
-    ) -> Result<SubscriptionEvent, Refusal> {
-        let state_transition_hash = sha256::Hash::hash(&matched.state_transition).to_byte_array();
-        if matched.state_transition_hash != state_transition_hash {
-            return Err(node_fault("state transition hash does not match its bytes").into());
+/// Check a message before it is taken: its envelope, that a stream opens with the checkpoint
+/// that says where it starts, what a match names, and, when `provider` is given, the proofs
+/// the message carries.
+async fn verify_message(
+    response: &SubscribeToStateTransitionsResponse,
+    first_message: FirstMessage,
+    filters: usize,
+    provider: Option<&dyn ContextProvider>,
+) -> Result<(), Refusal> {
+    let Some(Version::V0(response)) = &response.version else {
+        return Err(node_fault("unknown response version").into());
+    };
+    // Every stream opens with the checkpoint that says where it starts.
+    match (first_message, &response.responses) {
+        (FirstMessage::Sent, _) | (FirstMessage::AnyCheckpoint, Some(Responses::Checkpoint(_))) => {
         }
-        if matched.matched_filters.is_empty()
-            || matched
-                .matched_filters
-                .iter()
-                .any(|&index| index as usize >= self.filters.len())
-        {
-            return Err(node_fault("matched filter indexes out of range").into());
+        (FirstMessage::CheckpointUpTo(height), Some(Responses::Checkpoint(checkpoint)))
+            if checkpoint.block_height <= height
+                && checkpoint.block_height.saturating_add(MAX_START_ABOVE_TIP) > height => {}
+        _ => {
+            return Err(node_fault(
+                "the stream did not open with a checkpoint at its start, or within what a node \
+                 may start below it",
+            )
+            .into())
         }
-        let proved = self.sdk.prove();
-        if proved {
-            let proof = matched
-                .block_proof
-                .as_ref()
-                .ok_or_else(|| node_fault("a transition without the proof of its block"))?;
-            let provider = self.sdk.context_provider_arc();
-            let header = verified_header(&provider, proof).await?;
-            check_state_transition_match(header, &matched).map_err(block_proof_fault)?;
-        }
-        // Proved, the bytes are what the chain executed under that protocol version, so no
-        // node can send this SDK a transition it reads. Unproved, they are the node's word,
-        // which an SDK that does not verify proofs takes as it takes everything else.
-        let state_transition = decode(&matched.state_transition, matched.protocol_version)
-            .map_err(|cause| {
-                let why = if proved {
-                    "the quorum signed the block that executed it, so this SDK cannot read what \
-                     the chain executed: upgrade it"
-                } else {
-                    "this SDK does not verify proofs, so the bytes are the node's word: the node \
-                     is faulty, or this SDK is older than the network"
-                };
-                Refusal::Ends(Error::Protocol(ProtocolError::DecodingError(format!(
-                    "cannot decode the state transition at height {} (protocol version {}): \
-                     {cause}; {why}",
-                    matched.block_height, matched.protocol_version
-                ))))
-            })?;
-        // Positions index the batch's transitions; any other transition has none.
-        let transitions = match &state_transition {
-            StateTransition::Batch(batch) => batch.transitions_len(),
-            _ => 0,
-        };
-        if matched
-            .matched_batch_positions
-            .iter()
-            .any(|&position| position as usize >= transitions)
-        {
-            return Err(node_fault("matched batch positions out of range").into());
-        }
-        Ok(SubscriptionEvent::StateTransition(Box::new(
-            StateTransitionEvent {
-                block_height: matched.block_height,
-                block_time_ms: matched.block_time_ms,
-                protocol_version: matched.protocol_version,
-                state_transition_hash,
-                state_transition,
-                matched_filters: matched.matched_filters,
-                matched_batch_positions: matched.matched_batch_positions,
-            },
-        )))
     }
+    match &response.responses {
+        Some(Responses::Checkpoint(checkpoint)) => {
+            verify_checkpoint(checkpoint, first_message, provider).await
+        }
+        Some(Responses::StateTransition(matched)) => {
+            verify_transition(matched, filters, provider).await
+        }
+        None => Err(node_fault("unknown response kind").into()),
+    }
+}
+
+/// Check that the chain reached the height of `checkpoint`: the quorum signed the block there.
+/// A checkpoint is taken without that proof only where it can never move the place to resume
+/// from past a block that does not exist: as the first message of a stream opened at a
+/// height, which is at most the height before it, or at height 0, before every block.
+async fn verify_checkpoint(
+    checkpoint: &Checkpoint,
+    first_message: FirstMessage,
+    provider: Option<&dyn ContextProvider>,
+) -> Result<(), Refusal> {
+    let Some(provider) = provider else {
+        return Ok(());
+    };
+    let Some(proof) = &checkpoint.block_proof else {
+        if checkpoint.block_height == 0 || matches!(first_message, FirstMessage::CheckpointUpTo(_))
+        {
+            return Ok(());
+        }
+        return Err(node_fault("a checkpoint without the proof of its block").into());
+    };
+    let header = verified_header(provider, proof).await?;
+    check_checkpoint(header, checkpoint.block_height).map_err(block_proof_fault)
+}
+
+/// Check what a match names: its hash and the filters it matched, and, when `provider` is
+/// given, that its transition executed in the block the quorum signed.
+async fn verify_transition(
+    matched: &StateTransitionMatch,
+    filters: usize,
+    provider: Option<&dyn ContextProvider>,
+) -> Result<(), Refusal> {
+    let state_transition_hash = sha256::Hash::hash(&matched.state_transition).to_byte_array();
+    if matched.state_transition_hash != state_transition_hash {
+        return Err(node_fault("state transition hash does not match its bytes").into());
+    }
+    if matched.matched_filters.is_empty()
+        || matched
+            .matched_filters
+            .iter()
+            .any(|&index| index as usize >= filters)
+    {
+        return Err(node_fault("matched filter indexes out of range").into());
+    }
+    let Some(provider) = provider else {
+        return Ok(());
+    };
+    let proof = matched
+        .block_proof
+        .as_ref()
+        .ok_or_else(|| node_fault("a transition without the proof of its block"))?;
+    let header = verified_header(provider, proof).await?;
+    check_state_transition_match(header, matched).map_err(block_proof_fault)
+}
+
+/// The event of a match whose hash, filters and, when `proved`, proofs were checked. Proved,
+/// its bytes are what the chain executed under that protocol version, so no node can send
+/// this SDK a transition it reads. Unproved, they are the node's word, which an SDK that does
+/// not verify proofs takes as it takes everything else.
+fn take_transition(
+    matched: StateTransitionMatch,
+    proved: bool,
+) -> Result<SubscriptionEvent, Refusal> {
+    let state_transition_hash = <[u8; 32]>::try_from(matched.state_transition_hash.as_slice())
+        .map_err(|_| node_fault("state transition hash does not match its bytes"))?;
+    let state_transition =
+        decode(&matched.state_transition, matched.protocol_version).map_err(|cause| {
+            let why = if proved {
+                "the quorum signed the block that executed it, so this SDK cannot read what the \
+                 chain executed: upgrade it"
+            } else {
+                "this SDK does not verify proofs, so the bytes are the node's word: the node is \
+                 faulty, or this SDK is older than the network"
+            };
+            Refusal::Ends(Error::Protocol(ProtocolError::DecodingError(format!(
+                "cannot decode the state transition at height {} (protocol version {}): {cause}; \
+                 {why}",
+                matched.block_height, matched.protocol_version
+            ))))
+        })?;
+    // Positions index the batch's transitions; any other transition has none.
+    let transitions = match &state_transition {
+        StateTransition::Batch(batch) => batch.transitions_len(),
+        _ => 0,
+    };
+    if matched
+        .matched_batch_positions
+        .iter()
+        .any(|&position| position as usize >= transitions)
+    {
+        return Err(node_fault("matched batch positions out of range").into());
+    }
+    Ok(SubscriptionEvent::StateTransition(Box::new(
+        StateTransitionEvent {
+            block_height: matched.block_height,
+            block_time_ms: matched.block_time_ms,
+            protocol_version: matched.protocol_version,
+            state_transition_hash,
+            state_transition,
+            matched_filters: matched.matched_filters,
+            matched_batch_positions: matched.matched_batch_positions,
+        },
+    )))
 }
 
 /// Decode `bytes` as the block's protocol version decoded them for execution, which from the
@@ -1159,7 +1198,8 @@ mod tests {
         subscription: &mut StateTransitionSubscription,
         message: SubscribeToStateTransitionsResponse,
     ) -> Result<Option<SubscriptionEvent>, Refusal> {
-        futures::executor::block_on(subscription.accept(message))
+        subscription.unverified = Some(message);
+        futures::executor::block_on(subscription.accept_unverified())
     }
 
     /// What `accept` makes of a message.

@@ -30,17 +30,12 @@ pub fn check_state_transition_match(
     matched: &StateTransitionMatch,
 ) -> Result<(), BlockProofError> {
     let height = header.height;
-    let fields = [
-        ("height", matched.block_height == header.height),
-        ("time", matched.block_time_ms == header_time_ms(header)?),
-        (
-            "protocol version",
-            u64::from(matched.protocol_version) == header.app_version,
-        ),
-    ];
-    if let Some((field, _)) = fields.iter().find(|(_, matches)| !matches) {
-        return Err(BlockProofError::FieldMismatch { height, field });
-    }
+    check_block_facts(
+        header,
+        matched.block_height,
+        matched.block_time_ms,
+        matched.protocol_version,
+    )?;
     let proof =
         matched
             .transaction_proof
@@ -62,6 +57,31 @@ pub fn check_state_transition_match(
         &result_leaf(EXECUTED, &matched.result_data, matched.gas_used),
         proof,
     )
+}
+
+/// Check that `header` is of the block a match names: its height, its time in milliseconds,
+/// and the protocol version it executed under, its `app_version`.
+pub fn check_block_facts(
+    header: &Header,
+    block_height: u64,
+    block_time_ms: u64,
+    protocol_version: u32,
+) -> Result<(), BlockProofError> {
+    let fields = [
+        ("height", block_height == header.height),
+        ("time", block_time_ms == header_time_ms(header)?),
+        (
+            "protocol version",
+            u64::from(protocol_version) == header.app_version,
+        ),
+    ];
+    match fields.iter().find(|(_, signed)| !signed) {
+        Some((field, _)) => Err(BlockProofError::FieldMismatch {
+            height: header.height,
+            field,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Check that `header` is of the block at the height a checkpoint names.
