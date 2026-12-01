@@ -253,8 +253,8 @@ public final class PersistentAssetLock {
     ///
     /// Default `nil` keeps SwiftData's lightweight migration safe. Lands in
     /// the live, not yet published, V5 schema. Read-only outside the SDK,
-    /// like `identityRecipient`: only the checked recipient callback writes
-    /// it, so client code cannot clear a pending payment's recipients.
+    /// like `identityRecipient`: only the SDK writes it,
+    /// so client code cannot clear a pending payment's recipients.
     public internal(set) var platformAddressRecipients: Data?
 
     /// Record timestamps.

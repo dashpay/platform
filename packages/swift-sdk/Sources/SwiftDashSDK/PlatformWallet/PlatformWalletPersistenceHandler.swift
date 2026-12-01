@@ -25,6 +25,7 @@ private enum AssetLockPersistenceError: Error {
     case conflictingIdentityRecipient
     case conflictingPlatformAddressRecipients
     case assignmentOnConsumedLock
+    case recipientsWithoutUpsert
     case missingRecord
     case requiresChangeset
 }
@@ -587,6 +588,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                             throw AssetLockPersistenceError.conflictingIdentityRecipient
                         }
                     }
+                    if let incoming = entry.platformAddressRecipients,
+                       let existing = existingRecord, let stored = existing.platformAddressRecipients,
+                       stored != incoming,
+                       !Self.isTerminalAssetLockStatus(
+                           assetLockStatusBeforeRound[outPointHex] ?? existing.statusRaw) {
+                        throw AssetLockPersistenceError.conflictingPlatformAddressRecipients
+                    }
                 } catch {
                     allPersisted = false
                     continue
@@ -771,7 +779,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// recipients commit as one unit (Rust attests the capability only for
     /// such an atomic round). The bytes are Rust's opaque form, stored as
     /// given. Like the shielded recipient, recorded recipients can never
-    /// change: a resume must pay what the lock was built for.
+    /// change: a resume must pay what the lock was built for. Others are
+    /// refused, except on a row that was consumed before this round, where
+    /// they are stale and dropped, as the SQLite store does. They are also
+    /// dropped with an upsert dropped as stale, and refused without one: a
+    /// recorded set is never assigned to a row on its own.
     func persistAssetLockPlatformAddressRecipients(walletId: Data, outPoint: Data, recipients: Data) throws {
         try onQueue {
             guard inChangeset else { throw AssetLockPersistenceError.requiresChangeset }
@@ -786,7 +798,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             guard let record = try modelFetcher.fetch(descriptor, in: backgroundContext).first else {
                 throw AssetLockPersistenceError.missingRecord
             }
+            guard let upsertApplied = assetLockUpsertsInRound[hex] else {
+                throw AssetLockPersistenceError.recipientsWithoutUpsert
+            }
+            guard upsertApplied else { return }
             if let previous = record.platformAddressRecipients, previous != recipients {
+                let statusBefore = assetLockStatusBeforeRound[hex] ?? record.statusRaw
+                if Self.isTerminalAssetLockStatus(statusBefore) { return }
                 throw AssetLockPersistenceError.conflictingPlatformAddressRecipients
             }
             record.platformAddressRecipients = recipients

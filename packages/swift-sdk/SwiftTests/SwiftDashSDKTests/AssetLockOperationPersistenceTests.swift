@@ -81,7 +81,7 @@ final class AssetLockOperationPersistenceTests: XCTestCase {
                 walletId: walletId, outPoint: rawOutPoint, recipientRaw43: recipient)
             XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
             // A later snapshot without a recipient (a reconstruction or a
-            // status advance) must not erase it; a recipients are refused.
+            // status advance) must not erase it; a different one is refused.
             try persist(handler, status: 1, operationId: nil)
             handler.beginChangeset(walletId: walletId)
             XCTAssertThrowsError(try handler.persistAssetLockShieldedRecipient(
@@ -133,6 +133,68 @@ final class AssetLockOperationPersistenceTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.platformAddressRecipients, recipients)
         XCTAssertEqual(try handler.loadAssetLockPlatformAddressRecipients(walletId: walletId, outPoint: rawOutPoint), recipients)
+    }
+
+    /// Recipients arrive with their row's upsert: never on their own, dropped
+    /// with a stale snapshot or on a row consumed before the round, refused on
+    /// a live row, also in the round that consumes it.
+    func testPlatformAddressRecipientsFollowTheirRowsUpsert() throws {
+        let recipients = Data([1, 0, 1] + [UInt8](repeating: 0x44, count: 21) + [0])
+        let other = Data([1, 0, 0])
+        func make() throws -> PlatformWalletPersistenceHandler {
+            PlatformWalletPersistenceHandler(
+                modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
+        }
+        func round(_ handler: PlatformWalletPersistenceHandler, status: Int, _ value: Data) throws {
+            handler.beginChangeset(walletId: walletId)
+            XCTAssertTrue(handler.persistAssetLocks(
+                walletId: walletId, upserts: [snapshot(status: status, operationId: nil)], removed: []))
+            do {
+                try handler.persistAssetLockPlatformAddressRecipients(
+                    walletId: walletId, outPoint: rawOutPoint, recipients: value)
+            } catch {
+                _ = handler.endChangeset(walletId: walletId, success: false)
+                throw error
+            }
+            XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+        }
+        func stored(_ handler: PlatformWalletPersistenceHandler) throws -> Data? {
+            try handler.loadAssetLockPlatformAddressRecipients(walletId: walletId, outPoint: rawOutPoint)
+        }
+
+        for status in [1, 4, 6] {
+            let handler = try make()
+            try persist(handler, status: status, operationId: nil)
+            handler.beginChangeset(walletId: walletId)
+            XCTAssertThrowsError(try handler.persistAssetLockPlatformAddressRecipients(
+                walletId: walletId, outPoint: rawOutPoint, recipients: recipients))
+            _ = handler.endChangeset(walletId: walletId, success: false)
+            XCTAssertNil(try stored(handler))
+        }
+
+        for (terminal, stale) in [(4, 1), (6, 1), (6, 4)] {
+            let handler = try make()
+            try persist(handler, status: terminal, operationId: nil)
+            try round(handler, status: stale, recipients)
+            XCTAssertNil(try stored(handler))
+        }
+
+        let consumed = try make()
+        try round(consumed, status: 1, recipients)
+        XCTAssertThrowsError(try round(consumed, status: 4, other))
+        XCTAssertEqual(try consumed.loadCachedAssetLocks(walletId: walletId).first?.statusRaw, 1)
+        try round(consumed, status: 4, recipients)
+        try round(consumed, status: 4, other)
+        XCTAssertEqual(try stored(consumed), recipients)
+
+        let live = try make()
+        try round(live, status: 1, recipients)
+        var conflicting = snapshot(status: 2, operationId: nil)
+        conflicting.platformAddressRecipients = other
+        live.beginChangeset(walletId: walletId)
+        XCTAssertFalse(live.persistAssetLocks(walletId: walletId, upserts: [conflicting], removed: []))
+        _ = live.endChangeset(walletId: walletId, success: false)
+        XCTAssertEqual(try stored(live), recipients)
     }
 
     /// The capability is attested on the promise that the row and its

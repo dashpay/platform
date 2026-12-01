@@ -101,8 +101,9 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// recorded the addresses it pays (read them with
         /// `ManagedPlatformWallet.assetLockPlatformAddressRecipients(txid:vout:)`).
         /// Such a lock resumes only to exactly those recipients, through
-        /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`;
-        /// every other resume, an owned one included, is refused with
+        /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`
+        /// or by naming them all; any other recipients, and an owned resume,
+        /// are refused with
         /// `assetLockRecipientMismatch`. Route recovery by it: never offer
         /// these locks to an owned top-up resume.
         public let hasPlatformAddressRecipients: Bool

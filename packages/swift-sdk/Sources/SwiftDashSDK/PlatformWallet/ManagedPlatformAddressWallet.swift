@@ -1152,8 +1152,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// returns, or use [`resumeFundFromAssetLockToRecordedRecipients`], which
     /// does not take them. A different recipient set is refused with
     /// `assetLockRecipientMismatch` before anything is submitted. A lock
-    /// tracked before recipients were recorded carries none and pays
-    /// whatever set you pass.
+    /// that records none pays whatever set you pass: it is an owned funding
+    /// or an external payment tracked before recipients were recorded, which
+    /// the wallet cannot tell apart, so resume the latter to the payees you
+    /// saved with the payment.
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order) —
@@ -1217,8 +1219,12 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///
     /// Wraps `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
     /// Refused before anything is submitted for a lock that is not tracked,
-    /// of another funding type, already consumed, or that records no
-    /// recipients (an owned funding: use [`resumeFundFromAssetLock`]).
+    /// of another funding type, already consumed, that records no
+    /// recipients, or whose remainder address no account of the wallet holds.
+    /// A lock without recipients is an owned funding or an external payment
+    /// tracked before recipients were recorded: resume the latter to the
+    /// payees you saved with the payment, and use
+    /// [`resumeFundFromAssetLock`] only for a lock you know is owned.
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order) —
