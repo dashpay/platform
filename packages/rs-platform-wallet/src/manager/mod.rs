@@ -1677,6 +1677,9 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         // The balance emitter exits at its next await once cancelled.
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
+        // The stream watch outlives the coordinators that started it, which a host may have
+        // stopped: it exits at its next await once cancelled, persisting nothing.
+        self.registry.cancel(WalletWorker::StateTransitionWatch);
     }
 }
 

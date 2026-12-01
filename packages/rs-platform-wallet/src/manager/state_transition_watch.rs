@@ -1,13 +1,19 @@
 //! Prefers a state transition stream to polling, and falls back to polling when the stream
 //! does not work.
 //!
-//! The platform address and DashPay coordinators poll on timers (15 s by default). While one
+//! The DashPay and platform address coordinators poll on timers (15 s by default). While one
 //! of them runs, this watch keeps one state transition subscription open on what it syncs:
-//! - the platform addresses of every wallet, for the platform address coordinator;
-//! - contact requests sent to any identity a wallet tracks, for the DashPay coordinator.
+//! - contact requests sent to any identity a wallet tracks, for the DashPay coordinator. Its
+//!   passes already ask nodes for exactly these requests, so the stream tells a node nothing
+//!   new;
+//! - only when [`StateTransitionWatch::set_stream_platform_addresses`] turns it on, every
+//!   wallet's platform addresses, for the platform address coordinator. Off by default: see
+//!   there for what it reveals.
 //!
-//! A match wakes the coordinator, which runs a pass at once. While the stream works, the
-//! coordinator's timer slows to two minutes at least and is only a backstop, for what
+//! A match wakes the coordinator, which runs a pass at once and another a few seconds later.
+//! Only a match the watch confirms itself counts: the subscription proves each transition, not
+//! which filters it matched, so the watch checks it against its own filters. While the stream
+//! works, the coordinator's timer slows to two minutes at least and is only a backstop, for what
 //! the stream does not cover (a DashPay profile or contactInfo change, a contact request sent
 //! from another device). When the stream stops working (the subscription reports itself
 //! interrupted, or ends, or cannot be opened, as before protocol version 16), the timers go
@@ -17,9 +23,9 @@
 //! Nothing is read from the stream but what to wake: every pass still reads proved state.
 //!
 //! The watch runs on its own registry thread from the first start of a coordinator it covers
-//! until the manager shuts down. It reads which coordinators run, and what they sync, every
-//! 15 seconds, and subscribes again when that changes, from where the last subscription would
-//! resume, so nothing in between is missed.
+//! until the manager shuts down or is dropped. It reads which coordinators run, and what they
+//! sync, every 15 seconds. When that changes, the coordinators it covered run a pass at once,
+//! which reads what the new subscription would have missed, and it subscribes again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,23 +34,28 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use dash_async::{ThreadRegistry, WorkerConfig};
+use dash_sdk::dapi_grpc::Message;
 use dash_sdk::dash_platform_queries::subscriptions::{
-    DocumentAction, DocumentActionMatch, DocumentFilter, Role, StateTransitionFilter,
-    MAX_ACTIONS_PER_DOCUMENT_FILTER, MAX_ADDRESSES_PER_FILTER, MAX_FILTERS,
+    subscribe_request, DocumentAction, DocumentActionMatch, DocumentFilter, ResolvedFilters, Role,
+    StateTransitionFilter, MAX_ACTIONS_PER_DOCUMENT_FILTER, MAX_ADDRESSES_PER_FILTER, MAX_FILTERS,
 };
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::data_contracts::SystemDataContract;
 use dash_sdk::dpp::platform_value::Value;
 use dash_sdk::dpp::prelude::Identifier;
+use dash_sdk::dpp::state_transition::StateTransition;
+use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
 use dash_sdk::platform::subscriptions::SubscriptionEvent;
 use dash_sdk::Sdk;
 use tokio_util::sync::CancellationToken;
 
+use crate::error::PlatformWalletError;
 use crate::manager::dashpay_sync::DashPaySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::sync_loop::{StreamTrigger, SyncCoordinator};
 use crate::manager::{coordinator_worker_config, WalletWorker};
+use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::platform_addresses::platform_payment_account_candidate_addresses;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -66,6 +77,9 @@ const CONTACT_REQUEST_RECIPIENT: &str = "toUserId";
 /// Most values one `In` clause may list.
 const MAX_IN_VALUES: usize = 100;
 
+/// Largest encoded subscription request the watch sends, below the 128 KiB a node decodes.
+const MAX_REQUEST_BYTES: usize = 112 * 1024;
+
 /// A coordinator the watch can wake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Covered {
@@ -75,62 +89,87 @@ enum Covered {
 
 const ALL_COVERED: [Covered; 2] = [Covered::PlatformAddresses, Covered::DashPay];
 
+/// A subscription's filters, each with the coordinator its matches wake.
+type Filters = Vec<(StateTransitionFilter, Covered)>;
+
 /// What the running coordinators sync, as the stream watches it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Watched {
-    /// Every wallet's platform addresses, while platform address sync runs.
+    /// Every wallet's platform addresses, while platform address sync runs and its addresses
+    /// are streamed.
     addresses: BTreeSet<PlatformAddress>,
     /// Every wallet's identities, while DashPay sync runs.
     identities: BTreeSet<Identifier>,
 }
 
 impl Watched {
-    /// The subscription's filters, each with the coordinator its matches wake. Contact
-    /// requests go first; the addresses fill what is left of the filters. A kind that does
-    /// not fit is left out whole, so its coordinator keeps its own pace.
-    fn filters(&self) -> Vec<(StateTransitionFilter, Covered)> {
-        let mut filters = Vec::new();
-        if !self.identities.is_empty() {
-            let dashpay = SystemDataContract::Dashpay.id();
-            let ids: Vec<Identifier> = self.identities.iter().copied().collect();
-            let actions: Vec<DocumentActionMatch> = ids
-                .chunks(MAX_IN_VALUES)
-                .map(|chunk| {
-                    DocumentActionMatch::new(DocumentAction::Create)
-                        .with_new_document_where(recipient_in(chunk))
-                })
-                .collect();
-            let requests: Vec<_> = actions
-                .chunks(MAX_ACTIONS_PER_DOCUMENT_FILTER)
-                .map(|actions| {
-                    let filter = actions.iter().cloned().fold(
-                        DocumentFilter::new(dashpay).with_document_type("contactRequest"),
-                        DocumentFilter::with_action,
-                    );
-                    (StateTransitionFilter::Documents(filter), Covered::DashPay)
-                })
-                .collect();
-            if requests.len() <= MAX_FILTERS {
-                filters.extend(requests);
+    /// The subscription's filters. Contact requests go first; the addresses fill what is left
+    /// of the filters and of the request size. A kind that does not fit is left out whole, so
+    /// its coordinator keeps its own pace rather than missing part of what it syncs.
+    fn filters(&self) -> Filters {
+        let mut filters = Filters::new();
+        for kind in [self.contact_request_filters(), self.address_filters()] {
+            if kind.is_empty() {
+                continue;
             }
-        }
-        if !self.addresses.is_empty() {
-            let addresses: Vec<PlatformAddress> = self.addresses.iter().copied().collect();
-            let chunks = addresses.chunks(MAX_ADDRESSES_PER_FILTER);
-            if filters.len() + chunks.len() <= MAX_FILTERS {
-                filters.extend(chunks.map(|chunk| {
-                    (
-                        StateTransitionFilter::Addresses {
-                            addresses: chunk.to_vec(),
-                            role: Role::Any,
-                        },
-                        Covered::PlatformAddresses,
-                    )
-                }));
+            let mut with = filters.clone();
+            with.extend(kind);
+            if fits(&with) {
+                filters = with;
             }
         }
         filters
     }
+
+    /// Contact requests created for any watched identity, 100 identities per `In` clause.
+    fn contact_request_filters(&self) -> Filters {
+        let ids: Vec<Identifier> = self.identities.iter().copied().collect();
+        let actions: Vec<DocumentActionMatch> = ids
+            .chunks(MAX_IN_VALUES)
+            .map(|chunk| {
+                DocumentActionMatch::new(DocumentAction::Create)
+                    .with_new_document_where(recipient_in(chunk))
+            })
+            .collect();
+        actions
+            .chunks(MAX_ACTIONS_PER_DOCUMENT_FILTER)
+            .map(|actions| {
+                let filter = actions.iter().cloned().fold(
+                    DocumentFilter::new(SystemDataContract::Dashpay.id())
+                        .with_document_type("contactRequest"),
+                    DocumentFilter::with_action,
+                );
+                (StateTransitionFilter::Documents(filter), Covered::DashPay)
+            })
+            .collect()
+    }
+
+    /// Transitions naming a watched address on either side, 256 addresses per filter.
+    fn address_filters(&self) -> Filters {
+        let addresses: Vec<PlatformAddress> = self.addresses.iter().copied().collect();
+        addresses
+            .chunks(MAX_ADDRESSES_PER_FILTER)
+            .map(|chunk| {
+                (
+                    StateTransitionFilter::Addresses {
+                        addresses: chunk.to_vec(),
+                        role: Role::Any,
+                    },
+                    Covered::PlatformAddresses,
+                )
+            })
+            .collect()
+    }
+}
+
+/// Whether one subscription can carry `filters`: no more than a node takes, in a request no
+/// larger than it decodes.
+fn fits(filters: &Filters) -> bool {
+    let filters: Vec<StateTransitionFilter> =
+        filters.iter().map(|(filter, _)| filter.clone()).collect();
+    filters.len() <= MAX_FILTERS
+        && subscribe_request(&filters, None)
+            .is_ok_and(|request| request.encoded_len() <= MAX_REQUEST_BYTES)
 }
 
 /// `toUserId` is one of `ids` (1 to [`MAX_IN_VALUES`], distinct).
@@ -149,7 +188,7 @@ fn recipient_in(ids: &[Identifier]) -> WhereClause {
     }
 }
 
-/// Keeps a state transition subscription on what the running platform address and DashPay
+/// Keeps a state transition subscription on what the running DashPay and platform address
 /// coordinators sync, wakes them on a match, and paces their timers by whether it works. See
 /// the [module documentation](self).
 pub struct StateTransitionWatch {
@@ -160,6 +199,8 @@ pub struct StateTransitionWatch {
     registry: Arc<ThreadRegistry<WalletWorker>>,
     /// Whether a working stream covers at least one running coordinator.
     streaming: AtomicBool,
+    /// Whether the wallets' platform addresses are streamed.
+    stream_addresses: AtomicBool,
 }
 
 impl StateTransitionWatch {
@@ -177,6 +218,7 @@ impl StateTransitionWatch {
             dashpay_sync,
             registry,
             streaming: AtomicBool::new(false),
+            stream_addresses: AtomicBool::new(false),
         });
         // Started with the first coordinator it covers. The hook holds the watch weakly, as the
         // watch holds the coordinators.
@@ -200,6 +242,29 @@ impl StateTransitionWatch {
     /// only a backstop.
     pub fn is_streaming(&self) -> bool {
         self.streaming.load(Ordering::Acquire)
+    }
+
+    /// Stream the wallets' platform addresses too, so platform address sync runs on a match
+    /// and polls only as a backstop. Off by default; taken up within 15 seconds.
+    ///
+    /// **What it reveals:** the subscription names every address a wallet has derived, used or
+    /// not, to each node it streams from (two by default), for as long as it runs. Platform
+    /// address sync on its own reads balances in chunks of the address tree that hide each
+    /// address among others, and names an address only when it spends from it. Turn this on
+    /// only where faster balance updates are worth that.
+    ///
+    /// **What it does not show at once:** a transition that failed is never delivered, though
+    /// one spending from an address still takes its fee from it. Only a transition signed with
+    /// the address's key can, so this wallet's own or another holding the same keys; the
+    /// backstop pass shows it within two minutes.
+    pub fn set_stream_platform_addresses(&self, enabled: bool) {
+        self.stream_addresses.store(enabled, Ordering::Release);
+    }
+
+    /// Whether the wallets' platform addresses are streamed; see
+    /// [`set_stream_platform_addresses`](Self::set_stream_platform_addresses).
+    pub fn streams_platform_addresses(&self) -> bool {
+        self.stream_addresses.load(Ordering::Acquire)
     }
 
     /// Start the watch's thread. Idempotent, and a no-op once the manager shuts down. The
@@ -248,7 +313,7 @@ impl StateTransitionWatch {
     /// What the running coordinators sync now.
     async fn watched(&self) -> Watched {
         self.read_watched(
-            self.runs(Covered::PlatformAddresses),
+            self.runs(Covered::PlatformAddresses) && self.streams_platform_addresses(),
             self.runs(Covered::DashPay),
         )
         .await
@@ -282,8 +347,15 @@ impl StateTransitionWatch {
         watched
     }
 
-    /// Keep a subscription on what the running coordinators sync until `cancel`.
+    /// Keep a subscription on what the running coordinators sync until `cancel`, then leave
+    /// every coordinator to its own pace.
     async fn run(&self, cancel: CancellationToken) {
+        self.follow(&cancel).await;
+        self.set_streamed(&BTreeSet::new());
+    }
+
+    /// Keep a subscription on what the running coordinators sync; returns once `cancel` fires.
+    async fn follow(&self, cancel: &CancellationToken) {
         let none = BTreeSet::new();
         let mut delay = FIRST_RESUBSCRIBE_DELAY;
         // Where the next subscription starts: where the last one would resume when what is
@@ -295,23 +367,40 @@ impl StateTransitionWatch {
             if filters.is_empty() {
                 self.set_streamed(&none);
                 resume_from = None;
-                if waited_out(&cancel, RECHECK_INTERVAL).await {
+                if waited_out(cancel, RECHECK_INTERVAL).await {
                     return;
                 }
                 continue;
             }
             let (filters, wakes): (Vec<_>, Vec<_>) = filters.into_iter().unzip();
             let covered: BTreeSet<Covered> = wakes.iter().copied().collect();
+            // The node's word on which filters a transition matched is not proved: matches are
+            // checked against the same filters here, resolved as a node resolves them.
+            let resolved = match resolve(&filters, self.sdk.version()) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    tracing::debug!(%error, "cannot resolve the stream's filters; polling");
+                    self.set_streamed(&none);
+                    if waited_out(cancel, delay).await {
+                        return;
+                    }
+                    delay = delay.saturating_mul(2).min(MAX_RESUBSCRIBE_DELAY);
+                    continue;
+                }
+            };
             let subscribed = tokio::select! {
                 _ = cancel.cancelled() => return,
                 subscribed = self.sdk.subscribe_to_state_transitions(filters, resume_from.take(), None) => subscribed,
             };
             let mut subscription = match subscribed {
-                Ok(subscription) => subscription,
+                Ok(subscription) => {
+                    delay = FIRST_RESUBSCRIBE_DELAY;
+                    subscription
+                }
                 Err(error) => {
                     tracing::debug!(%error, "cannot subscribe to state transitions; polling");
                     self.set_streamed(&none);
-                    if waited_out(&cancel, delay).await {
+                    if waited_out(cancel, delay).await {
                         return;
                     }
                     delay = delay.saturating_mul(2).min(MAX_RESUBSCRIBE_DELAY);
@@ -322,12 +411,12 @@ impl StateTransitionWatch {
             let mut recheck = tokio::time::interval_at(start, RECHECK_INTERVAL);
             loop {
                 tokio::select! {
-                    _ = cancel.cancelled() => {
-                        self.set_streamed(&none);
-                        return;
-                    }
+                    _ = cancel.cancelled() => return,
                     _ = recheck.tick() => {
                         if self.watched().await != watched {
+                            // What the old subscription did not watch may have changed before
+                            // the new one starts: a pass now reads it.
+                            self.set_streamed(&none);
                             resume_from = Some(subscription.resume_height());
                             break;
                         }
@@ -335,19 +424,13 @@ impl StateTransitionWatch {
                     event = subscription.next() => match event {
                         Ok(SubscriptionEvent::StateTransition(event)) => {
                             self.set_streamed(&covered);
-                            let woken: BTreeSet<Covered> = event
-                                .matched_filters
-                                .iter()
-                                .filter_map(|index| wakes.get(*index as usize).copied())
-                                .collect();
-                            for kind in woken {
+                            let platform_version = PlatformVersion::get(event.protocol_version)
+                                .unwrap_or_else(|_| self.sdk.version());
+                            for kind in woken(&resolved, &wakes, &event.state_transition, platform_version) {
                                 self.trigger(kind).wake();
                             }
                         }
-                        Ok(SubscriptionEvent::Checkpoint { .. }) => {
-                            self.set_streamed(&covered);
-                            delay = FIRST_RESUBSCRIBE_DELAY;
-                        }
+                        Ok(SubscriptionEvent::Checkpoint { .. }) => self.set_streamed(&covered),
                         Ok(SubscriptionEvent::Resumed) => self.set_streamed(&covered),
                         Ok(SubscriptionEvent::Interrupted) => {
                             tracing::debug!("state transition stream interrupted; polling");
@@ -356,7 +439,7 @@ impl StateTransitionWatch {
                         Err(error) => {
                             tracing::debug!(%error, "state transition subscription ended; polling");
                             self.set_streamed(&none);
-                            if waited_out(&cancel, delay).await {
+                            if waited_out(cancel, delay).await {
                                 return;
                             }
                             delay = delay.saturating_mul(2).min(MAX_RESUBSCRIBE_DELAY);
@@ -367,6 +450,41 @@ impl StateTransitionWatch {
             }
         }
     }
+}
+
+/// `filters` resolved as a node resolves them: the DashPay contract, which every document
+/// filter here names, comes with this build.
+fn resolve(
+    filters: &[StateTransitionFilter],
+    platform_version: &PlatformVersion,
+) -> Result<ResolvedFilters, PlatformWalletError> {
+    let dashpay = dashpay_contract()?;
+    let dashpay_id = SystemDataContract::Dashpay.id();
+    ResolvedFilters::resolve(
+        filters.to_vec(),
+        |id| (*id == dashpay_id).then(|| Arc::clone(&dashpay)),
+        platform_version,
+    )
+    .map_err(|error| PlatformWalletError::InvalidParameter(error.to_string()))
+}
+
+/// The coordinators `transition` wakes: those whose filters it matches, as checked here.
+fn woken(
+    resolved: &ResolvedFilters,
+    wakes: &[Covered],
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> BTreeSet<Covered> {
+    resolved
+        .matches(transition, platform_version)
+        .map(|matched| {
+            matched
+                .matched_filters
+                .iter()
+                .filter_map(|index| wakes.get(*index as usize).copied())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Wait `delay`; `true` when `cancel` fired first.
@@ -381,9 +499,16 @@ async fn waited_out(cancel: &CancellationToken, delay: Duration) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::test_platform_wallet_manager;
-    use dash_sdk::dash_platform_queries::subscriptions::ResolvedFilters;
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::v0::DocumentCreateTransitionV0;
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::DocumentCreateTransition;
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+    use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+    use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+    use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dash_sdk::dpp::system_data_contracts::load_system_data_contract;
-    use dash_sdk::dpp::version::PlatformVersion;
 
     fn identities(count: u8) -> BTreeSet<Identifier> {
         (0..count).map(|n| Identifier::from([n; 32])).collect()
@@ -512,6 +637,100 @@ mod tests {
             ..watched
         };
         assert_eq!(only_addresses.filters().len(), MAX_FILTERS);
+    }
+
+    /// Filters that fit the count a node takes can still make a request larger than it
+    /// decodes: the addresses are then left out whole and the contact requests kept.
+    #[test]
+    fn should_leave_out_addresses_beyond_the_request_size() {
+        let watched = Watched {
+            addresses: addresses(14 * MAX_ADDRESSES_PER_FILTER),
+            identities: (0..2400u32)
+                .map(|n| {
+                    let mut id = [0u8; 32];
+                    id[..4].copy_from_slice(&n.to_be_bytes());
+                    Identifier::from(id)
+                })
+                .collect(),
+        };
+        assert_eq!(
+            watched.contact_request_filters().len() + watched.address_filters().len(),
+            MAX_FILTERS,
+            "the count alone would fit"
+        );
+        let filters = watched.filters();
+        assert_eq!(kinds(&filters), [Covered::DashPay, Covered::DashPay]);
+        assert!(fits(&filters));
+    }
+
+    /// A contact request creating a document for `recipient`, signed by another identity.
+    fn contact_request_to(recipient: Identifier) -> StateTransition {
+        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([9u8; 32]),
+            transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
+                DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                    base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                        id: Identifier::from([8u8; 32]),
+                        identity_contract_nonce: 1,
+                        document_type_name: "contactRequest".to_string(),
+                        data_contract_id: SystemDataContract::Dashpay.id(),
+                    }),
+                    entropy: [0; 32],
+                    data: [(
+                        CONTACT_REQUEST_RECIPIENT.to_string(),
+                        Value::from(recipient),
+                    )]
+                    .into(),
+                    prefunded_voting_balance: None,
+                }),
+            ))],
+            ..Default::default()
+        }))
+    }
+
+    /// A node's word on which filters a transition matched is not taken: only a transition the
+    /// watch's own filters match wakes a coordinator.
+    #[test]
+    fn should_wake_only_on_matches_checked_here() {
+        let platform_version = PlatformVersion::latest();
+        let watched = Watched {
+            identities: identities(3),
+            ..Default::default()
+        };
+        let (filters, wakes): (Vec<_>, Vec<_>) = watched.filters().into_iter().unzip();
+        let resolved = resolve(&filters, platform_version).expect("the filters resolve");
+
+        let to_watched = contact_request_to(Identifier::from([1u8; 32]));
+        assert_eq!(
+            woken(&resolved, &wakes, &to_watched, platform_version),
+            BTreeSet::from([Covered::DashPay])
+        );
+        let to_another = contact_request_to(Identifier::from([7u8; 32]));
+        assert!(woken(&resolved, &wakes, &to_another, platform_version).is_empty());
+        let unrelated = StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
+                identity_id: Identifier::from([1u8; 32]),
+                recipient_id: Identifier::from([2u8; 32]),
+                amount: 10,
+                ..Default::default()
+            }),
+        );
+        assert!(woken(&resolved, &wakes, &unrelated, platform_version).is_empty());
+    }
+
+    /// The wallets' platform addresses are streamed only once turned on: naming them to the
+    /// nodes reveals more than platform address sync does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_stream_platform_addresses_only_when_turned_on() {
+        let (manager, _) = test_platform_wallet_manager().await;
+        let watch = manager.state_transition_watch();
+        assert!(!watch.streams_platform_addresses());
+        manager.platform_address_sync_arc().start();
+        assert!(watch.watched().await.addresses.is_empty());
+
+        watch.set_stream_platform_addresses(true);
+        assert!(!watch.watched().await.addresses.is_empty());
+        let _ = manager.shutdown().await;
     }
 
     /// A wallet's platform addresses are watched while platform address sync runs, and its
