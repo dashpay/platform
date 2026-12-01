@@ -2029,6 +2029,48 @@ mod tests {
         assert_eq!(opens(&recorded).len(), 1);
     }
 
+    /// Opening again because the stream landed on a node another source reads from is a
+    /// choice, not a failure: it does not count toward an interruption, however often.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_count_opens_dropped_on_a_taken_node_as_failures() {
+        let taken = SourceNode {
+            now: Some(node_at(1)),
+            served: true,
+        };
+        let nodes = Arc::new(Mutex::new(vec![SourceNode::default(), taken]));
+        let answers = (0..=MAX_SHARED_NODE_OPENS)
+            .map(|_| Ok((silent(vec![checkpoint(41)]), node_at(1))))
+            .collect();
+        let open = opener(Duration::ZERO, answers, Opens::default());
+        let mut source = Source::new(
+            verifying_sdk(),
+            filters(),
+            SubscriptionConfig::default(),
+            open,
+            42,
+            (0, nodes),
+        );
+        for _ in 0..MAX_SHARED_NODE_OPENS {
+            source.reopen().await.expect("opened");
+            assert!(source.stream.is_none(), "dropped: the node is taken");
+            assert_eq!(source.failures_in_a_row, 0);
+        }
+        source.reopen().await.expect("opened");
+        assert!(source.stream.is_some(), "shared after the tries ran out");
+        assert_eq!(source.failures_in_a_row, 0);
+    }
+
+    /// A valid message that gives the app nothing, a checkpoint below the place to resume from,
+    /// still shows the stream works: the count of failures starts again.
+    #[tokio::test(start_paused = true)]
+    async fn should_restart_the_failure_count_on_a_valid_message_that_gives_nothing() {
+        let (mut source, _) = subscription(42, silent(vec![checkpoint(30)]), vec![]);
+        source.failures_in_a_row = 2;
+        assert!(matches!(source.read().await, Ok(None)));
+        assert_eq!(source.failures_in_a_row, 0);
+        assert_eq!(source.resume_height(), 42, "the place to resume from stays");
+    }
+
     /// A stream that ends before it sends anything is a failed attempt too: a node that accepts
     /// every stream and drops it at once interrupts the subscription as a refusal would.
     #[tokio::test(start_paused = true)]
