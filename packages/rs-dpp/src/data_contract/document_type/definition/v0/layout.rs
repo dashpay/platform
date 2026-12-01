@@ -47,8 +47,8 @@ use super::reference::{
     TypeCondition, WhereComparison, WhereCondition,
 };
 use super::rule::{
-    AggregateBinding, AggregateFilter, CountOf, ElementsOf, Expression, Operation, ReferencedRead,
-    Rule, RulePath, SumOf,
+    AggregateBinding, CountOf, ElementsOf, Expression, Operation, ReferencedRead, Rule, RulePath,
+    SumOf,
 };
 use super::support::{
     Constant, Finite, Integer, IntegerOrText, NameOrConstant, Negative, Number, OneOrMany,
@@ -306,11 +306,11 @@ fn declared_order() -> Vec<String> {
         }
         CountOf = CountOf {
             Every((String,)),
-            Filtered(String, AggregateFilter),
+            Filtered(String, OrderedMap<AggregateBinding>),
         }
         SumOf = SumOf {
             Every(String, String),
-            Filtered(String, String, AggregateFilter),
+            Filtered(String, String, OrderedMap<AggregateBinding>),
         }
         AggregateBinding = AggregateBinding {
             Integer(Integer),
@@ -444,6 +444,32 @@ fn should_pin_every_declaration_of_the_grammar() {
         "OneOrMany",
     ] {
         assert!(pinned.contains(name), "{name}");
+    }
+}
+
+/// A type listed by a name that stands for another would hide a change to what the name stands
+/// for: the lines name the types themselves.
+#[test]
+fn should_pin_no_type_by_an_alias() {
+    let aliases: Vec<&str> = SOURCES
+        .iter()
+        .flat_map(|source| source.lines())
+        .filter_map(|line| line.strip_prefix("pub type "))
+        .filter_map(|rest| {
+            rest.split(|character: char| !character.is_alphanumeric())
+                .next()
+        })
+        .collect();
+    // The scan finds the alias the grammar has
+    assert!(aliases.contains(&"AggregateFilter"), "{aliases:?}");
+    for line in declared_order() {
+        for alias in &aliases {
+            assert!(
+                line.split(|character: char| !character.is_alphanumeric())
+                    .all(|word| word != *alias),
+                "`{line}` names `{alias}`, which stands for another type"
+            );
+        }
     }
 }
 
@@ -782,9 +808,9 @@ Operation at 16 CountOf(CountOf)
 Operation at 17 SumOf(SumOf)
 Operation at 18 Const(String)
 CountOf at 0 Every((String,))
-CountOf at 1 Filtered(String, AggregateFilter)
+CountOf at 1 Filtered(String, OrderedMap<AggregateBinding>)
 SumOf at 0 Every(String, String)
-SumOf at 1 Filtered(String, String, AggregateFilter)
+SumOf at 1 Filtered(String, String, OrderedMap<AggregateBinding>)
 AggregateBinding at 0 Integer(Integer)
 AggregateBinding at 1 Property(String)
 AggregateBinding at 2 Elements(ElementsOf)
