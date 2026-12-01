@@ -23,6 +23,7 @@ use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
@@ -86,6 +87,7 @@ use indexmap::IndexMap;
 
 #[cfg(feature = "validation")]
 use super::native_schema;
+use super::typed_keywords;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -494,22 +496,26 @@ struct CoreParseContext<'a> {
     /// [`parse_can_be_deleted_only_when_consumed_keyword`]); generations 1 and 2 always pass
     /// `false`.
     deleted_only_when_consumed: bool,
+    /// The typed definition the document type is built from, when it is built from one: a
+    /// stage that has a typed reader then takes its keyword from it. `None` for a document
+    /// type registered or loaded from its schema, where every stage reads the schema.
+    definition: Option<&'a DocumentTypeDefinitionV0>,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
 
 /// The document-type level switches, each falling back to the contract-level
 /// default when the schema does not override it.
-struct DocumentTypeFlags {
-    documents_keep_history: bool,
-    documents_keep_transfer_history: bool,
-    documents_keep_purchase_history: bool,
-    documents_keep_pricing_history: bool,
-    documents_mutable: bool,
-    documents_can_be_deleted: bool,
-    documents_transferable: Transferable,
-    trade_mode: TradeMode,
-    creation_restriction_mode: CreationRestrictionMode,
+pub(super) struct DocumentTypeFlags {
+    pub(super) documents_keep_history: bool,
+    pub(super) documents_keep_transfer_history: bool,
+    pub(super) documents_keep_purchase_history: bool,
+    pub(super) documents_keep_pricing_history: bool,
+    pub(super) documents_mutable: bool,
+    pub(super) documents_can_be_deleted: bool,
+    pub(super) documents_transferable: Transferable,
+    pub(super) trade_mode: TradeMode,
+    pub(super) creation_restriction_mode: CreationRestrictionMode,
 }
 
 /// The document type's properties, in both the shapes the parse produces.
@@ -550,6 +556,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    definition: Option<&DocumentTypeDefinitionV0>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -569,6 +576,7 @@ pub(super) fn parse_document_type_core(
         full_validation,
         index_only,
         deleted_only_when_consumed,
+        definition,
         generation,
         platform_version,
     };
@@ -914,6 +922,15 @@ fn parse_document_type_flags(
     ctx: &CoreParseContext<'_>,
     schema_map: &[(Value, Value)],
 ) -> Result<DocumentTypeFlags, ProtocolError> {
+    if let Some(definition) = ctx.definition {
+        return typed_keywords::flags(
+            definition,
+            ctx.data_contact_config,
+            ctx.deleted_only_when_consumed,
+            ctx.generation.admit_history,
+        );
+    }
+
     // Do documents of this type keep history? (Overrides contract value)
     let documents_keep_history: bool =
         Value::inner_optional_bool_value(schema_map, DOCUMENTS_KEEP_HISTORY)
@@ -2120,24 +2137,37 @@ fn parse_paths_and_key_requirements(
             .document_type_versions,
     )?;
 
-    let security_level_requirement = schema
-        .get_optional_integer::<u8>(property_names::SECURITY_LEVEL_REQUIREMENT)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(SecurityLevel::try_from)
-        .transpose()?
-        .unwrap_or(SecurityLevel::HIGH);
+    let security_level_requirement = match ctx.definition {
+        Some(definition) => typed_keywords::security_level_requirement(definition)?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::SECURITY_LEVEL_REQUIREMENT)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(SecurityLevel::try_from)
+            .transpose()?
+            .unwrap_or(SecurityLevel::HIGH),
+    };
 
-    let requires_identity_encryption_bounded_key = schema
-        .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(StorageKeyRequirements::try_from)
-        .transpose()?;
+    let requires_identity_encryption_bounded_key = match ctx.definition {
+        Some(definition) => typed_keywords::bounded_key_requirement(
+            definition.requires_identity_encryption_bounded_key,
+        )?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(StorageKeyRequirements::try_from)
+            .transpose()?,
+    };
 
-    let requires_identity_decryption_bounded_key = schema
-        .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(StorageKeyRequirements::try_from)
-        .transpose()?;
+    let requires_identity_decryption_bounded_key = match ctx.definition {
+        Some(definition) => typed_keywords::bounded_key_requirement(
+            definition.requires_identity_decryption_bounded_key,
+        )?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(StorageKeyRequirements::try_from)
+            .transpose()?,
+    };
 
     Ok(PathsAndKeyRequirements {
         identifier_paths,

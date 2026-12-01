@@ -639,6 +639,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
+        definition,
         token_configurations,
         data_contact_config,
         full_validation,

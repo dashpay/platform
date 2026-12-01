@@ -1547,6 +1547,25 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             .find(|case| case.name == name)
             .unwrap_or_else(|| panic!("expected a written document type {name}"))
     };
+    // Each kind of history kept on its own, so that one flag is not read for another
+    cases.extend(
+        [
+            "keepsTransferHistory",
+            "keepsPurchaseHistory",
+            "keepsPricingHistory",
+        ]
+        .map(|keyword| {
+            changed(named("profile"), keyword, |target| {
+                for other in [
+                    "keepsTransferHistory",
+                    "keepsPurchaseHistory",
+                    "keepsPricingHistory",
+                ] {
+                    target["schema"][other] = json!(other == keyword);
+                }
+            })
+        }),
+    );
     cases.extend([
         changed(named("summed"), "counted over a range", |target| {
             target["schema"]["rangeCountable"] = json!(true);
@@ -1707,6 +1726,54 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             schema["actionFees"]
                 .as_object()
                 .is_some_and(|fees| fees.values().any(|fee| fee["moderators"].is_u64()))
+        }),
+        ("documentsKeepHistory", |schema| {
+            schema["documentsKeepHistory"] == json!(true)
+        }),
+        ("keepsTransferHistory alone", |schema| {
+            schema["keepsTransferHistory"] == json!(true)
+                && schema["keepsPurchaseHistory"] == json!(false)
+                && schema["keepsPricingHistory"] == json!(false)
+        }),
+        ("keepsPurchaseHistory alone", |schema| {
+            schema["keepsPurchaseHistory"] == json!(true)
+                && schema["keepsTransferHistory"] == json!(false)
+                && schema["keepsPricingHistory"] == json!(false)
+        }),
+        ("keepsPricingHistory alone", |schema| {
+            schema["keepsPricingHistory"] == json!(true)
+                && schema["keepsTransferHistory"] == json!(false)
+                && schema["keepsPurchaseHistory"] == json!(false)
+        }),
+        ("documentsMutable: true", |schema| {
+            schema["documentsMutable"] == json!(true)
+        }),
+        ("documentsMutable: false", |schema| {
+            schema["documentsMutable"] == json!(false)
+        }),
+        ("canBeDeleted: true", |schema| {
+            schema["canBeDeleted"] == json!(true)
+        }),
+        ("canBeDeleted: false", |schema| {
+            schema["canBeDeleted"] == json!(false)
+        }),
+        ("transferable", |schema| schema["transferable"] == json!(1)),
+        ("tradeMode", |schema| schema["tradeMode"] == json!(1)),
+        ("creationRestrictionMode", |schema| {
+            schema["creationRestrictionMode"]
+                .as_u64()
+                .is_some_and(|mode| mode > 0)
+        }),
+        ("signatureSecurityLevelRequirement", |schema| {
+            schema["signatureSecurityLevelRequirement"]
+                .as_u64()
+                .is_some_and(|level| level != 2)
+        }),
+        ("requiresIdentityEncryptionBoundedKey", |schema| {
+            schema["requiresIdentityEncryptionBoundedKey"].is_u64()
+        }),
+        ("requiresIdentityDecryptionBoundedKey", |schema| {
+            schema["requiresIdentityDecryptionBoundedKey"].is_u64()
         }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];

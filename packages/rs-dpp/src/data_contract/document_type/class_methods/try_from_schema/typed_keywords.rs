@@ -11,18 +11,23 @@
 //! once. The tests of `try_from_definition` hold each to its reader.
 
 use super::common::{
-    desugar_doctype_aggregates, DeclaredDoctypeAggregates, DoctypeAggregates, ImmutableKeyword,
-    ModeratorAbilitiesKeyword,
+    desugar_doctype_aggregates, DeclaredDoctypeAggregates, DoctypeAggregates, DocumentTypeFlags,
+    ImmutableKeyword, ModeratorAbilitiesKeyword,
 };
 use crate::data_contract::config::moderation::SettledDeletionRule;
+use crate::data_contract::config::v0::DataContractConfigGettersV0;
+use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::definition::v0::abilities::{
     CanBeDeleted, DeletionMode, Immutable,
 };
+use crate::data_contract::document_type::definition::v0::BoundedKeys;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property_names;
 use crate::data_contract::errors::DataContractError;
+use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
+use crate::identity::SecurityLevel;
 use crate::ProtocolError;
 use platform_value::Value;
 use std::collections::BTreeSet;
@@ -253,5 +258,77 @@ pub(super) fn action_fees(
         .action_fees
         .as_ref()
         .map(|action_fees| DocumentActionFees::try_from_definition(action_fees, name))
+        .transpose()
+}
+
+/// The flags of a document type, each `false` or its contract's default when left out, as
+/// `parse_document_type_flags` reads them: whether its documents keep history, of their
+/// revisions and (where the generation admits it) of their transfers, purchases and prices,
+/// can be replaced and deleted, how they are transferred and traded, and who creates them.
+///
+/// `deleted_only_when_consumed` is what [`deleted_only_when_consumed`] answered: the owner's
+/// delete is then refused, whatever the contract's default.
+pub(super) fn flags(
+    definition: &DocumentTypeDefinitionV0,
+    data_contract_config: &DataContractConfig,
+    deleted_only_when_consumed: bool,
+    admit_history: bool,
+) -> Result<DocumentTypeFlags, ProtocolError> {
+    let documents_can_be_deleted = match definition.can_be_deleted {
+        _ if deleted_only_when_consumed => false,
+        Some(CanBeDeleted::Flag(can_be_deleted)) => can_be_deleted,
+        // Only `"onlyWhenConsumed"` is a way of deleting, and it is read above
+        Some(CanBeDeleted::Mode(DeletionMode::OnlyWhenConsumed)) => false,
+        None => data_contract_config.documents_can_be_deleted_contract_default(),
+    };
+    Ok(DocumentTypeFlags {
+        documents_keep_history: definition
+            .documents_keep_history
+            .unwrap_or(data_contract_config.documents_keep_history_contract_default()),
+        documents_keep_transfer_history: admit_history
+            && definition.keeps_transfer_history.unwrap_or_default(),
+        documents_keep_purchase_history: admit_history
+            && definition.keeps_purchase_history.unwrap_or_default(),
+        documents_keep_pricing_history: admit_history
+            && definition.keeps_pricing_history.unwrap_or_default(),
+        documents_mutable: definition
+            .documents_mutable
+            .unwrap_or(data_contract_config.documents_mutable_contract_default()),
+        documents_can_be_deleted,
+        documents_transferable: definition
+            .transferable
+            .map(|transferable| transferable.code())
+            .unwrap_or_default()
+            .try_into()?,
+        trade_mode: definition
+            .trade_mode
+            .map(|trade_mode| trade_mode.code())
+            .unwrap_or_default()
+            .try_into()?,
+        creation_restriction_mode: definition
+            .creation_restriction_mode
+            .map(|mode| mode.code())
+            .unwrap_or_default()
+            .try_into()?,
+    })
+}
+
+/// `signatureSecurityLevelRequirement`, high when left out.
+pub(super) fn security_level_requirement(
+    definition: &DocumentTypeDefinitionV0,
+) -> Result<SecurityLevel, ProtocolError> {
+    Ok(definition
+        .signature_security_level_requirement
+        .map(|level| SecurityLevel::try_from(level.code()))
+        .transpose()?
+        .unwrap_or(SecurityLevel::HIGH))
+}
+
+/// `requiresIdentityEncryptionBoundedKey` or `requiresIdentityDecryptionBoundedKey`.
+pub(super) fn bounded_key_requirement(
+    declared: Option<BoundedKeys>,
+) -> Result<Option<StorageKeyRequirements>, ProtocolError> {
+    declared
+        .map(|keys| StorageKeyRequirements::try_from(keys.code()))
         .transpose()
 }
