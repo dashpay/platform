@@ -16613,9 +16613,24 @@ typedef GPB_ENUM(SubscribeToStateTransitionsResponse_Version_OneOfCase) {
  * from is the greater of the one held and the checkpoint plus one, and never
  * moves down.
  *
- * The server asserts these; it does not prove them. A client can check a
- * delivered transition (its hash, and that it matches the filters) but not
- * that nothing was left out.
+ * Every block the stream names comes with the quorum's signature of it
+ * (`TenderdashBlockProof`, as getBlocks returns it when asked to prove). A
+ * match proves that its transition is in a block the quorum committed and
+ * that it executed: its Merkle paths lead to the header's `data_hash` and,
+ * with result code 0, to its `results_hash`. A checkpoint proves that the
+ * chain reached its height, so a client never moves the height it resumes
+ * from past blocks that do not exist. A checkpoint at height 0, before every
+ * block, comes without a proof, and so can the first checkpoint of a stream
+ * when the node holds no block at its height (below its store's base). A
+ * client takes an unproved one only at height 0, or as the start of a stream
+ * it asked to open at a height, where it can never move the height to resume
+ * from.
+ *
+ * What is not proved: which filters a transition matched and which positions
+ * of a batch (the node's word; a client that relies on a filter evaluates the
+ * proved transition itself), and that nothing was left out: a node can still
+ * skip a match below a checkpoint. A client checks the latter by streaming
+ * from more than one node, or by reading what it acts on with a proved query.
  **/
 GPB_FINAL @interface SubscribeToStateTransitionsResponse : GPBMessage
 
@@ -16668,10 +16683,18 @@ typedef GPB_ENUM(SubscribeToStateTransitionsResponse_SubscribeToStateTransitions
   SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_StateTransition = 5,
   SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_MatchedFiltersArray = 6,
   SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_MatchedBatchPositionsArray = 7,
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_ResultData = 8,
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_GasUsed = 9,
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_BlockProof = 10,
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch_FieldNumber_TransactionProof = 11,
 };
 
 GPB_FINAL @interface SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_StateTransitionMatch : GPBMessage
 
+/**
+ * The height, time and protocol version repeat `block_proof.header`'s
+ * `height`, time and `app_version`.
+ **/
 @property(nonatomic, readwrite) uint64_t blockHeight;
 
 /** Block time, in milliseconds since the Unix epoch. */
@@ -16699,17 +16722,45 @@ GPB_FINAL @interface SubscribeToStateTransitionsResponse_SubscribeToStateTransit
 /** The number of items in @c matchedBatchPositionsArray without causing the array to be created. */
 @property(nonatomic, readonly) NSUInteger matchedBatchPositionsArray_Count;
 
+/**
+ * The data and gas of the transition's execution result. With code 0
+ * they are its leaf in the block's results tree.
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultData;
+
+@property(nonatomic, readwrite) int64_t gasUsed;
+
+/** The block, signed by the quorum that committed it. */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *blockProof;
+/** Test to see if @c blockProof has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockProof;
+
+/** The paths of the transition and of its result to `block_proof.header`. */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashTransactionProof *transactionProof;
+/** Test to see if @c transactionProof has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionProof;
+
 @end
 
 #pragma mark - SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint
 
 typedef GPB_ENUM(SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint_FieldNumber) {
   SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint_FieldNumber_BlockHeight = 1,
+  SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint_FieldNumber_BlockProof = 2,
 };
 
 GPB_FINAL @interface SubscribeToStateTransitionsResponse_SubscribeToStateTransitionsResponseV0_Checkpoint : GPBMessage
 
 @property(nonatomic, readwrite) uint64_t blockHeight;
+
+/**
+ * The block at `block_height`, signed by the quorum that committed it.
+ * Unset at height 0, and on the first checkpoint of a stream when the node
+ * holds no block at its height.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *blockProof;
+/** Test to see if @c blockProof has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockProof;
 
 @end
 

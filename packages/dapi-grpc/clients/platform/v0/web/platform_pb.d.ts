@@ -18496,6 +18496,24 @@ export namespace SubscribeToStateTransitionsResponse {
       setMatchedBatchPositionsList(value: Array<number>): void;
       addMatchedBatchPositions(value: number, index?: number): number;
 
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
+
+      hasTransactionProof(): boolean;
+      clearTransactionProof(): void;
+      getTransactionProof(): TenderdashTransactionProof | undefined;
+      setTransactionProof(value?: TenderdashTransactionProof): void;
+
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): StateTransitionMatch.AsObject;
       static toObject(includeInstance: boolean, msg: StateTransitionMatch): StateTransitionMatch.AsObject;
@@ -18515,12 +18533,21 @@ export namespace SubscribeToStateTransitionsResponse {
         stateTransition: Uint8Array | string,
         matchedFiltersList: Array<number>,
         matchedBatchPositionsList: Array<number>,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+        blockProof?: TenderdashBlockProof.AsObject,
+        transactionProof?: TenderdashTransactionProof.AsObject,
       }
     }
 
     export class Checkpoint extends jspb.Message {
       getBlockHeight(): string;
       setBlockHeight(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
 
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): Checkpoint.AsObject;
@@ -18535,6 +18562,7 @@ export namespace SubscribeToStateTransitionsResponse {
     export namespace Checkpoint {
       export type AsObject = {
         blockHeight: string,
+        blockProof?: TenderdashBlockProof.AsObject,
       }
     }
 

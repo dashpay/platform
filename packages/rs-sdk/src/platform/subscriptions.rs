@@ -5,35 +5,45 @@
 //! filters, as the node evaluated them, block by block, plus checkpoints. Nodes serve the stream
 //! from protocol version 16; on a network not proven to run it, subscribing is refused.
 //!
-//! What a subscription is worth:
-//! - delivery is at least once, and may be incomplete: a node can leave a match out;
-//! - act on a transition only after reading the state it changed with a proved query;
+//! What a subscription is worth, when the SDK verifies proofs (the default):
+//! - every transition delivered executed, in a block the quorum signed, and its height, time
+//!   and protocol version are that block's;
+//! - which filters a transition matched, and which positions of a batch, are the node's word:
+//!   code that relies on a particular filter evaluates the proved transition itself;
+//! - every checkpoint that moves the place to resume from past a block names a height the
+//!   chain reached, the quorum signed the block there. A checkpoint at 0, and the first one of
+//!   a stream opened at a height, can come without that proof. They are places to start from,
+//!   not evidence that a block exists: the first never moves the place to resume from, and
+//!   one at 0 sets it to 1 on a live start, before every block, so neither skips one;
+//! - delivery is at least once, and may be incomplete: a node can still leave a match out
+//!   below a checkpoint, which no proof of a block shows;
+//! - a transition shows what executed, not the state now: read that with a proved query
+//!   before acting on it;
 //! - to catch up after being offline, start from a proved read's `metadata.height + 1`.
+//!
+//! With proofs off, every one of these is the node's word, and the SDK takes it as it takes
+//! the node's word for everything else: a transition it cannot decode then ends the
+//! subscription too, though the node, not the SDK, may be at fault.
 //!
 //! A broken stream (including the transport's periodic streaming timeout) is resumed from the
 //! height after the highest checkpoint, possibly on another node, so transitions after it may
 //! be delivered again. A node that sends something invalid (a wrong hash, indexes or positions out
 //! of range, a stream that opens above the height it was asked to start at or with anything
-//! but a checkpoint, a checkpoint below an earlier one of its stream) is banned (only moved
-//! out of the rotation when `ban_failed_address` is off) and the stream resumed elsewhere. A node that
-//! lacks the heights asked for, or has no room for another stream, still serves other requests:
-//! the stream moves off it and it is not banned. A transition this SDK cannot decode is asked
-//! of another node first; when a second node delivers the same bytes the subscription ends:
-//! the SDK is likely older than the network.
+//! but a checkpoint, a checkpoint below an earlier one of its stream, a proof that does not
+//! verify or none where one is due) is banned (only moved out of the rotation when
+//! `ban_failed_address` is off) and the stream resumed elsewhere. A node that lacks the heights
+//! asked for, or has no room for another stream, still serves other requests: the stream moves
+//! off it and it is not banned. A transition this SDK cannot decode ends the subscription: the
+//! quorum signed the block that executed it, so no node can send one this SDK reads, and the
+//! SDK must be upgraded.
 //!
 //! The place to resume from only moves up, and so do the checkpoints an app is given, which
 //! makes them safe to save. A node whose chain has not reached that place starts the stream
 //! at its own tip, below it: its transitions are delivered, possibly again, and its
-//! checkpoints are kept back until they pass the place to resume from.
-//!
-//! A checkpoint is the node's word like the rest of the stream, and one that names a height
-//! the chain has not reached is taken as it is. Until a stream reaches that height, each
-//! reconnect then starts at the next node's tip, and the blocks committed between two streams
-//! are scanned by neither. No honest node sends such a checkpoint; this is one way a node
-//! leaves matches out, and a proved read is the remedy. A node more than 1,000 blocks short
-//! of the height asked for refuses the stream, as a node that pruned a height does: once 8 in
-//! a row lack the heights asked for, the subscription ends, and the app catches up from a
-//! proved read.
+//! checkpoints are kept back until they pass the place to resume from. A node more than 1,000
+//! blocks short of the height asked for refuses the stream, as a node that pruned a height
+//! does: once 8 in a row lack the heights asked for, the subscription ends, and the app catches
+//! up from a proved read.
 //!
 //! ```no_run
 //! use dash_sdk::dash_platform_queries::subscriptions::{DocumentFilter, StateTransitionFilter};
@@ -61,14 +71,20 @@
 //! }
 //! ```
 
+use crate::error::ContextProviderError;
 use crate::platform::ProtocolRequirement;
+use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
-    Responses, StateTransitionMatch,
+    Checkpoint, Responses, StateTransitionMatch,
 };
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::Version;
-use dapi_grpc::platform::v0::{SubscribeToStateTransitionsRequest, SubscribeToStateTransitionsResponse};
+use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
+use dapi_grpc::platform::v0::{
+    SubscribeToStateTransitionsRequest, SubscribeToStateTransitionsResponse, TenderdashBlockProof,
+};
 use dapi_grpc::tonic::{Code, Status};
+use dash_context_provider::ContextProvider;
 use dash_platform_queries::subscriptions::{
     decode_committed_state_transition, subscribe_request, StateTransitionFilter,
     MAX_START_ABOVE_TIP,
@@ -79,6 +95,10 @@ use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransition
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use drive_proof_verifier::block_proof::{
+    check_checkpoint, check_state_transition_match, verify_block_proof,
+    BlockProofError,
+};
 use futures::{Stream, StreamExt};
 use rs_dapi_client::transport::{sleep, TransportError, TransportRequest};
 use rs_dapi_client::{
@@ -94,10 +114,6 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// Nodes in a row that may lack the heights asked for, without the place to resume from
 /// moving, before the subscription ends.
 const MAX_NODES_LACKING_HEIGHTS_IN_A_ROW: u32 = 8;
-
-/// Times one node may send a transition this SDK cannot decode, with no other node sending
-/// it, before the subscription ends.
-const MAX_UNDECODABLE_FROM_ONE_NODE: u32 = 3;
 
 /// Settings of a state transition subscription.
 #[derive(Debug, Clone)]
@@ -121,22 +137,25 @@ impl Default for SubscriptionConfig {
     }
 }
 
-/// A committed state transition that matched the subscription's filters.
+/// A committed state transition that matched the subscription's filters. When the SDK
+/// verifies proofs, it executed in the block the quorum signed at `block_height`, and the
+/// block's time and protocol version are the signed ones.
 #[derive(Debug, Clone)]
 pub struct StateTransitionEvent {
-    /// Height of the block the transition executed in, as the node reports it.
+    /// Height of the block the transition executed in.
     pub block_height: u64,
-    /// Block time in milliseconds since the Unix epoch, as the node reports it.
+    /// Block time in milliseconds since the Unix epoch.
     pub block_time_ms: u64,
-    /// The protocol version the block executed under, as the node reports it.
+    /// The protocol version the block executed under.
     pub protocol_version: u32,
     /// SHA-256 of the serialized transition (its Tenderdash hash), computed by the SDK.
     pub state_transition_hash: [u8; 32],
     /// The transition.
     pub state_transition: StateTransition,
-    /// Indexes, in the subscription's filters, of the filters the node matched.
+    /// Indexes, in the subscription's filters, of the filters the node matched: its word,
+    /// which no proof covers.
     pub matched_filters: Vec<u32>,
-    /// For a batch: positions of the document transitions the node matched.
+    /// For a batch: positions of the document transitions the node matched, its word too.
     pub matched_batch_positions: Vec<u32>,
 }
 
@@ -146,7 +165,9 @@ pub enum SubscriptionEvent {
     /// A matching transition.
     StateTransition(Box<StateTransitionEvent>),
     /// Every match through `block_height` was delivered; resume from `block_height + 1`.
-    /// Never lower than the checkpoint before it, so the last one is the one to save.
+    /// Never lower than the checkpoint before it, so the last one is the one to save. One
+    /// higher than the one before names a block the quorum signed. One at 0, or one that only
+    /// names the height before where a stream was opened, may come without that proof.
     Checkpoint {
         /// The highest fully scanned height.
         block_height: u64,
@@ -231,28 +252,12 @@ impl Clock {
 enum Refusal {
     /// The node sent something invalid: ban it and resume elsewhere.
     NodeFault(Error),
-    /// This SDK cannot decode the node's bytes. Their hash is the node's word too, so they
-    /// may be this node's alone: resume on another node, without blaming this one.
+    /// The context provider cannot give, for now, the key of the quorum a proof names: resume
+    /// on another node, without blaming this one.
     AskAnotherNode(Error),
-    /// A second node delivered the bytes this SDK cannot decode, or the only node that
-    /// answers keeps delivering them: the subscription ends.
-    Undecodable(Error),
-}
-
-/// A transition this SDK could not decode, as the stream named it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct UndecodedTransition {
-    block_height: u64,
-    state_transition_hash: [u8; 32],
-}
-
-/// A transition this SDK could not decode, the node that sent it first, and how many times
-/// that node has sent it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Undecoded {
-    transition: UndecodedTransition,
-    node: Option<Address>,
-    times: u32,
+    /// The subscription cannot continue: the quorum signed a transition this SDK cannot
+    /// read, which no node can change, or this SDK cannot verify any proof.
+    Ends(Error),
 }
 
 impl From<Error> for Refusal {
@@ -284,9 +289,10 @@ pub struct StateTransitionSubscription {
     stream: Option<OpenStream>,
     /// Where the next stream starts; `None` until the first checkpoint of a live start.
     resume_from: Option<u64>,
-    /// The transition a stream sent that this SDK could not decode, until a checkpoint passes
-    /// its block.
-    undecoded: Option<Undecoded>,
+    /// A message read from the stream and not yet taken or refused. Verifying it can wait
+    /// for the key of a quorum to be fetched, and a call to `next()` cancelled meanwhile must
+    /// not lose it: the next call verifies it again.
+    unverified: Option<SubscribeToStateTransitionsResponse>,
     /// Nodes in a row that lacked the heights asked for, since the place to resume from moved.
     lacking_heights_in_a_row: u32,
     /// The wait before the next reconnect, and the one after it.
@@ -395,7 +401,7 @@ impl StateTransitionSubscription {
             ban_failed_address,
             stream: None,
             resume_from,
-            undecoded: None,
+            unverified: None,
             lacking_heights_in_a_row: 0,
             retry: None,
             retry_delay: FIRST_RETRY_DELAY,
@@ -409,9 +415,9 @@ impl StateTransitionSubscription {
 
     /// The next matching transition or checkpoint. Cancel-safe. Broken streams are resumed
     /// without limit; an error means the subscription cannot continue (the request was refused,
-    /// a live start broke before its first checkpoint, two nodes delivered a transition this
-    /// SDK cannot decode or the only node that answers kept delivering it, or no node holds the
-    /// heights asked for), and every later call fails too.
+    /// a live start broke before its first checkpoint, a transition this SDK cannot decode
+    /// was delivered, the context provider cannot give the key of the quorum that signed a
+    /// block, or no node holds the heights asked for), and every later call fails too.
     pub async fn next(&mut self) -> Result<SubscriptionEvent, Error> {
         if let Some(reason) = &self.terminated {
             return Err(Error::Cancelled(format!(
@@ -453,23 +459,30 @@ impl StateTransitionSubscription {
             self.reopen().await?;
             return Ok(None);
         };
-        let message = {
-            let message = stream.messages.next();
-            let silent = self.idle.silent(self.config.idle_timeout);
-            futures::pin_mut!(silent);
-            match futures::future::select(message, silent).await {
-                futures::future::Either::Left((message, _)) => Some(message),
-                futures::future::Either::Right(_) => None,
+        let message = match self.unverified.take() {
+            // A cancelled call left it unverified.
+            Some(response) => Some(Some(Ok(response))),
+            None => {
+                let message = stream.messages.next();
+                let silent = self.idle.silent(self.config.idle_timeout);
+                futures::pin_mut!(silent);
+                match futures::future::select(message, silent).await {
+                    futures::future::Either::Left((message, _)) => Some(message),
+                    futures::future::Either::Right(_) => None,
+                }
             }
         };
         let (cause, ban, evict) = match message {
             Some(Some(Ok(response))) => {
                 self.idle.heard();
-                match self.accept(response) {
+                // Verified where it is held, so a call cancelled meanwhile leaves it for the
+                // next.
+                self.unverified = Some(response);
+                match self.accept_unverified().await {
                     Ok(event) => return Ok(event),
                     Err(Refusal::NodeFault(fault)) => (fault, true, false),
                     Err(Refusal::AskAnotherNode(cause)) => (cause, false, true),
-                    Err(Refusal::Undecodable(error)) => return Err(error),
+                    Err(Refusal::Ends(error)) => return Err(error),
                 }
             }
             Some(Some(Err(status))) if is_transient(&status) => {
@@ -594,38 +607,40 @@ impl StateTransitionSubscription {
         }
     }
 
-    /// The event a response carries; none for a checkpoint below the place to resume from.
-    fn accept(
-        &mut self,
-        response: SubscribeToStateTransitionsResponse,
-    ) -> Result<Option<SubscriptionEvent>, Refusal> {
-        let Some(Version::V0(response)) = response.version else {
-            return Err(node_fault("unknown response version").into());
-        };
-        // Every stream opens with the checkpoint that says where it starts.
-        let first_message = match self.stream.as_mut() {
-            Some(stream) => std::mem::replace(&mut stream.first_message, FirstMessage::Sent),
-            None => FirstMessage::Sent,
-        };
-        match (first_message, &response.responses) {
-            (FirstMessage::Sent, _)
-            | (FirstMessage::AnyCheckpoint, Some(Responses::Checkpoint(_))) => {}
-            (FirstMessage::CheckpointUpTo(height), Some(Responses::Checkpoint(checkpoint)))
-                if checkpoint.block_height <= height
-                    && checkpoint.block_height.saturating_add(MAX_START_ABOVE_TIP) > height => {}
-            _ => {
-                return Err(node_fault(
-                    "the stream did not open with a checkpoint at its start, or within what \
-                     a node may start below it",
-                )
-                .into())
+    /// Verify the message `unverified` holds, where it is, then take it: the event it carries,
+    /// none for a checkpoint below the place to resume from. Verifying can wait for the key
+    /// of a quorum to be fetched. A call cancelled meanwhile leaves the message for the next
+    /// call, which verifies it again, as the first message of its stream if it was one:
+    /// nothing changes until it is taken.
+    async fn accept_unverified(&mut self) -> Result<Option<SubscriptionEvent>, Refusal> {
+        let first_message = self
+            .stream
+            .as_ref()
+            .map_or(FirstMessage::Sent, |stream| stream.first_message);
+        let provider = self.sdk.prove().then(|| self.sdk.context_provider_arc());
+        let filters = self.filters.len();
+        let verified = match &self.unverified {
+            Some(response) => {
+                verify_message(response, first_message, filters, provider.as_deref()).await
             }
+            None => return Ok(None),
+        };
+        let response = self.unverified.take();
+        verified?;
+        if let Some(stream) = self.stream.as_mut() {
+            stream.first_message = FirstMessage::Sent;
         }
-        match response.responses {
+        let responses = match response.and_then(|response| response.version) {
+            Some(Version::V0(response)) => response.responses,
+            None => None,
+        };
+        match responses {
             Some(Responses::Checkpoint(checkpoint)) => {
                 self.accept_checkpoint(checkpoint.block_height)
             }
-            Some(Responses::StateTransition(matched)) => self.accept_transition(matched).map(Some),
+            Some(Responses::StateTransition(matched)) => {
+                take_transition(matched, provider.is_some()).map(Some)
+            }
             None => Err(node_fault("unknown response kind").into()),
         }
     }
@@ -651,14 +666,6 @@ impl StateTransitionSubscription {
             }
             stream.last_checkpoint = Some(block_height);
         }
-        // A stream got past the block: what an earlier one sent of it is settled.
-        if self
-            .undecoded
-            .as_ref()
-            .is_some_and(|undecoded| undecoded.transition.block_height <= block_height)
-        {
-            self.undecoded = None;
-        }
         if self
             .resume_from
             .is_some_and(|current| resume_from < current)
@@ -672,91 +679,147 @@ impl StateTransitionSubscription {
         self.resume_from = Some(resume_from);
         Ok(Some(SubscriptionEvent::Checkpoint { block_height }))
     }
+}
 
-    fn accept_transition(
-        &mut self,
-        matched: StateTransitionMatch,
-    ) -> Result<SubscriptionEvent, Refusal> {
-        let state_transition_hash = sha256::Hash::hash(&matched.state_transition).to_byte_array();
-        if matched.state_transition_hash != state_transition_hash {
-            return Err(node_fault("state transition hash does not match its bytes").into());
+/// Check a message before it is taken: its envelope, that a stream opens with the checkpoint
+/// that says where it starts, what a match names, and, when `provider` is given, the proofs
+/// the message carries.
+async fn verify_message(
+    response: &SubscribeToStateTransitionsResponse,
+    first_message: FirstMessage,
+    filters: usize,
+    provider: Option<&dyn ContextProvider>,
+) -> Result<(), Refusal> {
+    let Some(Version::V0(response)) = &response.version else {
+        return Err(node_fault("unknown response version").into());
+    };
+    // Every stream opens with the checkpoint that says where it starts.
+    match (first_message, &response.responses) {
+        (FirstMessage::Sent, _) | (FirstMessage::AnyCheckpoint, Some(Responses::Checkpoint(_))) => {
         }
-        if matched.matched_filters.is_empty()
-            || matched
-                .matched_filters
-                .iter()
-                .any(|&index| index as usize >= self.filters.len())
-        {
-            return Err(node_fault("matched filter indexes out of range").into());
+        (FirstMessage::CheckpointUpTo(height), Some(Responses::Checkpoint(checkpoint)))
+            if checkpoint.block_height <= height
+                && checkpoint.block_height.saturating_add(MAX_START_ABOVE_TIP) > height => {}
+        _ => {
+            return Err(node_fault(
+                "the stream did not open with a checkpoint at its start, or within what a node \
+                 may start below it",
+            )
+            .into())
         }
-        let state_transition = decode(&matched.state_transition, matched.protocol_version)
-            .map_err(|cause| {
-                let transition = UndecodedTransition {
-                    block_height: matched.block_height,
-                    state_transition_hash,
-                };
-                let cannot_decode = format!(
-                    "cannot decode the state transition at height {} (protocol version {}): \
-                     {cause}",
-                    matched.block_height, matched.protocol_version
-                );
-                let undecodable =
-                    |why| Refusal::Undecodable(Error::Protocol(ProtocolError::DecodingError(why)));
-                let node = self.stream.as_ref().map(|stream| stream.address.clone());
-                let times = match self.undecoded.take() {
-                    // Two nodes agree on the bytes: they are the chain's, and it is this SDK
-                    // that cannot read them.
-                    Some(seen) if seen.transition == transition && seen.node != node => {
-                        return undecodable(format!(
-                            "{cannot_decode}; a second node delivered these bytes, so this SDK \
-                             is likely older than the network: upgrade it"
-                        ));
-                    }
-                    Some(seen) if seen.transition == transition => seen.times + 1,
-                    _ => 1,
-                };
-                // One node's word does not tell a faulty node from an SDK too old, however
-                // often it repeats it, so the error names both.
-                if times >= MAX_UNDECODABLE_FROM_ONE_NODE {
-                    return undecodable(format!(
-                        "{cannot_decode}; one node delivered these bytes {times} times and no \
-                         other node could be asked: that node is faulty, or this SDK is older \
-                         than the network"
-                    ));
-                }
-                self.undecoded = Some(Undecoded {
-                    transition,
-                    node,
-                    times,
-                });
-                Refusal::AskAnotherNode(Error::Protocol(ProtocolError::DecodingError(
-                    cannot_decode,
-                )))
-            })?;
-        // Positions index the batch's transitions; any other transition has none.
-        let transitions = match &state_transition {
-            StateTransition::Batch(batch) => batch.transitions_len(),
-            _ => 0,
-        };
-        if matched
-            .matched_batch_positions
-            .iter()
-            .any(|&position| position as usize >= transitions)
-        {
-            return Err(node_fault("matched batch positions out of range").into());
-        }
-        Ok(SubscriptionEvent::StateTransition(Box::new(
-            StateTransitionEvent {
-                block_height: matched.block_height,
-                block_time_ms: matched.block_time_ms,
-                protocol_version: matched.protocol_version,
-                state_transition_hash,
-                state_transition,
-                matched_filters: matched.matched_filters,
-                matched_batch_positions: matched.matched_batch_positions,
-            },
-        )))
     }
+    match &response.responses {
+        Some(Responses::Checkpoint(checkpoint)) => {
+            verify_checkpoint(checkpoint, first_message, provider).await
+        }
+        Some(Responses::StateTransition(matched)) => {
+            verify_transition(matched, filters, provider).await
+        }
+        None => Err(node_fault("unknown response kind").into()),
+    }
+}
+
+/// Check that the chain reached the height of `checkpoint`: the quorum signed the block there.
+/// A checkpoint is taken without that proof only where it can never move the place to resume
+/// from past a block that does not exist: as the first message of a stream opened at a
+/// height, which is at most the height before it, or at height 0, before every block.
+async fn verify_checkpoint(
+    checkpoint: &Checkpoint,
+    first_message: FirstMessage,
+    provider: Option<&dyn ContextProvider>,
+) -> Result<(), Refusal> {
+    let Some(provider) = provider else {
+        return Ok(());
+    };
+    let Some(proof) = &checkpoint.block_proof else {
+        if checkpoint.block_height == 0 || matches!(first_message, FirstMessage::CheckpointUpTo(_))
+        {
+            return Ok(());
+        }
+        return Err(node_fault("a checkpoint without the proof of its block").into());
+    };
+    let header = verified_header(provider, proof).await?;
+    check_checkpoint(header, checkpoint.block_height).map_err(block_proof_fault)
+}
+
+/// Check what a match names: its hash and the filters it matched, and, when `provider` is
+/// given, that its transition executed in the block the quorum signed.
+async fn verify_transition(
+    matched: &StateTransitionMatch,
+    filters: usize,
+    provider: Option<&dyn ContextProvider>,
+) -> Result<(), Refusal> {
+    let state_transition_hash = sha256::Hash::hash(&matched.state_transition).to_byte_array();
+    if matched.state_transition_hash != state_transition_hash {
+        return Err(node_fault("state transition hash does not match its bytes").into());
+    }
+    if matched.matched_filters.is_empty()
+        || matched
+            .matched_filters
+            .iter()
+            .any(|&index| index as usize >= filters)
+    {
+        return Err(node_fault("matched filter indexes out of range").into());
+    }
+    let Some(provider) = provider else {
+        return Ok(());
+    };
+    let proof = matched
+        .block_proof
+        .as_ref()
+        .ok_or_else(|| node_fault("a transition without the proof of its block"))?;
+    let header = verified_header(provider, proof).await?;
+    check_state_transition_match(header, matched).map_err(block_proof_fault)
+}
+
+/// The event of a match whose hash, filters and, when `proved`, proofs were checked. Proved,
+/// its bytes are what the chain executed under that protocol version, so no node can send
+/// this SDK a transition it reads. Unproved, they are the node's word, which an SDK that does
+/// not verify proofs takes as it takes everything else.
+fn take_transition(
+    matched: StateTransitionMatch,
+    proved: bool,
+) -> Result<SubscriptionEvent, Refusal> {
+    let state_transition_hash = <[u8; 32]>::try_from(matched.state_transition_hash.as_slice())
+        .map_err(|_| node_fault("state transition hash does not match its bytes"))?;
+    let state_transition =
+        decode(&matched.state_transition, matched.protocol_version).map_err(|cause| {
+            let why = if proved {
+                "the quorum signed the block that executed it, so this SDK cannot read what the \
+                 chain executed: upgrade it"
+            } else {
+                "this SDK does not verify proofs, so the bytes are the node's word: the node is \
+                 faulty, or this SDK is older than the network"
+            };
+            Refusal::Ends(Error::Protocol(ProtocolError::DecodingError(format!(
+                "cannot decode the state transition at height {} (protocol version {}): {cause}; \
+                 {why}",
+                matched.block_height, matched.protocol_version
+            ))))
+        })?;
+    // Positions index the batch's transitions; any other transition has none.
+    let transitions = match &state_transition {
+        StateTransition::Batch(batch) => batch.transitions_len(),
+        _ => 0,
+    };
+    if matched
+        .matched_batch_positions
+        .iter()
+        .any(|&position| position as usize >= transitions)
+    {
+        return Err(node_fault("matched batch positions out of range").into());
+    }
+    Ok(SubscriptionEvent::StateTransition(Box::new(
+        StateTransitionEvent {
+            block_height: matched.block_height,
+            block_time_ms: matched.block_time_ms,
+            protocol_version: matched.protocol_version,
+            state_transition_hash,
+            state_transition,
+            matched_filters: matched.matched_filters,
+            matched_batch_positions: matched.matched_batch_positions,
+        },
+    )))
 }
 
 /// Decode `bytes` as the block's protocol version decoded them for execution, which from the
@@ -812,13 +875,55 @@ fn node_fault(message: &str) -> Error {
     )))
 }
 
+/// The header of `proof`, once the quorum's signature of it is verified against `provider`.
+/// The key of a quorum the provider has not cached is fetched and the proof verified again,
+/// as for every other proved read.
+async fn verified_header<'a>(
+    provider: &dyn ContextProvider,
+    proof: &'a TenderdashBlockProof,
+) -> Result<&'a Header, Refusal> {
+    let verify = || verify_block_proof(proof, provider);
+    match verify_fetching_quorum_keys(provider, 1, verify).await {
+        Ok(header) => Ok(header),
+        Err(KeyFetchFailure::Refused(error)) => Err(proof_refusal(Error::from(*error))),
+        Err(KeyFetchFailure::Decided(error)) => Err(proof_refusal(*error)),
+    }
+}
+
+/// A proof that does not hold for what the node sent with it.
+fn block_proof_fault(error: BlockProofError) -> Refusal {
+    Refusal::NodeFault(Error::from(drive_proof_verifier::Error::from(error)))
+}
+
+/// How a block proof whose signature does not verify is taken, as for any other proved
+/// answer: when the context provider cannot give the quorum's key, that is this SDK's own
+/// setup, which ends the subscription, unless the provider's quorum source is only
+/// unavailable for now. Any other failure is the node's, a quorum the provider's source
+/// does not know included.
+fn proof_refusal(error: Error) -> Refusal {
+    match error {
+        error @ Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(_)) => {
+            Refusal::AskAnotherNode(error)
+        }
+        error @ Error::ContextProviderError(_) => Refusal::Ends(error),
+        error => Refusal::NodeFault(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::Version as RequestVersion;
-    use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::Checkpoint;
     use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::SubscribeToStateTransitionsResponseV0;
+    use dash_context_provider::{ContextProvider, QuorumKeyFuture};
     use dash_platform_queries::subscriptions::Role;
+    use dpp::data_contract::TokenConfiguration;
+    use dpp::prelude::{CoreBlockHeight, DataContract};
+    use drive_proof_verifier::block_proof::fixtures::{
+        header_of, quorum_public_key, subscription_checkpoint, subscription_match, TestQuorum,
+        TestTransaction,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
     use dpp::address_funds::PlatformAddress;
     use dpp::platform_value::Value;
     use dpp::prelude::Identifier;
@@ -839,16 +944,6 @@ mod tests {
 
     fn node() -> Address {
         "https://127.0.0.1:1".parse().expect("address")
-    }
-
-    /// A node other than the one every reopened stream comes from.
-    fn first_node() -> Address {
-        "https://127.0.0.1:7".parse().expect("address")
-    }
-
-    /// Have the open stream of `subscription` come from `address`.
-    fn served_by(subscription: &mut StateTransitionSubscription, address: Address) {
-        subscription.stream.as_mut().expect("a stream").address = address;
     }
 
     /// A subscription with two filters and no stream yet, whose opens yield `opens` in turn
@@ -901,8 +996,11 @@ mod tests {
             addresses: vec![PlatformAddress::P2pkh([byte; 20])],
             role: Role::Any,
         };
+        let sdk = Sdk::new_mock();
+        sdk.set_context_provider(TestQuorum::new())
+            .expect("the test provider states no requirements");
         let subscription = StateTransitionSubscription::new(
-            Sdk::new_mock(),
+            sdk,
             vec![address(1), address(2)],
             config,
             open,
@@ -957,7 +1055,7 @@ mod tests {
             if sent > 0 {
                 tokio::time::sleep(every).await;
             }
-            let message = response(Responses::Checkpoint(Checkpoint { block_height }));
+            let message = response(Responses::Checkpoint(subscription_checkpoint(block_height)));
             Some((Ok(message), sent + 1))
         }))
     }
@@ -967,20 +1065,43 @@ mod tests {
         Box::pin(ending(messages).chain(futures::stream::pending()))
     }
 
+    /// A checkpoint at `block_height` with the proof of the block there.
     fn checkpoint(block_height: u64) -> Result<Responses, Status> {
-        Ok(Responses::Checkpoint(Checkpoint { block_height }))
+        Ok(Responses::Checkpoint(subscription_checkpoint(block_height)))
+    }
+
+    /// A checkpoint at `block_height` without a proof, as a node sends at the start of a stream
+    /// when it holds no block there.
+    fn unproved_checkpoint(block_height: u64) -> Result<Responses, Status> {
+        Ok(Responses::Checkpoint(Checkpoint {
+            block_height,
+            block_proof: None,
+        }))
+    }
+
+    /// A match of `bytes`, the only transaction of the block at `height`, which executed
+    /// under `protocol_version` and the test quorum signed. It matched the second filter.
+    fn signed_transition(
+        height: u64,
+        protocol_version: u32,
+        bytes: Vec<u8>,
+    ) -> StateTransitionMatch {
+        let transactions: [TestTransaction; 1] = [(bytes, 0, Vec::new(), 0)];
+        let mut header = header_of(height, &transactions);
+        header.app_version = u64::from(protocol_version);
+        StateTransitionMatch {
+            matched_filters: vec![1],
+            ..subscription_match(header, &transactions, 0)
+        }
+    }
+
+    /// [`signed_transition`] under the latest protocol version.
+    fn transition_at(height: u64, bytes: Vec<u8>) -> StateTransitionMatch {
+        signed_transition(height, PlatformVersion::latest().protocol_version, bytes)
     }
 
     fn transition(bytes: Vec<u8>) -> StateTransitionMatch {
-        StateTransitionMatch {
-            block_height: 45,
-            block_time_ms: 1,
-            protocol_version: PlatformVersion::latest().protocol_version,
-            state_transition_hash: sha256::Hash::hash(&bytes).to_byte_array().to_vec(),
-            state_transition: bytes.into(),
-            matched_filters: vec![1],
-            matched_batch_positions: vec![],
-        }
+        transition_at(45, bytes)
     }
 
     fn transfer() -> Vec<u8> {
@@ -1072,29 +1193,38 @@ mod tests {
         assert_eq!(opens(&opened), vec![Some(42)]);
     }
 
-    /// What `accept` makes of a transition.
+    /// `accept`, run to its end: the test quorum's key is cached, so it never waits.
+    fn accepted(
+        subscription: &mut StateTransitionSubscription,
+        message: SubscribeToStateTransitionsResponse,
+    ) -> Result<Option<SubscriptionEvent>, Refusal> {
+        subscription.unverified = Some(message);
+        futures::executor::block_on(subscription.accept_unverified())
+    }
+
+    /// What `accept` makes of a message.
     fn outcome(result: Result<Option<SubscriptionEvent>, Refusal>) -> Result<(), String> {
         match result {
             Ok(_) => Ok(()),
             Err(Refusal::NodeFault(error)) => Err(format!("node fault: {error}")),
             Err(Refusal::AskAnotherNode(error)) => Err(format!("another node: {error}")),
-            Err(Refusal::Undecodable(error)) => Err(format!("undecodable: {error}")),
+            Err(Refusal::Ends(error)) => Err(format!("ends: {error}")),
         }
     }
 
     #[test]
-    fn should_refuse_values_nested_deeper_than_the_default_bound_without_blaming_the_node() {
+    fn should_end_on_values_nested_deeper_than_the_default_bound_without_blaming_the_node() {
         // Building and dropping a value 300 levels deep needs more stack than libtest's
         // default test thread has.
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
-            .spawn(refuse_values_nested_deeper_than_the_default_bound)
+            .spawn(end_on_values_nested_deeper_than_the_default_bound)
             .expect("the test thread spawns")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     }
 
-    fn refuse_values_nested_deeper_than_the_default_bound() {
+    fn end_on_values_nested_deeper_than_the_default_bound() {
         let no_limit = (1..PlatformVersion::latest().protocol_version)
             .rev()
             .filter_map(|version| PlatformVersion::get(version).ok())
@@ -1104,49 +1234,56 @@ mod tests {
         for protocol_version in [PlatformVersion::latest().protocol_version, no_limit] {
             let mut subscription = opened(42);
             let mut accept = |depth| {
-                outcome(subscription.accept(response(Responses::StateTransition(
-                    StateTransitionMatch {
-                        protocol_version,
+                outcome(accepted(
+                    &mut subscription,
+                    response(Responses::StateTransition(StateTransitionMatch {
                         matched_batch_positions: vec![0],
-                        ..transition(nested_batch(depth))
-                    },
-                ))))
+                        ..signed_transition(45, protocol_version, nested_batch(depth))
+                    })),
+                ))
             };
             assert_eq!(accept(16), Ok(()), "protocol version {protocol_version}");
-            // The SDK's own bound refuses them, and no node is blamed for it: another is
-            // asked until the same one has sent them three times.
-            for refusal in ["another node", "another node", "undecodable"] {
-                let error = accept(300).expect_err("too deep");
-                assert!(
-                    error.starts_with(refusal) && error.contains("exceeds maximum 256"),
-                    "{error}"
-                );
-            }
+            // The SDK's own bound refuses them, and no node is blamed for it: the quorum
+            // signed them, so no other node can send anything else.
+            let error = accept(300).expect_err("too deep");
+            assert!(
+                error.starts_with("ends") && error.contains("exceeds maximum 256"),
+                "{error}"
+            );
         }
     }
 
+    /// The protocol version of a block is in its signed header. One this SDK does not know
+    /// ends the subscription: no node can send that block under a version it knows. A
+    /// version the header does not carry is the node's fault.
     #[test]
-    fn should_not_blame_the_node_for_a_protocol_version_this_sdk_does_not_know() {
-        let mut subscription = opened(42);
+    fn should_end_on_a_signed_protocol_version_this_sdk_does_not_know() {
         let unknown = PlatformVersion::latest().protocol_version + 1;
-        let accept = |subscription: &mut StateTransitionSubscription| {
-            outcome(subscription.accept(response(Responses::StateTransition(
-                StateTransitionMatch {
-                    protocol_version: unknown,
-                    ..transition(transfer())
-                },
-            ))))
-            .expect_err("unknown version")
-        };
-        // The version is the node's word: another node is asked before it is believed.
-        served_by(&mut subscription, first_node());
-        let first = accept(&mut subscription);
-        assert!(first.starts_with("another node"), "{first}");
-        served_by(&mut subscription, node());
-        let second = accept(&mut subscription);
+        let mut subscription = opened(42);
+        let signed = signed_transition(45, unknown, transfer());
+        let error = outcome(accepted(
+            &mut subscription,
+            response(Responses::StateTransition(signed)),
+        ))
+        .expect_err("unknown version");
         assert!(
-            second.starts_with("undecodable") && second.contains("upgrade"),
-            "{second}"
+            error.starts_with("ends") && error.contains("upgrade"),
+            "{error}"
+        );
+
+        let mut subscription = opened(42);
+        let claimed = StateTransitionMatch {
+            protocol_version: unknown,
+            ..transition(transfer())
+        };
+        let error = outcome(accepted(
+            &mut subscription,
+            response(Responses::StateTransition(claimed)),
+        ))
+        .expect_err("not the signed version");
+        assert!(
+            error.starts_with("node fault") && error.contains("protocol version"),
+            "{error}"
         );
     }
 
@@ -1172,117 +1309,107 @@ mod tests {
             .protocol_version;
         let mut subscription = opened(42);
         let mut accept = |protocol_version| {
-            outcome(subscription.accept(response(Responses::StateTransition(
-                StateTransitionMatch {
+            outcome(accepted(
+                &mut subscription,
+                response(Responses::StateTransition(signed_transition(
+                    45,
                     protocol_version,
-                    ..transition(padded.clone())
-                },
-            ))))
+                    padded.clone(),
+                ))),
+            ))
         };
         assert_eq!(accept(ignores_leftover_bytes), Ok(()));
         let error = accept(exact).expect_err("bytes left over");
-        assert!(error.starts_with("another node"), "{error}");
+        assert!(error.starts_with("ends"), "{error}");
     }
 
-    /// The hash of bytes this SDK cannot decode is the node's word like the bytes, so one
-    /// node sending them proves nothing about the others: the stream moves to another node,
-    /// and the first is not blamed. When a second node delivers the same bytes, they are the
-    /// chain's, and the subscription ends: this SDK cannot read them.
+    /// The quorum signed the block that executed a transition this SDK cannot decode, so no
+    /// node can send one it reads: the subscription ends, no other node is asked, and none is
+    /// blamed. Bytes the block does not hold are the node's fault, whether they decode or not.
     #[tokio::test(start_paused = true)]
-    async fn should_ask_another_node_before_ending_on_a_transition_it_cannot_decode() {
-        let undecodable = || {
-            let mut undecodable = transition(vec![0xff, 0x00, 0x13]);
-            undecodable.block_height = 77;
-            Ok(Responses::StateTransition(undecodable))
-        };
-        let watched = |subscription: &StateTransitionSubscription| {
-            let mut addresses = subscription.sdk.address_list().clone();
-            addresses.add(node());
-            addresses.add(first_node());
-            addresses
-        };
-
-        // The next node decodes the block: the subscription goes on.
-        let first = silent(vec![checkpoint(41), undecodable()]);
-        let second = silent(vec![
+    async fn should_end_on_a_signed_transition_it_cannot_decode_and_blame_no_node() {
+        let undecodable = vec![0xff, 0x00, 0x13];
+        let first = silent(vec![
             checkpoint(41),
-            Ok(Responses::StateTransition(transition(transfer()))),
-            checkpoint(77),
+            Ok(Responses::StateTransition(transition_at(
+                77,
+                undecodable.clone(),
+            ))),
         ]);
-        let (mut recovered, opened) = subscription(Some(42), first, vec![second]);
-        served_by(&mut recovered, first_node());
-        let addresses = watched(&recovered);
-        for _ in 0..2 {
-            assert!(matches!(
-                recovered.next().await,
-                Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
-            ));
-        }
+        let (mut subscription, opened) =
+            subscription(Some(42), first, vec![silent(vec![checkpoint(41)])]);
+        let mut addresses = subscription.sdk.address_list().clone();
+        addresses.add(node());
         assert!(matches!(
-            recovered.next().await,
-            Ok(SubscriptionEvent::StateTransition(_))
+            subscription.next().await,
+            Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
         ));
-        assert!(recovered.undecoded.is_some(), "until its block is passed");
-        assert!(matches!(
-            recovered.next().await,
-            Ok(SubscriptionEvent::Checkpoint { block_height: 77 })
-        ));
-        assert!(recovered.undecoded.is_none());
-        assert_eq!(opens(&opened), vec![Some(42)]);
-        assert!(!addresses.is_banned(&first_node()) && !addresses.is_banned(&node()));
-
-        // A second node sends the same bytes: this SDK cannot read the transition.
-        let first = silent(vec![checkpoint(41), undecodable()]);
-        let second = silent(vec![checkpoint(41), undecodable()]);
-        let third = silent(vec![checkpoint(41)]);
-        let (mut repeated, reopened) = subscription(Some(42), first, vec![second, third]);
-        served_by(&mut repeated, first_node());
-        let addresses = watched(&repeated);
-        for _ in 0..2 {
-            assert!(repeated.next().await.is_ok());
-        }
-        let error = repeated.next().await.expect_err("undecodable");
+        let error = subscription
+            .next()
+            .await
+            .expect_err("undecodable")
+            .to_string();
         assert!(
-            error.to_string().contains("height 77") && error.to_string().contains("upgrade"),
+            error.contains("height 77")
+                && error.contains("quorum signed")
+                && error.contains("upgrade"),
             "{error}"
         );
-        assert!(repeated.next().await.is_err());
-        assert_eq!(opens(&reopened), vec![Some(42)], "no third node is tried");
-        assert!(!addresses.is_banned(&first_node()) && !addresses.is_banned(&node()));
+        assert!(subscription.next().await.is_err());
+        assert!(opens(&opened).is_empty(), "no other node is asked");
+        assert!(!addresses.is_banned(&node()));
+
+        // The same bytes with the proof of another transaction: the node's fault.
+        let mut unproved = transition_at(77, transfer());
+        unproved.state_transition_hash = sha256::Hash::hash(&undecodable).to_byte_array().to_vec();
+        unproved.state_transition = undecodable.into();
+        let error = outcome(accepted(
+            &mut self::opened(42),
+            response(Responses::StateTransition(unproved)),
+        ))
+        .expect_err("not in the block");
+        assert!(
+            error.starts_with("node fault") && error.contains("not under the data hash"),
+            "{error}"
+        );
     }
 
-    /// The same node sending the bytes again adds nothing to its word: the reopened stream
-    /// can land on it when no other node is live. It is asked three times, and the error then
-    /// says what one node's word leaves open, not that the SDK must be upgraded.
-    #[tokio::test(start_paused = true)]
-    async fn should_not_take_one_nodes_repeated_bytes_as_a_reason_to_upgrade() {
-        let undecodable = || {
-            let mut undecodable = transition(vec![0xff, 0x00, 0x13]);
-            undecodable.block_height = 77;
-            silent(vec![
-                checkpoint(41),
-                Ok(Responses::StateTransition(undecodable)),
-            ])
+    /// With proofs off, the SDK takes the node's word for a transition's bytes as for all
+    /// else: one it cannot decode ends the subscription too, and the error does not claim
+    /// that the SDK is at fault.
+    #[test]
+    fn should_end_on_an_unproved_transition_it_cannot_decode_without_naming_the_cause() {
+        let mut subscription = opened(42);
+        subscription.sdk = crate::SdkBuilder::new_mock()
+            .with_proofs(false)
+            .build()
+            .expect("a mock SDK");
+        let undecodable = StateTransitionMatch {
+            block_proof: None,
+            transaction_proof: None,
+            ..transition(vec![0xff, 0x00, 0x13])
         };
-        let (mut subscription, opened) = subscription(
-            Some(42),
-            undecodable(),
-            vec![undecodable(), undecodable(), silent(vec![checkpoint(41)])],
-        );
-        // Every stream comes from the one node, and each opens with its checkpoint.
-        for _ in 0..3 {
-            assert!(matches!(
-                subscription.next().await,
-                Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
-            ));
-        }
-        let error = subscription.next().await.expect_err("undecodable");
-        let error = error.to_string();
+        let error = outcome(accepted(
+            &mut subscription,
+            response(Responses::StateTransition(undecodable)),
+        ))
+        .expect_err("undecodable");
         assert!(
-            error.contains("3 times") && error.contains("faulty") && !error.contains("upgrade it"),
+            error.starts_with("ends")
+                && error.contains("node's word")
+                && !error.contains("upgrade it"),
             "{error}"
         );
-        assert_eq!(opens(&opened), vec![Some(42), Some(42)]);
+    }
+
+    /// A subscription can be moved into a task on a multithreaded runtime and read there.
+    #[test]
+    fn should_be_readable_from_a_spawned_task() {
+        fn sendable<T: Send>(_: T) {}
+        let (mut subscription, _) = unopened(Some(42), vec![]);
+        sendable(subscription.next());
+        let (subscription, _) = unopened(Some(42), vec![]);
+        sendable(subscription.into_stream());
     }
 
     /// A stream opens with a checkpoint, no higher than the height before the one it was
@@ -1326,8 +1453,7 @@ mod tests {
     /// checkpoint lower than one it has. Within the stream a checkpoint still never goes back.
     #[tokio::test(start_paused = true)]
     async fn should_keep_the_place_to_resume_from_when_a_stream_opens_below_it() {
-        let mut below = transition(transfer());
-        below.block_height = 36;
+        let below = transition_at(36, transfer());
         let first = silent(vec![
             checkpoint(30),
             checkpoint(35),
@@ -1408,26 +1534,25 @@ mod tests {
         }
     }
 
-    /// A node names a height the chain has not reached in a checkpoint, and the stream then
-    /// breaks. The next node is honest and 5 blocks behind that height: it starts at its own
-    /// tip, so the block committed after it opens, and its match, is delivered. Its
+    /// A node ahead of the others checkpoints at a height the next node has not reached, and
+    /// the stream then breaks. The next node is 5 blocks behind that height: it starts at its
+    /// own tip, so the block committed after it opens, and its match, is delivered. Its
     /// checkpoints stay below the one the app was given and are kept back.
     #[tokio::test(start_paused = true)]
-    async fn should_deliver_what_is_committed_after_a_checkpoint_ahead_of_the_chain() {
-        let lying = ending(vec![
+    async fn should_deliver_what_is_committed_after_a_checkpoint_ahead_of_the_next_node() {
+        let ahead = ending(vec![
             checkpoint(41),
             checkpoint(1_000),
             Err(Status::unavailable("gone")),
         ]);
-        let mut committed_since = transition(transfer());
-        committed_since.block_height = 996;
-        let honest = silent(vec![
+        let committed_since = transition_at(996, transfer());
+        let behind = silent(vec![
             checkpoint(995),
             Ok(Responses::StateTransition(committed_since)),
             checkpoint(996),
             checkpoint(1_000),
         ]);
-        let (mut subscription, opened) = subscription(Some(42), lying, vec![honest]);
+        let (mut subscription, opened) = subscription(Some(42), ahead, vec![behind]);
         for expected in [41, 1_000] {
             assert!(matches!(
                 subscription.next().await,
@@ -1453,12 +1578,13 @@ mod tests {
     fn should_treat_batch_positions_out_of_range_as_node_faults() {
         let mut subscription = opened(42);
         let mut accept = |bytes, matched_batch_positions| {
-            outcome(subscription.accept(response(Responses::StateTransition(
-                StateTransitionMatch {
+            outcome(accepted(
+                &mut subscription,
+                response(Responses::StateTransition(StateTransitionMatch {
                     matched_batch_positions,
                     ..transition(bytes)
-                },
-            ))))
+                })),
+            ))
         };
         assert_eq!(accept(nested_batch(1), vec![0]), Ok(()));
         assert_eq!(accept(transfer(), vec![]), Ok(()));
@@ -1486,25 +1612,301 @@ mod tests {
             })))
         };
         for invalid in [
-            response(Some(Responses::Checkpoint(Checkpoint { block_height: 40 }))),
+            response(Some(Responses::Checkpoint(subscription_checkpoint(40)))),
             response(Some(Responses::StateTransition(StateTransitionMatch {
                 state_transition_hash: vec![0; 32],
                 ..transition(transfer())
             }))),
-            response(Some(Responses::Checkpoint(Checkpoint {
-                block_height: u64::MAX,
-            }))),
+            response(Some(Responses::Checkpoint(subscription_checkpoint(
+                u64::MAX,
+            )))),
             with_filters(vec![]),
             with_filters(vec![2]),
             response(None),
             SubscribeToStateTransitionsResponse { version: None },
         ] {
             assert!(matches!(
-                subscription.accept(invalid),
+                accepted(&mut subscription, invalid),
                 Err(Refusal::NodeFault(_))
             ));
         }
         assert_eq!(subscription.resume_height(), Some(42));
+    }
+
+    /// Every match carries the proof of its block and its paths, and every checkpoint after
+    /// the first the proof of its block. A missing proof, a signature the quorum did not make,
+    /// or the proof of another block is the node's fault, and the place to resume from stays.
+    #[test]
+    fn should_refuse_what_the_quorum_did_not_sign_as_node_faults() {
+        let forge = |proof: &mut Option<TenderdashBlockProof>| {
+            if let Some(proof) = proof.as_mut() {
+                proof.signature[5] ^= 1;
+            }
+        };
+        let mut forged = transition(transfer());
+        forge(&mut forged.block_proof);
+        let mut forged_checkpoint = subscription_checkpoint(43);
+        forge(&mut forged_checkpoint.block_proof);
+        for invalid in [
+            Responses::StateTransition(StateTransitionMatch {
+                block_proof: None,
+                ..transition(transfer())
+            }),
+            Responses::StateTransition(StateTransitionMatch {
+                transaction_proof: None,
+                ..transition(transfer())
+            }),
+            Responses::StateTransition(forged),
+            Responses::StateTransition(StateTransitionMatch {
+                block_height: 46,
+                ..transition(transfer())
+            }),
+            Responses::Checkpoint(Checkpoint {
+                block_height: 43,
+                block_proof: None,
+            }),
+            Responses::Checkpoint(forged_checkpoint),
+            Responses::Checkpoint(Checkpoint {
+                block_height: 43,
+                ..subscription_checkpoint(44)
+            }),
+        ] {
+            let mut subscription = opened(42);
+            let refused = outcome(accepted(&mut subscription, response(invalid)));
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| error.starts_with("node fault")),
+                "{refused:?}"
+            );
+            assert_eq!(subscription.resume_height(), Some(42));
+        }
+    }
+
+    /// The first checkpoint of a stream opened at a height can come without a proof: it is at
+    /// most the height before the start, so it never moves the place to resume from. The
+    /// first checkpoint of a live start sets that place, so it needs the proof. A checkpoint
+    /// at 0, before every block, never needs one: on a live start it sets the place to resume
+    /// from to 1, which skips no block.
+    #[tokio::test(start_paused = true)]
+    async fn should_take_an_unproved_checkpoint_only_where_it_skips_no_block() {
+        let first = silent(vec![unproved_checkpoint(41), unproved_checkpoint(43)]);
+        let second = silent(vec![checkpoint(41)]);
+        let (mut at_a_height, opened) = subscription(Some(42), first, vec![second]);
+        // The first 41 opens the first stream; 43 is refused, and the next stream opens at 42.
+        for _ in 0..2 {
+            assert!(matches!(
+                at_a_height.next().await,
+                Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
+            ));
+        }
+        assert_eq!(opens(&opened), vec![Some(42)]);
+
+        let (mut live, _) = subscription(None, silent(vec![unproved_checkpoint(900)]), vec![]);
+        assert!(live.next().await.is_err());
+        assert_eq!(live.resume_height(), None);
+
+        let quiet = silent(vec![unproved_checkpoint(0), unproved_checkpoint(0)]);
+        let (mut live, _) = subscription(None, quiet, vec![]);
+        for _ in 0..2 {
+            assert!(matches!(
+                live.next().await,
+                Ok(SubscriptionEvent::Checkpoint { block_height: 0 })
+            ));
+            assert_eq!(live.resume_height(), Some(1));
+        }
+    }
+
+    /// Every proof is verified against the context provider the SDK has when it arrives, a
+    /// proof of a block verified before included.
+    #[test]
+    fn should_verify_every_proof_against_the_context_provider_the_sdk_has_now() {
+        let mut subscription = opened(42);
+        let matched = transition(transfer());
+        let checkpoint = Checkpoint {
+            block_height: 45,
+            block_proof: matched.block_proof.clone(),
+        };
+        let accept_match = accepted(
+            &mut subscription,
+            response(Responses::StateTransition(matched)),
+        );
+        assert_eq!(outcome(accept_match), Ok(()));
+        subscription
+            .sdk
+            .set_context_provider(NoQuorumKeys(|| {
+                ContextProviderError::Config("no quorum keys".to_string())
+            }))
+            .expect("the test provider states no requirements");
+        let refused = outcome(accepted(
+            &mut subscription,
+            response(Responses::Checkpoint(checkpoint)),
+        ))
+        .expect_err("no key now");
+        assert!(refused.starts_with("ends"), "{refused}");
+    }
+
+    /// A context provider that has cached no quorum key, and fetches the test quorum's once
+    /// `release` lets it.
+    struct FetchesOnRelease {
+        cached: Arc<AtomicBool>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl ContextProvider for FetchesOnRelease {
+        fn get_data_contract(
+            &self,
+            _: &Identifier,
+            _: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            quorum_type: u32,
+            quorum_hash: [u8; 32],
+            core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            if !self.cached.load(Ordering::SeqCst) {
+                return Err(ContextProviderError::InvalidQuorum(
+                    "not cached".to_string(),
+                ));
+            }
+            TestQuorum::new().get_quorum_public_key(
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+            )
+        }
+
+        fn fetch_quorum_public_key(
+            &self,
+            _: u32,
+            quorum_hash: [u8; 32],
+            _: u32,
+        ) -> Option<QuorumKeyFuture> {
+            let (cached, release) = (Arc::clone(&self.cached), Arc::clone(&self.release));
+            Some(Box::pin(async move {
+                release.notified().await;
+                cached.store(true, Ordering::SeqCst);
+                Ok(Some(quorum_public_key(quorum_hash)))
+            }))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// A proof can name a quorum whose key the context provider has not cached: the key is
+    /// fetched and the proof verified again, and no node is blamed. A call cancelled while
+    /// the key is fetched does not lose the message: the next call verifies it again.
+    #[tokio::test(start_paused = true)]
+    async fn should_fetch_a_quorum_key_the_provider_has_not_cached_without_losing_the_message() {
+        let first = silent(vec![
+            unproved_checkpoint(41),
+            Ok(Responses::StateTransition(transition(transfer()))),
+        ]);
+        let (mut subscription, opened) = subscription(Some(42), first, vec![]);
+        let release = Arc::new(tokio::sync::Notify::new());
+        subscription
+            .sdk
+            .set_context_provider(FetchesOnRelease {
+                cached: Arc::default(),
+                release: Arc::clone(&release),
+            })
+            .expect("the test provider states no requirements");
+        assert!(matches!(
+            subscription.next().await,
+            Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
+        ));
+        // The key is being fetched when the call is cancelled.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), subscription.next())
+                .await
+                .is_err()
+        );
+        release.notify_one();
+        let Ok(SubscriptionEvent::StateTransition(event)) = subscription.next().await else {
+            panic!("expected the transition whose key was fetched");
+        };
+        assert_eq!(event.block_height, 45);
+        assert!(opens(&opened).is_empty(), "the stream was kept");
+    }
+
+    /// A context provider that cannot give the key of any quorum.
+    struct NoQuorumKeys(fn() -> ContextProviderError);
+
+    /// What a context provider fails with, and how the subscription then takes the message.
+    type ProviderFailure = (fn() -> ContextProviderError, &'static str);
+
+    impl ContextProvider for NoQuorumKeys {
+        fn get_data_contract(
+            &self,
+            _: &Identifier,
+            _: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _: u32,
+            _: [u8; 32],
+            _: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            Err((self.0)())
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// The key of the quorum that signed a block comes from this SDK's context provider. One
+    /// that cannot give it is this SDK's setup, not the node's fault: the subscription ends,
+    /// unless the provider's quorum source is only unavailable for now, and then the stream
+    /// resumes on another node.
+    #[test]
+    fn should_not_blame_the_node_when_the_context_provider_cannot_give_the_quorums_key() {
+        let cases: [ProviderFailure; 2] = [
+            (
+                || ContextProviderError::Config("no quorum keys".to_string()),
+                "ends",
+            ),
+            (
+                || ContextProviderError::QuorumSourceUnavailable("unreachable".to_string()),
+                "another node",
+            ),
+        ];
+        for (error, expected) in cases {
+            let mut subscription = opened(42);
+            subscription
+                .sdk
+                .set_context_provider(NoQuorumKeys(error))
+                .expect("the test provider states no requirements");
+            let refused = outcome(accepted(
+                &mut subscription,
+                response(Responses::StateTransition(transition(transfer()))),
+            ))
+            .expect_err("no key");
+            assert!(refused.starts_with(expected), "{refused}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
