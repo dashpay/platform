@@ -1473,3 +1473,61 @@ fn should_take_a_commitment_naming_the_contracts_own_id_as_one_within_it() {
         "in membership form, which answers who writes: it finds a document of another contract",
     );
 }
+
+/// A table selecting the permission parser without the condition parser or the registration
+/// checks it reads permissions with, or with a generation of them this code does not know, is
+/// mis-built: registering a contract with permissions under it fails with an internal error,
+/// never a consensus refusal its owner would pay for.
+#[test]
+fn should_refuse_under_a_mis_built_permission_table_with_an_internal_error() {
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["permissions"]["boardPublishes"]["when"] =
+        json!({ "equal": ["decision", { "const": "awarded" }] });
+    let mis_builds: [(&str, fn(&mut PlatformVersion)); 4] = [
+        ("no condition parser", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .parse_permission_condition = None
+        }),
+        ("an unknown condition parser", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .parse_permission_condition = Some(9)
+        }),
+        ("no registration checks", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .validate_permissions = None
+        }),
+        ("unknown registration checks", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .validate_permissions = Some(9)
+        }),
+    ];
+    for (what, mis_build) in mis_builds {
+        let mut table = TEST_PLATFORM_V5.clone();
+        mis_build(&mut table);
+        let read = register_on(&contract, &table);
+        assert!(
+            matches!(
+                read,
+                Err(ProtocolError::UnknownVersionError(_)
+                    | ProtocolError::UnknownVersionMismatch { .. })
+            ),
+            "{what}: {read:?}"
+        );
+    }
+}

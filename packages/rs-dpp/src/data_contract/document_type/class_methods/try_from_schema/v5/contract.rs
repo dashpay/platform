@@ -25,8 +25,8 @@
 //!   the commitment answers who may commit.
 
 use super::super::{
-    validate_property_constraint_aggregates_with, where_condition_literal_error, AggregateRules,
-    AGGREGATE_KEY_GRAMMAR_V0, AGGREGATE_KEY_GRAMMAR_V1,
+    validate_property_constraint_aggregates_with, where_condition_literal_error,
+    AggregateKeyGrammar, AggregateRules, AGGREGATE_KEY_GRAMMAR_V0, AGGREGATE_KEY_GRAMMAR_V1,
 };
 use super::roles::{is_role_name, role_target_refusal};
 use super::{
@@ -39,6 +39,7 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionSubject,
     RoleDocumentKind, RoleLeaf, RoleTarget, ACTOR_ID, PERMISSIONS,
@@ -56,6 +57,7 @@ use crate::data_contract::document_type::{property_names, DocumentType, Document
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::{CREATOR_ID, OWNER_ID};
 use crate::version::PlatformVersion;
+use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -71,7 +73,7 @@ pub(in crate::data_contract) fn validate_contract_permissions(
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
     platform_version: &PlatformVersion,
-) -> Result<(), DataContractError> {
+) -> Result<(), ProtocolError> {
     match platform_version
         .dpp
         .contract_versions
@@ -86,11 +88,16 @@ pub(in crate::data_contract) fn validate_contract_permissions(
             data_contract_id,
             data_contract_system_version,
             schema_defs,
+            permission_aggregate_grammar(platform_version)?,
             platform_version,
-        ),
-        Some(version) => Err(DataContractError::Unsupported(format!(
-            "validate_permissions version {version} is not supported"
-        ))),
+        )
+        .map_err(consensus_or_protocol_data_contract_error),
+        // Only a mis-built table selects an unknown generation: an internal error
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "validate_contract_permissions".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
     }
 }
 
@@ -100,9 +107,17 @@ fn validate_contract_permissions_v0(
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    aggregate_grammar: &AggregateKeyGrammar,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
-    validate_permission_condition_aggregates(document_types, schema_defs, platform_version)?;
+    // A `when` reads its totals as a rule of the type does, one granting a create judging
+    // that write
+    validate_property_constraint_aggregates_with(
+        document_types,
+        schema_defs,
+        aggregate_grammar,
+        &permission_aggregate_rules,
+    )?;
     let limits = &platform_version.system_limits;
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
     let mut budget = StepBudget::new(limits.max_role_classification_steps);
@@ -281,36 +296,28 @@ fn role_expression_error(
     None
 }
 
-/// The `countOf` and `sumOf` reads of the `when` of every permission rule of `document_types`,
-/// checked as those of a type's own rules are, with the keys and values of the
-/// `parse_property_constraints` version that parsed them: a `when` reads its totals as a rule
-/// of the type does, one granting a create judging that write.
-fn validate_permission_condition_aggregates(
-    document_types: &BTreeMap<String, DocumentType>,
-    schema_defs: Option<&BTreeMap<String, Value>>,
+/// The keys and values a `countOf` or `sumOf` of a permission condition may name and bind:
+/// those of the `parse_property_constraints` version that parsed it. An unknown version is a
+/// mis-built table, an internal error: the type's own rules, judged first with the same
+/// version, would have met it already.
+fn permission_aggregate_grammar(
     platform_version: &PlatformVersion,
-) -> Result<(), DataContractError> {
-    let grammar = match platform_version
+) -> Result<&'static AggregateKeyGrammar, ProtocolError> {
+    match platform_version
         .dpp
         .contract_versions
         .document_type_versions
         .schema
         .parse_property_constraints
     {
-        None | Some(0) => &AGGREGATE_KEY_GRAMMAR_V0,
-        Some(1) => &AGGREGATE_KEY_GRAMMAR_V1,
-        Some(version) => {
-            return Err(DataContractError::Unsupported(format!(
-                "parse_property_constraints version {version} is not supported"
-            )))
-        }
-    };
-    validate_property_constraint_aggregates_with(
-        document_types,
-        schema_defs,
-        grammar,
-        &permission_aggregate_rules,
-    )
+        None | Some(0) => Ok(&AGGREGATE_KEY_GRAMMAR_V0),
+        Some(1) => Ok(&AGGREGATE_KEY_GRAMMAR_V1),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "validate_contract_permissions (parse_property_constraints)".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
 }
 
 /// The `when` of each permission rule of `declaring`, as a rule an aggregate check reads: a

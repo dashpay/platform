@@ -27,6 +27,7 @@ use super::{
 };
 use crate::data_contract::document_type::permissions::{DocumentAction, ACTOR_ID};
 use crate::document::property_names::OWNER_ID;
+use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
@@ -41,7 +42,9 @@ use std::fmt::Write;
 /// a contested index. The error is the rest of a message naming the condition. What the paths
 /// name is checked against the parsed document type by parser generation 5.
 ///
-/// Versioned on `parse_permission_condition`: `None` reads no permission condition.
+/// Versioned on `parse_permission_condition`. Only parser generation 5 calls it, and a table
+/// selecting that parser selects a generation here, so `None` or an unknown generation is a
+/// mis-built table: an internal error, the outer `Err`, never a refusal of the contract.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::data_contract) fn parse_permission_condition(
     condition: &Value,
@@ -51,7 +54,7 @@ pub(in crate::data_contract) fn parse_permission_condition(
     property_kind: &dyn Fn(&str) -> Option<EqualityKind>,
     absent_able: &dyn Fn(&str) -> bool,
     platform_version: &PlatformVersion,
-) -> Result<PropertyConstraint, String> {
+) -> Result<Result<PropertyConstraint, String>, ProtocolError> {
     match platform_version
         .dpp
         .contract_versions
@@ -59,7 +62,7 @@ pub(in crate::data_contract) fn parse_permission_condition(
         .schema
         .parse_permission_condition
     {
-        Some(0) => parse_permission_condition_v0(
+        Some(0) => Ok(parse_permission_condition_v0(
             condition,
             actions,
             contested,
@@ -67,14 +70,17 @@ pub(in crate::data_contract) fn parse_permission_condition(
             property_kind,
             absent_able,
             platform_version,
-        ),
-        None => {
-            Err("is a permission condition, which this protocol version does not parse".to_string())
-        }
-        Some(version) => Err(format!(
-            "is parsed under parse_permission_condition version {version}, which is not \
-             supported"
         )),
+        None => Err(ProtocolError::UnknownVersionError(
+            "parse_permission_condition is not active at a protocol version whose parser reads \
+             permissions"
+                .to_string(),
+        )),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "parse_permission_condition".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
     }
 }
 

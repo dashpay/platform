@@ -86,8 +86,7 @@ fn try_from_schema_generation_5(
         platform_version,
     )?;
     let permissions =
-        parse_permissions(&document_type, name, data_contact_config, platform_version)
-            .map_err(consensus_or_protocol_data_contract_error)?;
+        parse_permissions(&document_type, name, data_contact_config, platform_version)?;
     let Some(permissions) = permissions else {
         return Ok(document_type);
     };
@@ -100,8 +99,7 @@ fn try_from_schema_generation_5(
             data_contract_system_version,
             contract_config_version,
             platform_version,
-        )
-        .map_err(consensus_or_protocol_data_contract_error)?;
+        )?;
     }
     Ok(document_type)
 }
@@ -146,6 +144,28 @@ fn permissions_error(type_name: &str, message: impl std::fmt::Display) -> DataCo
     ))
 }
 
+/// Why [`parse_permissions`] reads no permissions of a type: a refusal of its schema, or a table
+/// selecting this parser without a condition parser, an internal error.
+pub(super) enum PermissionsError {
+    Refused(DataContractError),
+    Internal(ProtocolError),
+}
+
+impl From<DataContractError> for PermissionsError {
+    fn from(error: DataContractError) -> Self {
+        PermissionsError::Refused(error)
+    }
+}
+
+impl From<PermissionsError> for ProtocolError {
+    fn from(error: PermissionsError) -> Self {
+        match error {
+            PermissionsError::Refused(error) => consensus_or_protocol_data_contract_error(error),
+            PermissionsError::Internal(error) => error,
+        }
+    }
+}
+
 /// Reads the `permissions` keyword of `document_type`, named `type_name`, whose contract's
 /// config is `config`: `None` when the schema declares none. The rules' shape is checked here,
 /// on every parse: an object of rules by name (an empty one grants nothing), each naming one
@@ -157,7 +177,7 @@ pub(super) fn parse_permissions(
     type_name: &str,
     config: &DataContractConfig,
     platform_version: &PlatformVersion,
-) -> Result<Option<DocumentPermissions>, DataContractError> {
+) -> Result<Option<DocumentPermissions>, PermissionsError> {
     // A schema that is not an object carries no keyword: the core parser refuses it
     let Ok(schema_map) = document_type.schema.to_map() else {
         return Ok(None);
@@ -167,7 +187,7 @@ pub(super) fn parse_permissions(
     };
     let error = |message: String| permissions_error(type_name, message);
     let Value::Map(rules) = declaration else {
-        return Err(error("must be an object of rules by name".to_string()));
+        return Err(error("must be an object of rules by name".to_string()).into());
     };
     let contested = document_type
         .indices
@@ -185,11 +205,12 @@ pub(super) fn parse_permissions(
             return Err(error(format!(
                 "names a rule \"{}\", but a rule name is 1 to 64 letters, digits or underscores",
                 name.non_qualified_string_representation()
-            )));
+            ))
+            .into());
         };
         let rule_error = |message: String| error(format!("rule \"{name}\" {message}"));
         let Value::Map(entries) = rule else {
-            return Err(rule_error("must be an object".to_string()));
+            return Err(rule_error("must be an object".to_string()).into());
         };
         let mut subjects_value = None;
         let mut actions_value = None;
@@ -206,14 +227,16 @@ pub(super) fn parse_permissions(
                         "declares \"{}\", but a rule declares only {RULE_ROLES}, {RULE_ACTIONS}, \
                          {RULE_FIELDS} and {RULE_WHEN}",
                         key.non_qualified_string_representation()
-                    )))
+                    ))
+                    .into())
                 }
             };
             if slot.replace(value).is_some() {
                 return Err(rule_error(format!(
                     "declares \"{}\" twice",
                     key.non_qualified_string_representation()
-                )));
+                ))
+                .into());
             }
         }
         let subjects = parse_subjects(subjects_value, &rule_error)?;
@@ -222,14 +245,15 @@ pub(super) fn parse_permissions(
                 return Err(rule_error(format!(
                     "names the role \"@{role}\", which the contract's config.roles does not \
                      declare"
-                )));
+                ))
+                .into());
             };
             named_roles.insert(role.to_string(), declaration);
         }
         let actions = parse_actions(actions_value, &rule_error)?;
         let fields = parse_fields(fields_value, &actions, &rule_error)?;
-        let when = when_value
-            .map(|condition| {
+        let when = match when_value {
+            Some(condition) => Some(
                 parse_permission_condition(
                     condition,
                     &actions,
@@ -239,9 +263,11 @@ pub(super) fn parse_permissions(
                     &absent_able,
                     platform_version,
                 )
-                .map_err(|message| rule_error(format!("{RULE_WHEN} {message}")))
-            })
-            .transpose()?;
+                .map_err(PermissionsError::Internal)?
+                .map_err(|message| rule_error(format!("{RULE_WHEN} {message}")))?,
+            ),
+            None => None,
+        };
         let rule = PermissionRule {
             subjects,
             actions,
@@ -249,7 +275,7 @@ pub(super) fn parse_permissions(
             when,
         };
         if parsed_rules.insert(name.to_string(), rule).is_some() {
-            return Err(error(format!("declares rule \"{name}\" twice")));
+            return Err(error(format!("declares rule \"{name}\" twice")).into());
         }
     }
 
@@ -466,7 +492,7 @@ fn validate_document_type_permissions(
     data_contract_system_version: u16,
     contract_config_version: u16,
     platform_version: &PlatformVersion,
-) -> Result<(), DataContractError> {
+) -> Result<(), ProtocolError> {
     match platform_version
         .dpp
         .contract_versions
@@ -481,13 +507,20 @@ fn validate_document_type_permissions(
             data_contract_system_version,
             contract_config_version,
             platform_version,
-        ),
-        None => Err(DataContractError::Unsupported(
-            "document permissions are not validated at this protocol version".to_string(),
+        )
+        .map_err(consensus_or_protocol_data_contract_error),
+        // Only parser generation 5 reaches this check, and a table selecting it selects a
+        // generation here: anything else is a mis-built table, an internal error
+        None => Err(ProtocolError::UnknownVersionError(
+            "validate_permissions is not active at a protocol version whose parser reads \
+             permissions"
+                .to_string(),
         )),
-        Some(version) => Err(DataContractError::Unsupported(format!(
-            "validate_permissions version {version} is not supported"
-        ))),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "validate_document_type_permissions".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
     }
 }
 

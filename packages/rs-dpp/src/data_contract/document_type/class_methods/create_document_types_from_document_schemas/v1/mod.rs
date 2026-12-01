@@ -379,8 +379,7 @@ impl DocumentType {
             data_contract_system_version,
             schema_defs,
             platform_version,
-        )
-        .map_err(consensus_or_protocol_data_contract_error)?;
+        )?;
 
         Ok(contract_document_types)
     }
