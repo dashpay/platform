@@ -42,6 +42,7 @@ impl TokenTradeModeWasm {
     pub fn value(&self) -> String {
         match self.0 {
             TokenTradeMode::NotTradeable => String::from("NotTradeable"),
+            TokenTradeMode::TradeableWithoutMinFill => String::from("TradeableWithoutMinFill"),
             TokenTradeMode::Tradeable { .. } => String::from("Tradeable"),
         }
     }

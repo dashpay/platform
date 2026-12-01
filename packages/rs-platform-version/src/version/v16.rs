@@ -92,9 +92,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    software that cannot decode them refuses them.
 ///    - `TokenTradeMode::Tradeable` carries the token's minimum fill (`min_fill`, from 1 to
 ///      `i64::MAX`, else `InvalidTokenOrderFillRangeError` 10463, unpaid on contract create and
-///      update, and charged on a `TokenConfigUpdate`). Protocol v15 decodes the mode without it
-///      and refuses it (v15 note 5); a transition carrying the mode, in either form, is refused
-///      unpaid below this version, so no block below it holds one.
+///      update, and charged on a `TokenConfigUpdate`), at a new tag (2). The fieldless form
+///      protocol v15 decodes keeps tag 1 (`TradeableWithoutMinFill`) and is never admitted: below
+///      this version it is refused as not active (v15 note 5), and from it as a minimum fill of
+///      0. A 5.1 decoder fails on tag 2 instead of misreading the minimum fill.
 ///    - The checks that read nothing beyond the contract (a tradeable token, an amount of at
 ///      least its minimum fill, what the listing is worth at its decimals: at most `i64::MAX`
 ///      credits, `InvalidTokenOrderValueError` 10465) run with the batch `advanced_structure` 2,
