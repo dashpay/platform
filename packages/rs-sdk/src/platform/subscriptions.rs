@@ -9,12 +9,19 @@
 //! ([`SubscriptionConfig::sources`]): each is a stream, resumed on its own. A source that opens
 //! on a node another source reads from opens again, up to 4 times in a row, and then shares
 //! that node, so the sources read from distinct nodes as far as the opens find them. A node can
-//! leave a match out, and no proof shows it, so each transition is delivered once, whichever
-//! source sends it first, and a checkpoint is given only once every source has scanned through
-//! its height. As long as one of the distinct nodes read from at each height is honest, nothing
-//! below a checkpoint was left out. Transitions from different sources interleave, so
-//! one can come for a height below the transition before it. A source that cannot be read
-//! holds the checkpoint back, as a single stream that cannot be read would.
+//! leave a match out, and no proof shows it, so a transition is delivered whichever source
+//! sends it first, and a checkpoint is given only once every source has scanned through its
+//! height. As long as every height below a checkpoint was scanned by at least one honest node,
+//! nothing below it was left out. A transition another source sends again is not delivered
+//! again while it is one of the last 10,000 delivered above the checkpoint. Transitions from
+//! different sources interleave, so one can come for a height below the transition before it.
+//! A source that cannot be read holds the checkpoint back, as a single stream that cannot be
+//! read would.
+//!
+//! Every source starts at the same height: the one asked for, or on a live start the height
+//! after the newest block a read shows, proved when the SDK verifies proofs, so no node's word
+//! decides where the sources start. Nothing below that height is delivered, though a node whose
+//! chain has not reached it starts lower.
 //!
 //! What a subscription is worth, when the SDK verifies proofs (the default):
 //! - every transition delivered executed, in a block the quorum signed, and its height, time
@@ -22,13 +29,15 @@
 //! - which filters a transition matched, and which positions of a batch, are the node's word:
 //!   code that relies on a particular filter evaluates the proved transition itself;
 //! - every checkpoint that moves the place to resume from past a block names a height the
-//!   chain reached, the quorum signed the block there. A checkpoint at 0, and the first one of
-//!   a stream opened at a height, can come without that proof. They are places to start from,
-//!   not evidence that a block exists: the first never moves the place to resume from, and
-//!   one at 0 sets it to 1 on a live start, before every block, so neither skips one;
-//! - delivery is at least once, and complete as long as one source's node is honest: a node
-//!   can still leave a match out below a checkpoint, which no proof of a block shows, and a
-//!   subscription reading from one source misses it;
+//!   chain reached, the quorum signed the block there. A checkpoint at 0, before every block,
+//!   and the first one of a stream, at most the height before the one it was opened at, can
+//!   come without that proof. They are places to start from, not evidence that a block exists,
+//!   and neither moves the place to resume from past a block;
+//! - delivery is at least once, and complete as long as every height below a checkpoint was
+//!   scanned by at least one honest node: a node can still leave a match out below a
+//!   checkpoint, which no proof of a block shows, and a subscription reading from one source
+//!   misses it. A transition can be delivered again, so key what is done with one by its block
+//!   height and hash;
 //! - a transition shows what executed, not the state now: read that with a proved query
 //!   before acting on it;
 //! - to catch up after being offline, start from a proved read's `metadata.height + 1`.
@@ -51,11 +60,13 @@
 //!
 //! The place to resume from only moves up, and so do the checkpoints an app is given, which
 //! makes them safe to save. A node whose chain has not reached that place starts the stream
-//! at its own tip, below it: its transitions are delivered, possibly again, and its
-//! checkpoints are kept back until they pass the place to resume from. A node more than 1,000
-//! blocks short of the height asked for refuses the stream, as a node that pruned a height
-//! does: once 8 in a row lack the heights asked for, the subscription ends, and the app catches
-//! up from a proved read.
+//! at its own tip, below it: its transitions from the subscription's start on are delivered,
+//! possibly again, and its checkpoints are kept back until they pass the place to resume from.
+//! A node more than 1,000 blocks short of the height asked for refuses the stream, as a node
+//! that pruned a height does. Nodes also differ in how far their state has come: while another
+//! source reads, a node that does not know a filter's data contract yet, or whose replay window
+//! has moved past the height asked for, is passed over the same way. Once 8 nodes in a row are
+//! passed over, the subscription ends, and the app catches up from a proved read.
 //!
 //! ```no_run
 //! use dash_sdk::dash_platform_queries::subscriptions::{DocumentFilter, StateTransitionFilter};
@@ -84,7 +95,8 @@
 //! ```
 
 use crate::error::ContextProviderError;
-use crate::platform::ProtocolRequirement;
+use crate::platform::types::epoch::current_epoch_probe_query;
+use crate::platform::{Fetch, ProtocolRequirement};
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
@@ -101,6 +113,7 @@ use dash_platform_queries::subscriptions::{
     decode_committed_state_transition, subscribe_request, StateTransitionFilter,
     MAX_START_ABOVE_TIP,
 };
+use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::dashcore::hashes::sha256;
 use dpp::platform_value::DEFAULT_MAX_VALUE_DECODE_DEPTH;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -125,9 +138,10 @@ use std::time::Duration;
 /// Wait before the first reconnect; doubles per failure in a row, up to the configured cap.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 
-/// Nodes in a row that may lack the heights asked for, without the place to resume from
-/// moving, before the subscription ends.
-const MAX_NODES_LACKING_HEIGHTS_IN_A_ROW: u32 = 8;
+/// Nodes in a row that may be passed over, lacking the heights asked for or refusing what
+/// another source's node serves, without the place to resume from moving, before the
+/// subscription ends.
+const MAX_NODES_PASSED_OVER_IN_A_ROW: u32 = 8;
 
 /// Most sources a subscription reads from at once.
 pub const MAX_SOURCES: usize = 4;
@@ -155,8 +169,14 @@ pub struct SubscriptionConfig {
     /// Streams read at once, 1 to [`MAX_SOURCES`]; not a count of nodes. A stream that opens on
     /// a node another stream reads from opens again, up to 4 times in a row, and then shares
     /// that node: with few live nodes, or opens that keep landing on taken ones, streams can
-    /// share a node. A node can leave a match out, which no proof shows; it is delivered as
-    /// long as one of the distinct nodes the subscription reads from sends it. Default: 2.
+    /// share a node. Streams open on the nodes the SDK rotates its requests through, its
+    /// active set of addresses (5 by default, see `AddressList::with_active_set_size`), so with
+    /// fewer there than streams they share them. A node can leave a match out, which no proof
+    /// shows; it is delivered as long as a distinct node that scanned its block sends it.
+    ///
+    /// Every stream sends its node the whole list of filters, so each stream shows another
+    /// node operator what the subscription watches together. With 1, the filters still go to
+    /// each node a reconnect lands on. Default: 2.
     pub sources: usize,
 }
 
@@ -198,11 +218,12 @@ pub struct StateTransitionEvent {
 pub enum SubscriptionEvent {
     /// A matching transition.
     StateTransition(Box<StateTransitionEvent>),
-    /// Every match through `block_height` was delivered; resume from `block_height + 1`. Given
-    /// once every source has scanned through `block_height`, and only when that height rises,
-    /// so each is higher than the one before and the last one is the one to save. It names a
-    /// block the quorum signed, unless it is the first of a subscription opened at a height, or
-    /// at 0, which may come without that proof.
+    /// Every match through `block_height` was delivered, as long as every height through it
+    /// was scanned by at least one honest node; resume from `block_height + 1`. Given once
+    /// every source has scanned through `block_height`, and only when that height rises, so
+    /// each is higher than the one before and the last one is the one to save. It names a block
+    /// the quorum signed, unless it is the first of the subscription, at the height before its
+    /// start, or at 0, which may come without that proof.
     Checkpoint {
         /// The highest fully scanned height.
         block_height: u64,
@@ -232,23 +253,18 @@ enum FirstMessage {
     /// higher would move the place to resume from past blocks nobody scanned. No node
     /// starts lower than that: it refuses a start so far above its tip.
     CheckpointUpTo(u64),
-    /// A checkpoint at the height the node starts after: a live start names none.
-    AnyCheckpoint,
     /// It was sent.
     Sent,
 }
 
 impl OpenStream {
-    /// A stream opened at `from_block_height`, or live.
-    fn new(messages: Messages, address: Address, from_block_height: Option<u64>) -> Self {
+    /// A stream opened at `from_block_height`.
+    fn new(messages: Messages, address: Address, from_block_height: u64) -> Self {
         Self {
             messages,
             address,
             opened: Clock::now(),
-            first_message: match from_block_height {
-                Some(height) => FirstMessage::CheckpointUpTo(height.saturating_sub(1)),
-                None => FirstMessage::AnyCheckpoint,
-            },
+            first_message: FirstMessage::CheckpointUpTo(from_block_height.saturating_sub(1)),
             last_checkpoint: None,
         }
     }
@@ -328,8 +344,9 @@ type Timer = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// A running subscription; see the [module documentation](self).
 pub struct StateTransitionSubscription {
     sources: Vec<Source>,
-    /// Makes the sources: a live start starts all but the first once the first has a height.
-    starter: Starter,
+    /// The height every source started at. Nothing below it is delivered: a node whose chain
+    /// had not reached it starts lower.
+    start: u64,
     /// The checkpoint given last: the highest height every source has scanned through.
     checkpoint: Option<u64>,
     /// The transitions given above `checkpoint`, by height and hash, which another source
@@ -339,30 +356,6 @@ pub struct StateTransitionSubscription {
     turn: usize,
     /// Why the subscription ended, once it has.
     terminated: Option<String>,
-}
-
-/// What a source is made from.
-struct Starter {
-    sdk: Sdk,
-    filters: Vec<StateTransitionFilter>,
-    config: SubscriptionConfig,
-    open: Opener,
-    nodes: NodesInUse,
-    /// How many sources the subscription reads from.
-    wanted: usize,
-}
-
-impl Starter {
-    fn source(&self, slot: usize, from_block_height: Option<u64>) -> Source {
-        Source::new(
-            self.sdk.clone(),
-            self.filters.clone(),
-            self.config.clone(),
-            Arc::clone(&self.open),
-            from_block_height,
-            (slot, Arc::clone(&self.nodes)),
-        )
-    }
 }
 
 /// One stream of a subscription at a time, from one node at a time: it opens, verifies and
@@ -379,15 +372,16 @@ struct Source {
     ban_failed_address: bool,
     /// The current stream.
     stream: Option<OpenStream>,
-    /// Where the next stream starts; `None` until the first checkpoint of a live start.
-    resume_from: Option<u64>,
+    /// Where the next stream starts: the height after its highest checkpoint, at first the
+    /// subscription's start.
+    resume_from: u64,
     /// The verification of a message read from the stream and not yet taken or refused,
     /// which owns the message. It can wait for the key of a quorum to be fetched, and reading
     /// the subscription's other sources cancels the call that waits for it: it is kept here,
     /// fetch and all, and the next call goes on where it was.
     verifying: Option<Verifying>,
-    /// Nodes in a row that lacked the heights asked for, since the place to resume from moved.
-    lacking_heights_in_a_row: u32,
+    /// Nodes in a row passed over, since the place to resume from moved.
+    passed_over_in_a_row: u32,
     /// The wait before the next reconnect, and the one after it.
     retry: Option<Timer>,
     retry_delay: Duration,
@@ -433,10 +427,11 @@ impl IdleWatch {
 impl Sdk {
     /// Subscribe to committed state transitions matching any of `filters` (1 to
     /// [`MAX_FILTERS`](dash_platform_queries::subscriptions::MAX_FILTERS)), scanning from
-    /// `from_block_height` (inclusive), or from after the current tip when `None`. The first
-    /// source's stream is opened here, as a reopen would be: a refused request fails here, a
-    /// transient failure is retried by [`StateTransitionSubscription::next`], which opens the
-    /// other sources. On a live start they start at the height the first one starts from.
+    /// `from_block_height` (inclusive). When it is `None`, a live start, the subscription first
+    /// reads the network (proved when the SDK verifies proofs) and scans from the block after
+    /// the newest one that read shows. Every source starts there. The first source's stream is
+    /// opened here, as a reopen would be: a refused request fails here, a transient failure is
+    /// retried by [`StateTransitionSubscription::next`], which opens the other sources.
     ///
     /// Nodes serve the stream from protocol version 16. Before the network is proven to run it,
     /// the call is refused with [`Error::ProtocolVersionNotActive`] and no stream is opened. A
@@ -462,6 +457,12 @@ impl Sdk {
             Some(config.request_settings),
         )
         .await?;
+        // One height for every source, which no node's word sets: a live start taken from one
+        // stream's opening checkpoint would let its node move every source past a block.
+        let start = match from_block_height {
+            Some(height) => height,
+            None => self.live_start_height(config.request_settings).await?,
+        };
         let sdk = self.clone();
         let settings = config.request_settings;
         let open: Opener = Arc::new(move |request| {
@@ -471,17 +472,25 @@ impl Sdk {
                 Ok((Box::pin(response.inner) as Messages, response.address))
             })
         });
-        let mut subscription = StateTransitionSubscription::new(
-            self.clone(),
-            filters,
-            config,
-            open,
-            from_block_height,
-        );
+        let mut subscription =
+            StateTransitionSubscription::new(self.clone(), filters, config, open, start);
         if let Some(first) = subscription.sources.first_mut() {
             first.reopen().await?;
         }
         Ok(subscription)
+    }
+
+    /// Where a live start scans from: the block after the newest one a read of the network
+    /// shows, its height proved when this SDK verifies proofs. A node whose chain is behind
+    /// shows an older block, which only starts the subscription earlier.
+    async fn live_start_height(&self, settings: RequestSettings) -> Result<u64, Error> {
+        let (_, metadata) = ExtendedEpochInfo::fetch_with_metadata(
+            self,
+            current_epoch_probe_query(),
+            Some(settings),
+        )
+        .await?;
+        Ok(metadata.height.saturating_add(1))
     }
 }
 
@@ -491,28 +500,25 @@ impl StateTransitionSubscription {
         filters: Vec<StateTransitionFilter>,
         config: SubscriptionConfig,
         open: Opener,
-        from_block_height: Option<u64>,
+        start: u64,
     ) -> Self {
-        let wanted = config.sources.clamp(1, MAX_SOURCES);
-        let starter = Starter {
-            sdk,
-            filters,
-            config,
-            open,
-            nodes: Arc::new(Mutex::new(vec![None; wanted])),
-            wanted,
-        };
-        // A live start's sources start at one height: the first finds it.
-        let first = match from_block_height {
-            Some(_) => wanted,
-            None => 1,
-        };
-        let sources = (0..first)
-            .map(|slot| starter.source(slot, from_block_height))
+        let count = config.sources.clamp(1, MAX_SOURCES);
+        let nodes: NodesInUse = Arc::new(Mutex::new(vec![None; count]));
+        let sources = (0..count)
+            .map(|slot| {
+                Source::new(
+                    sdk.clone(),
+                    filters.clone(),
+                    config.clone(),
+                    Arc::clone(&open),
+                    start,
+                    (slot, Arc::clone(&nodes)),
+                )
+            })
             .collect();
         Self {
             sources,
-            starter,
+            start,
             checkpoint: None,
             delivered: BTreeSet::new(),
             turn: 0,
@@ -522,10 +528,10 @@ impl StateTransitionSubscription {
 
     /// The next matching transition or checkpoint, from whichever source has one. Cancel-safe.
     /// Broken streams are resumed without limit; an error means the subscription cannot
-    /// continue (the request was refused, a live start broke before its first checkpoint, a
-    /// transition this SDK cannot decode was delivered, the context provider cannot give the
-    /// key of the quorum that signed a block, or no node holds the heights asked for), and
-    /// every later call fails too.
+    /// continue (the request was refused, a transition this SDK cannot decode was delivered,
+    /// the context provider cannot give the key of the quorum that signed a block, or node
+    /// after node was passed over), and every later call fails too. What every source had in
+    /// progress is dropped then, its streams and any quorum key fetch included.
     pub async fn next(&mut self) -> Result<SubscriptionEvent, Error> {
         if let Some(reason) = &self.terminated {
             return Err(Error::Cancelled(format!(
@@ -533,7 +539,6 @@ impl StateTransitionSubscription {
             )));
         }
         loop {
-            self.start_waiting_sources();
             // Each source is polled first in turn. A source replaying history almost always
             // has a message ready, and one polled after it every time would go unread until
             // its node dropped it for not reading.
@@ -555,10 +560,11 @@ impl StateTransitionSubscription {
                     }
                 }
                 Err(error) => {
-                    self.terminated = Some(error.to_string());
+                    let reason = error.to_string();
                     for source in &mut self.sources {
-                        source.close_stream();
+                        source.stop(reason.clone());
                     }
+                    self.terminated = Some(reason);
                     return Err(error);
                 }
             }
@@ -566,14 +572,13 @@ impl StateTransitionSubscription {
     }
 
     /// The height a new subscription would start from: the highest checkpoint + 1, the
-    /// lowest of its sources'. It never goes down.
-    pub fn resume_height(&self) -> Option<u64> {
+    /// lowest of its sources', at first the height it started at. It never goes down.
+    pub fn resume_height(&self) -> u64 {
         self.sources
             .iter()
             .map(Source::resume_height)
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
             .min()
+            .unwrap_or(self.start)
     }
 
     /// Consume the subscription as a stream of events, which ends after the first error.
@@ -586,28 +591,19 @@ impl StateTransitionSubscription {
         })
     }
 
-    /// Start the sources a live start keeps back until its first source has a height: they
-    /// start there.
-    fn start_waiting_sources(&mut self) {
-        if self.sources.len() >= self.starter.wanted {
-            return;
-        }
-        let Some(from) = self.sources.first().and_then(Source::resume_height) else {
-            return;
-        };
-        while self.sources.len() < self.starter.wanted {
-            let slot = self.sources.len();
-            self.sources.push(self.starter.source(slot, Some(from)));
-        }
-    }
-
-    /// What the app is given of a source's event. A transition goes once, whichever source
-    /// sends it first; one at or below the checkpoint given may go again, as delivery is at
-    /// least once. A checkpoint goes when the height every source has scanned through rises:
-    /// as long as one source's node is honest, nothing below it was left out.
+    /// What the app is given of a source's event. A transition below the subscription's
+    /// start is not given. One goes once, whichever source sends it first, while it is one of
+    /// the last [`MAX_REMEMBERED_TRANSITIONS`] given above the checkpoint; one at or below the
+    /// checkpoint given may go again, as delivery is at least once. A checkpoint goes when the
+    /// height every source has scanned through rises: as long as every height below it was
+    /// scanned by at least one honest node, nothing below it was left out.
     fn merge(&mut self, event: SubscriptionEvent) -> Option<SubscriptionEvent> {
         match event {
             SubscriptionEvent::StateTransition(transition) => {
+                // From a node whose chain had not reached the start, which starts lower.
+                if transition.block_height < self.start {
+                    return None;
+                }
                 let above = self
                     .checkpoint
                     .is_none_or(|checkpoint| transition.block_height > checkpoint);
@@ -621,7 +617,7 @@ impl StateTransitionSubscription {
                 Some(SubscriptionEvent::StateTransition(transition))
             }
             SubscriptionEvent::Checkpoint { .. } => {
-                let lowest = self.resume_height()?.checked_sub(1)?;
+                let lowest = self.resume_height().checked_sub(1)?;
                 if self.checkpoint.is_some_and(|given| lowest <= given) {
                     return None;
                 }
@@ -641,7 +637,7 @@ impl Source {
         filters: Vec<StateTransitionFilter>,
         config: SubscriptionConfig,
         open: Opener,
-        resume_from: Option<u64>,
+        resume_from: u64,
         (slot, nodes): (usize, NodesInUse),
     ) -> Self {
         // The settings `DapiClient::execute` applies to each open.
@@ -661,7 +657,7 @@ impl Source {
             stream: None,
             resume_from,
             verifying: None,
-            lacking_heights_in_a_row: 0,
+            passed_over_in_a_row: 0,
             retry: None,
             retry_delay: FIRST_RETRY_DELAY,
             idle: IdleWatch {
@@ -689,18 +685,30 @@ impl Source {
                 Ok(Some(event)) => return Ok(event),
                 Ok(None) => {}
                 Err(error) => {
-                    self.terminated = Some(error.to_string());
-                    self.close_stream();
+                    self.stop(error.to_string());
                     return Err(error);
                 }
             }
         }
     }
 
-    /// The height this source's next stream would start from: its highest checkpoint + 1. It
-    /// never goes down.
-    fn resume_height(&self) -> Option<u64> {
+    /// The height this source's next stream would start from: its highest checkpoint + 1, at
+    /// first the subscription's start. It never goes down.
+    fn resume_height(&self) -> u64 {
         self.resume_from
+    }
+
+    /// End this source for `reason`: drop its stream and leave its node, and drop what it had
+    /// in progress, the open, the verification and any quorum key fetch it waits for, and its
+    /// timers, so a subscription kept after it ended holds none of them. The place to resume
+    /// from stays.
+    fn stop(&mut self, reason: String) {
+        self.terminated = Some(reason);
+        self.close_stream();
+        self.opening = None;
+        self.verifying = None;
+        self.retry = None;
+        self.idle.window = None;
     }
 
     /// Take the stream, and leave its node to the other sources.
@@ -728,6 +736,28 @@ impl Source {
         })
     }
 
+    /// Whether another source of the subscription reads from a node: one served the filters.
+    fn another_source_reads(&self) -> bool {
+        self.nodes.lock().is_ok_and(|nodes| {
+            nodes
+                .iter()
+                .enumerate()
+                .any(|(slot, node)| slot != self.slot && node.is_some())
+        })
+    }
+
+    /// Whether `status` refuses the node rather than the request: it lacks the heights asked
+    /// for, or, while another source reads the same filters from a node, it does not know a
+    /// filter's data contract yet (`NotFound`) or its replay window has moved past the height
+    /// asked for (`OutOfRange`), as a node whose state is a little ahead or behind does. The
+    /// stream moves off the node, which is not banned, up to [`MAX_NODES_PASSED_OVER_IN_A_ROW`]
+    /// nodes in a row. With no other source reading, both refuse the request.
+    fn passed_over(&self, status: &Status) -> bool {
+        lacks_heights(status)
+            || (matches!(status.code(), Code::NotFound | Code::OutOfRange)
+                && self.another_source_reads())
+    }
+
     /// Read one message, or reopen the stream if it broke; `None` when there is no event yet.
     async fn step(&mut self) -> Result<Option<SubscriptionEvent>, Error> {
         let Some(stream) = self.stream.as_mut() else {
@@ -751,13 +781,14 @@ impl Source {
                     self.start_verifying(response);
                     None
                 }
-                Some(Some(Err(status))) if is_transient(&status) => {
-                    if lacks_heights(&status) && self.gives_up_on_the_heights() {
+                Some(Some(Err(status))) if is_transient(&status) || self.passed_over(&status) => {
+                    let passed_over = self.passed_over(&status);
+                    if passed_over && self.gives_up_on_the_nodes() {
                         return Err(status_error(status));
                     }
-                    // A node lacking the heights serves everything else: it is passed over for
-                    // the next stream, as one that failed this stream is, and not banned.
-                    let evict = is_server_failure(&status) || lacks_heights(&status);
+                    // A node passed over serves everything else: the next stream moves off it,
+                    // as off one that failed this stream, and it is not banned.
+                    let evict = is_server_failure(&status) || passed_over;
                     Some((status_error(status), false, evict))
                 }
                 Some(Some(Err(status))) => return Err(status_error(status)),
@@ -812,13 +843,6 @@ impl Source {
         if stream.opened.elapsed() >= self.config.idle_timeout {
             self.retry_delay = FIRST_RETRY_DELAY;
         }
-        // A live start has no height to resume from before its first checkpoint: a new live
-        // start would skip the blocks in between.
-        if self.resume_from.is_none() {
-            return Err(Error::Cancelled(format!(
-                "the stream broke before its first checkpoint ({cause}); subscribe again"
-            )));
-        }
         tracing::debug!(%cause, "state transition stream broke; resuming");
         self.schedule_retry();
         Ok(None)
@@ -833,7 +857,7 @@ impl Source {
         }
         let opening = match self.opening.take() {
             Some(opening) => opening,
-            None => (self.open)(subscribe_request(&self.filters, self.resume_from)?),
+            None => (self.open)(subscribe_request(&self.filters, Some(self.resume_from))?),
         };
         let opened = self.opening.insert(opening).await;
         self.opening = None;
@@ -854,14 +878,18 @@ impl Source {
             }
             Err(error) => {
                 // `DapiClient::execute` already blamed the node for retryable failures. A
-                // node lacking the heights is not at fault: it is only passed over.
+                // node passed over is not at fault: it is only moved out of the rotation.
                 let transient = match &error.inner {
-                    DapiClientError::Transport(TransportError::Grpc(status)) => {
-                        let lacks_heights = lacks_heights(status);
-                        if let (true, Some(address)) = (lacks_heights, &error.address) {
+                    DapiClientError::Transport(TransportError::Grpc(status))
+                        if self.passed_over(status) =>
+                    {
+                        if let Some(address) = &error.address {
                             self.sdk.address_list().evict_from_rotation(address);
                         }
-                        is_transient(status) && !(lacks_heights && self.gives_up_on_the_heights())
+                        !self.gives_up_on_the_nodes()
+                    }
+                    DapiClientError::Transport(TransportError::Grpc(status)) => {
+                        is_transient(status)
                     }
                     other => other.can_retry() || other.is_no_available_addresses(),
                 };
@@ -875,13 +903,14 @@ impl Source {
         }
     }
 
-    /// Count a node that lacks the heights asked for. `true` once so many did in a row,
-    /// without the place to resume from moving, that the subscription ends: the heights are
-    /// pruned on the nodes this SDK reaches, or a checkpoint named a height the chain has not
-    /// reached. Either way no stream will come, and the app must catch up from a proved read.
-    fn gives_up_on_the_heights(&mut self) -> bool {
-        self.lacking_heights_in_a_row += 1;
-        self.lacking_heights_in_a_row >= MAX_NODES_LACKING_HEIGHTS_IN_A_ROW
+    /// Count a node passed over. `true` once so many were in a row, without the place to
+    /// resume from moving, that the subscription ends: the heights are pruned on the nodes this
+    /// SDK reaches, a checkpoint named a height the chain has not reached, or no node serves
+    /// this source what another source's node served. Either way no stream will come, and the
+    /// app must catch up from a proved read.
+    fn gives_up_on_the_nodes(&mut self) -> bool {
+        self.passed_over_in_a_row += 1;
+        self.passed_over_in_a_row >= MAX_NODES_PASSED_OVER_IN_A_ROW
     }
 
     fn schedule_retry(&mut self) {
@@ -966,17 +995,14 @@ impl Source {
             }
             stream.last_checkpoint = Some(block_height);
         }
-        if self
-            .resume_from
-            .is_some_and(|current| resume_from < current)
-        {
+        if resume_from < self.resume_from {
             return Ok(None);
         }
-        if self.resume_from != Some(resume_from) {
+        if resume_from != self.resume_from {
             self.retry_delay = FIRST_RETRY_DELAY;
-            self.lacking_heights_in_a_row = 0;
+            self.passed_over_in_a_row = 0;
         }
-        self.resume_from = Some(resume_from);
+        self.resume_from = resume_from;
         Ok(Some(SubscriptionEvent::Checkpoint { block_height }))
     }
 }
@@ -995,8 +1021,7 @@ async fn verify_message(
     };
     // Every stream opens with the checkpoint that says where it starts.
     match (first_message, &response.responses) {
-        (FirstMessage::Sent, _) | (FirstMessage::AnyCheckpoint, Some(Responses::Checkpoint(_))) => {
-        }
+        (FirstMessage::Sent, _) => {}
         (FirstMessage::CheckpointUpTo(height), Some(Responses::Checkpoint(checkpoint)))
             if checkpoint.block_height <= height
                 && checkpoint.block_height.saturating_add(MAX_START_ABOVE_TIP) > height => {}
@@ -1021,8 +1046,8 @@ async fn verify_message(
 
 /// Check that the chain reached the height of `checkpoint`: the quorum signed the block there.
 /// A checkpoint is taken without that proof only where it can never move the place to resume
-/// from past a block that does not exist: as the first message of a stream opened at a
-/// height, which is at most the height before it, or at height 0, before every block.
+/// from past a block that does not exist: as the first message of a stream, which is at most
+/// the height before the one it was opened at, or at height 0, before every block.
 async fn verify_checkpoint(
     checkpoint: &Checkpoint,
     first_message: FirstMessage,
@@ -1241,6 +1266,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     type Opens = Arc<Mutex<Vec<Option<u64>>>>;
+    /// What an open yields: a stream on a node, or a refusal.
+    type Open = Result<(Messages, Address), Status>;
 
     fn node() -> Address {
         "https://127.0.0.1:1".parse().expect("address")
@@ -1248,7 +1275,7 @@ mod tests {
 
     /// A source of a subscription with two filters and no stream yet, whose opens yield
     /// `opens` in turn (then are refused), recording the height each open asks for.
-    fn unopened(resume_from: Option<u64>, opens: Vec<Result<Messages, Status>>) -> (Source, Opens) {
+    fn unopened(resume_from: u64, opens: Vec<Result<Messages, Status>>) -> (Source, Opens) {
         unopened_with(
             Duration::ZERO,
             SubscriptionConfig::default(),
@@ -1261,7 +1288,7 @@ mod tests {
     fn unopened_with(
         delay: Duration,
         config: SubscriptionConfig,
-        resume_from: Option<u64>,
+        resume_from: u64,
         opens: Vec<Result<Messages, Status>>,
     ) -> (Source, Opens) {
         let recorded = Opens::default();
@@ -1284,11 +1311,7 @@ mod tests {
 
     /// Opens that yield `opens` in turn, whichever source asks, then are refused, recording
     /// the height each asks for.
-    fn opener(
-        delay: Duration,
-        opens: Vec<Result<(Messages, Address), Status>>,
-        recorded: Opens,
-    ) -> Opener {
+    fn opener(delay: Duration, opens: Vec<Open>, recorded: Opens) -> Opener {
         let opens = Mutex::new(VecDeque::from(opens));
         Arc::new(move |request: SubscribeToStateTransitionsRequest| {
             let Some(RequestVersion::V0(request)) = request.version else {
@@ -1332,30 +1355,31 @@ mod tests {
         sdk
     }
 
-    /// A subscription reading from `sources` sources, whose opens yield `opens` in turn, each
-    /// on its node (then are refused), recording the height each open asks for.
+    /// A subscription reading from `sources` sources from `start` on, whose opens yield
+    /// `opens` in turn, each on its node (then are refused), recording the height each open
+    /// asks for.
     fn merged(
         sources: usize,
-        from_block_height: Option<u64>,
+        start: u64,
         opens: Vec<(Messages, Address)>,
     ) -> (StateTransitionSubscription, Opens) {
+        merged_with(sources, start, opens.into_iter().map(Ok).collect())
+    }
+
+    /// As [`merged`], with opens that can be refused.
+    fn merged_with(
+        sources: usize,
+        start: u64,
+        opens: Vec<Open>,
+    ) -> (StateTransitionSubscription, Opens) {
         let recorded = Opens::default();
-        let open = opener(
-            Duration::ZERO,
-            opens.into_iter().map(Ok).collect(),
-            recorded.clone(),
-        );
+        let open = opener(Duration::ZERO, opens, recorded.clone());
         let config = SubscriptionConfig {
             sources,
             ..Default::default()
         };
-        let subscription = StateTransitionSubscription::new(
-            verifying_sdk(),
-            filters(),
-            config,
-            open,
-            from_block_height,
-        );
+        let subscription =
+            StateTransitionSubscription::new(verifying_sdk(), filters(), config, open, start);
         (subscription, recorded)
     }
 
@@ -1368,11 +1392,7 @@ mod tests {
 
     /// A subscription with two filters whose first stream yields `first` and whose reopens yield
     /// `next` in turn (then are refused), recording the height each reopen asks for.
-    fn subscription(
-        resume_from: Option<u64>,
-        first: Messages,
-        next: Vec<Messages>,
-    ) -> (Source, Opens) {
+    fn subscription(resume_from: u64, first: Messages, next: Vec<Messages>) -> (Source, Opens) {
         let (mut subscription, opens) = unopened(resume_from, next.into_iter().map(Ok).collect());
         subscription.stream = Some(OpenStream::new(first, node(), resume_from));
         (subscription, opens)
@@ -1381,7 +1401,7 @@ mod tests {
     /// A subscription with two filters on a stream that has sent its opening checkpoint, and
     /// resumes from `resume_from`.
     fn opened(resume_from: u64) -> Source {
-        let (mut subscription, _) = subscription(Some(resume_from), ending(vec![]), vec![]);
+        let (mut subscription, _) = subscription(resume_from, ending(vec![]), vec![]);
         let stream = subscription.stream.as_mut().expect("a stream");
         stream.first_message = FirstMessage::Sent;
         stream.last_checkpoint = Some(resume_from - 1);
@@ -1509,7 +1529,7 @@ mod tests {
             checkpoint(41),
             Ok(Responses::StateTransition(transition(bytes.clone()))),
         ]);
-        let (mut subscription, _) = subscription(Some(42), first, vec![]);
+        let (mut subscription, _) = subscription(42, first, vec![]);
         assert!(matches!(
             subscription.next().await,
             Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
@@ -1537,7 +1557,7 @@ mod tests {
             checkpoint(41),
             Ok(Responses::StateTransition(transition(transfer()))),
         ]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![second]);
+        let (mut subscription, opened) = subscription(42, first, vec![second]);
         assert!(subscription.next().await.is_ok());
         assert!(matches!(
             subscription.next().await,
@@ -1694,7 +1714,7 @@ mod tests {
             ))),
         ]);
         let (mut subscription, opened) =
-            subscription(Some(42), first, vec![silent(vec![checkpoint(41)])]);
+            subscription(42, first, vec![silent(vec![checkpoint(41)])]);
         let mut addresses = subscription.sdk.address_list().clone();
         addresses.add(node());
         assert!(matches!(
@@ -1763,9 +1783,9 @@ mod tests {
     #[test]
     fn should_be_readable_from_a_spawned_task() {
         fn sendable<T: Send>(_: T) {}
-        let (mut subscription, _) = merged(2, Some(42), vec![]);
+        let (mut subscription, _) = merged(2, 42, vec![]);
         sendable(subscription.next());
-        let (subscription, _) = merged(2, Some(42), vec![]);
+        let (subscription, _) = merged(2, 42, vec![]);
         sendable(subscription.into_stream());
     }
 
@@ -1809,16 +1829,13 @@ mod tests {
                 checkpoint(45),
             ])
         };
-        let (mut subscription, _) = merged(
-            2,
-            Some(42),
-            vec![(stream(), node_at(1)), (stream(), node_at(2))],
-        );
+        let (mut subscription, _) =
+            merged(2, 42, vec![(stream(), node_at(1)), (stream(), node_at(2))]);
         assert_eq!(
             events(&mut subscription, 3).await,
             ["checkpoint 41", "transition 45", "checkpoint 45"]
         );
-        assert_eq!(subscription.resume_height(), Some(46));
+        assert_eq!(subscription.resume_height(), 46);
         assert!(quiet(&mut subscription).await);
     }
 
@@ -1832,11 +1849,8 @@ mod tests {
             Ok(Responses::StateTransition(transition(transfer()))),
             checkpoint(45),
         ]);
-        let (mut subscription, _) = merged(
-            2,
-            Some(42),
-            vec![(leaves_out, node_at(1)), (sends, node_at(2))],
-        );
+        let (mut subscription, _) =
+            merged(2, 42, vec![(leaves_out, node_at(1)), (sends, node_at(2))]);
         assert_eq!(
             events(&mut subscription, 3).await,
             ["checkpoint 41", "transition 45", "checkpoint 45"]
@@ -1850,13 +1864,12 @@ mod tests {
     async fn should_give_the_checkpoint_every_source_has_reached() {
         let ahead = silent(vec![checkpoint(41), checkpoint(50)]);
         let behind = silent(vec![checkpoint(41), checkpoint(45)]);
-        let (mut subscription, _) =
-            merged(2, Some(42), vec![(ahead, node_at(1)), (behind, node_at(2))]);
+        let (mut subscription, _) = merged(2, 42, vec![(ahead, node_at(1)), (behind, node_at(2))]);
         assert_eq!(
             events(&mut subscription, 2).await,
             ["checkpoint 41", "checkpoint 45"]
         );
-        assert_eq!(subscription.resume_height(), Some(46));
+        assert_eq!(subscription.resume_height(), 46);
         assert!(quiet(&mut subscription).await);
     }
 
@@ -1935,15 +1948,10 @@ mod tests {
             Ok(Responses::StateTransition(signed_by_another_quorum)),
         ]);
         let busy = silent((41..=60).map(checkpoint).collect());
-        let (mut subscription, _) = merged(
-            2,
-            Some(42),
-            vec![(fetching, node_at(1)), (busy, node_at(2))],
-        );
+        let (mut subscription, _) = merged(2, 42, vec![(fetching, node_at(1)), (busy, node_at(2))]);
         let release = Arc::new(tokio::sync::Notify::new());
         let fetches = Arc::new(AtomicUsize::new(0));
-        subscription
-            .starter
+        subscription.sources[0]
             .sdk
             .set_context_provider(FetchesOtherQuorumsOnRelease {
                 fetched: Arc::default(),
@@ -1970,16 +1978,14 @@ mod tests {
             checkpoint(41),
             Ok(Responses::StateTransition(transition(transfer()))),
         ]);
-        let (mut subscription, _) = merged(
-            2,
-            Some(42),
-            vec![(replaying, node_at(1)), (other, node_at(2))],
-        );
+        let (mut subscription, _) =
+            merged(2, 42, vec![(replaying, node_at(1)), (other, node_at(2))]);
         assert_eq!(
             events(&mut subscription, 2).await,
             ["checkpoint 41", "transition 45"]
         );
-        let replayed = subscription.sources[0].resume_height();
+        // Whichever source took the replaying stream, it is the one that moved.
+        let replayed = subscription.sources.iter().map(Source::resume_height).max();
         assert!(
             replayed.is_some_and(|height| height < 50),
             "the other source waited for {replayed:?}"
@@ -1993,7 +1999,7 @@ mod tests {
         let stream = || silent(vec![checkpoint(41)]);
         let (mut subscription, opens) = merged(
             2,
-            Some(42),
+            42,
             vec![
                 (stream(), node_at(1)),
                 (stream(), node_at(1)),
@@ -2003,26 +2009,144 @@ mod tests {
         assert_eq!(events(&mut subscription, 1).await, ["checkpoint 41"]);
         assert!(quiet(&mut subscription).await);
         assert_eq!(self::opens(&opens), vec![Some(42); 3]);
-        let mut nodes = subscription.starter.nodes.lock().unwrap().clone();
+        let mut nodes = subscription.sources[0].nodes.lock().unwrap().clone();
         nodes.sort_by_key(|node| node.as_ref().map(|address| address.uri().to_string()));
         assert_eq!(nodes, [Some(node_at(1)), Some(node_at(2))]);
     }
 
-    /// A live start names no height. The first source finds it, and the others start there.
+    /// Every source starts at the subscription's start. A node whose chain has not reached it
+    /// starts lower, at its tip, and what it sends below the start is not delivered: the app
+    /// did not ask for it.
     #[tokio::test(start_paused = true)]
-    async fn should_start_a_live_starts_other_sources_where_the_first_began() {
+    async fn should_deliver_nothing_below_the_start_from_a_node_that_starts_lower() {
+        let at_the_start = silent(vec![checkpoint(900)]);
+        let lower = silent(vec![
+            checkpoint(898),
+            Ok(Responses::StateTransition(transition_at(899, transfer()))),
+            checkpoint(899),
+            checkpoint(900),
+            Ok(Responses::StateTransition(transition_at(901, transfer()))),
+        ]);
         let (mut subscription, opens) = merged(
             2,
-            None,
-            vec![
-                (silent(vec![checkpoint(900)]), node_at(1)),
-                (silent(vec![checkpoint(900)]), node_at(2)),
-            ],
+            901,
+            vec![(at_the_start, node_at(1)), (lower, node_at(2))],
         );
-        assert_eq!(events(&mut subscription, 1).await, ["checkpoint 900"]);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 900", "transition 901"]
+        );
         assert!(quiet(&mut subscription).await);
-        assert_eq!(self::opens(&opens), vec![None, Some(901)]);
-        assert_eq!(subscription.resume_height(), Some(901));
+        assert_eq!(self::opens(&opens), vec![Some(901); 2]);
+        assert_eq!(subscription.resume_height(), 901);
+    }
+
+    /// Nodes differ in how far their state has come. One that does not know a filter's data
+    /// contract yet, or whose replay window has moved past the height asked for, refuses what
+    /// another source's node serves: the source moves off it and opens again where it was.
+    #[tokio::test(start_paused = true)]
+    async fn should_pass_over_a_node_that_refuses_what_another_sources_node_serves() {
+        let refusals: [fn() -> Open; 3] = [
+            || Err(Status::not_found("unknown data contract")),
+            || Err(Status::out_of_range("behind the replay window")),
+            || {
+                let refused = ending(vec![Err(Status::not_found("unknown data contract"))]);
+                Ok((refused, node_at(3)))
+            },
+        ];
+        for refusal in refusals {
+            let stream = || silent(vec![checkpoint(41), checkpoint(45)]);
+            let (mut subscription, opens) = merged_with(
+                2,
+                42,
+                vec![
+                    Ok((stream(), node_at(1))),
+                    refusal(),
+                    Ok((stream(), node_at(2))),
+                ],
+            );
+            assert_eq!(
+                events(&mut subscription, 2).await,
+                ["checkpoint 41", "checkpoint 45"]
+            );
+            assert_eq!(self::opens(&opens), vec![Some(42); 3]);
+        }
+    }
+
+    /// With fewer nodes than sources, a source's opens keep landing on a node another source
+    /// reads from. After [`MAX_SHARED_NODE_OPENS`] of them it reads from that node too, and the
+    /// subscription goes on.
+    #[tokio::test(start_paused = true)]
+    async fn should_share_a_node_once_its_opens_keep_landing_on_taken_ones() {
+        let opens_in_all = 2 + MAX_SHARED_NODE_OPENS as usize;
+        let (mut subscription, opens) = merged(
+            2,
+            42,
+            (0..opens_in_all)
+                .map(|_| (silent(vec![checkpoint(41), checkpoint(45)]), node_at(1)))
+                .collect(),
+        );
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        assert_eq!(self::opens(&opens), vec![Some(42); opens_in_all]);
+        let nodes = subscription.sources[0].nodes.lock().unwrap().clone();
+        assert_eq!(nodes, [Some(node_at(1)), Some(node_at(1))]);
+    }
+
+    /// A subscription that ended holds nothing of what its sources were doing: a source
+    /// waiting for a quorum key to be fetched when another source ended the subscription
+    /// drops the wait, and the fetch with it.
+    #[tokio::test(start_paused = true)]
+    async fn should_drop_what_every_source_had_in_progress_once_the_subscription_ends() {
+        let transactions: Vec<TestTransaction> = vec![(transfer(), 0, vec![], 0)];
+        let header = header_of(45, &transactions);
+        let signed_by_another_quorum = StateTransitionMatch {
+            matched_filters: vec![1],
+            block_proof: Some(signed_proof_by([5; 32], header.clone())),
+            ..subscription_match(header, &transactions, 0)
+        };
+        let fetching = silent(vec![
+            checkpoint(41),
+            Ok(Responses::StateTransition(signed_by_another_quorum)),
+        ]);
+        let undecodable = silent(vec![
+            checkpoint(41),
+            Ok(Responses::StateTransition(transition_at(
+                77,
+                vec![0xff, 0x00, 0x13],
+            ))),
+        ]);
+        let (mut subscription, _) = merged(
+            2,
+            42,
+            vec![(fetching, node_at(1)), (undecodable, node_at(2))],
+        );
+        let release = Arc::new(tokio::sync::Notify::new());
+        let fetches = Arc::new(AtomicUsize::new(0));
+        subscription.sources[0]
+            .sdk
+            .set_context_provider(FetchesOtherQuorumsOnRelease {
+                fetched: Arc::default(),
+                release: Arc::clone(&release),
+                fetches: Arc::clone(&fetches),
+            })
+            .expect("the test provider states no requirements");
+
+        let events = events(&mut subscription, 2).await;
+        assert_eq!(events[0], "checkpoint 41");
+        assert!(events[1].contains("height 77"), "{}", events[1]);
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "a fetch was waited for");
+        for source in &subscription.sources {
+            assert!(source.terminated.is_some());
+            assert!(source.stream.is_none());
+            assert!(source.opening.is_none());
+            assert!(source.verifying.is_none());
+            assert!(source.retry.is_none());
+            assert!(source.idle.window.is_none());
+        }
+        assert_eq!(subscription.resume_height(), 42);
     }
 
     /// What ends one source ends the subscription: a transition the quorum signed that this
@@ -2038,7 +2162,7 @@ mod tests {
         ]);
         let (mut subscription, _) = merged(
             2,
-            Some(42),
+            42,
             vec![
                 (undecodable, node_at(1)),
                 (silent(vec![checkpoint(41)]), node_at(2)),
@@ -2083,26 +2207,14 @@ mod tests {
         ] {
             let first = silent(vec![opening, checkpoint(6_000_000)]);
             let second = silent(vec![checkpoint(41)]);
-            let (mut subscription, opened) = subscription(Some(42), first, vec![second]);
+            let (mut subscription, opened) = subscription(42, first, vec![second]);
             assert!(matches!(
                 subscription.next().await,
                 Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
             ));
             assert_eq!(opens(&opened), vec![Some(42)]);
-            assert_eq!(subscription.resume_height(), Some(42));
+            assert_eq!(subscription.resume_height(), 42);
         }
-
-        // A live start names no height: its first checkpoint says where it starts.
-        let (mut live, _) = subscription(None, silent(vec![checkpoint(900)]), vec![]);
-        assert!(matches!(
-            live.next().await,
-            Ok(SubscriptionEvent::Checkpoint { block_height: 900 })
-        ));
-        assert_eq!(live.resume_height(), Some(901));
-        let unannounced = silent(vec![Ok(Responses::StateTransition(transition(transfer())))]);
-        let (mut live, _) = subscription(None, unannounced, vec![]);
-        assert!(live.next().await.is_err());
-        assert_eq!(live.resume_height(), None);
     }
 
     /// A node whose chain has not reached the height it is asked to start at starts at its
@@ -2122,20 +2234,20 @@ mod tests {
             checkpoint(44),
         ]);
         let second = silent(vec![checkpoint(45)]);
-        let (mut lagging, reopened) = subscription(Some(42), first, vec![second]);
+        let (mut lagging, reopened) = subscription(42, first, vec![second]);
 
         // The transition below 42 is delivered, possibly again; 30 and 35 are not published.
         let Ok(SubscriptionEvent::StateTransition(event)) = lagging.next().await else {
             panic!("expected the transition below the place to resume from");
         };
         assert_eq!(event.block_height, 36);
-        assert_eq!(lagging.resume_height(), Some(42));
+        assert_eq!(lagging.resume_height(), 42);
         for expected in [41, 45] {
             assert!(matches!(
                 lagging.next().await,
                 Ok(SubscriptionEvent::Checkpoint { block_height }) if block_height == expected
             ));
-            assert_eq!(lagging.resume_height(), Some(expected + 1));
+            assert_eq!(lagging.resume_height(), expected + 1);
         }
         // 44 after 45 is a node fault: the stream resumes from 46 on another node.
         assert!(matches!(
@@ -2147,13 +2259,13 @@ mod tests {
         // The same fault below the place to resume from: 34 after 35, and the place stays.
         let first = silent(vec![checkpoint(30), checkpoint(35), checkpoint(34)]);
         let second = silent(vec![checkpoint(41)]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![second]);
+        let (mut subscription, opened) = subscription(42, first, vec![second]);
         assert!(matches!(
             subscription.next().await,
             Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
         ));
         assert_eq!(opens(&opened), vec![Some(42)]);
-        assert_eq!(subscription.resume_height(), Some(42));
+        assert_eq!(subscription.resume_height(), 42);
     }
 
     /// A stream that opens as far below its start as a node may, and then breaks, leaves
@@ -2172,24 +2284,24 @@ mod tests {
             Err(Status::unavailable("gone")),
         ]);
         let second = silent(vec![checkpoint(asked - 1)]);
-        let (mut lagging, reopened) = subscription(Some(asked), first, vec![second]);
+        let (mut lagging, reopened) = subscription(asked, first, vec![second]);
         assert!(matches!(
             lagging.next().await,
             Ok(SubscriptionEvent::Checkpoint { block_height }) if block_height == asked - 1
         ));
         assert_eq!(opens(&reopened), vec![Some(asked)]);
-        assert_eq!(lagging.resume_height(), Some(asked));
+        assert_eq!(lagging.resume_height(), asked);
 
         for below in [lowest - 1, 0] {
             let first = silent(vec![checkpoint(below), checkpoint(asked)]);
             let second = silent(vec![checkpoint(asked - 1)]);
-            let (mut subscription, opened) = subscription(Some(asked), first, vec![second]);
+            let (mut subscription, opened) = subscription(asked, first, vec![second]);
             assert!(matches!(
                 subscription.next().await,
                 Ok(SubscriptionEvent::Checkpoint { block_height }) if block_height == asked - 1
             ));
             assert_eq!(opens(&opened), vec![Some(asked)], "opening at {below}");
-            assert_eq!(subscription.resume_height(), Some(asked));
+            assert_eq!(subscription.resume_height(), asked);
         }
     }
 
@@ -2211,7 +2323,7 @@ mod tests {
             checkpoint(996),
             checkpoint(1_000),
         ]);
-        let (mut subscription, opened) = subscription(Some(42), ahead, vec![behind]);
+        let (mut subscription, opened) = subscription(42, ahead, vec![behind]);
         for expected in [41, 1_000] {
             assert!(matches!(
                 subscription.next().await,
@@ -2230,7 +2342,7 @@ mod tests {
                 block_height: 1_000
             })
         ));
-        assert_eq!(subscription.resume_height(), Some(1_001));
+        assert_eq!(subscription.resume_height(), 1_001);
     }
 
     #[test]
@@ -2289,7 +2401,7 @@ mod tests {
                 Err(Refusal::NodeFault(_))
             ));
         }
-        assert_eq!(subscription.resume_height(), Some(42));
+        assert_eq!(subscription.resume_height(), 42);
     }
 
     /// Every match carries the proof of its block and its paths, and every checkpoint after
@@ -2338,20 +2450,19 @@ mod tests {
                     .is_err_and(|error| error.starts_with("node fault")),
                 "{refused:?}"
             );
-            assert_eq!(subscription.resume_height(), Some(42));
+            assert_eq!(subscription.resume_height(), 42);
         }
     }
 
-    /// The first checkpoint of a stream opened at a height can come without a proof: it is at
-    /// most the height before the start, so it never moves the place to resume from. The
-    /// first checkpoint of a live start sets that place, so it needs the proof. A checkpoint
-    /// at 0, before every block, never needs one: on a live start it sets the place to resume
-    /// from to 1, which skips no block.
+    /// The first checkpoint of a stream can come without a proof: it is at most the height
+    /// before the one the stream was opened at, so it never moves the place to resume from. A
+    /// checkpoint at 0, before every block, never needs one: it sets the place to resume from
+    /// to 1 at most, which skips no block.
     #[tokio::test(start_paused = true)]
     async fn should_take_an_unproved_checkpoint_only_where_it_skips_no_block() {
         let first = silent(vec![unproved_checkpoint(41), unproved_checkpoint(43)]);
         let second = silent(vec![checkpoint(41)]);
-        let (mut at_a_height, opened) = subscription(Some(42), first, vec![second]);
+        let (mut at_a_height, opened) = subscription(42, first, vec![second]);
         // The first 41 opens the first stream; 43 is refused, and the next stream opens at 42.
         for _ in 0..2 {
             assert!(matches!(
@@ -2361,18 +2472,14 @@ mod tests {
         }
         assert_eq!(opens(&opened), vec![Some(42)]);
 
-        let (mut live, _) = subscription(None, silent(vec![unproved_checkpoint(900)]), vec![]);
-        assert!(live.next().await.is_err());
-        assert_eq!(live.resume_height(), None);
-
         let quiet = silent(vec![unproved_checkpoint(0), unproved_checkpoint(0)]);
-        let (mut live, _) = subscription(None, quiet, vec![]);
+        let (mut before_every_block, _) = subscription(1, quiet, vec![]);
         for _ in 0..2 {
             assert!(matches!(
-                live.next().await,
+                before_every_block.next().await,
                 Ok(SubscriptionEvent::Checkpoint { block_height: 0 })
             ));
-            assert_eq!(live.resume_height(), Some(1));
+            assert_eq!(before_every_block.resume_height(), 1);
         }
     }
 
@@ -2474,7 +2581,7 @@ mod tests {
             unproved_checkpoint(41),
             Ok(Responses::StateTransition(transition(transfer()))),
         ]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![]);
+        let (mut subscription, opened) = subscription(42, first, vec![]);
         let release = Arc::new(tokio::sync::Notify::new());
         subscription
             .sdk
@@ -2576,7 +2683,7 @@ mod tests {
             Err(Status::unavailable("restarting")),
         ]);
         let second = silent(vec![checkpoint(43), checkpoint(50)]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![second]);
+        let (mut subscription, opened) = subscription(42, first, vec![second]);
         for expected in [41, 43, 43, 50] {
             assert!(matches!(
                 subscription.next().await,
@@ -2584,7 +2691,7 @@ mod tests {
             ));
         }
         assert_eq!(opens(&opened), vec![Some(44)]);
-        assert_eq!(subscription.resume_height(), Some(51));
+        assert_eq!(subscription.resume_height(), 51);
     }
 
     #[test]
@@ -2608,7 +2715,7 @@ mod tests {
             checkpoint(41),
             Err(Status::invalid_argument("refused")),
         ]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![]);
+        let (mut subscription, opened) = subscription(42, first, vec![]);
         assert!(subscription.next().await.is_ok());
         let error = subscription.next().await.expect_err("refused");
         let later = subscription.next().await.expect_err("ended");
@@ -2618,19 +2725,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn should_fail_a_live_start_that_breaks_before_its_first_checkpoint() {
-        let first = ending(vec![Err(Status::unavailable("restarting"))]);
-        let (mut subscription, opened) = subscription(None, first, vec![]);
-        let error = subscription.next().await.expect_err("cannot resume");
-        assert!(error.to_string().contains("first checkpoint"), "{error}");
-        assert!(opens(&opened).is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn should_open_the_first_stream_like_a_reopen() {
         // A node that lacks the start height is skipped (and banned), not fatal.
         let (mut subscription, opened) = unopened(
-            Some(42),
+            42,
             vec![
                 Err(Status::failed_precondition("block 42 is pruned")),
                 Ok(silent(vec![checkpoint(41)])),
@@ -2644,12 +2742,14 @@ mod tests {
         ));
         assert_eq!(opens(&opened), vec![Some(42), Some(42)]);
 
-        // A refusal, or a start behind every node's replay window, fails the first open.
+        // A refusal, a start behind every node's replay window, or a data contract no node
+        // knows, fails the first open: no other source reads.
         for status in [
             Status::invalid_argument("bad filter"),
             Status::out_of_range("too far behind"),
+            Status::not_found("unknown data contract"),
         ] {
-            let (mut subscription, opened) = unopened(Some(42), vec![Err(status)]);
+            let (mut subscription, opened) = unopened(42, vec![Err(status)]);
             assert!(subscription.reopen().await.is_err());
             assert_eq!(opens(&opened), vec![Some(42)]);
         }
@@ -2660,7 +2760,7 @@ mod tests {
         // A quiet chain: the checkpoint never advances, and the stream ends after 70 seconds.
         let first = repeating(41, Duration::from_secs(10), 8);
         let second = silent(vec![checkpoint(41)]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![second]);
+        let (mut subscription, opened) = subscription(42, first, vec![second]);
         // As after several failures in a row.
         subscription.retry_delay = Duration::from_secs(16);
         for _ in 0..8 {
@@ -2698,8 +2798,7 @@ mod tests {
             } else {
                 silent(vec![checkpoint(41)])
             };
-            let (mut subscription, _) =
-                subscription(Some(42), first, vec![silent(vec![checkpoint(41)])]);
+            let (mut subscription, _) = subscription(42, first, vec![silent(vec![checkpoint(41)])]);
             // One active node, failing, and a healthy standby.
             let mut addresses = subscription.sdk.address_list().clone();
             for port in [1, 2] {
@@ -2729,7 +2828,7 @@ mod tests {
     async fn should_resume_a_silent_stream_after_the_idle_timeout() {
         let first = silent(vec![checkpoint(41)]);
         let second = silent(vec![checkpoint(41)]);
-        let (mut subscription, opened) = subscription(Some(42), first, vec![second]);
+        let (mut subscription, opened) = subscription(42, first, vec![second]);
         assert!(subscription.next().await.is_ok());
         let started = tokio::time::Instant::now();
         // A call cancelled before the stream goes silent does not restart the idle window.
@@ -2755,7 +2854,7 @@ mod tests {
         let (mut subscription, opened) = unopened_with(
             Duration::from_secs(10),
             SubscriptionConfig::default(),
-            Some(42),
+            42,
             vec![Ok(silent(vec![checkpoint(41)]))],
         );
         let started = tokio::time::Instant::now();
@@ -2794,10 +2893,10 @@ mod tests {
                     opens.insert(0, Err(lacks_heights()));
                 }
                 let (mut subscription, _) =
-                    unopened_with(Duration::ZERO, config.clone(), Some(42), opens);
+                    unopened_with(Duration::ZERO, config.clone(), 42, opens);
                 if streamed {
                     let first = ending(vec![checkpoint(41), Err(lacks_heights())]);
-                    subscription.stream = Some(OpenStream::new(first, node(), Some(42)));
+                    subscription.stream = Some(OpenStream::new(first, node(), 42));
                 }
                 // The failing node is active, with a healthy standby.
                 let mut addresses = subscription.sdk.address_list().clone();
@@ -2822,10 +2921,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn should_end_once_node_after_node_lacks_the_heights_asked_for() {
         let lacking = || Err(Status::failed_precondition("block 42 is not available"));
-        let refusals = MAX_NODES_LACKING_HEIGHTS_IN_A_ROW as usize;
+        let refusals = MAX_NODES_PASSED_OVER_IN_A_ROW as usize;
 
-        let (mut subscription, opened) =
-            unopened(Some(42), (0..refusals).map(|_| lacking()).collect());
+        let (mut subscription, opened) = unopened(42, (0..refusals).map(|_| lacking()).collect());
         let error = subscription
             .next()
             .await
@@ -2845,7 +2943,7 @@ mod tests {
         ])));
         streams.extend((2..refusals).map(|_| lacking()));
         streams.push(Ok(silent(vec![checkpoint(50)])));
-        let (mut subscription, opened) = unopened(Some(42), streams);
+        let (mut subscription, opened) = unopened(42, streams);
         for expected in [41, 50, 50] {
             assert!(matches!(
                 subscription.next().await,

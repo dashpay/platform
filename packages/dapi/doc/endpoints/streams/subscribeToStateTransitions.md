@@ -127,21 +127,33 @@ word: code that relies on a particular filter evaluates the proved transition it
 
 What no proof shows is that nothing was left out: a node can still skip a match below a
 checkpoint. A client that must not miss one streams from more than one node, or reads what it
-acts on with a proved query. Streaming from several nodes, it delivers each transition once,
-whichever node sends it, and takes a checkpoint as the lowest the streams have reached: as
-long as one of those nodes is honest, nothing below it was left out. Delivery is at least once. A transition shows what executed, not
-the state now: act on it after reading the state it changed with a proved query, and catch up
-after being offline from a proved read's `metadata.height + 1`.
+acts on with a proved query. Streaming from several nodes, it delivers a transition whichever
+node sends it, and takes a checkpoint as the lowest the streams have reached: as long as every
+height below it was scanned by at least one honest node, nothing below it was left out. A
+stream that moves to another node resumes from its own checkpoint, so the heights below it
+count as scanned by the node it left. Each stream sends its node the whole list of filters, so
+every node read from sees what the client watches together.
+
+Delivery is at least once: a client that must not act on a transition twice keys what it does
+by block height and `stateTransitionHash`. A transition shows what executed, not the state
+now: act on it after reading the state it changed with a proved query, and catch up after
+being offline from a proved read's `metadata.height + 1`.
 
 The Rust SDK verifies every proof when it verifies proofs (the default), fetching the key of a
 quorum its context provider has not cached as every other proved read does, and bans a node
-that sends a proof that does not hold, or none where one is due. A transition the quorum signed that the
-SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
-upgraded. It reads two streams at once by default (`SubscriptionConfig::sources`, 1 to 4),
-each resumed on its own, and merges them as above. A stream that opens on a node another
-stream reads from opens again, up to 4 times in a row, and then shares that node, so streams
-can share one when there are few live nodes or the opens keep landing on taken ones. What it
-delivers is complete as long as one of the distinct nodes it reads from is honest.
+that sends a proof that does not hold, or none where one is due. A transition the quorum signed
+that the SDK cannot decode ends the subscription: no node can send one it reads, and the SDK
+must be upgraded. It reads two streams at once by default (`SubscriptionConfig::sources`, 1 to
+4), each resumed on its own, and merges them as above. It does not deliver again a transition
+another stream sent while that transition is one of the last 10,000 delivered above the
+checkpoint. Every stream starts at the same height: the one asked for, or when none is, the
+block after the newest one a proved read shows, so no node's opening checkpoint decides where
+the streams start. Nothing below that height is delivered. A stream that opens on a node
+another stream reads from opens again, up to 4 times in a row, and then shares that node, so
+streams share one when the SDK's active set of nodes is smaller than the number of streams, or
+the opens keep landing on taken ones. Nodes differ in how far their state has come: while
+another stream reads, a node that refuses a stream with `NOT_FOUND` or `OUT_OF_RANGE` is passed
+over like one that lacks the heights, up to 8 nodes in a row.
 
 ## Internal Implementation
 
