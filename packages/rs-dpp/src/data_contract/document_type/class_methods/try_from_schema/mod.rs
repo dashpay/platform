@@ -66,11 +66,13 @@ mod v3;
 mod v4;
 mod v5;
 
-#[cfg(all(test, feature = "validation"))]
-pub(in crate::data_contract) use native_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use native_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
+};
+#[cfg(all(test, feature = "validation"))]
+pub(in crate::data_contract) use native_schema::{
+    DOCUMENT_SCHEMA_ROOT_KEYS, DOCUMENT_SCHEMA_ROOT_KEYS_V2,
 };
 pub(in crate::data_contract) use v3::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,

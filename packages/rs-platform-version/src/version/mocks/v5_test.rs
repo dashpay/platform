@@ -26,6 +26,7 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// - `check_document_type_schema` 2: the native schema check admitting `permissions`;
 /// - `parse_permission_condition` and `validate_permissions` 0: the `when` of a rule, and the
 ///   registration checks of the rules and the roles;
+/// - `validate_schema_compatibility` 3: an update's schema diff freezes `permissions`;
 /// - `config` at most and by default 3: config V3 carries the shared roles;
 /// - `contract_storage_document_type_version` 1: a compiled document type stores its parsed
 ///   permissions;
@@ -58,6 +59,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
                     check_document_type_schema: 2,
                     parse_permission_condition: Some(0),
                     validate_permissions: Some(0),
+                    validate_schema_compatibility: 3,
                     ..PLATFORM_V16
                         .dpp
                         .contract_versions
@@ -190,6 +192,7 @@ mod tests {
         types.schema.check_document_type_schema = 2;
         types.schema.parse_permission_condition = Some(0);
         types.schema.validate_permissions = Some(0);
+        types.schema.validate_schema_compatibility = 3;
         assert_eq!(
             format!("{:?}", mock.dpp.contract_versions),
             format!("{contract_versions:?}")

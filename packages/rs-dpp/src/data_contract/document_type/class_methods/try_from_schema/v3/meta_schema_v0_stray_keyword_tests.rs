@@ -9,7 +9,7 @@
 //! that activates the keyword.
 
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::class_methods::DOCUMENT_SCHEMA_ROOT_KEYS;
+use crate::data_contract::document_type::class_methods::DOCUMENT_SCHEMA_ROOT_KEYS_V2;
 use serde_json::Value as JsonValue;
 use std::fs;
 use std::path::Path;
@@ -87,7 +87,8 @@ fn should_not_name_a_doctype_keyword_after_a_stray_key_of_a_meta_schema_v0_contr
 }
 
 /// The same for the keys the native schema check of protocol version 15 admits, which
-/// replaces the meta-schema at registration and has keys no meta-schema lists (`private`).
+/// replaces the meta-schema at registration and has keys no meta-schema lists (`private`), and
+/// for those its generation 2 admits beside them (`permissions`).
 #[cfg(feature = "validation")]
 #[test]
 fn should_not_admit_a_native_doctype_keyword_named_after_a_stray_key_of_a_meta_schema_v0_contract()
@@ -97,7 +98,7 @@ fn should_not_admit_a_native_doctype_keyword_named_after_a_stray_key_of_a_meta_s
         .chain(TESTNET_STRAY_DOCTYPE_KEYS)
     {
         assert!(
-            !DOCUMENT_SCHEMA_ROOT_KEYS.contains(stray),
+            !DOCUMENT_SCHEMA_ROOT_KEYS_V2.contains(stray),
             "the native schema check admits `{stray}`, which contracts admitted under \
              meta-schema v0 already carry as a stray key"
         );

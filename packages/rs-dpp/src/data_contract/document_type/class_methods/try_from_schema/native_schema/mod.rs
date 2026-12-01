@@ -57,10 +57,14 @@ mod references;
 #[cfg(test)]
 mod tests;
 
-/// The keys a document schema may hold under any generation of the native check (generation
-/// 2's, which hold generation 1's), for the tests guarding what reads them.
+/// The keys a document schema may hold, for the tests guarding what reads them.
 #[cfg(test)]
-pub(in crate::data_contract) use document_type::ROOT_KEYS_V2 as DOCUMENT_SCHEMA_ROOT_KEYS;
+pub(in crate::data_contract) use document_type::ROOT_KEYS as DOCUMENT_SCHEMA_ROOT_KEYS;
+
+/// The keys a document schema may hold under generation 2 of the native check, which admits
+/// `permissions`, for the tests guarding what reads them.
+#[cfg(test)]
+pub(in crate::data_contract) use document_type::ROOT_KEYS_V2 as DOCUMENT_SCHEMA_ROOT_KEYS_V2;
 
 /// The meta-schema's pattern of a name: 1 to 64 ASCII letters, digits and underscores.
 const WORD_PATTERN: &str = "^[a-zA-Z0-9_]{1,64}$";

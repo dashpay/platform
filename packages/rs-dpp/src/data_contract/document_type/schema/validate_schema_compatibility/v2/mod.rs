@@ -45,7 +45,7 @@ pub(super) fn validate_schema_compatibility_v2(
 
 /// `schema` without the `required` keyword of the object properties below its root
 /// `properties`, or `schema` itself when it has no root `properties`.
-fn without_object_required_lists(schema: &JsonValue) -> Cow<'_, JsonValue> {
+pub(super) fn without_object_required_lists(schema: &JsonValue) -> Cow<'_, JsonValue> {
     let Some(JsonValue::Object(_)) = schema.get(PROPERTIES) else {
         return Cow::Borrowed(schema);
     };
