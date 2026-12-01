@@ -29,6 +29,10 @@
 //!   `bincode` decoder does: a format that holds a definition inside its own bytes decodes it
 //!   through those, and holds its own bytes to one form at its own boundary.
 //!
+//!   Decoding bounds how deep a definition nests, not how large it is: no decoder here has a
+//!   size limit, the platform bincode configuration having none. What bounds the bytes is
+//!   whoever hands them over, as the size of a state transition bounds what it carries.
+//!
 //! Read a schema through [`DocumentTypeDefinition::try_from_schema`], which bounds how deep it
 //! nests before reading it. The types also read from any `serde` source, as their keywords say;
 //! that reading visits a value as deep as it nests, so it is for values of a known depth.
