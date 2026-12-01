@@ -564,9 +564,18 @@ unsafe fn send_shielded_tip_inner(
 /// them. Nothing was sent in any of these.
 fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalletFFIResult {
     match result {
-        Err(e @ PlatformWalletError::IdentityNotFound(..))
-        | Err(e @ PlatformWalletError::ShieldedTipRecipientMismatch { .. })
-        | Err(e @ PlatformWalletError::InvalidParameter(..)) => e.into(),
+        // Read through the payment-class wrapper, so a refusal it carries keeps
+        // its code; the conversion stamps the wrapper's class.
+        Err(e)
+            if matches!(
+                e.dispatched_source(),
+                PlatformWalletError::IdentityNotFound(..)
+                    | PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+                    | PlatformWalletError::InvalidParameter(..)
+            ) =>
+        {
+            e.into()
+        }
         other => map_spend_result(other, SEND_TIP_OPERATION),
     }
 }
@@ -1289,6 +1298,28 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         free(refused);
+
+        // A refusal in a payment-class wrapper keeps its own code; the class
+        // is the wrapper's.
+        for (source, code) in [
+            (
+                PlatformWalletError::IdentityNotFound([7; 32].into()),
+                PlatformWalletFFIResultCode::ErrorIdentityNotFound,
+            ),
+            (
+                PlatformWalletError::InvalidParameter("refused".into()),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            ),
+        ] {
+            let wrapped = map_tip_send_result(Err(PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(source),
+            }));
+            assert_eq!(wrapped.code, code);
+            assert_eq!(
+                wrapped.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+        }
 
         let sent = map_tip_send_result(Ok(()));
         assert_eq!(sent.code, PlatformWalletFFIResultCode::Success);

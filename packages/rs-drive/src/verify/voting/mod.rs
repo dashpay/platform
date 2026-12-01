@@ -1,8 +1,11 @@
 //! Voting verification
 
 mod verify_contests_proof;
+mod verify_emergency_switch_flips_proof;
+mod verify_emergency_switch_statuses_proof;
 mod verify_identity_votes_given_proof;
 mod verify_identity_yes_no_vote;
+mod verify_masternode_emergency_switch_vote;
 mod verify_masternode_vote;
 mod verify_masternode_yes_no_vote;
 mod verify_specialized_balance;

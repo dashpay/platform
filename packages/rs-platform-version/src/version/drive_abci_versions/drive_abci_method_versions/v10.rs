@@ -133,6 +133,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
         keep_record_of_finished_yes_no_vote_poll: None,
         clean_up_after_yes_no_vote_polls_end: None,
         on_yes_no_vote_poll_finished: None,
+        evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
         execute_event: 1, // changed: deducts what a budgeted signing key spent from its remaining budget, and charges a document batch's gas sponsor instead of its signer
