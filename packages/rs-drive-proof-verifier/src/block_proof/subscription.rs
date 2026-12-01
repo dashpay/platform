@@ -8,6 +8,10 @@
 //! What a node reports beyond that is its word: which filters a transition matched, and
 //! which positions of a batch. A client that relies on a filter evaluates the proved
 //! transition itself.
+//!
+//! A checkpoint at height 0, and the first checkpoint of a stream opened at a height when the
+//! node holds no block there (it pruned it, say), come without a proof. They are places to
+//! start from, not evidence that a block exists at their height.
 
 use super::header::header_time_ms;
 use super::transaction::{result_leaf, transaction_hash, verify_transaction_proof};
