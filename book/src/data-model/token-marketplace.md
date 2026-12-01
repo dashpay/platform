@@ -44,6 +44,7 @@ configuration update).
 |---|---|
 | `NotTradeable` (the default) | Holders cannot list the token or make offers for it on Platform |
 | `Tradeable` | Holders can list the token and make offers for it |
+| `TradeableWithoutMinFill` | The fieldless `Tradeable` protocol version 15 decodes, kept at its bincode tag (1) so 5.1 and 5.2 read those bytes alike and a 5.1 decoder fails on `Tradeable` (tag 2). Never admitted: not active below 16, and from 16 a minimum fill of 0 (`InvalidTokenOrderFillRangeError`, 10463) |
 
 The mode is set when the token is created, or later by a `TokenConfigUpdate` with the
 `MarketplaceTradeMode` item, which `tradeModeChangeRules` governs like every other configuration

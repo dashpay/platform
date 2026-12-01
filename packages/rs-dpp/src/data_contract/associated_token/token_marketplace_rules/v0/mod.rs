@@ -28,6 +28,14 @@ pub enum TokenTradeMode {
     /// Holders cannot list the token for sale or make offers for it through the platform.
     #[default]
     NotTradeable,
+    /// The fieldless tradeable mode protocol version 15 (the 5.1 line) decodes, at tag 1. It is
+    /// never admitted: below protocol version 16 a tradeable mode is refused as not active, as
+    /// 5.1 refuses it, and from 16 it names no minimum fill, so it is refused as a minimum of 0
+    /// (`InvalidTokenOrderFillRangeError`). It keeps tag 1 so this software and 5.1 read the
+    /// same bytes alike, and so a 5.1 decoder fails on `Tradeable` (tag 2) instead of reading
+    /// its minimum fill as the next field of the transition.
+    #[serde(rename = "TradeableWithoutMinFill")]
+    TradeableWithoutMinFill,
     /// Holders may list the token at a price and make offers for it: listed tokens and offered
     /// credits are held in escrow until the order is filled or cancelled. Admitted from protocol
     /// version 16 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), and only on a transferable
@@ -52,14 +60,16 @@ impl TokenTradeMode {
     pub fn is_tradeable(&self) -> bool {
         match self {
             TokenTradeMode::NotTradeable => false,
-            TokenTradeMode::Tradeable { .. } => true,
+            TokenTradeMode::TradeableWithoutMinFill | TokenTradeMode::Tradeable { .. } => true,
         }
     }
 
-    /// The smallest fill of the token's orders, `None` when the token is not tradeable.
+    /// The smallest fill of the token's orders, `None` when the token is not tradeable. The
+    /// fieldless form names none: 0, which no token may have.
     pub fn min_fill(&self) -> Option<TokenAmount> {
         match self {
             TokenTradeMode::NotTradeable => None,
+            TokenTradeMode::TradeableWithoutMinFill => Some(0),
             TokenTradeMode::Tradeable { min_fill } => Some(*min_fill),
         }
     }
