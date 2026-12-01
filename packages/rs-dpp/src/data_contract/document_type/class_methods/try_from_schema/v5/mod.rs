@@ -148,7 +148,7 @@ fn permissions_error(type_name: &str, message: impl std::fmt::Display) -> DataCo
 /// selecting this parser without a condition parser, an internal error.
 pub(super) enum PermissionsError {
     Refused(DataContractError),
-    Internal(ProtocolError),
+    Internal(Box<ProtocolError>),
 }
 
 impl From<DataContractError> for PermissionsError {
@@ -161,7 +161,7 @@ impl From<PermissionsError> for ProtocolError {
     fn from(error: PermissionsError) -> Self {
         match error {
             PermissionsError::Refused(error) => consensus_or_protocol_data_contract_error(error),
-            PermissionsError::Internal(error) => error,
+            PermissionsError::Internal(error) => *error,
         }
     }
 }
@@ -263,7 +263,7 @@ pub(super) fn parse_permissions(
                     &absent_able,
                     platform_version,
                 )
-                .map_err(PermissionsError::Internal)?
+                .map_err(|error| PermissionsError::Internal(Box::new(error)))?
                 .map_err(|message| rule_error(format!("{RULE_WHEN} {message}")))?,
             ),
             None => None,

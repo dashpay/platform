@@ -1483,7 +1483,8 @@ fn should_refuse_under_a_mis_built_permission_table_with_an_internal_error() {
     let mut contract = grants();
     contract["documentSchemas"]["award"]["permissions"]["boardPublishes"]["when"] =
         json!({ "equal": ["decision", { "const": "awarded" }] });
-    let mis_builds: [(&str, fn(&mut PlatformVersion)); 4] = [
+    type MisBuild = fn(&mut PlatformVersion);
+    let mis_builds: [(&str, MisBuild); 4] = [
         ("no condition parser", |table| {
             table
                 .dpp
