@@ -366,7 +366,8 @@ impl Starter {
 }
 
 /// One stream of a subscription at a time, from one node at a time: it opens, verifies and
-/// resumes on its own, on a node no other source of the subscription reads from.
+/// resumes on its own. It opens again when it lands on a node another source reads from, up
+/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node.
 struct Source {
     sdk: Sdk,
     filters: Vec<StateTransitionFilter>,
