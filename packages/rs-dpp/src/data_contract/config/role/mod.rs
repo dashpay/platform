@@ -265,6 +265,18 @@ mod json_convertible_tests {
             ContractRole::deserialize_from_bytes_untrusted(&bytes).expect("the role decodes"),
             original
         );
+        // Format 0 alone is the role's bytes after the variant's
+        let ContractRole::V0(v0) = &original;
+        let v0_bytes = v0.serialize_to_bytes().expect("format 0 encodes");
+        assert_eq!(v0_bytes, bytes[1..]);
+        assert_eq!(
+            &ContractRoleV0::deserialize_from_bytes_trusted(&v0_bytes).expect("format 0 decodes"),
+            v0
+        );
+        assert_eq!(
+            &ContractRoleV0::deserialize_from_bytes_untrusted(&v0_bytes).expect("format 0 decodes"),
+            v0
+        );
     }
 
     /// The encoding of one role, pinned: a deletable member found by the actor.
