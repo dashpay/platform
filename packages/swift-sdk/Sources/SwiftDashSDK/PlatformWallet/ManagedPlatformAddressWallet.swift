@@ -969,6 +969,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// never landed, and the user picks the lock from a "Resumable
     /// Funding" surface.
     ///
+    /// This credits the lock to the wallet's own addresses. A lock that
+    /// records no recipients is accepted, but it is not proof of an owned
+    /// funding: an external payment tracked before recipients were recorded,
+    /// or rebuilt from the chain, records none either. Call this only for a
+    /// lock known, or confirmed by the user, not to be a payment to someone
+    /// else. A lock that records its recipients is refused.
+    ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order,
     ///     same as `OutPointFFI.txid`). The caller decodes

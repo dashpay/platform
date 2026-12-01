@@ -55,6 +55,47 @@ enum RecordedPayeesLoad {
     }
 }
 
+/// Who a tracked Platform-address lock pays, as far as its row tells, and so
+/// how the form may resume it. A row without recorded recipients cannot prove
+/// that the lock is the wallet's own: an external payment built before
+/// recipients were recorded, or rebuilt from the chain, records none either.
+enum PlatformAddressLockResume: Equatable {
+    /// The row records its payees: the resume pays exactly those.
+    case recordedPayees
+    /// The host marked the payment as external, but the row does not record
+    /// the payees: this form cannot name them, so it does not resume the lock.
+    case externalWithoutPayees
+    /// Nothing tells who the lock pays: only the user can say that it was not
+    /// a payment to someone else.
+    case unknownPayee
+
+    init(platformAddressRecipients: Data?, recipientIsExternal: Bool?) {
+        if platformAddressRecipients != nil {
+            self = .recordedPayees
+        } else if recipientIsExternal == true {
+            self = .externalWithoutPayees
+        } else {
+            self = .unknownPayee
+        }
+    }
+
+    init(_ lock: PersistentAssetLock) {
+        self.init(
+            platformAddressRecipients: lock.platformAddressRecipients,
+            recipientIsExternal: lock.recipientIsExternal
+        )
+    }
+
+    /// Whether the lock may be consumed into an address of this wallet:
+    /// only with the user's confirmation for this very outpoint.
+    func allowsOwnedResume(outPoint: String, confirmedOutPoint: String?) -> Bool {
+        switch self {
+        case .unknownPayee: return confirmedOutPoint == outPoint
+        case .recordedPayees, .externalWithoutPayees: return false
+        }
+    }
+}
+
 struct FundFromAssetLockPlatformAddressView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -71,8 +112,9 @@ struct FundFromAssetLockPlatformAddressView: View {
     /// lock already exists, those choices were made at original
     /// build time) and routes Submit to
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLock` instead
-    /// of building a fresh lock. The user still picks the recipient
-    /// platform address for an owned lock. A lock built by
+    /// of building a fresh lock. For a lock that records no recipients the
+    /// user picks the platform address, after confirming that the lock was
+    /// not a payment to someone else (`PlatformAddressLockResume`). A lock built by
     /// `fundFromAssetLockExternal` records its recipients
     /// (`PersistentAssetLock.platformAddressRecipients`) and resumes
     /// through `resumeFundFromAssetLockToRecordedRecipients`, which pays
@@ -117,6 +159,15 @@ struct FundFromAssetLockPlatformAddressView: View {
     /// `.loaded`, so the form shows exactly what the resume pays.
     @State private var recordedPayees: RecordedPayeesLoad = .waitingForWallet
 
+    /// The outpoint of the lock the user confirmed was not a payment to
+    /// someone else. Never persisted: each opened form asks again.
+    @State private var confirmedOwnOutPoint: String? = nil
+
+    /// How the lock could be resumed when the form opened. Submission is
+    /// refused once the live row says otherwise: the form shown to the user
+    /// is then about another payment.
+    @State private var openedResume: PlatformAddressLockResume? = nil
+
     /// 1 DASH = 1e8 duffs (Core side). The asset-lock builder takes
     /// duffs; we convert here for display ergonomics only.
     private static let duffsPerDash: UInt64 = 100_000_000
@@ -145,18 +196,24 @@ struct FundFromAssetLockPlatformAddressView: View {
                 } else if resumeFromLock != nil {
                     // Resume mode: the asset lock + amount + Core
                     // funding account were all decided at original
-                    // build time. The user only re-picks the
-                    // recipient since the orphan lock doesn't
-                    // carry that — it's set at ST-submit time.
+                    // build time.
                     walletSection
                     resumeFromAssetLockSection
-                    if isExternalResume {
+                    switch lockResume {
+                    case .recordedPayees:
                         // An external lock pays its recorded payees, not
                         // a picked account or address of this wallet.
                         recordedPayeesSection
-                    } else {
-                        platformAccountSection
-                        recipientSection
+                    case .externalWithoutPayees:
+                        externalWithoutPayeesSection
+                    case .unknownPayee:
+                        unknownPayeeSection
+                        if isOwnedResumeConfirmed {
+                            platformAccountSection
+                            recipientSection
+                        }
+                    case nil:
+                        EmptyView()
                     }
                     if canSubmit {
                         submitSection
@@ -172,7 +229,8 @@ struct FundFromAssetLockPlatformAddressView: View {
                     }
                 }
             }
-            .navigationTitle("Top Up Platform Address")
+            .onChange(of: lockResume) { _, _ in confirmedOwnOutPoint = nil }
+            .navigationTitle(resumeFromLock == nil ? "Top Up Platform Address" : "Resume Asset Lock")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -182,12 +240,16 @@ struct FundFromAssetLockPlatformAddressView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Could not top up address"),
+                    title: Text(
+                        resumeFromLock == nil
+                            ? "Could not top up address" : "Could not resume the asset lock"
+                    ),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
             }
             .onAppear {
+                if openedResume == nil { openedResume = lockResume }
                 autoSelectDefaults()
                 loadRecordedPayees()
             }
@@ -369,9 +431,9 @@ struct FundFromAssetLockPlatformAddressView: View {
                 // for the ChainLock (guaranteed finality, however long it
                 // takes) before crediting the address.
                 if lock.canFundIdentity {
-                    Text("The asset lock already reached a usable proof state. Pick a destination address to complete the funding.")
+                    Text("The asset lock already reached a usable proof state.")
                 } else {
-                    Text("The asset lock is broadcast and still awaiting InstantSend / ChainLock finality. Pick a destination address; resuming will wait for finality, then credit the address.")
+                    Text("The asset lock is broadcast and still awaiting InstantSend / ChainLock finality. Resuming waits for finality first.")
                 }
             }
         }
@@ -434,6 +496,36 @@ struct FundFromAssetLockPlatformAddressView: View {
             Text("Recorded Payees")
         } footer: {
             Text("This lock was built to pay someone else. Completing it pays exactly these recipients.")
+        }
+    }
+
+    /// A lock whose row does not say who it pays. Nothing is credited to
+    /// this wallet until the user confirms it was not someone else's payment.
+    private var unknownPayeeSection: some View {
+        Section {
+            Text("This lock does not record who it pays. It may be a payment to someone else that was never completed.")
+                .font(.callout)
+            Toggle(
+                "This was not a payment to someone else",
+                isOn: Binding(
+                    get: { isOwnedResumeConfirmed },
+                    set: { confirmedOwnOutPoint = $0 ? resumeFromLock?.outPointHex : nil }
+                )
+            )
+            .accessibilityIdentifier("platformTopUp.resume.confirmOwn")
+        } header: {
+            Text("Unknown Recipient")
+        } footer: {
+            Text("Resuming credits the whole lock to an address of this wallet, and the original payment can then no longer be made.")
+        }
+    }
+
+    private var externalWithoutPayeesSection: some View {
+        Section {
+            Text("This lock was built to pay someone else, but its recipients are not recorded, so it cannot be completed here.")
+                .font(.callout)
+        } header: {
+            Text("Recipients Not Recorded")
         }
     }
 
@@ -519,7 +611,19 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private var isExternalResume: Bool {
-        resumeFromLock?.platformAddressRecipients != nil
+        lockResume == .recordedPayees
+    }
+
+    /// How the live row may be resumed, `nil` for a fresh funding.
+    private var lockResume: PlatformAddressLockResume? {
+        resumeFromLock.map { PlatformAddressLockResume($0) }
+    }
+
+    private var isOwnedResumeConfirmed: Bool {
+        guard let lock = resumeFromLock else { return false }
+        return PlatformAddressLockResume(lock).allowsOwnedResume(
+            outPoint: lock.outPointHex, confirmedOutPoint: confirmedOwnOutPoint
+        )
     }
 
     private var canSubmit: Bool {
@@ -530,9 +634,11 @@ struct FundFromAssetLockPlatformAddressView: View {
             return activeController == nil && recordedPayees.loadedPayees != nil
         }
         if resumeFromLock != nil {
-            // Resume only needs a recipient. The lock + amount +
-            // funding account are fixed by the original build.
-            return platformAccountIndex != nil
+            // A resume into this wallet needs the user's confirmation and
+            // a recipient. The lock + amount + funding account are fixed
+            // by the original build.
+            return isOwnedResumeConfirmed
+                && platformAccountIndex != nil
                 && selectedRecipientHash != nil
                 && activeController == nil
         }
@@ -605,11 +711,30 @@ struct FundFromAssetLockPlatformAddressView: View {
             submitError = SubmitError(message: refusal)
             return
         }
-        if let lock = resumeFromLock, lock.platformAddressRecipients != nil {
-            // Before the picker guards below: an external lock pays its
-            // recorded recipients, not a picked account or address.
-            submitExternalResume(lock)
-            return
+        if let lock = resumeFromLock {
+            let resume = PlatformAddressLockResume(lock)
+            guard resume == openedResume else {
+                submitError = SubmitError(
+                    message: "This asset lock changed while the form was open. Close it and open the lock again."
+                )
+                return
+            }
+            switch resume {
+            case .recordedPayees:
+                // Before the picker guards below: an external lock pays its
+                // recorded recipients, not a picked account or address.
+                submitExternalResume(lock)
+                return
+            case .externalWithoutPayees, .unknownPayee:
+                guard resume.allowsOwnedResume(
+                    outPoint: lock.outPointHex, confirmedOutPoint: confirmedOwnOutPoint
+                ) else {
+                    submitError = SubmitError(
+                        message: "This asset lock may be a payment to someone else, so it was not credited to this wallet."
+                    )
+                    return
+                }
+            }
         }
         guard
             let platformAcct = platformAccountIndex,
@@ -848,11 +973,8 @@ struct FundFromAssetLockPlatformAddressView: View {
     ///   to leave both showing "—" in the storage explorer than to
     ///   silently tag the wrong row.
     private func backfillRecipientOnConsumedLock() {
-        // A resumed lock that records Platform-address recipients paid
-        // those, not the address picked here: its recorded recipients are
-        // the source of truth, so stamping the picked address as an own one
-        // would mislabel the row.
-        if resumeFromLock?.platformAddressRecipients != nil { return }
+        // An external resume carries no picked recipient, so it stamps
+        // nothing: its recorded recipients are the source of truth.
         guard
             let controller = activeController,
             let recipientHash = controller.recipientHash,
@@ -872,7 +994,13 @@ struct FundFromAssetLockPlatformAddressView: View {
         )
         let matches: [PersistentAssetLock]
         do {
-            matches = try modelContext.fetch(descriptor)
+            // Never a row that is, or may be marked as, someone else's
+            // payment, and for a resume only the lock it resumed.
+            matches = try modelContext.fetch(descriptor).filter {
+                PlatformAddressLockResume($0) == .unknownPayee
+                    && (controller.assetLockOutPoint == nil
+                        || $0.outPointHex == controller.assetLockOutPoint)
+            }
         } catch {
             // The funding succeeded; this fetch only feeds the
             // storage-explorer recipient column. Match the

@@ -24,8 +24,7 @@
 // Anti-join: an orphaned lock is hidden if its outpoint is already
 // claimed by an in-flight controller. (We index by outpoint here
 // rather than by the `(walletId, platformAccountIndex, recipientHash)`
-// triple because the orphaned lock doesn't know its recipient — the
-// recipient is picked at ST-submit time.)
+// triple because an orphaned lock may not record its recipient.)
 
 import SwiftUI
 import SwiftData
@@ -373,6 +372,18 @@ struct ResumablePlatformFundFromAssetLockRow: View {
                     Text(lock.statusLabel)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
+                if lock.fundingTypeRaw == 4 {
+                    switch PlatformAddressLockResume(lock) {
+                    case .recordedPayees, .externalWithoutPayees:
+                        Text("Payment to someone else")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    case .unknownPayee:
+                        Text("Recipient not recorded")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
                 }
             }
             Spacer(minLength: 8)
