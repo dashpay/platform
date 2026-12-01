@@ -1624,6 +1624,11 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             // was read and is absent.
             PlatformWalletError::DocumentNotFound { .. } => PlatformWalletFFIResultCode::NotFound,
             PlatformWalletError::AccountNotFound(..) => PlatformWalletFFIResultCode::NotFound,
+            // The same "does not exist" case: the wallet has no voting key
+            // with the hash the masternode registered.
+            PlatformWalletError::MasternodeVotingKeyNotInWallet { .. } => {
+                PlatformWalletFFIResultCode::NotFound
+            }
             // The persister trio, split by the store's own retry
             // classification — flattened to ErrorUnknown a host could not tell
             // a busy database from a corrupt one. `PersisterRestore` carries
