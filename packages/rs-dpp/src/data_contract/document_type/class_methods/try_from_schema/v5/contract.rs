@@ -371,9 +371,9 @@ pub struct RoleWhereRefusal {
 /// `source_records_creator_id`, and whose contract's `$defs` are `source_schema_defs`), `None`
 /// when every entry can. What it judges needs no type naming the role, which may come later:
 /// each entry reads a property the type defines and stores, or `$ownerId`, `$creatorId` (one
-/// it records) or `$id`; an equality reads no object; a `contains` or `containsAll` reads a
-/// typed array of elements a `where` entry compares; any other entry reads a single value, a
-/// literal is one it can hold, and an ordering compares integers.
+/// it records) or `$id`; an equality reads no object, and a typed array only of elements a
+/// `where` entry compares; a `contains` or `containsAll` reads such a typed array; any other
+/// entry reads a single value, a literal is one it can hold, and an ordering compares integers.
 /// Shared by the leaves of this contract, judged with full validation, and those of another,
 /// judged against that contract's stored state at registration.
 pub fn role_where_referenced_side_error(
@@ -419,6 +419,11 @@ pub fn role_where_referenced_side_error(
                     referenced,
                     "agreement properties must be plain values, not object containers",
                 ))
+            }
+            Some(DocumentPropertyType::TypedArray(list))
+                if WhereLiteralKind::of(&list.item_type).is_none() =>
+            {
+                return Ok(refusal(entry, referenced, FLOATS))
             }
             _ => {}
         }

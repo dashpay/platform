@@ -648,3 +648,30 @@ fn should_refuse_a_role_where_its_source_cannot_hold_under_full_validation() {
         false,
     ));
 }
+
+/// An equality reads a typed array as a list compared element by element, which a where entry
+/// does only for elements of a kind it compares: an array of floats can never be compared, so a
+/// role equating it with anything is refused, named by a type or not.
+#[test]
+fn should_refuse_a_role_equating_an_array_of_floats() {
+    let mut contract = club();
+    contract["config"]["roles"]["weighted"] = json!({
+        "type": "deletableDocument",
+        "documentType": "admin",
+        "findBy": { "identityId": "." },
+        "where": { "weights": "expectedWeights" }
+    });
+    contract["documentSchemas"]["admin"] = membership_type(
+        json!({
+            "weights": { "type": "array", "items": { "type": "number" }, "maxItems": 4, "position": 1 }
+        }),
+        json!({
+            "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+            "ownerRemoves":  { "roles": "$contractOwner", "actions": ["delete"] }
+        }),
+    );
+    refused(
+        &contract,
+        "the referenced typed array holds floats, which a where entry does not compare",
+    );
+}
