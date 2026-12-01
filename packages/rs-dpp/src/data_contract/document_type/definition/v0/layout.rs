@@ -7,7 +7,8 @@
 //! the value it holds. One that moves, goes, or holds another type is then a changed line of the
 //! list, whatever the change to the declarations looks like.
 //!
-//! Until a released protocol version carries definitions, a line changes with the grammar. From
+//! Until a protocol version that carries definitions has shipped (released as stable, or
+//! activated on testnet or mainnet, whichever comes first), a line changes with the grammar. From
 //! then on a line is only ever added, after the last line of its declaration: a keyword, a name,
 //! a code or a variant put anywhere else moves the ones behind it, and a line changed or removed
 //! leaves bytes already written saying something else.
@@ -266,8 +267,9 @@ fn should_encode_every_keyword_name_code_and_variant_at_its_pinned_position() {
             declared,
             pinned,
             "the grammar declares the first where line {} of `PINNED` has the second: once a \
-             released protocol version carries definitions, a keyword, a name, a code or a \
-             variant is only ever added after the last of its declaration",
+             protocol version that carries definitions has shipped (released as stable, or \
+             activated on testnet or mainnet, whichever comes first), a keyword, a name, a code \
+             or a variant is only ever added after the last of its declaration",
             number + 1
         );
     }

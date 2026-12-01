@@ -76,8 +76,9 @@
 //!
 //! # How the grammar grows
 //!
-//! A keyword added to the grammar is appended, not put in a copy of the grammar: it goes at the
-//! end of its group, where it takes the next bit of the group's mask, and a name, a code or a
+//! A keyword added to the grammar is appended, not put in a copy of the grammar: it is an
+//! optional keyword at the end of its group, where it takes the next bit of the group's mask
+//! (every group writes a mask, one without optional keywords too), and a name, a code or a
 //! variant goes at the end of its type. Bytes written before it existed decode as they did, so
 //! one set of types holds every definition, and the rules that check a definition are written
 //! against that one set. The other way, a generation for each keyword, would copy every type
@@ -88,8 +89,9 @@
 //! * **Nothing moves.** A keyword, a name, a code or a variant keeps its position and the type
 //!   of its value for good, and is never removed. One no longer wanted is refused in new
 //!   contracts from a protocol version on, and still decodes. A test pins every position
-//!   (`v0/layout.rs`). Until a released protocol version carries definitions the grammar may
-//!   still change in place.
+//!   (`v0/layout.rs`). Until a protocol version that carries definitions has shipped (released
+//!   as stable, or activated on testnet or mainnet, whichever comes first) the grammar may still
+//!   change in place.
 //! * **A keyword is available from a protocol version.** A node knows every keyword its build
 //!   has, whichever version is in force. One added after the first version that carries
 //!   definitions must say the version it is available from, and below that version a node must

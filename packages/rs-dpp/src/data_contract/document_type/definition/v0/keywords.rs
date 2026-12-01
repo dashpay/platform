@@ -13,11 +13,12 @@
 //! * As bytes it is the fields that are always present, then one mask saying which of the
 //!   optional keywords follow, then those, in the order declared. A keyword left out costs one
 //!   bit. A mask naming a keyword the struct does not have is refused, so every value has one
-//!   encoding. A group with no optional keyword has no mask, and one with more than 64 does not
-//!   compile.
+//!   encoding. A group with no optional keyword writes its mask all the same, a zero, so that
+//!   one can be added to it later, and one with more than 64 does not compile.
 //!
-//! The order of the fields is the encoding. A keyword added later goes at the end of its struct,
-//! where it takes the next bit of the mask: bytes written before it existed decode as they did,
+//! The order of the fields is the encoding. A keyword added later is an optional one and goes
+//! at the end of its struct, where it takes the next bit of the mask: bytes written before it
+//! existed have that bit unset, in every group, and decode as they did,
 //! so the struct is not copied into a new generation to add one (see "How the grammar grows" in
 //! the documentation of [`definition`](crate::data_contract::document_type::definition)). The
 //! keywords a group starts with are ordered the most often written first, so the mask of a usual
@@ -177,36 +178,38 @@ macro_rules! keywords {
             borrow_decode_untrusted,
             { $($( $always_field: $always_type, )*)? } { $( $field: $field_type, )* });
     };
-    // The optional keywords of a group as bytes: none, and so no mask
-    (@optional_encode $self:ident, $encoder:ident;) => {};
-    (@optional_encode $self:ident, $encoder:ident; $( $field:ident, )+) => {
+    // The optional keywords of a group as bytes. A group that has none writes its mask too: a
+    // keyword added to it later then finds its bit unset in the bytes written before
+    (@optional_encode $self:ident, $encoder:ident; $( $field:ident, )*) => {
         // The mask has a bit for each: a 65th would share the first one's
         const _: () = assert!(
-            [$( stringify!($field), )+].len() <= 64,
+            <[&str]>::len(&[$( stringify!($field), )*]) <= 64,
             "a group of keywords holds at most 64 optional ones"
         );
+        #[allow(unused_mut)]
         let mut mask = 0u64;
+        #[allow(unused_mut)]
         let mut bit = 0u32;
         $(
             if $self.$field.is_some() {
                 mask |= 1u64 << bit;
             }
             bit += 1;
-        )+
+        )*
         let _ = bit;
         bincode::Encode::encode(&mask, $encoder)?;
         $(
             if let Some(value) = &$self.$field {
                 bincode::Encode::encode(value, $encoder)?;
             }
-        )+
+        )*
     };
-    (@optional_decode $name:ident, $decode:path, $method:ident, $decoder:ident;) => {};
     (
         @optional_decode $name:ident, $decode:path, $method:ident, $decoder:ident;
-        $( $field:ident: $field_type:ty, )+
+        $( $field:ident: $field_type:ty, )*
     ) => {
         let mask = <u64 as $decode>::$method($decoder)?;
+        #[allow(unused_mut)]
         let mut bit = 0u32;
         $(
             let $field = if mask & (1u64 << bit) != 0 {
@@ -215,7 +218,7 @@ macro_rules! keywords {
                 None
             };
             bit += 1;
-        )+
+        )*
         if mask.checked_shr(bit).unwrap_or(0) != 0 {
             return Err(bincode::error::DecodeError::OtherString(format!(
                 "{} has no keyword for a bit set in its mask {mask:#x}",
@@ -276,18 +279,59 @@ mod tests {
         }
     }
 
+    keywords! {
+        /// [`Pair`] with an optional keyword added to it later.
+        pub struct GrownPair {
+            always {
+                "field" => field: String,
+                "pattern" => pattern: String,
+            }
+            "unique" => unique: bool,
+        }
+    }
+
+    /// A group without optional keywords writes a mask of zero, so that the bytes written before
+    /// a keyword was added to it decode as the group with the keyword left out.
     #[test]
-    fn should_write_no_mask_for_a_group_without_optional_keywords() {
+    fn should_write_a_mask_for_a_group_without_optional_keywords() {
         let pair = Pair {
             field: "a".to_string(),
             pattern: "b".to_string(),
         };
         let bytes = bincode::encode_to_vec(&pair, PLATFORM_BINCODE_CONFIG).expect("encodes");
-        assert_eq!(bytes, [1, b'a', 1, b'b']);
+        assert_eq!(bytes, [1, b'a', 1, b'b', 0]);
         let (decoded, read) =
             bincode::borrow_decode_from_slice_untrusted::<Pair, _>(&bytes, PLATFORM_BINCODE_CONFIG)
                 .expect("decodes");
         assert_eq!((decoded, read), (pair, bytes.len()));
+
+        let (grown, read) = bincode::borrow_decode_from_slice_untrusted::<GrownPair, _>(
+            &bytes,
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .expect("expected the bytes to decode as the group with a keyword added");
+        assert_eq!(read, bytes.len());
+        assert_eq!(
+            grown,
+            GrownPair {
+                field: "a".to_string(),
+                pattern: "b".to_string(),
+                unique: None,
+            }
+        );
+        // Written back, the group with the keyword left out is the same bytes
+        assert_eq!(
+            bincode::encode_to_vec(&grown, PLATFORM_BINCODE_CONFIG).expect("encodes"),
+            bytes
+        );
+
+        // A bit set in the mask of a group that has no keyword for it is refused
+        let error = bincode::borrow_decode_from_slice_untrusted::<Pair, _>(
+            &[1, b'a', 1, b'b', 1],
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .expect_err("expected the mask to be refused");
+        assert!(error.to_string().contains("no keyword"), "{error}");
     }
 
     fn sample() -> Sample {

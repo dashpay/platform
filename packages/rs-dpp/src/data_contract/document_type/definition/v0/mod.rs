@@ -9,8 +9,9 @@
 //! `shapes`) a value that is one of a few names, of a few codes, or of several shapes.
 //!
 //! Each declaration is its encoding: the order of a group's keywords, and of a type's names,
-//! codes or variants. Once a released protocol version carries definitions, a declaration only
-//! grows at its end, and what it already holds is never moved, removed or given a value of
+//! codes or variants. Once a protocol version that carries definitions has shipped (released as
+//! stable, or activated on testnet or mainnet, whichever comes first), a declaration only grows
+//! at its end, and what it already holds is never moved, removed or given a value of
 //! another type: a keyword added later is appended and says the protocol version it is available
 //! from (see "How the grammar grows" in the documentation of
 //! [`definition`](crate::data_contract::document_type::definition)). `layout` pins the order of
