@@ -760,3 +760,44 @@ fn should_refuse_a_role_decoded_from_bytes_in_a_form_no_declaration_writes() {
         "{refusal}"
     );
 }
+
+/// A role read from JSON or a platform value in a form the grammar refuses is refused as the
+/// contract's registration refuses one: `InvalidContractStructure` (10231), the consensus error,
+/// naming the role, whether a type names it or not.
+#[test]
+fn should_refuse_a_role_read_from_a_value_as_a_contract_structure_error() {
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+    use crate::data_contract::errors::DataContractError;
+
+    let one_operand = |operand: Value| versioned_role(json!({ "anyOf": [operand] }));
+    let mut named = club();
+    named["config"]["roles"]["admin"] = one_operand(find_by_identity("admin"));
+    let mut unnamed = club();
+    unnamed["config"]["roles"]["spare"] = one_operand(find_by_identity("member"));
+    for (contract, role) in [(named, "admin"), (unnamed, "spare")] {
+        let expected = format!(
+            "config.roles role \"{role}\" at anyOf must list at least two operands: a single one \
+             is declared on its own"
+        );
+        let from_value = register(&contract);
+        let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
+        for read in [from_value, from_json] {
+            let Err(ProtocolError::ConsensusError(error)) = &read else {
+                panic!("expected a consensus error refusing \"{role}\": {read:?}");
+            };
+            assert_eq!(error.code(), 10231, "{error:?}");
+            assert!(
+                matches!(
+                    error.as_ref(),
+                    ConsensusError::BasicError(BasicError::ContractError(
+                        DataContractError::InvalidContractStructure(message)
+                    )) if message == &expected
+                ),
+                "expected {expected:?}: {error:?}"
+            );
+        }
+    }
+}

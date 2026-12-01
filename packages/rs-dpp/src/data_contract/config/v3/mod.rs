@@ -3,6 +3,8 @@ use crate::data_contract::config::moderation::ContractModerationConfig;
 use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
@@ -70,17 +72,45 @@ fn read_roles(declared: BTreeMap<String, Value>) -> Result<BTreeMap<String, Cont
     declared
         .into_iter()
         .map(|(name, declaration)| {
-            let role =
-                platform_value::from_value::<ContractRole>(declaration).map_err(|error| {
-                    let reason = match error {
-                        platform_value::Error::SerdeDeserializationError(reason) => reason,
-                        error => error.to_string(),
-                    };
-                    format!("config.roles role \"{name}\" {reason}")
-                })?;
+            let role = read_role(&name, declaration)?;
             Ok((name, role))
         })
         .collect()
+}
+
+/// The role `name` read from `declaration`; the refusal names it.
+fn read_role(name: &str, declaration: Value) -> Result<ContractRole, String> {
+    platform_value::from_value::<ContractRole>(declaration).map_err(|error| {
+        let reason = match error {
+            platform_value::Error::SerdeDeserializationError(reason) => reason,
+            error => error.to_string(),
+        };
+        format!("config.roles role \"{name}\" {reason}")
+    })
+}
+
+/// The refusal of a role that does not read, `refusal` naming it: the error registration gives
+/// a role the role grammar refuses, `InvalidContractStructure`.
+fn unread_role_error(refusal: String) -> ProtocolError {
+    consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(refusal))
+}
+
+/// Refuses `config`, a contract's config as written, when one of its roles does not read, with
+/// the error registration gives a role the role grammar refuses ([`unread_role_error`]) rather
+/// than the read's own. A config read from JSON or a platform value reads its roles before the
+/// contract is registered; bytes carry them read, and registration refuses the same roles with
+/// the same error. Every other refusal is left to the config's own read.
+pub(in crate::data_contract) fn refuse_unread_roles(config: &Value) -> Result<(), ProtocolError> {
+    let Ok(Some(Value::Map(roles))) = config.get_optional_value(config::property::ROLES) else {
+        return Ok(());
+    };
+    for (name, declaration) in roles {
+        let Some(name) = name.as_text() else {
+            continue;
+        };
+        read_role(name, declaration.clone()).map_err(unread_role_error)?;
+    }
+    Ok(())
 }
 
 /// Trait representing getters for `DataContractConfigV3`
@@ -112,12 +142,9 @@ impl DataContractConfigV3 {
             .get(config::property::ROLES)
             .filter(|value| !value.is_null())
             .map(|value| {
-                platform_value::from_value::<BTreeMap<String, Value>>(value.clone()).and_then(
-                    |declared| {
-                        read_roles(declared)
-                            .map_err(platform_value::Error::SerdeDeserializationError)
-                    },
-                )
+                platform_value::from_value::<BTreeMap<String, Value>>(value.clone())
+                    .map_err(ProtocolError::ValueError)
+                    .and_then(|declared| read_roles(declared).map_err(unread_role_error))
             })
             .transpose()?
             .unwrap_or_default();
@@ -242,9 +269,14 @@ mod tests {
         );
     }
 
-    /// A role refused as it is read names itself, whichever way the config is read.
+    /// A role refused as it is read names itself, whichever way the config is read; the reads
+    /// of a contract's config refuse it as registration refuses a role the grammar refuses,
+    /// `InvalidContractStructure` (10231).
     #[test]
     fn should_name_the_role_a_config_read_refuses() {
+        use crate::consensus::codes::ErrorWithCode;
+
+        let refusal = "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\"";
         let declaration = platform_value!({
             "$formatVersion": "0",
             "type": "deletableDocument",
@@ -257,21 +289,28 @@ mod tests {
         });
         let read = platform_value::from_value::<DataContractConfig>(config);
         assert!(
-            read.as_ref().is_err_and(|error| error.to_string().contains(
-                "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\""
-            )),
+            read.as_ref()
+                .is_err_and(|error| error.to_string().contains(refusal)),
             "{read:?}"
         );
+        let assert_structure_error = |read: Result<DataContractConfig, ProtocolError>| match read {
+            Err(ProtocolError::ConsensusError(error)) => {
+                assert_eq!(error.code(), 10231, "{error:?}");
+                assert!(error.to_string().contains(refusal), "{error}");
+            }
+            read => panic!("expected a contract structure error: {read:?}"),
+        };
+        assert_structure_error(DataContractConfig::from_value(
+            platform_value!({ "roles": { "member": declaration.clone() } }),
+            &TEST_PLATFORM_V5,
+        ));
         let contract = BTreeMap::from([(
             config::property::ROLES.to_string(),
             platform_value!({ "member": declaration }),
         )]);
-        let read = DataContractConfigV3::get_contract_configuration_properties_v3(&contract);
-        assert!(
-            read.as_ref().is_err_and(|error| error.to_string().contains(
-                "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\""
-            )),
-            "{read:?}"
+        assert_structure_error(
+            DataContractConfigV3::get_contract_configuration_properties_v3(&contract)
+                .map(DataContractConfig::V3),
         );
     }
 

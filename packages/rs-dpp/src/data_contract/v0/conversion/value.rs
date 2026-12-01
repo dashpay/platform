@@ -1,5 +1,7 @@
+use crate::data_contract::config::v3::refuse_unread_roles;
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use crate::data_contract::serialized_version::property_names;
+use crate::data_contract::serialized_version::property_names::CONFIG;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::v0::DataContractV0;
 use crate::version::PlatformVersion;
@@ -19,6 +21,9 @@ impl DataContractValueConversionMethodsV0 for DataContractV0 {
             DATA_CONTRACT_IDENTIFIER_FIELDS_V0,
             ReplacementType::Identifier,
         )?;
+        if let Ok(Some(config)) = value.get_optional_value(CONFIG) {
+            refuse_unread_roles(config)?;
+        }
         let format_version = value.get_str("$formatVersion")?;
         match format_version {
             "0" => {
