@@ -1428,9 +1428,10 @@ fn should_refuse_as_a_typed_definition_a_key_registration_passes_over() {
 /// How `case` builds from its typed definition against how it builds from its schema, where the
 /// schema reads as a definition: `None` where it does not, and then whether both built, with the
 /// difference between them if there is one. Built both ways, the document types compile alike;
-/// refused one way, the case is refused the other. Which rule refuses first is not compared:
-/// a definition writes its keywords in the order of the grammar, and a schema holds them in its
-/// author's.
+/// refused one way, the case is refused the other. Which rule refuses the author's schema first
+/// is not compared, since a definition writes its keywords in the order of the grammar and a
+/// schema holds them in its author's: the refusal of the definition is the refusal of the schema
+/// the definition writes back to, which holds them in the definition's order.
 fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<String>)> {
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
@@ -1486,7 +1487,18 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
                 format!("{origin}: its definition builds another document type than its schema")
             }),
         ),
-        (Err(_), Err(_)) => (false, None),
+        (Err(_), Err(from_definition)) => (
+            false,
+            refusal_of_the_written_schema(case, &definition, definitions.as_ref(), full_validation)
+                .filter(|from_written| *from_written != from_definition.to_string())
+                .map(|from_written| {
+                    format!(
+                        "{origin}: refused from its definition with another refusal than from \
+                         the schema it writes back to: {from_definition}, where the schema is \
+                         refused with: {from_written}"
+                    )
+                }),
+        ),
         (Ok(_), Err(error)) => (
             false,
             Some(format!(
@@ -1500,6 +1512,37 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
             )),
         ),
     })
+}
+
+/// The refusal of the schema `definition` writes back to, with the `$defs` `definitions` write
+/// back to: `None` where either does not write back, or where that schema builds.
+fn refusal_of_the_written_schema(
+    case: &Case,
+    definition: &DocumentTypeDefinition,
+    definitions: Option<&SchemaDefinitions>,
+    full_validation: bool,
+) -> Option<String> {
+    let platform_version = PlatformVersion::latest();
+    let schema = definition.to_schema(platform_version).ok()?;
+    let schema_defs = match definitions {
+        Some(definitions) => Some(definitions.to_schema_defs(platform_version).ok()?),
+        None => None,
+    };
+    DocumentType::try_from_schema(
+        case.contract_id,
+        1,
+        case.config.version(),
+        &case.name,
+        schema,
+        schema_defs.as_ref(),
+        &case.tokens,
+        &case.config,
+        full_validation,
+        &mut vec![],
+        platform_version,
+    )
+    .err()
+    .map(|error| error.to_string())
 }
 
 /// A document type is built from its typed definition as it is built from its schema: on the
@@ -1976,6 +2019,102 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             "position": 1,
         })),
     ]);
+
+    // Document types that register with the index keywords no written one declares, taken
+    // from the tests of those keywords (`index_keyword_cases.json`), and the same with a phase
+    // on each range
+    let index_keyword_cases: Vec<JsonValue> =
+        serde_json::from_str(include_str!("index_keyword_cases.json"))
+            .expect("expected the index keyword cases to parse");
+    for (position, fixture) in index_keyword_cases.iter().enumerate() {
+        let mut case = written[0].clone();
+        case.name = fixture["name"]
+            .as_str()
+            .expect("expected a document type name")
+            .to_string();
+        case.origin = format!("index keywords {position} {}", case.name);
+        case.defs = None;
+        case.schema = fixture["schema"].clone();
+        if fixture["moderated"] == json!(true) {
+            case.config = moderated_config(PlatformVersion::latest());
+        }
+        let phased = changed(&case, "with a phase", |target| {
+            for index in target["schema"]["indices"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                for range in ["timeRange", "integerRange"] {
+                    if index[range].is_object() {
+                        index[range]["phase"] = json!(1);
+                    }
+                }
+            }
+        });
+        // Naming every optional property of an index is the flag spelled out, so a named
+        // skip set is only told from the flag where the index has an optional property left
+        // unnamed
+        if case.schema["indices"][0]["skipIfAbsent"].is_array() {
+            cases.push(changed(
+                &case,
+                "with an optional property unnamed",
+                |target| {
+                    target["schema"]["indices"][0]["properties"]
+                        .as_array_mut()
+                        .expect("expected the properties of the index")
+                        .push(json!({ "author": "asc" }));
+                },
+            ));
+        }
+        if case.schema["indices"][0]["contested"]["resolution"] == json!(1) {
+            cases.push(changed(&case, "resolved among documents", |target| {
+                target["schema"]["indices"][0]["contested"]["resolution"] = json!(2);
+            }));
+        }
+        // An index averaged over a range counts and sums over it: said not to do either, it
+        // is refused both ways, where left unsaid it does both
+        for axis in ["rangeCountable", "rangeSummable"] {
+            let averaged = case.schema["indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .position(|index| index["rangeAverageable"] == json!(true));
+            if let Some(averaged) = averaged {
+                cases.push(changed(&case, &format!("said not {axis}"), |target| {
+                    target["schema"]["indices"][averaged][axis] = json!(false);
+                }));
+            }
+        }
+        // A keyword that names a property, properties or an index, naming none, is refused
+        // both ways with the refusal of that keyword
+        for (keyword, empty) in [
+            ("averageable", json!("")),
+            ("skipIfAbsent", json!([])),
+            ("summableOffCountIndex", json!("")),
+        ] {
+            let declaring = case.schema["indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .position(|index| !index[keyword].is_null());
+            if let Some(declaring) = declaring {
+                cases.push(changed(
+                    &case,
+                    &format!("with an empty {keyword}"),
+                    |target| {
+                        target["schema"]["indices"][declaring][keyword] = empty;
+                    },
+                ));
+            }
+        }
+        cases.extend([case, phased]);
+    }
+
+    // An index counted over a range and said not to be countable is refused both ways: left
+    // unsaid, the range count would imply it
+    cases.push(changed(named("summed"), "said not countable", |target| {
+        target["schema"]["indices"][0]["countable"] = json!(false);
+    }));
 
     // An element keyword on a typed array itself is refused both ways
     let bounded = cases
@@ -2470,6 +2609,254 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ("generatedFrom, a token's decimals", |schema| {
             schema["properties"]["decimals"]["generatedFrom"]["function"]
                 == json!("sys.tokens.decimals")
+        }),
+        ("an index of two properties", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["properties"]
+                        .as_array()
+                        .is_some_and(|properties| properties.len() > 1)
+                })
+            })
+        }),
+        ("a unique index", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["unique"] == json!(true)))
+        }),
+        ("an index not searchable by null", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["nullSearchable"] == json!(false))
+            })
+        }),
+        ("a contested index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["resolution"].is_u64())
+            })
+        }),
+        ("a contested index with field matches", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["fieldMatches"].is_array())
+            })
+        }),
+        ("an index countable by a flag", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["countable"] == json!(true))
+            })
+        }),
+        ("an index countable by a mode", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["countable"] == json!("countableAllowingOffset"))
+            })
+        }),
+        ("a range countable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rangeCountable"] == json!(true))
+            })
+        }),
+        ("a summable index", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["summable"].is_string()))
+        }),
+        ("a range summable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rangeSummable"] == json!(true))
+            })
+        }),
+        ("an index ranked countable by a flag", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedCountable"] == json!(true))
+            })
+        }),
+        ("an index over a time range", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["timeRange"]["on"].is_string())
+            })
+        }),
+        ("a terminal of one property", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["terminal"].is_string()))
+        }),
+        ("a terminal of several properties", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["terminal"]
+                        .as_array()
+                        .is_some_and(|terminal| terminal.len() > 1)
+                })
+            })
+        }),
+        ("an index skipped for named properties", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["skipIfAbsent"].is_array()))
+        }),
+        ("an averageable index", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["averageable"].is_string()))
+        }),
+        ("a range averageable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rangeAverageable"] == json!(true))
+            })
+        }),
+        ("a ranked summable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedSummable"] == json!(true))
+            })
+        }),
+        ("a ranked averageable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedAverageable"] == json!(true))
+            })
+        }),
+        ("a time range with a phase", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["timeRange"]["phase"]
+                        .as_u64()
+                        .is_some_and(|phase| phase > 0)
+                })
+            })
+        }),
+        ("a time range with a ttl", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["timeRange"]["ttl"].is_u64())
+            })
+        }),
+        ("an index over an integer range", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["integerRange"]["on"].is_string())
+            })
+        }),
+        ("an integer range with a phase", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["integerRange"]["phase"]
+                        .as_u64()
+                        .is_some_and(|phase| phase > 0)
+                })
+            })
+        }),
+        ("an index that outlives a delete", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["outlivesDelete"] == json!(true))
+            })
+        }),
+        ("an index skipped by a flag", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["skipIfAbsent"] == json!(true))
+            })
+        }),
+        (
+            "an index skipped for some of its optional properties",
+            |schema| {
+                let required: Vec<&str> = schema["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(JsonValue::as_str)
+                    .collect();
+                schema["indices"].as_array().is_some_and(|indices| {
+                    indices.iter().any(|index| {
+                        let optional = index["properties"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(JsonValue::as_object)
+                            .flat_map(|property| property.keys())
+                            .filter(|name| !required.contains(&name.as_str()))
+                            .count();
+                        index["skipIfAbsent"]
+                            .as_array()
+                            .is_some_and(|names| !names.is_empty() && names.len() < optional)
+                    })
+                })
+            },
+        ),
+        ("a contested index resolved without locking", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["resolution"] == json!(1))
+            })
+        }),
+        ("a count ranking at named levels", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedCountable"]["at"].is_array())
+            })
+        }),
+        ("a sum ranking at named levels", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedSummable"]["at"].is_array())
+            })
+        }),
+        ("an average ranking at named levels", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedAverageable"]["at"].is_array())
+            })
+        }),
+        ("a preallocated index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["preallocated"] == json!(true))
+            })
+        }),
+        ("an index summed off the counts of another", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["summableOffCountIndex"].is_string())
+            })
+        }),
+        ("a contested index resolved among documents", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["resolution"] == json!(2))
+            })
         }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];

@@ -24,6 +24,7 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
+use crate::data_contract::document_type::definition::v0::index::Index as DefinedIndex;
 use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -1172,6 +1173,12 @@ fn parse_document_properties(
     })
 }
 
+/// An index as a document type declares it: its schema, or the index of a typed definition.
+enum IndexDeclaration<'a> {
+    Written(&'a Value),
+    Typed(&'a DefinedIndex),
+}
+
 /// The document type's indices: the index grammar this generation admits,
 /// the admission checks for index features it does not have, the per-index
 /// validation limits, and the index tree built from the result.
@@ -1181,6 +1188,9 @@ fn parse_document_properties(
 ///
 /// `flags`, `flattened_document_properties` and `validation_operations` are
 /// only read by the validation-gated checks.
+///
+/// Each index is read from the typed definition the document type is built from, where there
+/// is one, and from the schema otherwise; every check after that read is the same.
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_indices(
     ctx: &CoreParseContext<'_>,
@@ -1191,8 +1201,17 @@ fn parse_indices(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<(BTreeMap<String, Index>, IndexLevel), ProtocolError> {
     // Initialize indices
-    let index_values = Value::inner_optional_array_slice_value(schema_map, property_names::INDICES)
-        .map_err(consensus_or_protocol_value_error)?;
+    // Each index as it is declared: in the schema, or in the definition the document type is
+    // built from
+    let index_declarations: Option<Vec<IndexDeclaration<'_>>> = match ctx.definition {
+        Some(definition) => definition
+            .indices
+            .as_ref()
+            .map(|indices| indices.iter().map(IndexDeclaration::Typed).collect()),
+        None => Value::inner_optional_array_slice_value(schema_map, property_names::INDICES)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(|index_values| index_values.iter().map(IndexDeclaration::Written).collect()),
+    };
 
     #[cfg(feature = "validation")]
     let mut index_names: HashSet<String> = HashSet::new();
@@ -1208,11 +1227,11 @@ fn parse_indices(
     #[cfg(feature = "validation")]
     let mut contested_indices_count = 0;
 
-    let indices: BTreeMap<String, Index> = index_values
-        .map(|index_values| {
-            index_values
-                .iter()
-                .map(|index_value| {
+    let indices: BTreeMap<String, Index> = index_declarations
+        .map(|index_declarations| {
+            index_declarations
+                .into_iter()
+                .map(|index_declaration| {
                     // RANKED: whether the `ranked*` keywords are part of the
                     // grammar at all is the generation's own constant. When it
                     // is `false` they fall through to the unknown-key arm and
@@ -1224,29 +1243,41 @@ fn parse_indices(
                     // tables say (`ContestedIndexResolution::try_from_schema_value`): that
                     // is a method version, not a property of the generation, since
                     // protocol version 14 parses generation 3 and version 15 parses generation 4.
-                    let mut index: Index = Index::try_from_value_map_for_platform_version(
-                        index_value
-                            .to_map()
-                            .map_err(consensus_or_protocol_value_error)?
-                            .as_slice(),
-                        IndexGrammarAdmissions {
-                            ranked: ctx.generation.admit_ranked,
-                            time_range: ctx.generation.admit_time_range,
-                            integer_range: ctx.generation.admit_integer_range,
-                            terminal: ctx.generation.admit_index_terminal,
-                            preallocated: ctx.generation.admit_index_preallocated,
-                            outlives_delete: ctx.generation.admit_index_outlives_delete,
-                            skip_if_absent: ctx.generation.admit_index_skip_if_absent,
-                            summable_off_count_index: ctx
-                                .generation
-                                .admit_index_summable_off_count_index,
-                            range_countable_implies_countable: ctx
-                                .generation
-                                .admit_range_countable_implies_countable,
-                            no_locking_resolution: ctx.generation.admit_index_no_locking_resolution,
-                        },
-                        ctx.platform_version,
-                    )?;
+                    let admissions = IndexGrammarAdmissions {
+                        ranked: ctx.generation.admit_ranked,
+                        time_range: ctx.generation.admit_time_range,
+                        integer_range: ctx.generation.admit_integer_range,
+                        terminal: ctx.generation.admit_index_terminal,
+                        preallocated: ctx.generation.admit_index_preallocated,
+                        outlives_delete: ctx.generation.admit_index_outlives_delete,
+                        skip_if_absent: ctx.generation.admit_index_skip_if_absent,
+                        summable_off_count_index: ctx
+                            .generation
+                            .admit_index_summable_off_count_index,
+                        range_countable_implies_countable: ctx
+                            .generation
+                            .admit_range_countable_implies_countable,
+                        no_locking_resolution: ctx.generation.admit_index_no_locking_resolution,
+                    };
+                    let mut index: Index = match index_declaration {
+                        IndexDeclaration::Written(index_value) => {
+                            Index::try_from_value_map_for_platform_version(
+                                index_value
+                                    .to_map()
+                                    .map_err(consensus_or_protocol_value_error)?
+                                    .as_slice(),
+                                admissions,
+                                ctx.platform_version,
+                            )?
+                        }
+                        IndexDeclaration::Typed(index) => {
+                            Index::try_from_definition_for_platform_version(
+                                index,
+                                admissions,
+                                ctx.platform_version,
+                            )?
+                        }
+                    };
 
                     // INTEGER RANGE: the index grammar cannot see property
                     // types, so the source's key encoding is resolved here,
