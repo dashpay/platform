@@ -104,7 +104,7 @@ public enum DashModelContainer {
 
     /// Create the schema for all Dash Platform models
     public static var schema: Schema {
-        Schema(versionedSchema: DashSchemaV5.self)
+        Schema(versionedSchema: DashSchemaV6.self)
     }
 
     /// Create a persistent model container for storing data.
@@ -176,7 +176,7 @@ public enum DashModelContainer {
         bridgeLegacyStore: Bool = true
     ) throws -> ModelContainer {
         SDKLogger.event("store_open_started", category: .persistence,
-                        fields: ["target_version": .publicText("5.0.0")])
+                        fields: ["target_version": .publicText("6.0.0")])
         do {
             let container: ModelContainer
             if bridgeLegacyStore {
@@ -189,7 +189,7 @@ public enum DashModelContainer {
                     configurations: [configuration])
             }
             SDKLogger.event("store_open_succeeded", category: .persistence,
-                            fields: ["target_version": .publicText("5.0.0")])
+                            fields: ["target_version": .publicText("6.0.0")])
             return container
         } catch {
             logMigrationFailure(error)
@@ -205,7 +205,7 @@ public enum DashModelContainer {
         let domain = systemDomains.contains(nsError.domain) ? nsError.domain : String(reflecting: type(of: error))
         SDKLogger.event("store_open_failed", category: .persistence, severity: .error,
                         fields: ["error_domain": .publicText(domain), "error_code": .integer(Int64(nsError.code)),
-                                 "target_version": .publicText("5.0.0")])
+                                 "target_version": .publicText("6.0.0")])
     }
 
     /// Select by the complete stored model identity, after journal recovery.
@@ -222,7 +222,7 @@ public enum DashModelContainer {
         guard ObjectIdentifier(defaultPlan) == ObjectIdentifier(DashMigrationPlan.self) else { return defaultPlan }
         guard FileManager.default.fileExists(atPath: url.path) else {
             SDKLogger.event("store_migration_route", category: .persistence, fields: [
-                "route": .publicText("new-store"), "target_version": .publicText("5.0.0")])
+                "route": .publicText("new-store"), "target_version": .publicText("6.0.0")])
             return defaultPlan
         }
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(type: .sqlite, at: url)
@@ -240,7 +240,7 @@ public enum DashModelContainer {
         func logRoute(_ route: String) {
             SDKLogger.event("store_migration_route", category: .persistence, fields: [
                 "source_version": .publicText(safeVersions), "source_checksum": .publicText(safeChecksum),
-                "route": .publicText(route), "target_version": .publicText("5.0.0")])
+                "route": .publicText(route), "target_version": .publicText("6.0.0")])
         }
         func matches(_ type: any VersionedSchema.Type) throws -> Bool {
             let expected = try identity(type)
@@ -274,7 +274,9 @@ public enum DashModelContainer {
         } else if versions == ["4.0.0"] {
             logRoute("published-v4-to-v5")
         } else if versions == ["5.0.0"] {
-            logRoute("labelled-current-v5")
+            logRoute("published-v5-to-v6")
+        } else if versions == ["6.0.0"] {
+            logRoute("labelled-current-v6")
         } else {
             logRoute("ordinary-current-plan")
         }
@@ -295,14 +297,15 @@ public enum DashModelContainer {
 /// SwiftData migration plan for Dash Platform model updates
 public enum DashMigrationPlan: SchemaMigrationPlan {
     public static var schemas: [any VersionedSchema.Type] {
-        [DashSchemaV2.self, DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self]
+        [DashSchemaV2.self, DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self, DashSchemaV6.self]
     }
 
     public static var stages: [MigrationStage] {
         [
             .lightweight(fromVersion: DashSchemaV2.self, toVersion: DashSchemaV3.self),
             .lightweight(fromVersion: DashSchemaV3.self, toVersion: DashSchemaV4.self),
-            .lightweight(fromVersion: DashSchemaV4.self, toVersion: DashSchemaV5.self)
+            .lightweight(fromVersion: DashSchemaV4.self, toVersion: DashSchemaV5.self),
+            .lightweight(fromVersion: DashSchemaV5.self, toVersion: DashSchemaV6.self)
         ]
     }
 }
@@ -311,12 +314,13 @@ public enum DashMigrationPlan: SchemaMigrationPlan {
 /// Never insert V2 between this baseline and the current schema.
 enum DashAcceptedV1MigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [DashSchemaV1.self, DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self]
+        [DashSchemaV1.self, DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self, DashSchemaV6.self]
     }
     static var stages: [MigrationStage] {
         [.lightweight(fromVersion: DashSchemaV1.self, toVersion: DashSchemaV3.self),
          .lightweight(fromVersion: DashSchemaV3.self, toVersion: DashSchemaV4.self),
-         .lightweight(fromVersion: DashSchemaV4.self, toVersion: DashSchemaV5.self)]
+         .lightweight(fromVersion: DashSchemaV4.self, toVersion: DashSchemaV5.self),
+         .lightweight(fromVersion: DashSchemaV5.self, toVersion: DashSchemaV6.self)]
     }
 }
 
@@ -398,7 +402,7 @@ public enum DashSchemaV4: VersionedSchema {
     public static var models: [any PersistentModel.Type] { DashSchemaSnapshotV4.models }
 }
 
-/// Current schema: an asset lock records the optional Orchard recipient of its
+/// Published V5: an asset lock records the optional Orchard recipient of its
 /// shielded funding, the private contact request sync keeps its scan state
 /// (each identity's read position and its private contacts' shielded addresses),
 /// a wallet keeps the outpoints it holds out of coin selection,
@@ -406,8 +410,17 @@ public enum DashSchemaV4: VersionedSchema {
 /// and the pro_tx_hash of the masternode it votes for, with which of that
 /// masternode's identities it is.
 /// DashPay payment addresses are stored in their own entity, leaving the
-/// published profile entities unchanged.
+/// published profile entities unchanged. Its complete model graph is frozen.
 public enum DashSchemaV5: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(5, 0, 0) }
+
+/// Current schema: a DashPay contact request keeps the encrypted shielded
+/// address it carries (`encryptedShieldedAddress`) and the address the wallet
+/// read from it (`contactShieldedAddress`). Both columns are optional, so a
+/// lightweight migration preserves every existing row.
+public enum DashSchemaV6: VersionedSchema {
+    public static var versionIdentifier: Schema.Version { Schema.Version(6, 0, 0) }
+    public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }
+}
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }
 }
