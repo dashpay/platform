@@ -214,9 +214,10 @@ impl SyncLoop {
         .await
     }
 
-    /// Whether a prior drain left its latch or the terminal seal set.
+    /// Refresh a drained latch, then check for a live latch or terminal seal.
     #[cfg(feature = "shielded")]
     pub(crate) fn admission_stuck_closed(&self) -> bool {
+        self.gate.reopen_if_drained(&self.is_syncing);
         self.gate.is_stuck_closed()
     }
 

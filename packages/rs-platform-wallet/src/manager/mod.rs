@@ -2830,6 +2830,23 @@ mod tests {
         assert!(mgr.shutdown().await.all_clean());
     }
 
+    #[cfg(feature = "shielded")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_restart_background_shielded_sync_after_the_latched_pass_drains() {
+        let mgr = make_manager();
+        let sync = &mgr.shielded_sync_manager;
+        let wedged = sync.hold_sync_slot();
+        assert!(!sync.quiesce_within(Duration::ZERO).await);
+        let stop_intents = sync.stop_intents();
+        drop(wedged);
+
+        Arc::clone(sync).restart_unless_stopped_since(stop_intents);
+
+        assert!(sync.is_running());
+        assert_a_shielded_pass_completes(sync).await;
+        assert!(mgr.shutdown().await.all_clean());
+    }
+
     /// The reset took effect but the restart panicked on the blocking pool:
     /// the host gets the typed error, not a phantom success, and the loop
     /// reports stopped. `start_thread` panics on a current-thread runtime,
