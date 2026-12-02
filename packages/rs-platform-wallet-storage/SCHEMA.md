@@ -420,6 +420,15 @@ row.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_transactions_height(wallet_id, height)`.
 
+### `core_address_pool`
+
+A live reservation (`used = 0` and `reserved_at IS NOT NULL`) on a
+`standard_bip44` receive or change address must have `key_class = 0`.
+Strict refuses the file if a BIP44 reservation has another class. Recovery
+skips the affected wallet. A release writes to the class-zero primary key,
+so restoring a reservation from another class in memory would leave the
+original claim on disk.
+
 ### `core_utxos`
 
 One row per UTXO, spent or unspent. Owning-account identity is derived from

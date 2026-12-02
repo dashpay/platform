@@ -85,7 +85,8 @@ search (`UnresolvedUtxoAddress`), pool rows above their derivation budget
 took back (`UnrestoredPoolReservation`). A used or reserved one-time funding
 key above that budget or without a matching restored pool instead fails
 the wallet: Strict aborts the load; Recovery drops that wallet and reports
-`WalletRehydration`.
+`WalletRehydration`. A live standard BIP44 reservation under a nonzero key
+class also fails its wallet.
 
 `LoadDegradation` also reports `unimplemented_rows`: rows sitting in tables
 `load()` has no reader for. Those are intact, merely unread, so they never

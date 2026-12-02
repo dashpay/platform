@@ -574,6 +574,11 @@ const ONE_TIME_FUNDING_LABELS: [&str; 6] = [
 ];
 
 const ONE_TIME_ROW_UNMATCHED: &str = "one-time funding key row matches no restored account";
+
+/// Account-type label of the standard BIP44 account, as stored in `account_type`.
+const STANDARD_BIP44_LABEL: &str = "standard_bip44";
+
+const BIP44_RESERVATION_KEY_CLASS: &str = "standard BIP44 reservation has a nonzero key class";
 const ONE_TIME_ROW_NOT_RESTORED: &str = "one-time funding key row could not be restored";
 
 /// Refuse a stored pool row.
@@ -960,14 +965,29 @@ pub(crate) fn restore_pools(
     // Rows are read account by account, so a row whose coordinates match no
     // pool restored above was read by nobody. For a one-time funding key that
     // is used or reserved, loading on would hand the key out a second time.
+    // A live standard BIP44 reservation outside key class zero is read by
+    // nobody too. BIP44 snapshots always write class zero, and a release
+    // writes the class-zero row, so restoring it in memory would leave the
+    // original claim on disk; the wallet is refused instead.
     let [l0, l1, l2, l3, l4, l5] = ONE_TIME_FUNDING_LABELS;
     let mut one_time_rows = conn.prepare_cached(
         "SELECT account_type, account_index, key_class, user_identity_id, friend_identity_id, \
          pool_type, address_index FROM core_address_pool \
-         WHERE wallet_id = ?1 AND account_type IN (?2, ?3, ?4, ?5, ?6, ?7) \
-           AND (used = 1 OR reserved_at IS NOT NULL)",
+         WHERE wallet_id = ?1 AND ((account_type IN (?2, ?3, ?4, ?5, ?6, ?7) \
+           AND (used = 1 OR reserved_at IS NOT NULL)) \
+           OR (account_type = ?8 AND key_class <> 0 AND used = 0 \
+           AND reserved_at IS NOT NULL))",
     )?;
-    let mut rows = one_time_rows.query(params![wallet_id.as_slice(), l0, l1, l2, l3, l4, l5])?;
+    let mut rows = one_time_rows.query(params![
+        wallet_id.as_slice(),
+        l0,
+        l1,
+        l2,
+        l3,
+        l4,
+        l5,
+        STANDARD_BIP44_LABEL
+    ])?;
     while let Some(row) = rows.next()? {
         let pool: (String, i64, i64, Vec<u8>, Vec<u8>, i64) = (
             row.get(0)?,
@@ -977,6 +997,16 @@ pub(crate) fn restore_pools(
             row.get(4)?,
             row.get(5)?,
         );
+        if pool.0 == STANDARD_BIP44_LABEL {
+            return Err(refuse_pool_row(
+                wallet_id,
+                &format_args!("{}[{}], key class {}", pool.0, pool.1, pool.2),
+                None,
+                &pool.5,
+                u32::try_from(row.get::<_, i64>(6)?).ok(),
+                BIP44_RESERVATION_KEY_CLASS,
+            ));
+        }
         if !one_time_pools.contains(&pool) {
             // The identity ids of the row are left out of the log.
             return Err(refuse_pool_row(

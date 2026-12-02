@@ -1755,3 +1755,28 @@ fn should_restore_pools_of_a_standard_account_registered_under_the_legacy_label(
         );
     });
 }
+
+#[test]
+fn should_refuse_a_bip44_reservation_under_a_nonzero_key_class() {
+    use key_wallet::account::StandardAccountType;
+    use key_wallet::managed_account::address_pool::AddressPoolType;
+
+    let account = AccountType::Standard {
+        index: 0,
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    for pool_type in [AddressPoolType::External, AddressPoolType::Internal] {
+        assert_pool_corruption_is_typed_and_isolated(
+            |wallet, info| {
+                with_pool(info, account, pool_type, |pool| {
+                    reserve_next(pool, &account_key_source(wallet, account), 1000)
+                });
+                "UPDATE core_address_pool SET key_class = 1
+                 WHERE wallet_id = ?1 AND account_type = 'standard_bip44' AND key_class = 0
+                   AND used = 0 AND reserved_at = 1000"
+                    .into()
+            },
+            "standard BIP44 reservation has a nonzero key class",
+        );
+    }
+}
