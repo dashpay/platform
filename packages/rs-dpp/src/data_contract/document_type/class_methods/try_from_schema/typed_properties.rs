@@ -59,29 +59,22 @@ enum Referred<'a> {
 }
 
 impl<'a> TypedProperty<'a> {
-    /// The top-level property `name` of the document type.
-    pub(super) fn of_the_document_type(
-        source: TypedSource<'a>,
-        name: &str,
-    ) -> Result<Self, DataContractError> {
-        source
-            .definition
-            .properties
-            .get(name)
-            .map(|property| TypedProperty { source, property })
-            .ok_or_else(|| {
-                DataContractError::InvalidContractStructure(format!(
-                    "the definition holds no property \"{name}\" its written schema holds"
-                ))
-            })
+    /// A top-level property of the document type `source` defines.
+    pub(super) fn of_the_document_type(source: TypedSource<'a>, property: &'a Property) -> Self {
+        TypedProperty { source, property }
     }
 
-    /// The member `name` of this object, which the schema written back for it holds.
-    pub(super) fn member(self, name: &str) -> Result<Self, DataContractError> {
-        self.property
-            .properties
-            .as_ref()
-            .and_then(|members| members.get(name))
+    /// The member `name` of this object, which the schema written back for it holds as its
+    /// member number `index`. The schema is written member by member in the order the
+    /// definition declares them, so the member is found at that place without a search; where
+    /// it is not there, it is looked up by its name.
+    pub(super) fn member_at(self, index: usize, name: &str) -> Result<Self, DataContractError> {
+        let members = self.property.properties.as_ref();
+        members
+            .and_then(|members| members.iter().nth(index))
+            .filter(|(declared, _)| *declared == name)
+            .map(|(_, member)| member)
+            .or_else(|| members.and_then(|members| members.get(name)))
             .map(|member| TypedProperty {
                 source: self.source,
                 property: &member.0,
@@ -101,11 +94,12 @@ impl<'a> TypedProperty<'a> {
     /// list must contain.
     ///
     /// The caller has resolved `schema_ref` in the written schema first, so one that resolves
-    /// nowhere is refused there. A `$ref` that resolves in the schema to something that is not
-    /// a property of the definition (a literal of an `enum`, a keyword's value) is refused
-    /// here: a schema can spell a property schema in such a place, and a definition holds none
-    /// there.
-    pub(super) fn referred(self, schema_ref: &str) -> Result<Self, DataContractError> {
+    /// nowhere is refused there. A `$ref` that leads to something that is no property of the
+    /// definition (the literal of a `const` or of an `enum`, a keyword's value) is `None`: a
+    /// schema can spell a property schema in such a place, a definition holds a literal
+    /// there, and the walk goes on reading the schema written back for it, as it reads a
+    /// schema's.
+    pub(super) fn referred(self, schema_ref: &str) -> Result<Option<Self>, DataContractError> {
         let not_a_property = || {
             DataContractError::InvalidURI(format!(
                 "the ref '{schema_ref}' does not refer to a property schema"
@@ -119,7 +113,8 @@ impl<'a> TypedProperty<'a> {
                 Referred::Root => match component {
                     "$defs" => Referred::Definitions,
                     property_names::PROPERTIES => Referred::PropertiesOfTheType,
-                    _ => return Err(not_a_property()),
+                    // A keyword of the type that holds no property
+                    _ => return Ok(None),
                 },
                 Referred::Definitions => Referred::Property(
                     self.source
@@ -150,7 +145,8 @@ impl<'a> TypedProperty<'a> {
                             .map(|contains| &contains.0)
                             .ok_or_else(not_a_property)?,
                     ),
-                    _ => return Err(not_a_property()),
+                    // A keyword of the property that holds no property: `const`, `enum`
+                    _ => return Ok(None),
                 },
                 Referred::Members(object) => Referred::Property(
                     object
@@ -162,13 +158,15 @@ impl<'a> TypedProperty<'a> {
                 ),
             };
         }
-        match at {
-            Referred::Property(property) => Ok(TypedProperty {
+        Ok(match at {
+            Referred::Property(property) => Some(TypedProperty {
                 source: self.source,
                 property,
             }),
-            _ => Err(not_a_property()),
-        }
+            // The definitions, the properties of the type or the members of an object, which
+            // are no property themselves
+            _ => None,
+        })
     }
 
     /// The typed array the property declares, `None` where it declares none, as
@@ -268,9 +266,9 @@ impl<'a> TypedProperty<'a> {
     }
 }
 
-/// A top-level property in the order of the positions: its name, the position it declares, and
-/// the schema the definition writes back for it.
-pub(super) type PositionedProperty<'a> = (String, u64, &'a Value);
+/// A top-level property in the order of the positions: its name, the position it declares, the
+/// schema the definition writes back for it, and the property of the definition.
+pub(super) type PositionedProperty<'a, 'd> = (String, u64, &'a Value, &'d Property);
 
 /// The top-level properties in the order of their positions, those at the same position in the
 /// order they are declared, as `Value::inner_optional_index_map` orders the properties of a
@@ -278,10 +276,10 @@ pub(super) type PositionedProperty<'a> = (String, u64, &'a Value);
 ///
 /// A property without a position is refused with the error the reader of a schema gives, in the
 /// order it meets them: the first one declared.
-pub(super) fn in_position_order<'a>(
-    definition: &DocumentTypeDefinitionV0,
+pub(super) fn in_position_order<'a, 'd>(
+    definition: &'d DocumentTypeDefinitionV0,
     schema_map: &'a [(Value, Value)],
-) -> Result<Vec<PositionedProperty<'a>>, ProtocolError> {
+) -> Result<Vec<PositionedProperty<'a, 'd>>, ProtocolError> {
     // The schema is written from the definition, property by property in the order they are
     // declared: the two are read side by side
     let mut written_properties =
@@ -308,7 +306,7 @@ pub(super) fn in_position_order<'a>(
                 .get_integer::<u64>(property_names::POSITION)
                 .map_err(consensus_or_protocol_value_error)?,
         };
-        ordered.push((name.to_string(), position, written));
+        ordered.push((name.to_string(), position, written, property));
     }
     if let Some((written_name, _)) = written_properties.next() {
         return Err(not_the_written_schema(
@@ -318,7 +316,7 @@ pub(super) fn in_position_order<'a>(
         ));
     }
     // Stable, as the reader's sort of a schema's properties is
-    ordered.sort_by_key(|(_, position, _)| *position);
+    ordered.sort_by_key(|(_, position, _, _)| *position);
     Ok(ordered)
 }
 

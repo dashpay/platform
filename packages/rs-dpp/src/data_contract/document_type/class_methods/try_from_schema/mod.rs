@@ -239,7 +239,10 @@ fn insert_values(
             enter_ref(&mut ref_path, schema_ref, referenced_sub_schema)?;
 
             let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-            typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
+            typed = typed
+                .map(|typed| typed.referred(schema_ref))
+                .transpose()?
+                .flatten();
             inner_properties = referenced_properties;
         }
 
@@ -284,7 +287,9 @@ fn insert_values(
                                 "properties must be a map".to_string(),
                             ))?;
 
-                    for (object_property_key, object_property_value) in properties.iter() {
+                    for (member_index, (object_property_key, object_property_value)) in
+                        properties.iter().enumerate()
+                    {
                         let object_property_string = object_property_key
                             .as_text()
                             .ok_or(DataContractError::KeyWrongType(
@@ -292,7 +297,7 @@ fn insert_values(
                             ))?
                             .to_string();
                         let typed_member = typed
-                            .map(|typed| typed.member(&object_property_string))
+                            .map(|typed| typed.member_at(member_index, &object_property_string))
                             .transpose()?;
                         to_visit.push((
                             Some(prefixed_property_key.clone()),
@@ -416,7 +421,10 @@ fn insert_values_nested(
         enter_ref(ref_path, schema_ref, referenced_sub_schema)?;
 
         let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-        typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
+        typed = typed
+            .map(|typed| typed.referred(schema_ref))
+            .transpose()?
+            .flatten();
         inner_properties = referenced_properties;
     }
 
@@ -502,7 +510,9 @@ fn insert_values_nested(
                     })
                     .collect();
 
-                for (object_property_key, object_property_value) in properties.iter() {
+                for (member_index, (object_property_key, object_property_value)) in
+                    properties.iter().enumerate()
+                {
                     let object_property_string = object_property_key
                         .as_text()
                         .ok_or(DataContractError::KeyWrongType(
@@ -510,7 +520,7 @@ fn insert_values_nested(
                         ))?
                         .to_string();
                     let typed_member = typed
-                        .map(|typed| typed.member(&object_property_string))
+                        .map(|typed| typed.member_at(member_index, &object_property_string))
                         .transpose()?;
 
                     insert_values_nested(
@@ -3572,8 +3582,7 @@ fn apply_generated_from_v1(
                 .and_then(|value| value.as_array())
                 .ok_or_else(shape_error)?
                 .iter()
-                .map(|param| param.as_text())
-                .collect())
+                .map(|param| param.as_text()))
         },
         shape_error,
     )
@@ -3617,13 +3626,7 @@ fn defined_generated_from_v1(
         declared.function.name(),
         property_type,
         || defined_admits_every_decimals(property),
-        || {
-            Ok(declared
-                .params
-                .iter()
-                .map(|param| Some(param.as_str()))
-                .collect())
-        },
+        || Ok(declared.params.iter().map(|param| Some(param.as_str()))),
         shape_error,
     )
     .map(Some)
@@ -3644,27 +3647,40 @@ fn defined_admits_every_decimals(property: &DefinedProperty) -> Result<bool, Dat
     };
     let minimum = bound(property.minimum, i128::MIN)?;
     let maximum = bound(property.maximum, i128::MAX)?;
-    Ok(minimum <= 0
-        && maximum >= i128::from(u8::MAX)
-        && property.allowed_values.is_none()
-        && property.constant.is_none()
-        && property.exclusive_minimum.is_none()
-        && property.exclusive_maximum.is_none()
-        && property.multiple_of.is_none())
+    Ok(bounds_admit_every_decimals(
+        minimum,
+        maximum,
+        property.allowed_values.is_some()
+            || property.constant.is_some()
+            || property.exclusive_minimum.is_some()
+            || property.exclusive_maximum.is_some()
+            || property.multiple_of.is_some(),
+    ))
+}
+
+/// Whether an integer property bounded by `minimum` and `maximum` (the widest values where
+/// it declares none) admits every token's decimals, 0 to 255. `constrained` is whether it
+/// declares a keyword that can refuse some of them: `enum`, `const`, `exclusiveMinimum`,
+/// `exclusiveMaximum` or `multipleOf`.
+fn bounds_admit_every_decimals(minimum: i128, maximum: i128, constrained: bool) -> bool {
+    minimum <= 0 && maximum >= i128::from(u8::MAX) && !constrained
 }
 
 /// A `generatedFrom` from the name of its function: what kind of property the function
 /// generates, held against `property_type` (`admits_decimals` reads, only for a function that
 /// generates a token's decimals, whether an integer property admits every one of them), and
 /// its parameters, which `params` reads last, each the path it names or `None` where it is not
-/// text.
-fn generated_from_v1_of<'a>(
+/// text. They are counted before any of them is looked at.
+fn generated_from_v1_of<'a, Params>(
     function_name: &str,
     property_type: &DocumentPropertyType,
     admits_decimals: impl FnOnce() -> Result<bool, DataContractError>,
-    params: impl FnOnce() -> Result<Vec<Option<&'a str>>, DataContractError>,
+    params: impl FnOnce() -> Result<Params, DataContractError>,
     shape_error: impl Fn() -> DataContractError,
-) -> Result<GeneratedFrom, DataContractError> {
+) -> Result<GeneratedFrom, DataContractError>
+where
+    Params: ExactSizeIterator<Item = Option<&'a str>>,
+{
     let generates_a_property =
         |function: &SystemFunction| !matches!(function, SystemFunction::Hash(_));
     let function = SystemFunction::from_wire_name(function_name).ok_or_else(|| {
@@ -3730,7 +3746,6 @@ fn generated_from_v1_of<'a>(
         )));
     }
     let params = params
-        .iter()
         .map(|param| {
             let path = param.ok_or_else(|| {
                 DataContractError::InvalidContractStructure(
@@ -3769,9 +3784,10 @@ fn admits_every_decimals(map: &BTreeMap<String, &Value>) -> Result<bool, DataCon
     let maximum = map
         .get_optional_integer::<i128>(property_names::MAXIMUM)?
         .unwrap_or(i128::MAX);
-    Ok(minimum <= 0
-        && maximum >= i128::from(u8::MAX)
-        && [
+    Ok(bounds_admit_every_decimals(
+        minimum,
+        maximum,
+        [
             property_names::ENUM,
             property_names::CONST,
             property_names::EXCLUSIVE_MINIMUM,
@@ -3779,7 +3795,8 @@ fn admits_every_decimals(map: &BTreeMap<String, &Value>) -> Result<bool, DataCon
             property_names::MULTIPLE_OF,
         ]
         .iter()
-        .all(|keyword| !map.contains_key(*keyword)))
+        .any(|keyword| map.contains_key(*keyword)),
+    ))
 }
 
 /// Why a property generated by `function`, a token's decimals, is refused when one of the

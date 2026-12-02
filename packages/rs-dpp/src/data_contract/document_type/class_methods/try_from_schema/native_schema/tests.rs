@@ -1489,15 +1489,28 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
         ),
         (Err(_), Err(from_definition)) => (
             false,
-            refusal_of_the_written_schema(case, &definition, definitions.as_ref(), full_validation)
-                .filter(|from_written| *from_written != from_definition.to_string())
-                .map(|from_written| {
-                    format!(
-                        "{origin}: refused from its definition with another refusal than from \
+            match verdict_on_the_written_schema(
+                case,
+                &definition,
+                definitions.as_ref(),
+                full_validation,
+            ) {
+                // The definition is refused for not writing back
+                WrittenSchema::NotWritten => None,
+                WrittenSchema::Builds => Some(format!(
+                    "{origin}: refused from its definition, where the schema it writes back to \
+                     builds: {from_definition}"
+                )),
+                WrittenSchema::Refused(from_written) => {
+                    (from_written != from_definition.to_string()).then(|| {
+                        format!(
+                            "{origin}: refused from its definition with another refusal than from \
                          the schema it writes back to: {from_definition}, where the schema is \
                          refused with: {from_written}"
-                    )
-                }),
+                        )
+                    })
+                }
+            },
         ),
         (Ok(_), Err(error)) => (
             false,
@@ -1514,21 +1527,35 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
     })
 }
 
-/// The refusal of the schema `definition` writes back to, with the `$defs` `definitions` write
-/// back to: `None` where either does not write back, or where that schema builds.
-fn refusal_of_the_written_schema(
+/// What registration makes of the schema a definition writes back to.
+enum WrittenSchema {
+    /// The definition, or the definitions of its contract, do not write back.
+    NotWritten,
+    /// The schema builds a document type.
+    Builds,
+    /// The schema is refused, with this refusal.
+    Refused(String),
+}
+
+/// What becomes of the schema `definition` writes back to, with the `$defs` `definitions`
+/// write back to.
+fn verdict_on_the_written_schema(
     case: &Case,
     definition: &DocumentTypeDefinition,
     definitions: Option<&SchemaDefinitions>,
     full_validation: bool,
-) -> Option<String> {
+) -> WrittenSchema {
     let platform_version = PlatformVersion::latest();
-    let schema = definition.to_schema(platform_version).ok()?;
-    let schema_defs = match definitions {
-        Some(definitions) => Some(definitions.to_schema_defs(platform_version).ok()?),
-        None => None,
+    let Ok(schema) = definition.to_schema(platform_version) else {
+        return WrittenSchema::NotWritten;
     };
-    DocumentType::try_from_schema(
+    let schema_defs =
+        match definitions.map(|definitions| definitions.to_schema_defs(platform_version)) {
+            Some(Ok(schema_defs)) => Some(schema_defs),
+            Some(Err(_)) => return WrittenSchema::NotWritten,
+            None => None,
+        };
+    match DocumentType::try_from_schema(
         case.contract_id,
         1,
         case.config.version(),
@@ -1540,9 +1567,10 @@ fn refusal_of_the_written_schema(
         full_validation,
         &mut vec![],
         platform_version,
-    )
-    .err()
-    .map(|error| error.to_string())
+    ) {
+        Ok(_) => WrittenSchema::Builds,
+        Err(error) => WrittenSchema::Refused(error.to_string()),
+    }
 }
 
 /// A document type is built from its typed definition as it is built from its schema: on the
@@ -1981,8 +2009,8 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     // A token's decimals generated onto an integer property, the same on an integer that does
     // not admit every one of them, and a generated element of a typed array: the last two are
     // refused both ways
-    let order = |decimals: JsonValue| {
-        changed(named("profile"), "an order", |target| {
+    let order = |what: &str, decimals: JsonValue| {
+        changed(named("profile"), what, |target| {
             target["defs"] = JsonValue::Null;
             target["schema"] = json!({
                 "type": "object",
@@ -1998,27 +2026,60 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     };
     let generated = json!({ "function": "sys.tokens.decimals", "params": ["tokenId"] });
     cases.extend([
-        order(json!({
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 255,
-            "generatedFrom": generated,
-            "position": 1,
-        })),
-        order(json!({
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 255,
-            "generatedFrom": generated,
-            "position": 1,
-        })),
-        order(json!({
-            "type": "array",
-            "maxItems": 2,
-            "items": { "type": "integer", "generatedFrom": generated },
-            "position": 1,
-        })),
+        order(
+            "an order",
+            json!({
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "generatedFrom": generated,
+                "position": 1,
+            }),
+        ),
+        order(
+            "an order of decimals above zero",
+            json!({
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 255,
+                "generatedFrom": generated,
+                "position": 1,
+            }),
+        ),
+        order(
+            "an order with generated elements",
+            json!({
+                "type": "array",
+                "maxItems": 2,
+                "items": { "type": "integer", "generatedFrom": generated },
+                "position": 1,
+            }),
+        ),
     ]);
+
+    // A `$ref` to a property schema spelled in a `const`, where a definition holds a literal:
+    // the walk reads the schema written back for it, and the document type builds both ways
+    cases.push(changed(named("profile"), "a ref into a const", |target| {
+        target["defs"] = JsonValue::Null;
+        target["schema"] = json!({
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "position": 0,
+                    "const": {
+                        "type": "string",
+                        "maxLength": 63,
+                        "position": 1,
+                        "pattern": "^[a-z]+$",
+                    },
+                },
+                "code": { "$ref": "#/properties/title/const", "position": 1 },
+            },
+            "additionalProperties": false,
+        });
+    }));
 
     // Document types that register with the index keywords no written one declares, taken
     // from the tests of those keywords (`index_keyword_cases.json`), and the same with a phase
@@ -2858,16 +2919,54 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                     .any(|index| index["contested"]["resolution"] == json!(2))
             })
         }),
+        ("a $ref into a literal", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["$ref"]
+                        .as_str()
+                        .is_some_and(|schema_ref| schema_ref.ends_with("/const"))
+                })
+            })
+        }),
     ];
+    // The cases above made to be refused: one that builds says nothing of the refusal it was
+    // made for
+    let refused = [
+        "with a security level",
+        "a string encrypted",
+        "an order of decimals above zero",
+        "an order with generated elements",
+        "said not rangeCountable",
+        "said not rangeSummable",
+        "with an empty averageable",
+        "with an empty skipIfAbsent",
+        "with an empty summableOffCountIndex",
+        "said not countable",
+        "maxBytes on the array",
+        "distinctFrom on the array",
+    ];
+    let mut refused_as_expected = vec![0usize; refused.len()];
     let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);
     let mut differences = Vec::new();
     for case in &cases {
+        let expected_refusal = refused
+            .iter()
+            .position(|what| case.origin.ends_with(&format!("({what})")));
         for full_validation in [true, false] {
             let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
                 continue;
             };
             read += 1;
+            match expected_refusal {
+                Some(_) if both_built => differences.push(format!(
+                    "{}: built, where it was made to be refused (full validation: \
+                     {full_validation})",
+                    case.origin
+                )),
+                Some(expected) => refused_as_expected[expected] += 1,
+                None => {}
+            }
             if both_built {
                 built += 1;
                 for (count, (_, declares)) in declared_and_built.iter_mut().zip(&typed) {
@@ -2904,6 +3003,16 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     assert!(
         never_built.is_empty(),
         "no document type that builds declares {never_built:?}"
+    );
+    let never_refused: Vec<&str> = refused_as_expected
+        .iter()
+        .zip(&refused)
+        .filter(|(count, _)| **count == 0)
+        .map(|(_, what)| *what)
+        .collect();
+    assert!(
+        never_refused.is_empty(),
+        "no case read as a definition was made {never_refused:?}"
     );
 }
 

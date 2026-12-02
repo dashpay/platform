@@ -1023,16 +1023,20 @@ fn parse_document_properties(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<ParsedProperties, ProtocolError> {
     // Extract the properties
-    // From a definition, the positions it declares: in the order of `property_values`
+    // From a definition, the positions it declares and its own properties: both in the order
+    // of `property_values`
+    let mut defined_properties: Vec<&DefinedProperty> = Vec::new();
     let (property_values, declared_positions): (IndexMap<String, &Value>, Option<Vec<u64>>) =
         match ctx.definition {
             Some(definition) => {
                 let ordered = typed_properties::in_position_order(definition, schema_map)?;
                 let mut positions = Vec::with_capacity(ordered.len());
+                defined_properties.reserve(ordered.len());
                 let property_values = ordered
                     .into_iter()
-                    .map(|(name, position, written)| {
+                    .map(|(name, position, written, property)| {
                         positions.push(position);
+                        defined_properties.push(property);
                         (name, written)
                     })
                     .collect();
@@ -1109,20 +1113,25 @@ fn parse_document_properties(
     };
 
     // Based on the property name, determine the type
-    for (property_key, property_value) in property_values {
-        let typed_property = ctx
-            .definition
-            .map(|definition| {
-                typed_properties::TypedProperty::of_the_document_type(
+    for (index, (property_key, property_value)) in property_values.into_iter().enumerate() {
+        let typed_property = match (ctx.definition, defined_properties.get(index)) {
+            (Some(definition), Some(property)) => {
+                Some(typed_properties::TypedProperty::of_the_document_type(
                     TypedSource {
                         definition,
                         definitions: ctx.definitions,
                     },
-                    &property_key,
-                )
-            })
-            .transpose()
-            .map_err(consensus_or_protocol_data_contract_error)?;
+                    property,
+                ))
+            }
+            (Some(_), None) => {
+                return Err(ProtocolError::CorruptedCodeExecution(format!(
+                    "the definition holds no property for \"{property_key}\", which its \
+                     written schema holds"
+                )))
+            }
+            (None, _) => None,
+        };
         // TODO: It's very inefficient. It must be done in one iteration and flattened properties
         //  must keep a reference? We even could keep only one collection
         insert_values(
