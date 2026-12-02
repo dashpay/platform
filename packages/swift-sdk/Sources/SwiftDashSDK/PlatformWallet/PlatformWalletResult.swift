@@ -392,13 +392,26 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// only code of that read that means retry.
     case errorShieldedBalanceBusy = 87
     /// A shielded spend selected a note no checkpoint of the wallet's local
-    /// commitment tree covers yet. Refused while the spend was assembled,
-    /// before any proof or broadcast, and the notes were released: nothing was
-    /// sent. Retryable after the next shielded sync, which checkpoints the
-    /// tree. A store that cannot produce the path is not this case: it stays
+    /// commitment tree covers yet, or a token pool transfer or unshield
+    /// selected a note past the leaves its pool's scan kept. Refused while the
+    /// spend was assembled, before any proof or broadcast, and the notes were
+    /// released: nothing was sent. Retryable: for a credit pool note, after the
+    /// next shielded sync, which checkpoints the tree. For a token pool note, a
+    /// sync gets past it only when its scan reads the missing positions; a gap
+    /// before the point the scan resumes from returns this after every sync
+    /// until a scan starts at or before it (a shielded Clear restarts the scan
+    /// from position 0). The message is the wallet's diagnostic, which says
+    /// how to get past it, with no "try again shortly" prefix. A store that
+    /// cannot produce the path is not this case: it stays
     /// `errorWalletOperation`. Distinct from
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
+    /// A withdrawal of a requested amount from Platform addresses asked for
+    /// less than the protocol minimum at its Core fee rate, or for more than
+    /// the account's addresses can withdraw in one transition. Refused while
+    /// the withdrawal was planned: nothing was signed or sent, and another
+    /// amount fits. The amount preflight reports the range.
+    case errorWithdrawalAmountOutOfRange = 92
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -580,6 +593,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedBalanceBusy
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_MERKLE_WITNESS_UNAVAILABLE:
             self = .errorShieldedMerkleWitnessUnavailable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
+            self = .errorWithdrawalAmountOutOfRange
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
@@ -963,11 +978,22 @@ public enum PlatformWalletError: LocalizedError {
     /// which must NOT be retried.
     case shieldedNoRecordedAnchor(String)
     /// A shielded spend selected a note no checkpoint of the local commitment
-    /// tree covers yet (code 88). Nothing was proved or broadcast and the notes
-    /// were released: retryable once the next shielded sync checkpoints the
-    /// tree. Distinct from `shieldedSpendUnconfirmed`, which must NOT be
-    /// retried.
+    /// tree covers yet, or a token pool transfer or unshield selected a note
+    /// past the leaves its pool's scan kept (code 88). Nothing was proved or
+    /// broadcast and the notes were released: retryable. For a credit pool
+    /// note, the next shielded sync checkpoints the tree. For a token pool
+    /// note, a gap before the point the scan resumes from returns this after
+    /// every sync until a scan starts at or before it (a shielded Clear
+    /// restarts the scan from position 0). The message is the wallet's
+    /// diagnostic, which says how to get past it. Distinct from
+    /// `shieldedSpendUnconfirmed`, which must NOT be retried.
     case shieldedMerkleWitnessUnavailable(String)
+    /// A withdrawal of a requested amount from Platform addresses is below
+    /// the protocol minimum or above what the account can withdraw (code 89).
+    /// Nothing was signed or sent. The message names the range;
+    /// `ManagedPlatformAddressWallet.preflightWithdrawal(accountIndex:
+    /// amountCredits:coreFeePerByte:)` reports it as numbers.
+    case withdrawalAmountOutOfRange(String)
     /// The cached Platform Payment-account input set cannot cover a shield's
     /// requested amount plus the fee reserve retained on input 0. Despite the
     /// retained public Swift/FFI name, this is not a shielded-pool balance
@@ -1193,6 +1219,7 @@ public enum PlatformWalletError: LocalizedError {
              .walletAlreadyExists(let m), .shieldedBroadcastFailed(let m),
              .shieldedBroadcastUnconfirmed(let m), .shieldedSpendUnconfirmed(let m),
              .shieldedNoRecordedAnchor(let m), .shieldedMerkleWitnessUnavailable(let m),
+             .withdrawalAmountOutOfRange(let m),
              .shieldedInsufficientBalance(let m),
              .shieldedIdentityDebitPending(let m),
              .shieldedRecoveryCorrupted(let m), .shieldedRecoveryKeysRequired(let m),
@@ -1381,6 +1408,8 @@ public enum PlatformWalletError: LocalizedError {
         case .errorShieldedNoRecordedAnchor: self = .shieldedNoRecordedAnchor(detail)
         case .errorShieldedMerkleWitnessUnavailable:
             self = .shieldedMerkleWitnessUnavailable(detail)
+        case .errorWithdrawalAmountOutOfRange:
+            self = .withdrawalAmountOutOfRange(detail)
         case .errorShieldedInsufficientBalance: self = .shieldedInsufficientBalance(detail)
         case .errorTransactionBroadcastUnconfirmed:
             self = .transactionBroadcastUnconfirmed(detail)
@@ -1555,8 +1584,9 @@ private enum InvitationErrorDetail {
 
 extension PlatformWalletFFIResult {
     /// A result built from the `{ code, message }` pair alone, carrying no
-    /// consensus verdict: the same defaults Rust's own `ok()` / `err()`
-    /// constructors fill in.
+    /// consensus verdict, no payment-delivery class (`None` on success,
+    /// `Unknown` otherwise), no held asset lock and no retry: the same
+    /// defaults Rust's own `ok()` / `err()` constructors fill in.
     ///
     /// Swift-side call sites that fabricate a result (the manager's
     /// null-pointer guard, the native call doubles in the tests) describe a
@@ -1567,7 +1597,12 @@ extension PlatformWalletFFIResult {
             code: code,
             message: message,
             consensus_code: 0,
-            consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE
+            consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
+            payment_delivery: code == PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS
+                ? PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE
+                : PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
+            held_asset_lock: OutPointFFI(),
+            retryable: false
         )
     }
 
