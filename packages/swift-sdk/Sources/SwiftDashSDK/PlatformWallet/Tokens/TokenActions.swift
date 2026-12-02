@@ -742,8 +742,11 @@ extension ManagedPlatformWallet {
     ///
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
-    ///   (for making a token tradeable: 10603 on a network below protocol
-    ///   version 16, 10281 for a token that is not transferable); an update
+    ///   (for making a token tradeable: 10603 from software that decodes the
+    ///   minimum fill but runs below protocol version 16, while released
+    ///   5.1 software cannot decode it and refuses the update while
+    ///   decoding, neither changing state; 10281 for a token that is not
+    ///   transferable); an update
     ///   that was broadcast and whose outcome is unknown as
     ///   `PlatformWalletError.transactionBroadcastUnconfirmed`.
     public func tokenUpdateConfig(
