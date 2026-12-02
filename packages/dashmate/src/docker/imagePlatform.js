@@ -78,23 +78,34 @@ export function getInspectedImagePlatform(metadata) {
   // Engine may return the index descriptor even when inspecting a single platform.
   const descriptor = metadata?.Descriptor;
   const selected = imageManifestTypes.has(descriptor?.mediaType) ? descriptor.platform : undefined;
-  const manifest = normalizeInspectedPlatform(selected?.os, selected?.architecture, selected?.variant);
-  const config = normalizeInspectedPlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
-  if (!manifest) {
-    return config;
+  const config = { os: metadata?.Os, architecture: metadata?.Architecture, variant: metadata?.Variant };
+  const hasManifestPlatform = selected?.os && selected.architecture;
+  const primary = hasManifestPlatform ? selected : config;
+  const other = hasManifestPlatform ? config : selected;
+
+  const platform = normalizeInspectedPlatform(primary.os, primary.architecture, primary.variant);
+  if (!platform || !other) {
+    return platform;
   }
 
-  if (metadata.Os && metadata.Architecture) {
-    if (!config || manifest.os !== config.os || manifest.architecture !== config.architecture
-      || (selected.variant && metadata.Variant && manifest.variant !== config.variant)) {
+  // Even an incomplete source can contradict the selected image. Fill absent
+  // identity fields only for comparison; one source must identify the image itself.
+  const corroborating = normalizeInspectedPlatform(
+    other.os || primary.os,
+    other.architecture || primary.architecture,
+    other.variant,
+  );
+  if (!corroborating || platform.os !== corroborating.os || platform.architecture !== corroborating.architecture) {
+    return undefined;
+  }
+
+  if (other.variant && platform.variant !== corroborating.variant) {
+    if (primary.variant || !other.os || !other.architecture) {
       return undefined;
     }
-    if (!selected.variant && metadata.Variant) {
-      return config;
-    }
+    return corroborating;
   }
-
-  return manifest;
+  return platform;
 }
 
 export function parseImagePlatform(value) {

@@ -161,6 +161,24 @@ describe('restart image platform', () => {
     });
   });
 
+  [
+    [{ os: 'linux', architecture: 'arm64', variant: 'v9.1' }, arm64],
+    [{ architecture: 'amd64' }, arm64],
+    [{ os: 'linux', architecture: 'arm64' }, { Architecture: 'amd64' }],
+    [{ os: 'windows' }, arm64],
+  ].forEach(([platform, config]) => {
+    it(`should keep the group running with unverified manifest ${JSON.stringify(platform)} and config ${JSON.stringify(config)}`, async () => {
+      process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64';
+      const cached = { ...config, Descriptor: { mediaType: manifestType, platform } };
+      inspectResults.push(cached, cached);
+      const error = await restart().then(() => null, (e) => e);
+      expect(error).not.to.equal(null);
+      expect(error.getError().message).to.include('no verifiable platform metadata');
+      expect(stop).not.to.have.been.called();
+      expect(start).not.to.have.been.called();
+    });
+  });
+
   [indexType, 'application/vnd.docker.distribution.manifest.list.v2+json', undefined].forEach((mediaType) => {
     it(`should keep the group running when a non-manifest descriptor (${mediaType}) masks a wrong image`, async () => {
       const cached = { ...arm64, Descriptor: { mediaType, platform: selector } };
