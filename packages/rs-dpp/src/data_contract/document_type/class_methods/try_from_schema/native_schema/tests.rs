@@ -2628,6 +2628,7 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             .collect::<Vec<_>>()
     }));
     let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
     cases.extend(corpus.iter().flat_map(|case| {
         (0..2)
             .map(|_| mutated(case, &mut rng, &values))
@@ -4558,8 +4559,15 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 .any(|reference| reference["type"] == json!("token"))
         }),
         ("a reference to a contract of another", |schema| {
+            // Named by the declaration, not through the referring document
             references_of(schema).iter().any(|reference| {
-                reference["contractId"].is_string() && reference["documentType"].is_string()
+                [&reference["contractId"], &reference["documentType"]]
+                    .iter()
+                    .all(|named| {
+                        named
+                            .as_str()
+                            .is_some_and(|named| !named.starts_with("$self."))
+                    })
             })
         }),
         ("a contract named by the bytes of its id", |schema| {
@@ -4881,6 +4889,7 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         "said not countable",
         "maxBytes on the array",
         "distinctFrom on the array",
+        "a rule nested past the limit",
     ];
     let mut refused_as_expected = vec![0usize; refused.len()];
     let mut declared_and_built = vec![0usize; typed.len()];
