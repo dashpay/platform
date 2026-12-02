@@ -7,6 +7,7 @@ use crate::data_contract::document_type::class_methods::apply_required_since::{
 };
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
+use crate::data_contract::document_type::definition::v0::property::EncryptedFor as DefinedEncryptedFor;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
@@ -321,8 +322,16 @@ fn insert_values(
                         apply_distinct_from(&inner_properties, &property_type, platform_version)?
                     }
                 };
-                let encrypted_for =
-                    apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
+                let encrypted_for = match typed {
+                    Some(typed) => apply_defined_encrypted_for(
+                        typed.encrypted_for(),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => {
+                        apply_encrypted_for(&inner_properties, &property_type, platform_version)?
+                    }
+                };
                 let generated_from =
                     apply_generated_from(&inner_properties, &property_type, platform_version)?;
                 let revealed_reference =
@@ -533,7 +542,12 @@ fn insert_values_nested(
         )?,
         None => apply_distinct_from(&inner_properties, &property_type, platform_version)?,
     };
-    let encrypted_for = apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
+    let encrypted_for = match typed {
+        Some(typed) => {
+            apply_defined_encrypted_for(typed.encrypted_for(), &property_type, platform_version)?
+        }
+        None => apply_encrypted_for(&inner_properties, &property_type, platform_version)?,
+    };
     let generated_from = apply_generated_from(&inner_properties, &property_type, platform_version)?;
     let revealed_reference =
         apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
@@ -2987,6 +3001,29 @@ fn apply_encrypted_for(
     property_type: &DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<Option<EncryptedFor>, DataContractError> {
+    apply_encrypted_for_with(platform_version, || {
+        apply_encrypted_for_v0(inner_properties, property_type)
+    })
+}
+
+/// [`apply_encrypted_for`] for a property of a typed definition: `declared` is its
+/// `encryptedFor`, `None` where it declares none.
+pub(in crate::data_contract::document_type::class_methods) fn apply_defined_encrypted_for(
+    declared: Option<&DefinedEncryptedFor>,
+    property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<Option<EncryptedFor>, DataContractError> {
+    apply_encrypted_for_with(platform_version, || {
+        defined_encrypted_for_v0(declared, property_type)
+    })
+}
+
+/// What `v0` reads, where the protocol version has `encryptedFor` in generation 0: from a
+/// schema, or from a typed definition.
+fn apply_encrypted_for_with(
+    platform_version: &PlatformVersion,
+    v0: impl FnOnce() -> Result<Option<EncryptedFor>, DataContractError>,
+) -> Result<Option<EncryptedFor>, DataContractError> {
     match platform_version
         .dpp
         .contract_versions
@@ -2995,7 +3032,7 @@ fn apply_encrypted_for(
         .apply_encrypted_for
     {
         None => Ok(None),
-        Some(0) => apply_encrypted_for_v0(inner_properties, property_type),
+        Some(0) => v0(),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_encrypted_for version {version} is not supported"
         ))),
@@ -3010,20 +3047,7 @@ fn apply_encrypted_for_v0(
         return Ok(None);
     };
 
-    match property_type {
-        DocumentPropertyType::ByteArray(_) => {}
-        DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_) => {
-            return Err(DataContractError::InvalidContractStructure(
-                "encryptedFor is not allowed on identifier properties, only on byte arrays"
-                    .to_string(),
-            ));
-        }
-        _ => {
-            return Err(DataContractError::InvalidContractStructure(
-                "encryptedFor is only allowed on byte array properties".to_string(),
-            ));
-        }
-    }
+    encrypted_for_allowed_on(property_type)?;
 
     let encrypted_for_map = encrypted_for_value.to_btree_ref_string_map()?;
 
@@ -3053,14 +3077,99 @@ fn apply_encrypted_for_v0(
                 "encryptedFor {key} must be a property path (a string)"
             ))
         })?;
-        if path.is_empty() || path.len() > MAX_PROPERTY_PATH_LENGTH {
-            return Err(DataContractError::InvalidContractStructure(format!(
-                "encryptedFor {key} must be between 1 and {MAX_PROPERTY_PATH_LENGTH} characters"
-            )));
-        }
-        Ok(path)
+        encrypted_for_path(key, path)
     };
 
+    encrypted_for_of(path, || {
+        let scheme_value = encrypted_for_map
+            .get(property_names::SCHEME)
+            .ok_or_else(|| {
+                DataContractError::InvalidContractStructure(
+                    "encryptedFor must declare scheme".to_string(),
+                )
+            })?;
+        let scheme_name = scheme_value.as_text().ok_or_else(|| {
+            DataContractError::InvalidContractStructure(
+                "encryptedFor scheme must be a string".to_string(),
+            )
+        })?;
+        encryption_scheme_named(scheme_name)
+    })
+    .map(Some)
+}
+
+/// [`apply_encrypted_for_v0`] for what a typed definition declares: the same rules in the same
+/// order, on the paths and the scheme the definition holds.
+fn defined_encrypted_for_v0(
+    declared: Option<&DefinedEncryptedFor>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<EncryptedFor>, DataContractError> {
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+
+    encrypted_for_allowed_on(property_type)?;
+
+    let path = |key: &'static str| -> Result<&str, DataContractError> {
+        let path = match key {
+            property_names::RECIPIENT => &declared.recipient,
+            property_names::RECIPIENT_KEY => &declared.recipient_key,
+            _ => &declared.sender_key,
+        };
+        encrypted_for_path(key, path)
+    };
+
+    encrypted_for_of(path, || encryption_scheme_named(declared.scheme.name())).map(Some)
+}
+
+/// `encryptedFor` belongs on a byte array property.
+fn encrypted_for_allowed_on(property_type: &DocumentPropertyType) -> Result<(), DataContractError> {
+    match property_type {
+        DocumentPropertyType::ByteArray(_) => Ok(()),
+        DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_) => {
+            Err(DataContractError::InvalidContractStructure(
+                "encryptedFor is not allowed on identifier properties, only on byte arrays"
+                    .to_string(),
+            ))
+        }
+        _ => Err(DataContractError::InvalidContractStructure(
+            "encryptedFor is only allowed on byte array properties".to_string(),
+        )),
+    }
+}
+
+/// A property path of an `encryptedFor`, declared under `key`, refused when it is empty or
+/// longer than a path may be.
+fn encrypted_for_path<'a>(key: &str, path: &'a str) -> Result<&'a str, DataContractError> {
+    if path.is_empty() || path.len() > MAX_PROPERTY_PATH_LENGTH {
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "encryptedFor {key} must be between 1 and {MAX_PROPERTY_PATH_LENGTH} characters"
+        )));
+    }
+    Ok(path)
+}
+
+/// The encryption scheme `scheme_name` names.
+fn encryption_scheme_named(scheme_name: &str) -> Result<EncryptionScheme, DataContractError> {
+    EncryptionScheme::from_wire_name(scheme_name).ok_or_else(|| {
+        DataContractError::InvalidContractStructure(format!(
+            "encryptedFor scheme {scheme_name:?} is unknown, expected one of {}",
+            EncryptionScheme::ALL
+                .iter()
+                .map(|scheme| format!("{:?}", scheme.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    })
+}
+
+/// An `encryptedFor` from the path it declares under each key, which `path` reads, and its
+/// scheme, which `scheme` reads last: the recipient is the document's owner or an identifier
+/// property of the type, and the two keys are properties of the type.
+fn encrypted_for_of<'a>(
+    path: impl Fn(&'static str) -> Result<&'a str, DataContractError>,
+    scheme: impl FnOnce() -> Result<EncryptionScheme, DataContractError>,
+) -> Result<EncryptedFor, DataContractError> {
     let recipient = EncryptedForRecipient::from_path(path(property_names::RECIPIENT)?);
     if recipient
         .property_path()
@@ -3089,35 +3198,14 @@ fn apply_encrypted_for_v0(
     }
     let [recipient_key, sender_key] = key_paths;
 
-    let scheme_value = encrypted_for_map
-        .get(property_names::SCHEME)
-        .ok_or_else(|| {
-            DataContractError::InvalidContractStructure(
-                "encryptedFor must declare scheme".to_string(),
-            )
-        })?;
-    let scheme_name = scheme_value.as_text().ok_or_else(|| {
-        DataContractError::InvalidContractStructure(
-            "encryptedFor scheme must be a string".to_string(),
-        )
-    })?;
-    let scheme = EncryptionScheme::from_wire_name(scheme_name).ok_or_else(|| {
-        DataContractError::InvalidContractStructure(format!(
-            "encryptedFor scheme {scheme_name:?} is unknown, expected one of {}",
-            EncryptionScheme::ALL
-                .iter()
-                .map(|scheme| format!("{:?}", scheme.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    })?;
+    let scheme = scheme()?;
 
-    Ok(Some(EncryptedFor {
+    Ok(EncryptedFor {
         recipient,
         recipient_key,
         sender_key,
         scheme,
-    }))
+    })
 }
 
 /// Checks every `encryptedFor` declaration of a document type against the

@@ -1904,6 +1904,37 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         target["schema"]["signatureSecurityLevelRequirement"] = json!(2);
     }));
 
+    // The document type with a value at every keyword of a few names or codes: it declares
+    // `encryptedFor` and `generatedFrom`
+    let mut closed = written[0].clone();
+    closed.origin = "written closed keywords".to_string();
+    closed.defs = None;
+    closed.schema = closed_keywords_schema();
+    cases.push(closed);
+
+    // `encryptedFor` on a property that is no byte array is refused both ways
+    cases.push(changed(
+        named("reference"),
+        "a string encrypted",
+        |target| {
+            let properties = target["schema"]["properties"]
+                .as_object_mut()
+                .expect("expected the properties");
+            let encrypted = properties
+                .values_mut()
+                .find(|property| property["encryptedFor"].is_object())
+                .expect("expected a property encrypted for a recipient");
+            let position = encrypted["position"].clone();
+            let encrypted_for = encrypted["encryptedFor"].clone();
+            *encrypted = json!({
+                "type": "string",
+                "maxLength": 64,
+                "encryptedFor": encrypted_for,
+                "position": position,
+            });
+        },
+    ));
+
     // An element keyword on a typed array itself is refused both ways
     let bounded = cases
         .iter()
@@ -2378,6 +2409,20 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 properties
                     .values()
                     .any(|property| property["items"]["distinctFrom"].is_string())
+            })
+        }),
+        ("encryptedFor", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["encryptedFor"]["recipient"].is_string())
+            })
+        }),
+        ("generatedFrom", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["generatedFrom"]["function"].is_string())
             })
         }),
     ];

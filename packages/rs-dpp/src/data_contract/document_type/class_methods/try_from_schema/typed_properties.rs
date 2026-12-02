@@ -11,7 +11,7 @@ use crate::data_contract::document_type::class_methods::parse_typed_array::parse
 use crate::data_contract::document_type::class_methods::try_from_schema::{
     keyword_on_a_typed_array, DeclaredMaxBytes, DeclaredText,
 };
-use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::property::{EncryptedFor, Property};
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property::{
@@ -248,6 +248,11 @@ impl<'a> TypedProperty<'a> {
                 |property| property.distinct_from.as_deref(),
             )?
             .map(DeclaredText::Typed))
+    }
+
+    /// `encryptedFor`, as the definition holds it.
+    pub(super) fn encrypted_for(self) -> Option<&'a EncryptedFor> {
+        self.property.encrypted_for.as_ref()
     }
 
     /// `requiredSince`, as the definition holds it.
