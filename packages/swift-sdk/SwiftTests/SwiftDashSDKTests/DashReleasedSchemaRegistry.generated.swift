@@ -4,6 +4,7 @@
 enum DashReleasedSchemaRegistry {
     static let fixtures: [DashReleasedSchemaFixture] = [
         DashReleasedSchemaFixture(version: DashSchemaSnapshotV3.self, resourceName: "fb711a3d216f05936c5ad8f6dcee161203b8f5295c744f9fba3acafd475d72a9"),
-        DashReleasedSchemaFixture(version: DashSchemaSnapshotV4.self, resourceName: "6b37e00e92f8eff7fb652fe158fd30637e130e4dc5908accce02c99c2b4f14ed")
+        DashReleasedSchemaFixture(version: DashSchemaSnapshotV4.self, resourceName: "6b37e00e92f8eff7fb652fe158fd30637e130e4dc5908accce02c99c2b4f14ed"),
+        DashReleasedSchemaFixture(version: DashSchemaSnapshotV5.self, resourceName: "b940df503d369ae7ca8f46c12cf88ccfc02d556625302f3a90c6de57dabd9c73")
     ]
 }
