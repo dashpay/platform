@@ -11,6 +11,7 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use platform_wallet::wallet::shielded::{
@@ -897,10 +898,18 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_ordinary_accounts(
 pub unsafe extern "C" fn platform_wallet_manager_shielded_rebuild_tree(
     handle: Handle,
 ) -> PlatformWalletFFIResult {
-    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-        runtime().block_on(manager.rebuild_shielded_tree())
+    let lookup = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |entry| {
+        // Destroy cannot take the write lease until it removes this entry.
+        (
+            Arc::clone(&entry.manager),
+            Arc::clone(&entry.rebuilds).try_read_owned(),
+        )
     });
-    match unwrap_option_or_return!(option) {
+    let (manager, lease) = unwrap_option_or_return!(lookup);
+    let Ok(_lease) = lease else {
+        return PlatformWalletError::ShieldedOperationInProgress.into();
+    };
+    match runtime().block_on(manager.rebuild_shielded_tree()) {
         Ok(()) => PlatformWalletFFIResult::ok(),
         Err(e @ PlatformWalletError::ShutdownIncomplete(_))
         | Err(e @ PlatformWalletError::ShieldedOperationInProgress) => e.into(),
@@ -1657,12 +1666,69 @@ mod rebuild_tree_tests {
     use super::local_balance_tests::bound_manager;
     use super::*;
     use platform_wallet::wallet::shielded::ShieldedStore;
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     #[test]
     fn should_reject_rebuild_on_an_invalid_handle() {
         let mut result = unsafe { platform_wallet_manager_shielded_rebuild_tree(NULL_HANDLE) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
         unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    #[test]
+    fn should_allow_a_queued_registry_writer_and_stop_during_rebuild() {
+        fn wait_for(condition: impl Fn() -> bool) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if condition() {
+                    return true;
+                }
+                std::thread::yield_now();
+            }
+            false
+        }
+
+        fn call(
+            handle: Handle,
+            f: unsafe extern "C" fn(Handle) -> PlatformWalletFFIResult,
+        ) -> PlatformWalletFFIResultCode {
+            let mut result = unsafe { f(handle) };
+            let code = result.code;
+            unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
+            code
+        }
+
+        let (handle, _, coordinator, path) = bound_manager();
+        let unrelated =
+            PLATFORM_WALLET_MANAGER_STORAGE.insert(crate::test_fixtures::mock_manager());
+        let store = runtime().block_on(coordinator.store().read());
+        let rebuild =
+            std::thread::spawn(move || call(handle, platform_wallet_manager_shielded_rebuild_tree));
+        let parked = wait_for(|| coordinator.store().try_read().is_err());
+        let registry_reader = PLATFORM_WALLET_MANAGER_STORAGE.get(handle).unwrap();
+        let writer = std::thread::spawn(move || {
+            call(unrelated, crate::manager::platform_wallet_manager_destroy)
+        });
+        let writer_queued = wait_for(|| PLATFORM_WALLET_MANAGER_STORAGE.try_read_refused());
+        let (send, receive) = mpsc::channel();
+        let stop = std::thread::spawn(move || {
+            send.send(call(handle, platform_wallet_manager_shielded_sync_stop))
+                .unwrap();
+        });
+        drop(registry_reader);
+        let stopped = receive.recv_timeout(Duration::from_secs(3));
+        drop(store);
+        assert_eq!(writer.join().unwrap(), PlatformWalletFFIResultCode::Success);
+        stop.join().unwrap();
+        let rebuilt = rebuild.join().unwrap();
+        call(handle, crate::manager::platform_wallet_manager_destroy);
+        drop(coordinator);
+        std::fs::remove_file(path).unwrap();
+
+        assert!(parked && writer_queued);
+        assert_eq!(stopped, Ok(PlatformWalletFFIResultCode::Success));
+        assert_eq!(rebuilt, PlatformWalletFFIResultCode::Success);
     }
 
     /// The export reaches the manager's rebuild: the tree empties, the

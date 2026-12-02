@@ -924,6 +924,10 @@ pub unsafe extern "C" fn platform_wallet_manager_destroy(
     handle: Handle,
 ) -> PlatformWalletFFIResult {
     if let Some(manager) = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle) {
+        // Removal closes lease admission. Finish any admitted rebuild before
+        // teardown, without holding the registry or delaying other managers.
+        #[cfg(feature = "shielded")]
+        let _rebuilds = runtime().block_on(manager.rebuilds.write());
         // Before the teardown's SPV stop: an SPV start that is still
         // constructing its client checks this under the runtime's shutdown
         // lock and, finding its owner gone, stops that client instead of
