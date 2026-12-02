@@ -3,6 +3,7 @@ import { Observable } from 'rxjs';
 import path from 'path';
 import { TEMPLATES_DIR } from '../../constants.js';
 import CoreService from '../../core/CoreService.js';
+import sanitizeRemoteText from '../../util/sanitizeRemoteText.js';
 
 /**
  * @param {DockerCompose} dockerCompose
@@ -57,7 +58,38 @@ export default function reindexNodeTaskFactory(
   function reindexNodeTask(config) {
     const configPath = 'core/dash.conf';
     const templatePath = path.join(TEMPLATES_DIR, `${configPath}.dot`);
-    return new Listr([
+    let restoreRequired = false;
+
+    function enableReindex() {
+      const content = renderTemplate(templatePath, { ...config.options, reindex: true });
+      restoreRequired = true;
+      writeServiceConfigs(config.getName(), { [configPath]: content });
+    }
+
+    // Listr awaits a nested list's run method. Catching there preserves both
+    // normal subtask rendering and the original error from a failing subtask.
+    class ReindexTasks extends Listr {
+      async run(context) {
+        try {
+          return await super.run(context);
+        } catch (error) {
+          if (restoreRequired) {
+            try {
+              writeServiceConfigs(config.getName(), { [configPath]: renderTemplate(templatePath, config.options) });
+              restoreRequired = false;
+            } catch (restoreError) {
+              throw new AggregateError(
+                [error, restoreError],
+                `${sanitizeRemoteText(error.message)}; failed to restore ${configPath}: ${sanitizeRemoteText(restoreError.message)}`,
+              );
+            }
+          }
+          throw error;
+        }
+      }
+    }
+
+    return new ReindexTasks([
       {
         title: 'Check services are not running',
         enabled: (ctx) => !ctx.isForce,
@@ -88,31 +120,11 @@ export default function reindexNodeTaskFactory(
       {
         title: 'Start Core in reindex mode',
         task: async () => {
-          // Temporary (for the first run) set reindex=1 to dashd.conf
-          const serviceConfig = renderTemplate(
-            templatePath,
-            { ...config.options, reindex: true },
-          );
-
-          writeServiceConfigs(config.getName(), { [configPath]: serviceConfig });
-
-          // Restart or start node (including Core container) to apply
-          // reindex=1 from dashd.conf
-          const isNodeRunning = await dockerCompose.isNodeRunning(config);
-
-          if (isNodeRunning) {
-            return restartNodeTask(config);
+          const start = () => startNodeTask(config, enableReindex);
+          if (await dockerCompose.isNodeRunning(config)) {
+            return restartNodeTask(config, start);
           }
-
-          // start node in case nothing is running
-          return startNodeTask(config);
-        },
-        // Listr also runs this rollback when a returned start or restart subtask fails.
-        rollback: (ctx, task) => {
-          // Listr rethrows and renders only the task title after a successful rollback.
-          // eslint-disable-next-line no-param-reassign
-          task.title = `${task.title}: ${task.task.message.error}`;
-          writeServiceConfigs(config.getName(), { [configPath]: renderTemplate(templatePath, config.options) });
+          return start();
         },
       },
       {
@@ -140,6 +152,7 @@ export default function reindexNodeTaskFactory(
           // rendering service templates without additional variables
           const configFiles = renderServiceTemplates(config);
           writeServiceConfigs(config.getName(), configFiles);
+          restoreRequired = false;
         },
       },
       {

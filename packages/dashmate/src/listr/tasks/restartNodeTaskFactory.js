@@ -26,10 +26,11 @@ export default function restartNodeTaskFactory(
    * @typedef {restartNodeTask}
    *
    * @param {Config} config
+   * @param {startNodeTask} [start] Start task to run after preparation and shutdown
    *
    * @return {Listr}
    */
-  function restartNodeTask(config) {
+  function restartNodeTask(config, start = startNodeTask) {
     return new Listr([
       {
         enabled: () => isServiceBuildRequired(config),
@@ -64,7 +65,7 @@ export default function restartNodeTaskFactory(
       },
       {
         title: 'Start node',
-        task: () => startNodeTask(config),
+        task: () => start(config),
       },
     ]);
   }
