@@ -158,8 +158,9 @@ streams share one when the SDK's active set of nodes is smaller than the number 
 the opens keep landing on taken ones. Once a node refused the height a stream resumes from, the
 stream opens again once for each distinct node that refused that height, until the height
 moves, and not after 4 refusals of it, repeats included, half the refusals that end the
-subscription. The nodes
-come from one rotation that every request of the SDK moves on, so streams reading from distinct
+subscription. Once a node refused the height with `OUT_OF_RANGE`, as behind its replay window,
+the stream keeps the first taken node at once: nodes further along refuse it too, and the taken
+node admits it only until its own tip moves on. The nodes come from one rotation that every request of the SDK moves on, so streams reading from distinct
 nodes is best effort. Nodes differ in how far their state has come: once a node
 has opened another stream of the subscription, a node that refuses a stream with `NOT_FOUND` or
 `OUT_OF_RANGE` is passed over like one that lacks the heights, up to 8 nodes in a row. The read
