@@ -666,7 +666,7 @@ where
         // after quiesce returns). The permit holds `is_syncing` until it
         // drops at the end of this function, on panic unwind too, so a
         // failed pass can never wedge `quiesce()`'s drain.
-        let _permit = match self.sync.admit() {
+        let _permit = match self.sync.admit_sweep() {
             Admission::Admitted(permit) => permit,
             Admission::Busy => return SyncAttempt::Busy,
             Admission::Closed => return SyncAttempt::Closed,

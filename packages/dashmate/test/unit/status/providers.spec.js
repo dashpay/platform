@@ -1,3 +1,6 @@
+import { EventEmitter } from 'events';
+import https from 'https';
+import os from 'os';
 import providers from '../../../src/status/providers.js';
 
 // Characters that must never reach a terminal or the JSON output: C0 and C1 controls,
@@ -148,6 +151,58 @@ async function withToken(token, run) {
       process.env.GITHUB_TOKEN = previousToken;
     }
   }
+}
+
+/**
+ * Describe an IPv4 address of a network interface the way os.networkInterfaces() does
+ *
+ * @param {string} address
+ * @param {boolean} [internal]
+ * @returns {object}
+ */
+function ipv4Interface(address, internal = false) {
+  return { address, family: 'IPv4', internal };
+}
+
+/**
+ * Make this host report the given network interfaces
+ *
+ * @param {object} sinon
+ * @param {object} interfaces
+ * @returns {object} the stub of os.networkInterfaces
+ */
+function stubNetworkInterfaces(sinon, interfaces) {
+  return sinon.stub(os, 'networkInterfaces').returns(interfaces);
+}
+
+/**
+ * Answer every port check request with a body, the way mnowatch.org does
+ *
+ * @param {object} sinon
+ * @param {string} [body]
+ * @returns {object} the stub of https.request, which records the request options
+ */
+function stubPortCheck(sinon, body = 'OPEN') {
+  return sinon.stub(https, 'request').callsFake((options, onResponse) => {
+    const req = new EventEmitter();
+
+    req.setTimeout = sinon.stub();
+    req.destroy = sinon.stub();
+    req.end = () => {
+      const res = new EventEmitter();
+
+      res.statusCode = 200;
+      res.setEncoding = sinon.stub();
+      res.destroy = sinon.stub();
+
+      onResponse(res);
+
+      res.emit('data', body);
+      res.emit('end');
+    };
+
+    return req;
+  });
 }
 
 describe('providers', () => {
@@ -564,6 +619,70 @@ describe('providers', () => {
       const status = await providers.insight('testnet').status();
 
       expect(status).to.be.null();
+    });
+  });
+
+  describe('#mnowatch.checkPortStatus', () => {
+    // A host with a primary address and an additional one that the node is bound to
+    const PRIMARY_IP = '203.0.113.10';
+    const NODE_IP = '198.51.100.20';
+
+    it('should send the request from the node IP when the IP is on this host', async function it() {
+      stubNetworkInterfaces(this.sinon, {
+        lo: [ipv4Interface('127.0.0.1', true)],
+        eth0: [ipv4Interface(PRIMARY_IP), ipv4Interface(NODE_IP)],
+      });
+      const requestStub = stubPortCheck(this.sinon);
+
+      const status = await providers.mnowatch.checkPortStatus(19999, NODE_IP);
+
+      expect(status).to.equal('OPEN');
+      expect(requestStub.firstCall.args[0]).to.include({
+        hostname: 'mnowatch.org',
+        path: `/19999/?validateIp=${NODE_IP}`,
+        family: 4,
+        localAddress: NODE_IP,
+      });
+    });
+
+    it('should leave the source address to the system when the IP is not on this host', async function it() {
+      // Behind NAT or on a cloud VM with a private address the public IP is on no
+      // interface, and binding the request to it would fail with EADDRNOTAVAIL
+      stubNetworkInterfaces(this.sinon, {
+        lo: [ipv4Interface('127.0.0.1', true)],
+        eth0: [ipv4Interface('10.0.0.5')],
+      });
+      const requestStub = stubPortCheck(this.sinon);
+
+      const status = await providers.mnowatch.checkPortStatus(19999, NODE_IP);
+
+      expect(status).to.equal('OPEN');
+      expect(requestStub.firstCall.args[0]).to.not.have.property('localAddress');
+    });
+
+    it('should not send the request from a loopback address', async function it() {
+      stubNetworkInterfaces(this.sinon, {
+        lo: [ipv4Interface('127.0.0.1', true)],
+        eth0: [ipv4Interface(PRIMARY_IP)],
+      });
+      const requestStub = stubPortCheck(this.sinon, 'INVALID_IP');
+
+      await providers.mnowatch.checkPortStatus(19999, '127.0.0.1');
+
+      expect(requestStub.firstCall.args[0]).to.not.have.property('localAddress');
+    });
+
+    it('should not choose a source address when there is no IP to validate', async function it() {
+      const interfacesStub = stubNetworkInterfaces(this.sinon, {
+        eth0: [ipv4Interface(PRIMARY_IP)],
+      });
+      const requestStub = stubPortCheck(this.sinon);
+
+      await providers.mnowatch.checkPortStatus(19999);
+
+      expect(requestStub.firstCall.args[0]).to.include({ path: '/19999/' });
+      expect(requestStub.firstCall.args[0]).to.not.have.property('localAddress');
+      expect(interfacesStub).to.not.have.been.called();
     });
   });
 });

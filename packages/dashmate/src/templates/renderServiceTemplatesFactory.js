@@ -1,6 +1,7 @@
 import * as glob from 'glob';
 import { TEMPLATES_DIR } from '../constants.js';
 import ensureTenderdashNodeKey from '../tenderdash/ensureTenderdashNodeKey.js';
+import filterTenderdashSeeds, { getTenderdashSeedNodeIds } from '../tenderdash/filterTenderdashSeeds.js';
 
 /**
  * @param {renderTemplate} renderTemplate
@@ -12,12 +13,21 @@ export default function renderServiceTemplatesFactory(renderTemplate) {
    *
    * @typedef {renderServiceTemplates}
    * @param {Config} config
+   * @param {Object} [scope] - which service files to render, all by default
+   * @param {string[]} [scope.skipDirectories] - top-level directories of the
+   *  templates whose files are not rendered
    *
    * @return {Object<string,string>}
    */
-  function renderServiceTemplates(config) {
+  function renderServiceTemplates(config, { skipDirectories = [] } = {}) {
     // Prevent node_key.json from containing the literal string "null".
     ensureTenderdashNodeKey(config);
+
+    const { options } = config;
+    const tenderdash = options.platform?.drive?.tenderdash;
+    const [nodeId = null] = getTenderdashSeedNodeIds(tenderdash?.node);
+    const tenderdashBootstrapSeeds = filterTenderdashSeeds(tenderdash?.p2p?.seeds, nodeId);
+    const variables = { ...options, tenderdashBootstrapSeeds };
 
     const templatePaths = glob.sync(`${TEMPLATES_DIR}/**/*.dot`, {
       ignore: {
@@ -32,7 +42,11 @@ export default function renderServiceTemplatesFactory(renderTemplate) {
         .substring(TEMPLATES_DIR.length + 1)
         .replace('.dot', '');
 
-      configFiles[configPath] = renderTemplate(templatePath, config.options);
+      if (skipDirectories.includes(configPath.split('/')[0])) {
+        continue;
+      }
+
+      configFiles[configPath] = renderTemplate(templatePath, variables);
     }
 
     return configFiles;

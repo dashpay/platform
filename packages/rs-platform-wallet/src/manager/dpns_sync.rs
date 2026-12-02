@@ -253,7 +253,7 @@ impl DpnsSyncManager {
         // the gate, so the drain gets a true barrier. The permit holds
         // `is_syncing` until it drops at the end of this function — after
         // the completion event below, and on panic unwind too.
-        let Admission::Admitted(_permit) = self.sync.admit() else {
+        let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return DpnsSyncPassSummary::default();
         };
 

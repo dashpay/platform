@@ -14,6 +14,9 @@ use crate::{ContextProvider, ContextProviderError};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{Block, Transaction};
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::get_owner_transactions_in_block_response_v0::OwnerTransaction;
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerTransactionsInBlockResponseV0;
+use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
+    Checkpoint, StateTransitionMatch,
+};
 use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};
 use dapi_grpc::platform::v0::{TenderdashBlockProof, TenderdashTransactionProof};
 use dapi_grpc::Message;
@@ -346,4 +349,49 @@ pub fn owner_answer(
     indexes: &[usize],
 ) -> GetOwnerTransactionsInBlockResponseV0 {
     owner_answer_of(header_of(height, transactions), transactions, indexes)
+}
+
+/// What an honest node sends a state transition subscription for the transaction at `index`
+/// of the block of `header`, which holds `transactions`, signed by the test quorum
+/// [`QUORUM_HASH`]. It matched no filter yet: set `matched_filters` to the ones it matched.
+pub fn subscription_match(
+    header: Header,
+    transactions: &[TestTransaction],
+    index: usize,
+) -> StateTransitionMatch {
+    let (bytes, _, result_data, gas_used) = transactions[index].clone();
+    let time_ms = header_time_ms(&header).expect("a test header has a time in milliseconds");
+    StateTransitionMatch {
+        block_height: header.height,
+        block_time_ms: time_ms,
+        protocol_version: u32::try_from(header.app_version)
+            .expect("a test header names a protocol version"),
+        state_transition_hash: transaction_hash(&bytes).to_vec(),
+        state_transition: bytes.into(),
+        matched_filters: Vec::new(),
+        matched_batch_positions: Vec::new(),
+        result_data,
+        gas_used,
+        transaction_proof: Some(TenderdashTransactionProof {
+            index: index as u32,
+            total: transactions.len() as u32,
+            transaction_path: MerkleTree::new(&transaction_hashes(transactions), &[index])
+                .paths
+                .remove(0),
+            result_path: MerkleTree::new(&result_leaves(transactions), &[index])
+                .paths
+                .remove(0),
+        }),
+        block_proof: Some(signed_proof(header)),
+    }
+}
+
+/// What an honest node sends a state transition subscription for a checkpoint at `height`:
+/// the proof of the block there, an empty one under the latest protocol version, signed by
+/// the test quorum [`QUORUM_HASH`].
+pub fn subscription_checkpoint(height: u64) -> Checkpoint {
+    Checkpoint {
+        block_height: height,
+        block_proof: Some(signed_proof(header_of(height, &[]))),
+    }
 }
