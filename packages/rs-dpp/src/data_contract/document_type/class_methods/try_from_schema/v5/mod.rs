@@ -26,6 +26,7 @@ use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, PermissionFields, PermissionRule, PermissionSubject,
     ACTOR_ID, ALL_FIELDS, PERMISSIONS, RULE_ACTIONS, RULE_FIELDS, RULE_ROLES, RULE_WHEN,
@@ -56,6 +57,10 @@ use super::{aggregate_state_reads, property_equality_kind, validate_property_con
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
 ///
+/// `definition` is the typed definition `schema` and `schema_defs` were written back from, when
+/// the type is built from one: generation 4's stages with a typed reader take their keyword from
+/// it. `permissions` is read from `schema` either way.
+///
 /// This parser is reachable only from a protocol version whose tables select it; none does
 /// yet, only the mock version exercising document permissions (`TEST_PLATFORM_V5`).
 #[allow(clippy::too_many_arguments)]
@@ -66,6 +71,7 @@ fn try_from_schema_generation_5(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    definition: Option<&DocumentTypeDefinitionV0>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -79,6 +85,7 @@ fn try_from_schema_generation_5(
         name,
         schema,
         schema_defs,
+        definition,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -127,6 +134,7 @@ impl DocumentType {
             name,
             schema,
             schema_defs,
+            None,
             token_configurations,
             data_contact_config,
             full_validation,
