@@ -244,5 +244,8 @@ buyer pays the storage of the `bid` and gets it back when the offer closes. A `T
 proven by its `bid` document while the offer is open, after sales into it too. The client checks
 the document's terms against the transition's, that `remaining` is between 1 and the amount, and
 that the escrow is what the offer holds after its sales (`TokenOrder::escrow_after_fills`: what it
-is worth at its decimals, rounded up, less what its sellers were paid). A `TokenFillBid` is proven
+is worth at its decimals, rounded up, less what its sellers were paid), and at most the
+transition's `maxTotalPrice`. The `bid` does not record `maxTotalPrice`, so two offers that differ
+only in their limits leave the same `bid`. The proof authenticates the offer's state, not which of
+them executed: wait for a `TokenPlaceBid` with the affected-state APIs. A `TokenFillBid` is proven
 by the seller's token balance.
