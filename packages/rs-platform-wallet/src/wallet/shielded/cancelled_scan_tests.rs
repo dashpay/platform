@@ -41,6 +41,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     ShieldedChangeSet, ShieldedSubwalletStartState, ShieldedSyncStartState,
 };
+use crate::error::PlatformWalletError;
 use crate::manager::shielded_sync::WalletShieldedOutcome;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -572,12 +573,22 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_recover_a_missing_receipt_after_an_interrupted_rebuild() {
-    assert_rebuild_after_restart(true).await;
+    assert_rebuild_after_restart(true, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_a_complete_ledger_without_duplicates_after_an_interrupted_rebuild() {
-    assert_rebuild_after_restart(false).await;
+    assert_rebuild_after_restart(false, None).await;
+}
+
+#[tokio::test]
+async fn should_rescan_once_when_recorded_rebuild_coverage_is_unreadable() {
+    let legacy_digest = [3u8; 32];
+    let mut truncated_spend_set = [3u8; 34];
+    truncated_spend_set[0] = 1;
+    for ledger in [legacy_digest.as_slice(), truncated_spend_set.as_slice()] {
+        assert_rebuild_after_restart(true, Some(ledger)).await;
+    }
 }
 
 #[tokio::test]
@@ -633,7 +644,48 @@ async fn should_exclude_recorded_spends_from_a_stale_host_snapshot_after_restart
         .is_empty());
 }
 
-async fn assert_rebuild_after_restart(missing_receipt: bool) {
+#[tokio::test]
+async fn should_reject_a_recorded_spend_that_does_not_match_the_registered_key() {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
+    let mut spend = opaque_note(u64::MAX);
+    spend.nullifier = spent.to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, _) = chunked_pool(&[vec![receipt], vec![spend]]).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1);
+    let snapshot = host.start_state();
+    assert!(snapshot.per_subwallet[&sub].notes[0].is_spent);
+    assert!(!snapshot.viewing_keys.contains_key(&sub));
+    drop(coordinator);
+
+    let other_keys = OrchardKeySet::from_seed(&[43; 64], dashcore::Network::Testnet, 0)
+        .unwrap()
+        .viewing_keys();
+    let coordinator = coordinator_at(sdk, &path, &other_keys, host).await;
+    let error = coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::ShieldedStoreError(ref message)
+                if message == "restored note does not match the registered key for a recorded spend"
+        ),
+        "{error:?}"
+    );
+    let store = coordinator.store().read().await;
+    assert!(store.get_all_notes(sub).unwrap().is_empty());
+    assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+}
+
+async fn assert_rebuild_after_restart(missing_receipt: bool, unreadable_coverage: Option<&[u8]>) {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
     let first = owned_note(&keys, FIRST_VALUE);
@@ -663,6 +715,17 @@ async fn assert_rebuild_after_restart(missing_receipt: bool) {
         assert!(store.witness(0).expect("prefix checkpoint").is_some());
     }
     drop(coordinator);
+
+    if let Some(ledger) = unreadable_coverage {
+        let end_index = i64::try_from(count).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO shielded_rebuild_scan VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![WALLET.as_slice(), sub.account_index, end_index, ledger],
+            )
+            .unwrap();
+    }
 
     let host = Arc::new(RecordingPersistence::default());
     let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;

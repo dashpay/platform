@@ -103,14 +103,16 @@ fn read_rebuild_scan(
     let Some((end_index, ledger)) = row else {
         return Ok(None);
     };
-    let malformed = || FileShieldedStoreError::Storage("malformed shielded rebuild ledger".into());
-    let (digest, spent) = ledger
+    // A completed rescan replaces a blob with unreadable coverage and spends.
+    let Some((digest, spent)) = ledger
         .strip_prefix(&[SCAN_LEDGER_FORMAT])
         .and_then(<[u8]>::split_first_chunk::<32>)
-        .ok_or_else(malformed)?;
+    else {
+        return Ok(None);
+    };
     let (spent, rest) = spent.as_chunks::<32>();
     if !rest.is_empty() {
-        return Err(malformed());
+        return Ok(None);
     }
     Ok(Some(RebuildScan {
         end_index,
