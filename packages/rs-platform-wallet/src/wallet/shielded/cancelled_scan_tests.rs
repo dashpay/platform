@@ -665,10 +665,19 @@ async fn assert_recorded_spend_excluded_after_restart(damage_coverage: bool) {
             .success_count(),
         1
     );
-    let mut snapshot = host.start_state();
-    let state = snapshot.per_subwallet.get_mut(&sub).unwrap();
-    assert!(state.notes[0].is_spent);
-    state.notes[0].is_spent = false;
+    assert!(host.start_state().per_subwallet[&sub].notes[0].is_spent);
+    // Model a host that saved the receipt and cursor but missed its spend.
+    for changeset in host.changesets.lock().unwrap().iter_mut() {
+        changeset.nullifiers_spent.remove(&sub);
+        if let Some(notes) = changeset.notes_saved.get_mut(&sub) {
+            for note in notes {
+                note.is_spent = false;
+            }
+        }
+    }
+    let snapshot = host.start_state();
+    let state = &snapshot.per_subwallet[&sub];
+    assert!(!state.notes[0].is_spent);
     let end_index = state.last_synced_index;
     drop(coordinator);
     if damage_coverage {
@@ -695,6 +704,14 @@ async fn assert_recorded_spend_excluded_after_restart(damage_coverage: bool) {
         if damage_coverage { 0 } else { end_index }
     );
     drop(store);
+    let repaired = host.start_state();
+    assert!(repaired.per_subwallet[&sub].notes[0].is_spent);
+    let rounds = host.recorded().len();
+    coordinator
+        .restore_for_wallet(WALLET, &repaired)
+        .await
+        .unwrap();
+    assert_eq!(host.recorded().len(), rounds);
     if damage_coverage {
         assert_eq!(
             coordinator

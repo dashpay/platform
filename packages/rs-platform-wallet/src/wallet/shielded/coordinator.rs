@@ -611,10 +611,22 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, crate::error::PlatformWalletError> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
+    }
+
+    /// End the install before calling the host. A concurrent purge invalidates
+    /// the affected corrections just as it invalidates a completed scan.
+    pub async fn persist_restored_spends(self, corrections: ShieldedChangeSet) {
+        if corrections.is_empty() {
+            return;
+        }
+        let coordinator = self.coordinator;
+        let epoch = coordinator.store_epoch.watch();
+        drop(self);
+        coordinator.queue_pass_changeset(&epoch, corrections).await;
     }
 
     /// See [`is_hydrated`](NetworkShieldedCoordinator::is_hydrated).
@@ -1742,7 +1754,10 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
     ) -> Result<(), crate::error::PlatformWalletError> {
-        self.begin_install(wallet_id).await.restore(snapshot).await
+        let install = self.begin_install(wallet_id).await;
+        let corrections = install.restore(snapshot).await?;
+        install.persist_restored_spends(corrections).await;
+        Ok(())
     }
 
     /// [`restore_for_wallet`](Self::restore_for_wallet)'s body, with the
@@ -1753,9 +1768,10 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, crate::error::PlatformWalletError> {
+        let mut corrections = ShieldedChangeSet::default();
         if snapshot.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
         // Snapshot of this wallet's registered subwallets and their
         // viewing keys. Cheaper than holding the accounts read lock
@@ -1769,7 +1785,7 @@ impl NetworkShieldedCoordinator {
                 .collect()
         };
         if registered.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
 
         let mut store = self.store.write().await;
@@ -1844,6 +1860,12 @@ impl NetworkShieldedCoordinator {
                 if note.is_spent || recorded_spent {
                     store.mark_spent(*id, &note.nullifier)?;
                 }
+                if recorded_spent && !note.is_spent {
+                    if let Some(stored) = store.get_note(*id, &note.nullifier)? {
+                        corrections.record_note(*id, stored);
+                    }
+                    corrections.record_nullifier_spent(*id, note.nullifier);
+                }
             }
             // Rehydrate recovered outgoing (sent) notes so send history
             // survives a cold start without re-OVK-recovering. Idempotent
@@ -1890,7 +1912,7 @@ impl NetworkShieldedCoordinator {
                 !sub.notes.is_empty(),
             );
         }
-        Ok(())
+        Ok(corrections)
     }
 
     /// Drop every wallet registration, purge all per-subwallet
