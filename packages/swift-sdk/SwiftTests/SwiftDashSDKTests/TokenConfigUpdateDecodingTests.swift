@@ -12,12 +12,120 @@ import XCTest
 /// `packages/rs-platform-wallet-ffi/src/tokens/update_config.rs` tests pin.
 /// No wallet handle, no network.
 final class TokenConfigUpdateDecodingTests: XCTestCase {
-    /// The tags must agree with `TAG_MAX_SUPPLY` and
-    /// `TAG_MARKETPLACE_TRADE_MODE` in the FFI; any other tag is refused
-    /// there.
+    /// The tags must agree with the `TAG_*` constants in the FFI; any other
+    /// tag is refused there.
     func testShouldEncodeTheChangeItemsAsTheFFITags() {
         XCTAssertEqual(TokenConfigChange.maxSupply(newValue: 1).ffiTag, 0)
         XCTAssertEqual(TokenConfigChange.marketplaceTradeMode(.tradeable).ffiTag, 1)
+        XCTAssertEqual(TokenConfigChange.newTokensDestinationIdentity(nil).ffiTag, 2)
+        XCTAssertEqual(TokenConfigChange.mintingAllowChoosingDestination(true).ffiTag, 3)
+        XCTAssertEqual(TokenConfigChange.mainControlGroup(position: nil).ffiTag, 4)
+        XCTAssertEqual(TokenConfigChange.minimumPoolNotesForOutgoing(1).ffiTag, 5)
+    }
+
+    /// The 26 rule items take tags 6 to 31 in the order of the FFI's
+    /// `ACTION_TAKERS_ITEMS`, which is the order rs-dpp declares them.
+    func testShouldEncodeTheRuleItemsAsTags6To31InTheFFIOrder() {
+        let ffiOrder: [TokenConfigRuleItem] = [
+            .conventionsControlGroup,
+            .conventionsAdminGroup,
+            .maxSupplyControlGroup,
+            .maxSupplyAdminGroup,
+            .perpetualDistributionControlGroup,
+            .perpetualDistributionAdminGroup,
+            .newTokensDestinationIdentityControlGroup,
+            .newTokensDestinationIdentityAdminGroup,
+            .mintingAllowChoosingDestinationControlGroup,
+            .mintingAllowChoosingDestinationAdminGroup,
+            .manualMinting,
+            .manualMintingAdminGroup,
+            .manualBurning,
+            .manualBurningAdminGroup,
+            .freeze,
+            .freezeAdminGroup,
+            .unfreeze,
+            .unfreezeAdminGroup,
+            .destroyFrozenFunds,
+            .destroyFrozenFundsAdminGroup,
+            .emergencyAction,
+            .emergencyActionAdminGroup,
+            .marketplaceTradeModeControlGroup,
+            .marketplaceTradeModeAdminGroup,
+            .minimumPoolNotesForOutgoingControlGroup,
+            .minimumPoolNotesForOutgoingAdminGroup,
+        ]
+        XCTAssertEqual(ffiOrder.count, 26)
+        XCTAssertEqual(TokenConfigRuleItem.allCases, ffiOrder)
+        for (index, item) in ffiOrder.enumerated() {
+            XCTAssertEqual(
+                TokenConfigChange.actionTakers(item, .noOne).ffiTag,
+                UInt8(6 + index),
+                "\(item)"
+            )
+        }
+    }
+
+    /// The five forms are the ones the FFI's
+    /// `should_decode_every_form_of_action_takers` test decodes.
+    func testShouldRenderEveryFormOfActionTakersPayload() {
+        let identityId = Data(repeating: 7, count: 32)
+        let payloads: [(TokenActionTakers, String)] = [
+            (.noOne, #"{"actionTakers":{"$type":"noOne"}}"#),
+            (.contractOwner, #"{"actionTakers":{"$type":"contractOwner"}}"#),
+            (.mainGroup, #"{"actionTakers":{"$type":"mainGroup"}}"#),
+            (
+                .identity(identityId),
+                #"{"actionTakers":{"$type":"identity","identity":"\#(identityId.toBase58String())"}}"#
+            ),
+            (.group(position: 65535), #"{"actionTakers":{"$type":"group","position":65535}}"#),
+        ]
+        for (takers, payload) in payloads {
+            XCTAssertEqual(TokenConfigChange.actionTakers(.freeze, takers).payloadJSON(), payload)
+        }
+    }
+
+    /// The identity is base58, the form rs-dpp reads an identifier from in
+    /// JSON. 32 bytes of 7 are the identifier the FFI test decodes.
+    func testShouldRenderTheNewTokensDestinationIdentityPayload() {
+        let identityId = Data(repeating: 7, count: 32)
+        XCTAssertEqual(
+            TokenConfigChange.newTokensDestinationIdentity(identityId).payloadJSON(),
+            #"{"identityId":"\#(identityId.toBase58String())"}"#
+        )
+        XCTAssertEqual(
+            TokenConfigChange.newTokensDestinationIdentity(nil).payloadJSON(),
+            #"{"identityId":null}"#
+        )
+    }
+
+    func testShouldRenderTheMintingAllowChoosingDestinationPayload() {
+        XCTAssertEqual(
+            TokenConfigChange.mintingAllowChoosingDestination(true).payloadJSON(),
+            #"{"allow":true}"#
+        )
+        XCTAssertEqual(
+            TokenConfigChange.mintingAllowChoosingDestination(false).payloadJSON(),
+            #"{"allow":false}"#
+        )
+    }
+
+    func testShouldRenderTheMainControlGroupPayload() {
+        XCTAssertEqual(
+            TokenConfigChange.mainControlGroup(position: .max).payloadJSON(),
+            #"{"groupPosition":65535}"#
+        )
+        XCTAssertEqual(
+            TokenConfigChange.mainControlGroup(position: nil).payloadJSON(),
+            #"{"groupPosition":null}"#
+        )
+    }
+
+    /// A string, like the max supply, so the full u64 range survives.
+    func testShouldRenderTheMinimumPoolNotesForOutgoingPayload() {
+        XCTAssertEqual(
+            TokenConfigChange.minimumPoolNotesForOutgoing(.max).payloadJSON(),
+            #"{"minimumPoolNotes":"18446744073709551615"}"#
+        )
     }
 
     func testShouldRenderTheMaxSupplyPayload() {

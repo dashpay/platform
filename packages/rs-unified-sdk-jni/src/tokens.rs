@@ -1008,6 +1008,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
 /// variant and `changeItemPayloadJson` carries its payload:
 /// - `0` (MaxSupply): `{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}` to remove the cap.
 /// - `1` (MarketplaceTradeMode): `{"tradeMode":"Tradeable"}` or `{"tradeMode":"NotTradeable"}`.
+/// - `2` (NewTokensDestinationIdentity): `{"identityId":"<base58>"}` or `{"identityId":null}` to remove it.
+/// - `3` (MintingAllowChoosingDestination): `{"allow":true}` or `{"allow":false}`.
+/// - `4` (MainControlGroup): `{"groupPosition":<u16>}` or `{"groupPosition":null}` to remove it.
+/// - `5` (MinimumPoolNotesForOutgoing): `{"minimumPoolNotes":"<u64>"}`.
+/// - `6` to `31` (the 26 items that name who may do something, in the order of
+///   `ACTION_TAKERS_ITEMS` in `rs-platform-wallet-ffi/src/tokens/update_config.rs`):
+///   `{"actionTakers":<takers>}`, where `<takers>` is one of `{"$type":"noOne"}`,
+///   `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
+///   `{"$type":"identity","identity":"<base58>"}` or `{"$type":"group","position":<u16>}`.
 ///
 /// Returns the outcome JSON of `platform_wallet_token_update_config_and_refresh`
 /// (pending, applied with the refreshed contract, or applied but not

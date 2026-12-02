@@ -4418,9 +4418,37 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     parent.addPublicKey(existing)
                 }
             } else {
-                let purposeEnum = KeyPurpose(rawValue: entry.purpose) ?? .authentication
-                let levelEnum = SecurityLevel(rawValue: entry.securityLevel) ?? .high
-                let keyTypeEnum = KeyType(rawValue: entry.keyType) ?? .ecdsaSecp256k1
+                // A discriminant this SDK does not know (a key type, purpose
+                // or security level added to the protocol after this build)
+                // is skipped, not stored under a substitute: a key stored as
+                // ECDSA or as an authentication key would be shown, matched
+                // and offered to the signer as something it is not. It is
+                // skipped rather than thrown because, unlike a failed lookup,
+                // it does not go away on a retry: throwing would fail every
+                // round for this wallet until the app is updated. The key is
+                // left out, as `toIdentityPublicKey` leaves out a stored row
+                // whose type it cannot read.
+                guard
+                    let purposeEnum = KeyPurpose(rawValue: entry.purpose),
+                    let levelEnum = SecurityLevel(rawValue: entry.securityLevel),
+                    let keyTypeEnum = KeyType(rawValue: entry.keyType)
+                else {
+                    SDKLogger.event(
+                        "persistence_identity_key_skipped",
+                        category: .persistence,
+                        severity: .warning,
+                        fields: [
+                            "identity_reference": .reference(entry.identityId),
+                            "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                            "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                            "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                            "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                            "reason": .publicText("unknown_discriminant"),
+                            "wallet_reference": .reference(walletId),
+                        ]
+                    )
+                    continue
+                }
                 row = PersistentPublicKey(
                     keyId: targetKeyId,
                     purpose: purposeEnum,
@@ -4444,6 +4472,42 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     parent.addPublicKey(row)
                 }
             }
+            // Rust is the source of truth for the key's type, purpose and
+            // security level too, and they never change for an (identity,
+            // key id), so an existing row takes them from the snapshot. This
+            // repairs a row an older build stored under a substitute (an
+            // ML-DSA-65 key stored as ECDSA secp256k1), which the signer's
+            // ML-DSA-65 refusal would otherwise never see. The columns hold
+            // `String(rawValue)` of the `UInt8`, as the initializer writes
+            // them, so the raw snapshot byte is written even when this SDK
+            // cannot name it: the row then reads back as unknown (left out
+            // of `toIdentityPublicKey`, shown as "type N") and cold restore
+            // hands Rust the byte it sent, instead of keeping a wrong label.
+            row.purpose = String(entry.purpose)
+            row.securityLevel = String(entry.securityLevel)
+            row.keyType = String(entry.keyType)
+            // Only an existing row reaches here with an unknown byte: a new
+            // one was skipped above.
+            if KeyPurpose(rawValue: entry.purpose) == nil
+                || SecurityLevel(rawValue: entry.securityLevel) == nil
+                || KeyType(rawValue: entry.keyType) == nil
+            {
+                SDKLogger.event(
+                    "persistence_identity_key_unreadable",
+                    category: .persistence,
+                    severity: .warning,
+                    fields: [
+                        "identity_reference": .reference(entry.identityId),
+                        "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                        "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                        "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                        "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                        "reason": .publicText("unknown_discriminant_existing_row"),
+                        "wallet_reference": .reference(walletId),
+                    ]
+                )
+            }
+
             // Refresh mutable fields every upsert.
             row.publicKeyData = entry.publicKeyData
             row.readOnly = entry.readOnly
@@ -5850,8 +5914,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     poolTypeTag: entry.poolTypeTag,
                     addressIndex: entry.addressIndex,
                     derivationPath: entry.derivationPath,
-                    isUsed: entry.isUsed,
-                    balance: entry.balance
+                    isUsed: entry.isUsed
                 )
                 backgroundContext.insert(row)
                 roundIndex?.coreAddressesByAddress[address] = row
@@ -5863,7 +5926,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             row.addressIndex = entry.addressIndex
             row.derivationPath = entry.derivationPath
             row.isUsed = entry.isUsed
-            row.balance = entry.balance
             row.account = account
             row.lastUpdated = Date()
 
@@ -6068,7 +6130,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     addressIndex: entry.addressIndex,
                     derivationPath: entry.derivationPath,
                     isUsed: entry.isUsed,
-                    balance: entry.balance,
+                    balance: 0,
                     nonce: 0,
                     walletId: walletId
                 )
@@ -6090,9 +6152,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 row.isUsed = true
             } else if row.balance == 0 && row.nonce == 0 {
                 row.isUsed = false
-            }
-            if row.balance == 0 && entry.balance != 0 {
-                row.balance = entry.balance
             }
             row.account = account
             row.walletId = walletId
@@ -6154,7 +6213,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let poolTypeTag: UInt8
         let addressIndex: UInt32
         let isUsed: Bool
-        let balance: UInt64
         let derivationPath: String
     }
 
@@ -8419,7 +8477,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 e.pool_type_tag = group.poolTypeTag
                 e.address_index = row.addressIndex
                 e.is_used = row.isUsed
-                e.balance = row.balance
                 e.address_base58 = UnsafePointer(
                     duplicateCString(row.address, allocation: allocation)
                 )
@@ -10674,7 +10731,6 @@ private func persistAccountAddressPoolsCallback(
                     poolTypeTag: entry.pool_type_tag,
                     addressIndex: entry.address_index,
                     isUsed: entry.is_used,
-                    balance: entry.balance,
                     derivationPath: derivationPath
                 ))
             }

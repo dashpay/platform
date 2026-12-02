@@ -10,9 +10,8 @@ pub(crate) fn ceil_credits_to_duffs(credits: Credits) -> u64 {
 
 /// Current wall-clock time in milliseconds since the Unix epoch.
 ///
-/// Used only for display-only timestamps and cost rate-limiting (never as a
-/// correctness-bearing ordering key), so a clock that is briefly behind or a
-/// pre-epoch read (falling back to `0`) is harmless everywhere it is called.
+/// Used for timestamps, cost rate-limiting and local expiry checks. Returns `0`
+/// when the system clock is before the epoch.
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

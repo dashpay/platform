@@ -238,6 +238,7 @@ impl ErrorWithCode for BasicError {
             Self::InvalidIdentityPublicKeyBudgetError(_) => 10537,
             Self::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError(_) => 10538,
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
+            Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -321,6 +322,7 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyExpiredError(_) => 20016,
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
             Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
+            Self::BasicMLDSAError(_) => 20019,
         }
     }
 }
@@ -546,6 +548,15 @@ impl ErrorWithCode for StateError {
 
             // Decision Proposal Errors: 41300-41349
             Self::DecisionProposalEndDateOutOfRangeError(_) => 41300,
+
+            // Emergency Switch Errors: 41400-41449
+            Self::StateTransitionRefusedByEmergencySwitchError(_) => 41400,
+            Self::EmergencySwitchDoesNotExistError(_) => 41401,
+            Self::EmergencySwitchVoterNotEvonodeError(_) => 41402,
+            Self::EmergencySwitchFlipUnchangedError(_) => 41403,
+            Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
+            Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
+            Self::EmergencySwitchAlreadyOffError(_) => 41406,
         }
     }
 }

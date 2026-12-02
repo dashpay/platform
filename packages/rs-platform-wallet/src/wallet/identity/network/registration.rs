@@ -56,13 +56,16 @@
 //! [`consume_asset_lock`](crate::wallet::asset_lock::manager::AssetLockManager::consume_asset_lock)
 //! — once Platform finally accepts the submission.
 
+use std::collections::BTreeMap;
+
 use dashcore::OutPoint;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{IdentityPublicKey, KeyID, SecurityLevel};
 use dpp::prelude::Identifier;
+use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use dash_sdk::platform::transition::put_identity::PutIdentity;
@@ -77,6 +80,7 @@ use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
+use super::creation_keys::validate_asset_lock_create_size;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -84,13 +88,32 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 impl IdentityWallet {
+    /// Register caller-built keys with explicit CRITICAL or HIGH omissions.
+    /// The allowance stays with the keys through operation-time validation.
+    /// `core` signs the asset lock.
+    #[expect(clippy::too_many_arguments, reason = "explicit key allowance")]
+    pub async fn register_identity_with_funding_and_custom_keys(
+        &self,
+        funding: AssetLockFunding,
+        identity_index: u32,
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        allow_missing_levels: &[SecurityLevel],
+        signer: &impl Signer<IdentityPublicKey>,
+        core: &(impl ExtendedPubKeySigner + Send + Sync),
+        settings: Option<PutSettings>,
+    ) -> Result<Identity, PlatformWalletError> {
+        let keys = self
+            .prepare_creation_keys(keys, allow_missing_levels)
+            .await?;
+        self.register_identity_with_funding(funding, identity_index, keys, signer, core, settings)
+            .await
+    }
+
     /// Register a new asset-lock-funded identity on Platform.
-    ///
-    /// Single entry point for every register-with-asset-lock case:
     ///
     /// 1. Pre-flight — `keys` passed [`Self::identity_creation_keys`]
     ///    (an AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, with
-    ///    key id 0 the MASTER key that signs the IdentityCreate transition,
+    ///    key id 0 the MASTER key,
     ///    and Platform's structure validation).
     ///    Build `keys` from [`IdentityCreationKeyLayout`] unless the caller
     ///    owns its layout. The lock must pay for `keys`
@@ -100,6 +123,7 @@ impl IdentityWallet {
     ///    [`PlatformWalletError::AssetLockInsufficientFunds`] before
     ///    anything is built, waited on or signed, and a drain floor is
     ///    raised to it.
+    ///    The asset-lock key signs the transition, which must fit with a ChainLock proof.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Submit via
@@ -148,6 +172,10 @@ impl IdentityWallet {
     {
         // Step 1: validate at one operation version before funding can spend.
         let (sdk, keys) = keys.validate_for_operation(&self.sdk)?;
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        validate_asset_lock_create_size(&keys, user_fee_increase, sdk.version())?;
         let funding = self
             .enforce_identity_create_floor(funding, &keys, sdk.version())
             .await?;
@@ -213,34 +241,44 @@ impl IdentityWallet {
         // Both retries share the original `placeholder` Identity; the
         // CL-height retry also iterates inside the IS→CL fallback branch
         // so a freshly-upgraded CL proof gets the same patience.
+        //
+        // The Core lock exists from here on (broadcast by the resolution, or
+        // the resumed one), so every failure until Platform accepts goes
+        // through the funded-lock seam: never `NotSent`, and the lock is
+        // named as held only for a refusal that proves nothing reached
+        // Platform.
         let proof_out_point = out_point_from_proof(&proof);
-        let (submit_result, effective_proof) = self
-            .asset_locks
-            .submit_with_chain_lock_fallback(
-                proof,
-                settings,
-                None,
-                "identity registration",
-                |proof, s| {
-                    placeholder.put_to_platform_and_wait_for_response_with_signer(
-                        &sdk,
-                        proof,
-                        &path,
-                        asset_lock_signer,
-                        identity_signer,
-                        s,
-                    )
-                },
-            )
-            .await?;
         let identity = self
             .asset_locks
-            .reconcile_asset_lock_submit_result(
-                submit_result,
-                &proof_out_point,
-                &effective_proof,
-                None,
-            )
+            .with_funded_lock(tracked_out_point, async {
+                let (submit_result, effective_proof) = self
+                    .asset_locks
+                    .submit_with_chain_lock_fallback(
+                        proof,
+                        settings,
+                        None,
+                        "identity registration",
+                        |proof, s| {
+                            placeholder.put_to_platform_and_wait_for_response_with_signer(
+                                &sdk,
+                                proof,
+                                &path,
+                                asset_lock_signer,
+                                identity_signer,
+                                s,
+                            )
+                        },
+                    )
+                    .await?;
+                self.asset_locks
+                    .reconcile_asset_lock_submit_result(
+                        submit_result,
+                        &proof_out_point,
+                        &effective_proof,
+                        None,
+                    )
+                    .await
+            })
             .await?;
 
         // Steps 4 and 5: Platform has accepted the registration; what is
@@ -411,33 +449,39 @@ impl IdentityWallet {
         // bump `user_fee_increase` to bypass Tenderdash's invalid-tx
         // cache, and an unusable IS proof triggers an IS→CL upgrade on
         // the same outpoint.
+        // Every failure until Platform accepts goes through the funded-lock
+        // seam, as in `register_identity_with_funding`.
         let proof_out_point = out_point_from_proof(&proof);
-        let (submit_result, effective_proof) = self
-            .asset_locks
-            .submit_with_chain_lock_fallback(
-                proof,
-                settings,
-                None,
-                "identity top-up",
-                |proof, s| {
-                    identity.top_up_identity_with_signer_with_metadata(
-                        &self.sdk,
-                        proof,
-                        &path,
-                        asset_lock_signer,
-                        s,
-                    )
-                },
-            )
-            .await?;
         let (mut new_balance, metadata) = self
             .asset_locks
-            .reconcile_asset_lock_submit_result(
-                submit_result,
-                &proof_out_point,
-                &effective_proof,
-                None,
-            )
+            .with_funded_lock(tracked_out_point, async {
+                let (submit_result, effective_proof) = self
+                    .asset_locks
+                    .submit_with_chain_lock_fallback(
+                        proof,
+                        settings,
+                        None,
+                        "identity top-up",
+                        |proof, s| {
+                            identity.top_up_identity_with_signer_with_metadata(
+                                &self.sdk,
+                                proof,
+                                &path,
+                                asset_lock_signer,
+                                s,
+                            )
+                        },
+                    )
+                    .await?;
+                self.asset_locks
+                    .reconcile_asset_lock_submit_result(
+                        submit_result,
+                        &proof_out_point,
+                        &effective_proof,
+                        None,
+                    )
+                    .await
+            })
             .await?;
 
         // Step 4 (best-effort): persist the new balance + clean up the
@@ -637,7 +681,10 @@ mod tests {
              (the lock is already past the CL grace window)"
         );
 
-        let not_cl = PlatformWalletError::AssetLockNotChainLocked("missing".to_string());
+        let not_cl = PlatformWalletError::AssetLockNotChainLocked {
+            message: "missing".to_string(),
+            after_broadcast: false,
+        };
         assert!(
             !is_instant_lock_timeout(&not_cl),
             "AssetLockNotChainLocked must NOT trigger IS→CL fallback"

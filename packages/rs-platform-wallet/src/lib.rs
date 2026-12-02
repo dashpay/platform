@@ -29,7 +29,10 @@ pub mod wallet;
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
 
-pub use error::{PlatformWalletError, ShieldedFreshSelection};
+pub use error::{
+    handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
+    ShieldedFreshSelection,
+};
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 // Surface the upstream `DerivedAddress` event payload through this
@@ -113,6 +116,7 @@ pub use wallet::identity::{
     ManagedIdentity, PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate,
     RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
 };
+pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
     MasternodeWithdrawalKey, MasternodeWithdrawalKeys, MasternodeWithdrawalRequest,
 };

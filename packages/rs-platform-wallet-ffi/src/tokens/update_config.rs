@@ -5,7 +5,10 @@ use std::os::raw::c_char;
 
 use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
 use dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
+use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::GroupContractPosition;
+use dpp::prelude::Identifier;
 use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
 use platform_wallet::TokenConfigUpdateOutcome;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
@@ -23,6 +26,125 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 const TAG_MAX_SUPPLY: u8 = 0;
 /// `change_item_tag` for `TokenConfigurationChangeItem::MarketplaceTradeMode`.
 const TAG_MARKETPLACE_TRADE_MODE: u8 = 1;
+/// `change_item_tag` for `TokenConfigurationChangeItem::NewTokensDestinationIdentity`.
+const TAG_NEW_TOKENS_DESTINATION_IDENTITY: u8 = 2;
+/// `change_item_tag` for `TokenConfigurationChangeItem::MintingAllowChoosingDestination`.
+const TAG_MINTING_ALLOW_CHOOSING_DESTINATION: u8 = 3;
+/// `change_item_tag` for `TokenConfigurationChangeItem::MainControlGroup`.
+const TAG_MAIN_CONTROL_GROUP: u8 = 4;
+/// `change_item_tag` for `TokenConfigurationChangeItem::MinimumPoolNotesForOutgoing`.
+const TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING: u8 = 5;
+/// The first `change_item_tag` of the items that carry an
+/// `AuthorizedActionTakers`; see [`ACTION_TAKERS_ITEMS`].
+const TAG_FIRST_ACTION_TAKERS_ITEM: u8 = 6;
+
+/// A `TokenConfigurationChangeItem` variant that carries an
+/// `AuthorizedActionTakers`.
+type ActionTakersItem = fn(AuthorizedActionTakers) -> TokenConfigurationChangeItem;
+
+/// The change items whose value is an `AuthorizedActionTakers`, in the order
+/// dpp declares them. The item at index `i` has `change_item_tag`
+/// `TAG_FIRST_ACTION_TAKERS_ITEM + i`, so the tags run from 6 to 31. The tags
+/// are shared with the Swift and Kotlin hosts: an item added later goes at
+/// the end, and none is reordered or removed.
+///
+/// An item without a suffix (`Freeze`) or ending in `ControlGroup` names who
+/// may perform or change the thing; the `AdminGroup` item names who may
+/// change that rule.
+const ACTION_TAKERS_ITEMS: [(&str, ActionTakersItem); 26] = [
+    (
+        "ConventionsControlGroup",
+        TokenConfigurationChangeItem::ConventionsControlGroup,
+    ),
+    (
+        "ConventionsAdminGroup",
+        TokenConfigurationChangeItem::ConventionsAdminGroup,
+    ),
+    (
+        "MaxSupplyControlGroup",
+        TokenConfigurationChangeItem::MaxSupplyControlGroup,
+    ),
+    (
+        "MaxSupplyAdminGroup",
+        TokenConfigurationChangeItem::MaxSupplyAdminGroup,
+    ),
+    (
+        "PerpetualDistributionControlGroup",
+        TokenConfigurationChangeItem::PerpetualDistributionControlGroup,
+    ),
+    (
+        "PerpetualDistributionAdminGroup",
+        TokenConfigurationChangeItem::PerpetualDistributionAdminGroup,
+    ),
+    (
+        "NewTokensDestinationIdentityControlGroup",
+        TokenConfigurationChangeItem::NewTokensDestinationIdentityControlGroup,
+    ),
+    (
+        "NewTokensDestinationIdentityAdminGroup",
+        TokenConfigurationChangeItem::NewTokensDestinationIdentityAdminGroup,
+    ),
+    (
+        "MintingAllowChoosingDestinationControlGroup",
+        TokenConfigurationChangeItem::MintingAllowChoosingDestinationControlGroup,
+    ),
+    (
+        "MintingAllowChoosingDestinationAdminGroup",
+        TokenConfigurationChangeItem::MintingAllowChoosingDestinationAdminGroup,
+    ),
+    ("ManualMinting", TokenConfigurationChangeItem::ManualMinting),
+    (
+        "ManualMintingAdminGroup",
+        TokenConfigurationChangeItem::ManualMintingAdminGroup,
+    ),
+    ("ManualBurning", TokenConfigurationChangeItem::ManualBurning),
+    (
+        "ManualBurningAdminGroup",
+        TokenConfigurationChangeItem::ManualBurningAdminGroup,
+    ),
+    ("Freeze", TokenConfigurationChangeItem::Freeze),
+    (
+        "FreezeAdminGroup",
+        TokenConfigurationChangeItem::FreezeAdminGroup,
+    ),
+    ("Unfreeze", TokenConfigurationChangeItem::Unfreeze),
+    (
+        "UnfreezeAdminGroup",
+        TokenConfigurationChangeItem::UnfreezeAdminGroup,
+    ),
+    (
+        "DestroyFrozenFunds",
+        TokenConfigurationChangeItem::DestroyFrozenFunds,
+    ),
+    (
+        "DestroyFrozenFundsAdminGroup",
+        TokenConfigurationChangeItem::DestroyFrozenFundsAdminGroup,
+    ),
+    (
+        "EmergencyAction",
+        TokenConfigurationChangeItem::EmergencyAction,
+    ),
+    (
+        "EmergencyActionAdminGroup",
+        TokenConfigurationChangeItem::EmergencyActionAdminGroup,
+    ),
+    (
+        "MarketplaceTradeModeControlGroup",
+        TokenConfigurationChangeItem::MarketplaceTradeModeControlGroup,
+    ),
+    (
+        "MarketplaceTradeModeAdminGroup",
+        TokenConfigurationChangeItem::MarketplaceTradeModeAdminGroup,
+    ),
+    (
+        "MinimumPoolNotesForOutgoingControlGroup",
+        TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingControlGroup,
+    ),
+    (
+        "MinimumPoolNotesForOutgoingAdminGroup",
+        TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingAdminGroup,
+    ),
+];
 
 unsafe fn decode_change_item(
     tag: u8,
@@ -31,13 +153,136 @@ unsafe fn decode_change_item(
     match tag {
         TAG_MAX_SUPPLY => decode_max_supply_payload(payload_json),
         TAG_MARKETPLACE_TRADE_MODE => decode_marketplace_trade_mode_payload(payload_json),
-        other => Err(PlatformWalletFFIResult::err(
+        TAG_NEW_TOKENS_DESTINATION_IDENTITY => {
+            let (item, field) = ("NewTokensDestinationIdentity", "identityId");
+            let identity: Option<Identifier> =
+                serde_json::from_value(payload_field(payload_json, item, field)?)
+                    .map_err(|e| invalid_payload_field(item, field, e))?;
+            Ok(TokenConfigurationChangeItem::NewTokensDestinationIdentity(
+                identity,
+            ))
+        }
+        TAG_MINTING_ALLOW_CHOOSING_DESTINATION => {
+            let (item, field) = ("MintingAllowChoosingDestination", "allow");
+            let allow: bool = serde_json::from_value(payload_field(payload_json, item, field)?)
+                .map_err(|e| invalid_payload_field(item, field, e))?;
+            Ok(TokenConfigurationChangeItem::MintingAllowChoosingDestination(allow))
+        }
+        TAG_MAIN_CONTROL_GROUP => {
+            let (item, field) = ("MainControlGroup", "groupPosition");
+            let position: Option<GroupContractPosition> =
+                serde_json::from_value(payload_field(payload_json, item, field)?)
+                    .map_err(|e| invalid_payload_field(item, field, e))?;
+            Ok(TokenConfigurationChangeItem::MainControlGroup(position))
+        }
+        TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING => {
+            let minimum = decode_minimum_pool_notes_payload(payload_json)?;
+            Ok(TokenConfigurationChangeItem::MinimumPoolNotesForOutgoing(
+                minimum,
+            ))
+        }
+        other => {
+            let action_takers_item = other
+                .checked_sub(TAG_FIRST_ACTION_TAKERS_ITEM)
+                .and_then(|index| ACTION_TAKERS_ITEMS.get(usize::from(index)));
+            match action_takers_item {
+                Some((item, variant)) => {
+                    Ok(variant(decode_action_takers_payload(payload_json, item)?))
+                }
+                None => Err(PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                    format!("change_item_tag {other} not yet supported by FFI (tags 0 to 31 are wired in this release)"),
+                )),
+            }
+        }
+    }
+}
+
+/// Decode `{"actionTakers":<takers>}` for change item `item`, where
+/// `<takers>` is dpp's JSON form of an `AuthorizedActionTakers`:
+/// `{"$type":"noOne"}`, `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
+/// `{"$type":"identity","identity":"<base58>"}` or
+/// `{"$type":"group","position":<u16>}`.
+///
+/// Whether the takers may be set (the rule allows `noOne`, the identity or
+/// group exists, the signer administers the rule) is Platform's decision.
+unsafe fn decode_action_takers_payload(
+    payload_json: *const c_char,
+    item: &str,
+) -> Result<AuthorizedActionTakers, PlatformWalletFFIResult> {
+    let field = "actionTakers";
+    // Through text, not `serde_json::from_value`: dpp's deserializer for the
+    // tagged form is written against a JSON text.
+    let takers = payload_field(payload_json, item, field)?.to_string();
+    serde_json::from_str(&takers).map_err(|e| invalid_payload_field(item, field, e))
+}
+
+/// The value of `field` in the payload object of change item `item`. The
+/// caller decodes it with the JSON form dpp gives the value; whether Platform
+/// accepts the value (the identity or group exists, the signer may make the
+/// change) is Platform's decision, not made here.
+///
+/// A null `payload_json` is `ErrorNullPointer`, text that is not JSON is
+/// `ErrorDeserialization`, and a payload without `field` is
+/// `ErrorInvalidParameter`. A `field` that is present and JSON `null` is
+/// returned as `Value::Null`, for the items whose value may be removed.
+unsafe fn payload_field(
+    payload_json: *const c_char,
+    item: &str,
+    field: &str,
+) -> Result<Value, PlatformWalletFFIResult> {
+    if payload_json.is_null() {
+        return Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorNullPointer,
+            format!("change_item_payload_json is null (expected JSON object for {item})"),
+        ));
+    }
+    let payload_str = CStr::from_ptr(payload_json).to_str()?;
+    let mut parsed: Value = serde_json::from_str(payload_str)?;
+    match parsed.get_mut(field) {
+        Some(value) => Ok(value.take()),
+        None => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!(
-                "change_item_tag {other} not yet supported by FFI (only MaxSupply = 0 and MarketplaceTradeMode = 1 are wired in this release)"
-            ),
+            format!("{item} payload missing required field '{field}'"),
         )),
     }
+}
+
+/// The `ErrorInvalidParameter` for a `field` of change item `item`'s payload
+/// that dpp's JSON form of the value does not accept.
+fn invalid_payload_field(
+    item: &str,
+    field: &str,
+    error: serde_json::Error,
+) -> PlatformWalletFFIResult {
+    PlatformWalletFFIResult::err(
+        PlatformWalletFFIResultCode::ErrorInvalidParameter,
+        format!("'{field}' of the {item} payload is not valid: {error}"),
+    )
+}
+
+/// Decode `{"minimumPoolNotes":"<u64>"}`. The count is a decimal string, like
+/// `newMaxSupply`, so a host whose JSON numbers are doubles sends it exactly.
+unsafe fn decode_minimum_pool_notes_payload(
+    payload_json: *const c_char,
+) -> Result<u64, PlatformWalletFFIResult> {
+    let value = payload_field(
+        payload_json,
+        "MinimumPoolNotesForOutgoing",
+        "minimumPoolNotes",
+    )?;
+    let Value::String(text) = value else {
+        return Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "'minimumPoolNotes' must be a string-encoded u64",
+        ));
+    };
+    text.parse::<u64>().map_err(|e| {
+        PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!("'minimumPoolNotes' is not a valid u64: {e}"),
+        )
+    })
 }
 
 /// Decode `{"tradeMode":"Tradeable"}` or `{"tradeMode":"NotTradeable"}`, the
@@ -168,6 +413,19 @@ fn outcome_json(
 ///   to remove the cap.
 /// - `1`, marketplace trade mode: `{"tradeMode":"Tradeable"}` or
 ///   `{"tradeMode":"NotTradeable"}`.
+/// - `2`, new tokens destination identity: `{"identityId":"<base58>"}`, or
+///   `{"identityId":null}` to remove it.
+/// - `3`, minting allow choosing destination: `{"allow":true}` or
+///   `{"allow":false}`.
+/// - `4`, main control group: `{"groupPosition":<u16>}`, or
+///   `{"groupPosition":null}` to remove it.
+/// - `5`, minimum pool notes for outgoing: `{"minimumPoolNotes":"<u64>"}`.
+/// - `6` to `31`, who may perform or change a thing and who may change that
+///   rule, in the order of `ACTION_TAKERS_ITEMS`: pass
+///   `{"actionTakers":<takers>}`, where `<takers>` is one of
+///   `{"$type":"noOne"}`, `{"$type":"contractOwner"}`,
+///   `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
+///   or `{"$type":"group","position":<u16>}`.
 ///
 /// # Safety
 /// - `out_json` must be a writable `*mut *mut c_char`. On success it receives
@@ -246,6 +504,7 @@ pub unsafe extern "C" fn platform_wallet_token_update_config_and_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::platform_value::string_encoding::Encoding;
     use dpp::tests::fixtures::get_data_contract_fixture;
 
     #[test]
@@ -369,6 +628,298 @@ mod tests {
             match result {
                 Err(r) if r.code == PlatformWalletFFIResultCode::ErrorNullPointer => {}
                 other => panic!("expected ErrorNullPointer, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_a_new_tokens_destination_identity_and_its_removal() {
+        unsafe {
+            let id = Identifier::from([7u8; 32]);
+            let payload = cstr(&json!({ "identityId": id }).to_string());
+            assert_eq!(
+                decode_change_item(TAG_NEW_TOKENS_DESTINATION_IDENTITY, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::NewTokensDestinationIdentity(Some(id))
+            );
+
+            let payload = cstr(r#"{"identityId":null}"#);
+            assert_eq!(
+                decode_change_item(TAG_NEW_TOKENS_DESTINATION_IDENTITY, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::NewTokensDestinationIdentity(None)
+            );
+        }
+    }
+
+    #[test]
+    fn should_decode_minting_allow_choosing_destination() {
+        unsafe {
+            for allow in [true, false] {
+                let payload = cstr(&format!(r#"{{"allow":{allow}}}"#));
+                assert_eq!(
+                    decode_change_item(TAG_MINTING_ALLOW_CHOOSING_DESTINATION, payload.as_ptr())
+                        .unwrap(),
+                    TokenConfigurationChangeItem::MintingAllowChoosingDestination(allow)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_a_main_control_group_and_its_removal() {
+        unsafe {
+            let payload = cstr(r#"{"groupPosition":65535}"#);
+            assert_eq!(
+                decode_change_item(TAG_MAIN_CONTROL_GROUP, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::MainControlGroup(Some(u16::MAX))
+            );
+
+            let payload = cstr(r#"{"groupPosition":null}"#);
+            assert_eq!(
+                decode_change_item(TAG_MAIN_CONTROL_GROUP, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::MainControlGroup(None)
+            );
+        }
+    }
+
+    #[test]
+    fn should_decode_minimum_pool_notes_for_outgoing_over_the_full_u64_range() {
+        unsafe {
+            let payload = cstr(r#"{"minimumPoolNotes":"18446744073709551615"}"#);
+            assert_eq!(
+                decode_change_item(TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::MinimumPoolNotesForOutgoing(u64::MAX)
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_simple_value_payload_it_cannot_read() {
+        unsafe {
+            for (tag, payload) in [
+                (TAG_NEW_TOKENS_DESTINATION_IDENTITY, r#"{}"#),
+                (
+                    TAG_NEW_TOKENS_DESTINATION_IDENTITY,
+                    r#"{"identityId":"not an identifier"}"#,
+                ),
+                (TAG_NEW_TOKENS_DESTINATION_IDENTITY, r#"{"identityId":7}"#),
+                (TAG_MINTING_ALLOW_CHOOSING_DESTINATION, r#"{}"#),
+                (TAG_MINTING_ALLOW_CHOOSING_DESTINATION, r#"{"allow":"yes"}"#),
+                (TAG_MINTING_ALLOW_CHOOSING_DESTINATION, r#"{"allow":null}"#),
+                (TAG_MAIN_CONTROL_GROUP, r#"{}"#),
+                (TAG_MAIN_CONTROL_GROUP, r#"{"groupPosition":65536}"#),
+                (TAG_MAIN_CONTROL_GROUP, r#"{"groupPosition":-1}"#),
+                (TAG_MAIN_CONTROL_GROUP, r#"{"groupPosition":"2"}"#),
+                (TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING, r#"{}"#),
+                (
+                    TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING,
+                    r#"{"minimumPoolNotes":10}"#,
+                ),
+                (
+                    TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING,
+                    r#"{"minimumPoolNotes":null}"#,
+                ),
+                (
+                    TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING,
+                    r#"{"minimumPoolNotes":"-1"}"#,
+                ),
+            ] {
+                let c_payload = cstr(payload);
+                match decode_change_item(tag, c_payload.as_ptr()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorInvalidParameter => {}
+                    other => {
+                        panic!("tag {tag} {payload}: expected ErrorInvalidParameter, got {other:?}")
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_null_or_malformed_simple_value_payload() {
+        unsafe {
+            for tag in [
+                TAG_NEW_TOKENS_DESTINATION_IDENTITY,
+                TAG_MINTING_ALLOW_CHOOSING_DESTINATION,
+                TAG_MAIN_CONTROL_GROUP,
+                TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING,
+            ] {
+                match decode_change_item(tag, std::ptr::null()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorNullPointer => {}
+                    other => panic!("tag {tag}: expected ErrorNullPointer, got {other:?}"),
+                }
+                let payload = cstr("not json");
+                match decode_change_item(tag, payload.as_ptr()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorDeserialization => {}
+                    other => panic!("tag {tag}: expected ErrorDeserialization, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_every_action_takers_item_under_its_tag() {
+        let expected: [TokenConfigurationChangeItem; 26] = [
+            TokenConfigurationChangeItem::ConventionsControlGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::ConventionsAdminGroup(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::MaxSupplyControlGroup(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::MaxSupplyAdminGroup(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::PerpetualDistributionControlGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::PerpetualDistributionAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::NewTokensDestinationIdentityControlGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::NewTokensDestinationIdentityAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::MintingAllowChoosingDestinationControlGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::MintingAllowChoosingDestinationAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::ManualMinting(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::ManualMintingAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::ManualBurning(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::ManualBurningAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::Freeze(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::FreezeAdminGroup(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::Unfreeze(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::UnfreezeAdminGroup(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::DestroyFrozenFunds(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::DestroyFrozenFundsAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::EmergencyAction(AuthorizedActionTakers::MainGroup),
+            TokenConfigurationChangeItem::EmergencyActionAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::MarketplaceTradeModeControlGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::MarketplaceTradeModeAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingControlGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+            TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingAdminGroup(
+                AuthorizedActionTakers::MainGroup,
+            ),
+        ];
+        unsafe {
+            let payload = cstr(r#"{"actionTakers":{"$type":"mainGroup"}}"#);
+            for (tag, expected) in (6u8..=31).zip(expected) {
+                assert_eq!(
+                    decode_change_item(tag, payload.as_ptr()).unwrap(),
+                    expected,
+                    "tag {tag}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_every_form_of_action_takers() {
+        let identity = Identifier::from([7u8; 32]);
+        let identity_payload = format!(
+            r#"{{"actionTakers":{{"$type":"identity","identity":"{}"}}}}"#,
+            identity.to_string(Encoding::Base58)
+        );
+        unsafe {
+            for (payload, takers) in [
+                (
+                    r#"{"actionTakers":{"$type":"noOne"}}"#,
+                    AuthorizedActionTakers::NoOne,
+                ),
+                (
+                    r#"{"actionTakers":{"$type":"contractOwner"}}"#,
+                    AuthorizedActionTakers::ContractOwner,
+                ),
+                (
+                    r#"{"actionTakers":{"$type":"mainGroup"}}"#,
+                    AuthorizedActionTakers::MainGroup,
+                ),
+                (
+                    identity_payload.as_str(),
+                    AuthorizedActionTakers::Identity(identity),
+                ),
+                (
+                    r#"{"actionTakers":{"$type":"group","position":65535}}"#,
+                    AuthorizedActionTakers::Group(65535),
+                ),
+            ] {
+                let c_payload = cstr(payload);
+                assert_eq!(
+                    decode_change_item(TAG_FIRST_ACTION_TAKERS_ITEM + 14, c_payload.as_ptr())
+                        .unwrap(),
+                    TokenConfigurationChangeItem::Freeze(takers),
+                    "{payload}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_an_action_takers_payload_it_cannot_read() {
+        unsafe {
+            for payload in [
+                r#"{}"#,
+                r#"{"actionTakers":null}"#,
+                r#"{"actionTakers":"contractOwner"}"#,
+                r#"{"actionTakers":{}}"#,
+                r#"{"actionTakers":{"$type":"everyone"}}"#,
+                r#"{"actionTakers":{"$type":"identity"}}"#,
+                r#"{"actionTakers":{"$type":"identity","identity":"not an identifier"}}"#,
+                r#"{"actionTakers":{"$type":"group"}}"#,
+                r#"{"actionTakers":{"$type":"group","position":65536}}"#,
+            ] {
+                let c_payload = cstr(payload);
+                for tag in [6u8, 31] {
+                    match decode_change_item(tag, c_payload.as_ptr()) {
+                        Err(r) if r.code == PlatformWalletFFIResultCode::ErrorInvalidParameter => {}
+                        other => panic!(
+                            "tag {tag} {payload}: expected ErrorInvalidParameter, got {other:?}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_null_or_malformed_action_takers_payload() {
+        unsafe {
+            for tag in [6u8, 31] {
+                match decode_change_item(tag, std::ptr::null()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorNullPointer => {}
+                    other => panic!("tag {tag}: expected ErrorNullPointer, got {other:?}"),
+                }
+                let payload = cstr("not json");
+                match decode_change_item(tag, payload.as_ptr()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorDeserialization => {}
+                    other => panic!("tag {tag}: expected ErrorDeserialization, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_the_first_tag_past_the_action_takers_items() {
+        unsafe {
+            let payload = cstr(r#"{"actionTakers":{"$type":"mainGroup"}}"#);
+            match decode_change_item(32, payload.as_ptr()) {
+                Err(r) if r.code == PlatformWalletFFIResultCode::ErrorInvalidParameter => {}
+                other => panic!("expected ErrorInvalidParameter for tag 32, got {other:?}"),
             }
         }
     }
