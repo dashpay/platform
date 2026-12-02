@@ -89,27 +89,26 @@ use super::*;
 impl IdentityWallet {
     /// Register caller-built keys with explicit CRITICAL or HIGH omissions.
     /// The allowance stays with the keys through operation-time validation.
+    /// `core` signs the asset lock.
     #[expect(clippy::too_many_arguments, reason = "explicit key allowance")]
     pub async fn register_identity_with_funding_and_custom_keys(
         &self,
         funding: AssetLockFunding,
-        index: u32,
+        identity_index: u32,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
         allow_missing_levels: &[SecurityLevel],
         signer: &impl Signer<IdentityPublicKey>,
-        core_signer: &(impl ExtendedPubKeySigner + Send + Sync),
+        core: &(impl ExtendedPubKeySigner + Send + Sync),
         settings: Option<PutSettings>,
     ) -> Result<Identity, PlatformWalletError> {
         let keys = self
             .prepare_creation_keys(keys, allow_missing_levels)
             .await?;
-        self.register_identity_with_funding(funding, index, keys, signer, core_signer, settings)
+        self.register_identity_with_funding(funding, identity_index, keys, signer, core, settings)
             .await
     }
 
     /// Register a new asset-lock-funded identity on Platform.
-    ///
-    /// Uses the default wallet key requirements for asset-lock funding:
     ///
     /// 1. Pre-flight — `keys` passed [`Self::identity_creation_keys`]
     ///    (an AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, with

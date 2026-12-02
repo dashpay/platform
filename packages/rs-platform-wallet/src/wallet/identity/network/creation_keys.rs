@@ -212,7 +212,7 @@ pub enum IdentityCreationKeysError {
     #[error("key id 0 must be an AUTHENTICATION key at MASTER security level that can sign state transitions")]
     KeyZeroNotMasterAuthentication,
     /// Only CRITICAL and HIGH may be omitted by request.
-    #[error("the AUTHENTICATION key requirement at {0} cannot be waived")]
+    #[error("only CRITICAL and HIGH authentication keys can be omitted, not {0}")]
     CannotWaiveAuthenticationLevel(SecurityLevel),
     /// The key set has no AUTHENTICATION key that can sign at this security level.
     #[error("a new identity must have an AUTHENTICATION key at {security_level:?} security level that can sign state transitions")]
@@ -260,24 +260,25 @@ fn join_consensus_errors(errors: &[ConsensusError]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentityCreationKeys {
     keys: BTreeMap<KeyID, IdentityPublicKey>,
-    policy: IdentityCreationKeyPolicy,
+    policy: Vec<SecurityLevel>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-struct IdentityCreationKeyPolicy(Vec<SecurityLevel>);
-
 impl IdentityCreationKeys {
+    /// Validate a non-empty set with each key under its own ID and no disabled
+    /// or expired keys. Key 0 must be a MASTER AUTHENTICATION key that can
+    /// sign state transitions. CRITICAL and HIGH each need a signing AUTHENTICATION
+    /// key unless listed in `policy`. Then check key-format activation and DPP
+    /// creation structure at `platform_version`.
     fn validate(
         keys: BTreeMap<KeyID, IdentityPublicKey>,
-        policy: IdentityCreationKeyPolicy,
+        policy: Vec<SecurityLevel>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, IdentityCreationKeysError> {
-        for &level in &policy.0 {
-            if !matches!(level, SecurityLevel::CRITICAL | SecurityLevel::HIGH) {
-                return Err(IdentityCreationKeysError::CannotWaiveAuthenticationLevel(
-                    level,
-                ));
-            }
+        let waivable = [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
+        if let Some(&level) = policy.iter().find(|level| !waivable.contains(level)) {
+            return Err(IdentityCreationKeysError::CannotWaiveAuthenticationLevel(
+                level,
+            ));
         }
         if keys.is_empty() {
             return Err(IdentityCreationKeysError::Empty);
@@ -308,7 +309,7 @@ impl IdentityCreationKeys {
                     && key.security_level() == security_level
                     && key.key_type().can_sign_state_transitions()
             });
-            if !present && !policy.0.contains(&security_level) {
+            if !present && !policy.contains(&security_level) {
                 return Err(IdentityCreationKeysError::MissingAuthenticationKey { security_level });
             }
         }
@@ -486,7 +487,7 @@ impl IdentityWallet {
         keys: BTreeMap<KeyID, IdentityPublicKey>,
         allow_missing_levels: &[SecurityLevel],
     ) -> Result<IdentityCreationKeys, PlatformWalletError> {
-        let policy = IdentityCreationKeyPolicy(allow_missing_levels.to_vec());
+        let policy = allow_missing_levels.to_vec();
         match IdentityCreationKeys::validate(keys.clone(), policy.clone(), self.sdk.version()) {
             Err(IdentityCreationKeysError::InactiveKeyFormat {
                 protocol_version,
@@ -558,7 +559,7 @@ impl IdentityCreationKeys {
         keys: BTreeMap<KeyID, IdentityPublicKey>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, IdentityCreationKeysError> {
-        Self::validate(keys, IdentityCreationKeyPolicy::default(), platform_version)
+        Self::validate(keys, Vec::new(), platform_version)
     }
 }
 
@@ -936,7 +937,7 @@ mod tests {
                     &wallet,
                     IdentityCreationKeys {
                         keys,
-                        policy: IdentityCreationKeyPolicy::default(),
+                        policy: Vec::new(),
                     },
                 )
                 .await;
@@ -1232,7 +1233,7 @@ mod tests {
         // A key set can expire after it has passed the factory pre-flight.
         let keys = IdentityCreationKeys {
             keys: keys_with_expiring_high_key(Some(0)),
-            policy: IdentityCreationKeyPolicy::default(),
+            policy: Vec::new(),
         };
         let error = wallet
             .identity()

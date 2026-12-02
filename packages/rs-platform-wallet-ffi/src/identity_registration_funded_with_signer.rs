@@ -96,8 +96,15 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
     })
 }
 
-/// Register caller-built keys. A non-null `out_point` selects a tracked lock
-/// instead of wallet balance, ignoring `amount_duffs` and `account_index`.
+/// Register caller-built keys with asset-lock funding. A non-null `out_point`
+/// resumes a tracked lock, ignores `amount_duffs` and `account_index`, and refuses
+/// invitation vouchers. With a null `out_point`, `account_index` pools wallet accounts
+/// as in [`platform_wallet_register_identity_with_funding_signer`].
+///
+/// `allow_missing_levels` lists up to four AUTHENTICATION levels the keys may omit.
+/// Only 1 (CRITICAL) and 2 (HIGH) are accepted. MASTER (0), MEDIUM (3), other values
+/// and counts above four return `ErrorInvalidParameter`. An empty list requires
+/// all three levels (MASTER, CRITICAL and HIGH).
 ///
 /// # Safety
 /// See [`platform_wallet_register_identity_with_funding_signer`]. A non-null `out_point`
@@ -133,13 +140,11 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_custom_keys_sign
             check_ptr!(allow_missing_levels);
             slice::from_raw_parts(allow_missing_levels, allow_missing_levels_count)
         };
-        let levels = bytes
+        let levels = unwrap_result_or_return!(bytes
             .iter()
-            .copied()
-            .map(SecurityLevel::try_from)
-            .collect::<Result<_, _>>();
-        let levels =
-            unwrap_result_or_return!(levels.map_err(|error| PlatformWalletFFIResult::err(
+            .map(|&level| SecurityLevel::try_from(level))
+            .collect::<Result<_, _>>()
+            .map_err(|error| PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 format!("allow_missing_levels: {error}"),
             )));
@@ -197,10 +202,10 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
         );
     }
 
-    let keys_map = unwrap_result_or_return!(decode_identity_pubkeys(
-        identity_pubkeys,
-        identity_pubkeys_count
-    ));
+    let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
     // Round-trip both handles through `usize` so the spawned future's
     // capture is `Send + 'static` — same pattern used by the existing
     // address-signer FFI (raw pointers are `!Send`, `usize` isn't).
@@ -722,6 +727,7 @@ mod creation_keys_wiring_tests {
         });
         assert_eq!(code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
         assert!(message.contains("HIGH"), "unexpected message: {message}");
+        assert_eq!(resolver_calls.load(Ordering::Relaxed), 0);
     }
 
     struct TestSigners<'a> {
@@ -914,6 +920,7 @@ mod creation_keys_wiring_tests {
                 &mut out_handle,
             )
         });
+        assert_eq!(resolver_calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
