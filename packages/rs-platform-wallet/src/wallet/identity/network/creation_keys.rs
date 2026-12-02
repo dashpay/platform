@@ -1305,7 +1305,14 @@ mod tests {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         for keys in invalid_bound_key_sets() {
             // Simulate an owned set crossing from a wallet that admitted it earlier.
-            assert_stale_keys_refused_at_write(&wallet, IdentityCreationKeys { keys }).await;
+            assert_stale_keys_refused_at_write(
+                &wallet,
+                IdentityCreationKeys {
+                    keys,
+                    policy: Vec::new(),
+                },
+            )
+            .await;
         }
     }
 
