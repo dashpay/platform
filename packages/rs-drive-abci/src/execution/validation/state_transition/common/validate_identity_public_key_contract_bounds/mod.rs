@@ -14,6 +14,7 @@ use drive::grovedb::TransactionArg;
 pub mod v0;
 pub mod v1;
 pub mod v2;
+mod v3;
 
 /// Validates the contract bounds attached to each public key in `identity_public_keys_with_witness`.
 ///
@@ -66,9 +67,18 @@ pub(crate) fn validate_identity_public_keys_contract_bounds(
             execution_context,
             platform_version,
         ),
+        3 => v3::validate_identity_public_keys_contract_bounds_v3(
+            identity_id,
+            identity_public_keys_with_witness,
+            drive,
+            epoch,
+            transaction,
+            execution_context,
+            platform_version,
+        ),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "validate_identity_public_keys_contract_bounds".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 2, 3],
             received: version,
         })),
     }
@@ -87,6 +97,7 @@ mod tests {
     use super::v1::validate_identity_public_keys_contract_bounds_v1;
     use super::v2::validate_identity_public_keys_contract_bounds_v2;
     use super::validate_identity_public_keys_contract_bounds;
+    use crate::error::Error;
     use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -96,17 +107,23 @@ mod tests {
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::block::epoch::Epoch;
+    use dpp::consensus::basic::identity::InvalidIdentityPublicKeySecurityLevelError;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::DataContractFactory;
+    use dpp::data_contracts::SystemDataContract;
     use dpp::identifier::Identifier;
     use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dpp::platform_value::{platform_value, BinaryData};
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
+    use dpp::ProtocolError;
+    use std::collections::BTreeMap;
 
     /// Document type with decryption bounds set and encryption bounds unset — exactly the
     /// asymmetric case the v0 bug mishandled.
@@ -452,26 +469,13 @@ mod tests {
     }
 
     /// Covers the integration this PR is wiring up — that the public dispatcher actually
-    /// routes legacy bounds through v1 under `PlatformVersion::latest()` (which sets the bounds-validator
-    /// version field to 2) and that the `epoch` parameter is forwarded through. If the
+    /// routes legacy bounds through v1 under `PlatformVersion::latest()` and that the
+    /// `epoch` parameter is forwarded through. If the
     /// dispatcher were accidentally routing to v0 — which has the DECRYPTION-branch bug —
     /// the assertion below would flip from `is_valid` to invalid.
     #[test]
     fn dispatcher_preserves_v1_encryption_rules_at_latest_platform_version() {
         let platform_version = PlatformVersion::latest();
-        // Sanity: `latest` should select v2 of the bounds validator.
-        assert_eq!(
-            platform_version
-                .drive_abci
-                .validation_and_processing
-                .state_transitions
-                .common_validation_methods
-                .validate_identity_public_key_contract_bounds,
-            2,
-            "test premise: latest platform version is expected to select v2; \
-             update this test if the version field moves"
-        );
-
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -809,5 +813,244 @@ mod tests {
             }
         }
         assert_eq!(billed_reads(&execution_context), 0);
+    }
+    #[test]
+    fn should_use_shared_bounds_only_after_pv15() {
+        let mut version = PlatformVersion::get(15).unwrap().clone();
+        // A historical replay must not invoke the new method, even if its slot is invalid.
+        version
+            .dpp
+            .state_transition_method_versions
+            .public_key_in_creation_methods
+            .validate_contract_bounds = Some(255);
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let key: IdentityPublicKeyInCreation = IdentityPublicKeyInCreationV0 {
+            id: 7,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: Some(ContractBounds::SingleContract { id: [1; 32].into() }),
+            ..Default::default()
+        }
+        .into();
+        let mut context =
+            StateTransitionExecutionContext::default_for_platform_version(&version).unwrap();
+        let result = validate_identity_public_keys_contract_bounds(
+            [2; 32].into(),
+            std::slice::from_ref(&key),
+            &platform.drive,
+            &Epoch::new(0).unwrap(),
+            None,
+            &mut context,
+            &version,
+        )
+        .unwrap();
+        assert_eq!(
+            result.errors,
+            vec![InvalidIdentityPublicKeySecurityLevelError::new(
+                7,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                Some(vec![
+                    SecurityLevel::CRITICAL,
+                    SecurityLevel::HIGH,
+                    SecurityLevel::MEDIUM
+                ]),
+            )
+            .into()]
+        );
+        assert!(context.operations_slice().is_empty());
+
+        let mut version = PlatformVersion::latest().clone();
+        version
+            .dpp
+            .state_transition_method_versions
+            .public_key_in_creation_methods
+            .validate_contract_bounds = Some(255);
+        let error = validate_identity_public_keys_contract_bounds(
+            [2; 32].into(),
+            &[key],
+            &platform.drive,
+            &Epoch::new(0).unwrap(),
+            None,
+            &mut context,
+            &version,
+        )
+        .expect_err("PV16 must use the shared DPP method");
+        assert!(
+            matches!(error, Error::Protocol(ProtocolError::UnknownVersionMismatch {
+            method, received: 255, ..
+        }) if method == "IdentityPublicKeyInCreation::validate_contract_bounds")
+        );
+        assert!(context.operations_slice().is_empty());
+    }
+
+    #[test]
+    fn should_preserve_contract_bounds_errors_operations_and_fees() {
+        let version = PlatformVersion::latest();
+        let group_id = Identifier::from([0x61; 32]);
+        // Separate identical stores preserve each path's cache history too.
+        let old_platform = platform_with_contract_group(group_id);
+        let new_platform = platform_with_contract_group(group_id);
+        let contract = build_contract_with_decryption_only_bounds(version);
+        let factory = DataContractFactory::new(version.protocol_version).unwrap();
+        let mut contracts = vec![contract];
+        for requirement in [0_u64, 1, 2] {
+            let schemas = platform_value!({
+                "note": {
+                    "type": "object",
+                    "requiresIdentityEncryptionBoundedKey": requirement,
+                    "requiresIdentityDecryptionBoundedKey": requirement,
+                    "properties": { "message": { "type": "string", "position": 0, "maxLength": 100_u32 } },
+                    "additionalProperties": false,
+                }
+            });
+            let config = platform_value!({
+                "requiresIdentityEncryptionBoundedKey": requirement,
+                "requiresIdentityDecryptionBoundedKey": requirement,
+            });
+            contracts.push(
+                factory
+                    .create_with_value_config(
+                        Identifier::from([0x72; 32]),
+                        requirement,
+                        schemas,
+                        Some(config),
+                        None,
+                    )
+                    .unwrap()
+                    .data_contract_owned(),
+            );
+        }
+        for platform in [&old_platform, &new_platform] {
+            for contract in &contracts {
+                platform
+                    .drive
+                    .apply_contract(contract, BlockInfo::default(), true, None, None, version)
+                    .unwrap();
+            }
+            // A competing unique document-bound key exercises the state error and key lookup fee.
+            let key = IdentityPublicKeyV0 {
+                id: 99,
+                key_type: KeyType::ECDSA_SECP256K1,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: contracts[0].id(),
+                    document_type_name: "note".into(),
+                }),
+                data: BinaryData::new(vec![2; 33]),
+                ..Default::default()
+            };
+            let identity = IdentityV0 {
+                id: Identifier::from([0x42; 32]),
+                public_keys: BTreeMap::from([(99, key.into())]),
+                balance: 0,
+                revision: 0,
+            }
+            .into();
+            platform
+                .drive
+                .add_new_identity(identity, false, &BlockInfo::default(), true, None, version)
+                .unwrap();
+        }
+        let old_version = PlatformVersion::get(15).unwrap();
+        let new_version = version;
+        let absent = Identifier::from([0x99; 32]);
+        let mut bounds = vec![None];
+        for id in [absent, SystemDataContract::Dashpay.id()]
+            .into_iter()
+            .chain(contracts.iter().map(|contract| contract.id()))
+        {
+            bounds.push(Some(ContractBounds::SingleContract { id }));
+            for name in ["note", "contactRequest", "absent"] {
+                bounds.push(Some(ContractBounds::SingleContractDocumentType {
+                    id,
+                    document_type_name: name.into(),
+                }));
+            }
+        }
+        for id in [group_id, absent] {
+            bounds.push(Some(ContractBounds::ContractGroup { id }));
+        }
+        let epoch = Epoch::new(0).unwrap();
+        let identity_id = Identifier::from([0x42; 32]);
+        let mut mixed = Vec::new();
+        for purpose in [
+            Purpose::AUTHENTICATION,
+            Purpose::ENCRYPTION,
+            Purpose::DECRYPTION,
+            Purpose::TRANSFER,
+            Purpose::SYSTEM,
+            Purpose::VOTING,
+            Purpose::OWNER,
+        ] {
+            for security_level in [
+                SecurityLevel::MASTER,
+                SecurityLevel::CRITICAL,
+                SecurityLevel::HIGH,
+                SecurityLevel::MEDIUM,
+            ] {
+                for bound in &bounds {
+                    let key: IdentityPublicKeyInCreation = IdentityPublicKeyInCreationV0 {
+                        id: mixed.len() as u32,
+                        key_type: KeyType::ECDSA_SECP256K1,
+                        purpose,
+                        security_level,
+                        contract_bounds: bound.clone(),
+                        read_only: false,
+                        data: BinaryData::new(vec![1; 33]),
+                        signature: BinaryData::default(),
+                    }
+                    .into();
+                    mixed.push(key);
+                }
+            }
+        }
+        assert_eq!(mixed.len(), 756);
+        // Individual cases catch precedence within a key; the batch pins ordering across keys.
+        let mut cases: Vec<&[IdentityPublicKeyInCreation]> = mixed.chunks(1).collect();
+        cases.push(&mixed);
+        for keys in cases {
+            let mut old_context =
+                StateTransitionExecutionContext::default_for_platform_version(version).unwrap();
+            let mut new_context = old_context.clone();
+            // Include existing operations to prove that validation appends without replacing them.
+            old_context.add_operation(ValidationOperation::DoubleSha256(1));
+            new_context.add_operation(ValidationOperation::DoubleSha256(1));
+            let old = validate_identity_public_keys_contract_bounds(
+                identity_id,
+                keys,
+                &old_platform.drive,
+                &epoch,
+                None,
+                &mut old_context,
+                old_version,
+            )
+            .unwrap();
+            let new = validate_identity_public_keys_contract_bounds(
+                identity_id,
+                keys,
+                &new_platform.drive,
+                &epoch,
+                None,
+                &mut new_context,
+                new_version,
+            )
+            .unwrap();
+            assert_eq!(new.errors, old.errors, "{keys:?}");
+            assert_eq!(new.data, old.data, "{keys:?}");
+            assert_eq!(
+                new_context.operations_slice(),
+                old_context.operations_slice(),
+                "{keys:?}"
+            );
+            assert_eq!(
+                new_context.fee_cost(version).unwrap(),
+                old_context.fee_cost(old_version).unwrap(),
+                "{keys:?}"
+            );
+        }
     }
 }

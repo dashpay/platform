@@ -5,7 +5,8 @@
 //! SDKs) register a new identity with. Hosts derive one key per slot and
 //! stamp the slot's role on it; they never decide the layout themselves.
 //!
-//! [`IdentityCreationKeys`] applies DPP's structure rules and rejects disabled or expired keys.
+//! [`IdentityCreationKeys`] applies DPP's structure and static contract-bounds rules and
+//! rejects disabled or expired keys.
 //! The wallet requires signing-capable AUTHENTICATION keys at MASTER, CRITICAL and HIGH.
 //! Callers of [`IdentityWallet::register_identity_with_funding_and_custom_keys`] can supply
 //! a raw map and explicitly omit CRITICAL or HIGH, or both.
@@ -231,7 +232,7 @@ pub enum IdentityCreationKeysError {
         /// Protocol versions that admit these key formats.
         active_range: RangeInclusive<ProtocolVersion>,
     },
-    /// Platform's identity-create structure validation refuses the key set.
+    /// Platform's identity-create structure or static contract-bounds validation refuses the key set.
     #[error(
         "Platform would refuse these identity keys: {}",
         join_consensus_errors(.errors)
@@ -240,7 +241,7 @@ pub enum IdentityCreationKeysError {
         /// Every consensus error the validation reported.
         errors: Vec<ConsensusError>,
     },
-    /// The structure validation could not run at this protocol version.
+    /// The structure or static contract-bounds validation could not run at this protocol version.
     #[error("could not validate the identity keys for this protocol version: {0}")]
     ValidationUnavailable(#[source] Box<ProtocolError>),
 }
@@ -259,7 +260,8 @@ fn join_consensus_errors(errors: &[ConsensusError]) -> String {
 /// the wallet's own protocol version. Creation writes revalidate against a pinned
 /// operation version before funding or signing. A caller-built set (for example one
 /// with `ECDSA_HASH160` keys) passes as long as it has the required
-/// authentication levels and Platform's structure validation accepts it.
+/// authentication levels and Platform's structure and static contract-bounds
+/// validation accepts it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentityCreationKeys {
     keys: BTreeMap<KeyID, IdentityPublicKey>,
@@ -270,8 +272,8 @@ impl IdentityCreationKeys {
     /// Validate a non-empty set with each key under its own ID and no disabled
     /// or expired keys. Key 0 must be a MASTER AUTHENTICATION key that can
     /// sign state transitions. CRITICAL and HIGH each need a signing AUTHENTICATION
-    /// key unless listed in `policy`. Then check key-format activation and DPP
-    /// creation structure at `platform_version`.
+    /// key unless listed in `policy`. Then check key-format activation, DPP
+    /// creation structure and static contract bounds at `platform_version`.
     fn validate(
         keys: BTreeMap<KeyID, IdentityPublicKey>,
         policy: Vec<SecurityLevel>,
@@ -337,6 +339,16 @@ impl IdentityCreationKeys {
             return Err(IdentityCreationKeysError::StructureRefused {
                 errors: validation.errors,
             });
+        }
+        let mut errors = Vec::new();
+        for key in &public_keys {
+            let validation = key
+                .validate_contract_bounds(platform_version)
+                .map_err(|e| IdentityCreationKeysError::ValidationUnavailable(Box::new(e)))?;
+            errors.extend(validation.errors);
+        }
+        if !errors.is_empty() {
+            return Err(IdentityCreationKeysError::StructureRefused { errors });
         }
         Ok(Self { keys, policy })
     }
@@ -1218,6 +1230,120 @@ mod tests {
         ));
     }
 
+    fn invalid_bound_key_sets() -> Vec<BTreeMap<KeyID, IdentityPublicKey>> {
+        let bounds = [
+            ContractBounds::SingleContract {
+                id: SystemDataContract::Dashpay.id(),
+            },
+            ContractBounds::SingleContractDocumentType {
+                id: SystemDataContract::Dashpay.id(),
+                document_type_name: "contactRequest".into(),
+            },
+            ContractBounds::ContractGroup {
+                id: SystemDataContract::Dashpay.id(),
+            },
+        ];
+        let mut cases = Vec::new();
+        for bound in bounds {
+            for id in [0, 3] {
+                let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+                let IdentityPublicKey::V0(key) = keys.get_mut(&id).unwrap() else {
+                    panic!("v0")
+                };
+                key.contract_bounds = Some(bound.clone());
+                cases.push(keys);
+            }
+        }
+        for id in [4, 5] {
+            let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentityWithDashPayKeys);
+            let IdentityPublicKey::V0(key) = keys.get_mut(&id).unwrap() else {
+                panic!("v0")
+            };
+            key.contract_bounds = Some(ContractBounds::ContractGroup {
+                id: SystemDataContract::Dashpay.id(),
+            });
+            cases.push(keys);
+        }
+        cases
+    }
+
+    #[test]
+    fn should_preserve_pv15_creation_preflight_without_static_bounds_checks() {
+        for keys in invalid_bound_key_sets() {
+            let accepted =
+                IdentityCreationKeys::new_identity(keys.clone(), PlatformVersion::get(15).unwrap())
+                    .expect("PV15 does not run static bounds preflight");
+            assert_eq!(accepted.into_keys(), keys);
+        }
+    }
+
+    #[test]
+    fn should_refuse_static_contract_bounds_in_creation_preflight() {
+        for keys in invalid_bound_key_sets() {
+            let expected: Vec<_> = keys
+                .values()
+                .flat_map(|key| {
+                    IdentityPublicKeyInCreation::from(key.clone())
+                        .validate_contract_bounds(PlatformVersion::latest())
+                        .unwrap()
+                        .errors
+                })
+                .collect();
+            assert!(!expected.is_empty());
+            assert_eq!(structure_errors(keys), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_static_contract_bounds_before_funding() {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("sdk");
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with_sdk(Arc::new(sdk), Arc::new(NoopTestPersister)).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        for keys in invalid_bound_key_sets() {
+            // Simulate an owned set crossing from a wallet that admitted it earlier.
+            assert_stale_keys_refused_at_write(
+                &wallet,
+                IdentityCreationKeys {
+                    keys,
+                    policy: Vec::new(),
+                },
+            )
+            .await;
+        }
+    }
+
+    #[test]
+    fn should_accept_valid_contract_bounds_in_creation_preflight() {
+        for bounds in [
+            ContractBounds::SingleContract {
+                id: SystemDataContract::Dashpay.id(),
+            },
+            ContractBounds::SingleContractDocumentType {
+                id: SystemDataContract::Dashpay.id(),
+                document_type_name: "profile".into(),
+            },
+            ContractBounds::ContractGroup {
+                id: SystemDataContract::Dashpay.id(),
+            },
+        ] {
+            let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+            let IdentityPublicKey::V0(key) = keys.get_mut(&1).unwrap() else {
+                panic!("v0")
+            };
+            key.contract_bounds = Some(bounds);
+            assert_eq!(
+                new_identity(keys.clone())
+                    .expect("valid bounds")
+                    .into_keys(),
+                keys
+            );
+        }
+    }
+
     fn keys_with_future_formats() -> Vec<BTreeMap<KeyID, IdentityPublicKey>> {
         let mut version_one = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
         let IdentityPublicKey::V0(key) = version_one.remove(&1).expect("critical key") else {
@@ -1233,6 +1359,7 @@ mod tests {
         else {
             panic!("layout uses V0 keys")
         };
+        group_key.purpose = Purpose::AUTHENTICATION;
         group_key.contract_bounds = Some(ContractBounds::ContractGroup {
             id: SystemDataContract::Dashpay.id(),
         });
