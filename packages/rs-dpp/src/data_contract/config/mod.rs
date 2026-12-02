@@ -31,7 +31,9 @@ use v0::{DataContractConfigGettersV0, DataContractConfigSettersV0, DataContractC
 
 /// A contract's config, by format version. Every serde read of one goes through
 /// [`DataContractConfigWire`], which refuses a non-null `roles` key below format 3, as the
-/// contract's value readers do, rather than reading the config without its roles.
+/// contract's value readers do, rather than reading the config without its roles. Consensus
+/// never reaches this guard: transitions, stored contracts and proofs decode configs through
+/// bincode, whose format 0 to 2 structs have no `roles` field.
 #[cfg_attr(feature = "json-conversion", derive(JsonConvertible))]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 #[derive(
