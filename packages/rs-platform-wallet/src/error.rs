@@ -1220,7 +1220,8 @@ pub enum PlatformWalletError {
     /// unproven locks share that key.
     FinalityTimeout(dashcore::OutPoint),
 
-    /// Cancelled with no pending lock, or while an existing lock remains tracked for resume.
+    /// Cancelled finality wait, with the outpoint when known. Use
+    /// [`Self::held_asset_lock`] on the returned error to decide whether to offer resume.
     #[error("asset-lock finality wait cancelled {}", match .0 { Some(op) => format!("for {op}"), None => "with no pending asset lock to resume".to_string() })]
     FinalityCancelled(Option<dashcore::OutPoint>),
 

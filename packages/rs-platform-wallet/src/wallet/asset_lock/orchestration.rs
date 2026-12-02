@@ -533,8 +533,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         error: PlatformWalletError,
         out_point: Option<OutPoint>,
     ) -> PlatformWalletError {
-        // A cancelled wait answers at once, even behind a wallet writer: the
-        // lock it names stays tracked for resume, as its class says.
+        // The cancelled wait already classified its outpoint. Re-reading the
+        // wallet here could block shutdown behind the same writer.
         if matches!(
             *error.dispatched_source(),
             PlatformWalletError::FinalityCancelled(Some(cancelled)) if Some(cancelled) == out_point
@@ -608,7 +608,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// propagates: the lock keeps its current status and the typed
     /// [`PlatformWalletError::AssetLockAlreadyConsumed`] is still returned,
     /// so the host's code-24 branch is reached either way and the caller
-    /// may retry to pick the proof up later.
+    /// may retry to pick the proof up later. Cancellation returns its own
+    /// diagnostic with delivery class `MaybeSent` and no held lock.
     pub(crate) async fn reconcile_asset_lock_submit_result<T>(
         &self,
         result: Result<T, dash_sdk::Error>,
@@ -651,7 +652,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // propagate (`mark_asset_lock_consumption_unknown` keeps
                     // its `?`).
                     Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
-                        return Err(cancelled)
+                        return Err(cancelled.without_held_lock());
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -1460,6 +1461,36 @@ mod tests {
             );
             assert_eq!(seam.held_asset_lock(), None, "{rendered}");
         }
+    }
+
+    #[tokio::test]
+    async fn should_cancel_reconciliation_without_offering_the_reported_spent_lock() {
+        let ctx = instant_reconciliation_context().await;
+        let guard = ctx.wallet_manager.write().await;
+        let reconcile = ctx.manager.reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.instant_proof,
+            None,
+        );
+        let wait = ctx.manager.with_funded_lock(Some(ctx.out_point), reconcile);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        ctx.manager.finality_cancel.cancel();
+        let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+            panic!("cancelled reconciliation must return while the wallet is locked");
+        };
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_eq!(error.held_asset_lock(), None);
+        assert!(matches!(error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled(Some(op)) if *op == ctx.out_point));
+        assert!(!error.is_retryable());
+        let row = &guard
+            .get_wallet_info(&ctx.wallet_id)
+            .unwrap()
+            .tracked_asset_locks[&ctx.out_point];
+        assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(row.proof.as_ref(), Some(&ctx.instant_proof));
     }
 
     /// The downgrade outcome both promotion-failure shapes must share:

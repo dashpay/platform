@@ -3930,14 +3930,45 @@ mod chain_lock_wait_tests {
         )))
     }
 
-    /// A rejection that says nothing about the proof's height.
-    fn unrelated_rejection() -> dash_sdk::Error {
+    /// Platform rejected the InstantSend proof's signature.
+    fn invalid_instant_signature() -> dash_sdk::Error {
         use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;
         use dpp::consensus::ConsensusError;
 
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
             ConsensusError::from(InvalidInstantAssetLockProofSignatureError::new()),
         )))
+    }
+
+    #[tokio::test]
+    async fn should_cancel_post_submit_fallback_with_wallet_write_lock_held() {
+        let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+        let _guard = ctx.wallet_manager.write().await;
+        let attempts = std::cell::Cell::new(0);
+        let submit = ctx.manager.submit_with_chain_lock_fallback(
+            ctx.instant_proof.clone(),
+            None,
+            None,
+            "test",
+            |proof, _| {
+                assert_eq!(proof, ctx.instant_proof);
+                attempts.set(attempts.get() + 1);
+                async { Err::<(), _>(invalid_instant_signature()) }
+            },
+        );
+        let wait = ctx.manager.with_funded_lock(Some(ctx.out_point), submit);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        ctx.manager.finality_cancel.cancel();
+        let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+            panic!("cancelled fallback must return while the wallet is locked");
+        };
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+        assert_eq!(error.held_asset_lock(), None);
+        assert!(matches!(error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled(Some(op)) if *op == ctx.out_point));
+        assert!(!error.is_retryable());
     }
 
     #[tokio::test]
@@ -4149,7 +4180,11 @@ mod chain_lock_wait_tests {
         assert_eq!(tracked_row(&ctx).await.status, AssetLockStatus::ChainLocked);
 
         ctx.manager
-            .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &unrelated_rejection())
+            .invalidate_rejected_chain_proof(
+                &ctx.out_point,
+                &submitted,
+                &invalid_instant_signature(),
+            )
             .await
             .unwrap();
         let row = tracked_row(&ctx).await;
@@ -4207,7 +4242,7 @@ mod chain_lock_wait_tests {
         ));
         assert!(!Manager::rejected_chain_proof_needs_invalidation(
             &chain,
-            &unrelated_rejection()
+            &invalid_instant_signature()
         ));
     }
 

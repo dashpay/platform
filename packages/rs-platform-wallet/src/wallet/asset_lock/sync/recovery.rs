@@ -988,7 +988,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await
         {
             Ok(resumed) => return Ok(resumed),
-            Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => return Err(cancelled),
+            Err(error)
+                if matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::FinalityCancelled(_)
+                ) =>
+            {
+                return Err(error);
+            }
             Err(error) => error,
         };
         if transport_missed.load(Ordering::Relaxed) {
@@ -1096,7 +1103,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             )
         };
 
-        // A returned cancellation promises that this outpoint remains resumable.
+        // A cancelled Built resume must keep the outpoint it reports as held.
         let preserve_cancelled =
             |error: &PlatformWalletError, claim: &mut Option<ResumeDispatchClaim<'_>>| {
                 if status == AssetLockStatus::Built
@@ -1891,27 +1898,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // the two arms above. No
                 // re-typing here: nothing was broadcast on this path, so
                 // `FinalityTimeout` is the honest verdict.
-                match existing_proof {
-                    Some(proof) => {
-                        self.validate_or_upgrade_proof(proof, account_index, out_point)
-                            .await?
-                    }
+                let proof = match existing_proof {
+                    Some(proof) => proof,
                     None => {
                         let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
                         // Chain-only: the status asserts a ChainLock proof, so
                         // an InstantSend record does not settle it. It comes
                         // straight from the record, so the ChainLock wait
                         // still has the whole bound.
-                        let proof = match self.wait_for_resumed_proof(out_point, bound).await? {
-                            dpp::prelude::AssetLockProof::Instant(_) => {
-                                self.upgrade_to_chain_lock_proof(out_point, bound).await?
+                        match self.wait_for_resumed_proof(out_point, bound).await {
+                            Ok(dpp::prelude::AssetLockProof::Instant(_)) => {
+                                self.upgrade_to_chain_lock_proof(out_point, bound).await
                             }
-                            chain => chain,
-                        };
-                        self.validate_or_upgrade_proof(proof, account_index, out_point)
-                            .await?
+                            result => result,
+                        }
+                        .map_err(|error| match error {
+                            PlatformWalletError::FinalityCancelled(_) => error.without_held_lock(),
+                            other => other,
+                        })?
                     }
-                }
+                };
+                self.validate_or_upgrade_proof(proof, account_index, out_point)
+                    .await?
             }
             (AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted, _) => {
                 // Terminal tombstone — the asset lock was already
@@ -6330,6 +6338,42 @@ mod tests {
             "a caller-supplied timeout must keep its FinalityTimeout semantics: {error:?}"
         );
         assert_eq!(status, Some(AssetLockStatus::Broadcast));
+    }
+
+    #[tokio::test]
+    async fn should_cancel_proofless_recovery_without_offering_the_lock() {
+        for context in [
+            TransactionContext::Mempool,
+            TransactionContext::InstantSend(Default::default()),
+        ] {
+            let fixture = ConflictFixture::new().await;
+            fixture
+                .track(AssetLockStatus::RecoveredFromChain, None)
+                .await;
+            fixture
+                .file_record(record_for(fixture.transaction.clone(), context))
+                .await;
+            let wait = fixture.manager.resume_asset_lock(&fixture.out_point, None);
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            let guard = fixture.wallet_manager.write().await;
+            fixture.manager.finality_cancel.cancel();
+            let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+                panic!("cancelled recovery must return while the wallet is locked");
+            };
+            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+            assert_eq!(error.held_asset_lock(), None);
+            assert!(matches!(error.dispatched_source(),
+                PlatformWalletError::FinalityCancelled(Some(op)) if *op == fixture.out_point));
+            assert!(!error.is_retryable());
+            assert_eq!(fixture.broadcast_count(), 0);
+            let row = &guard
+                .get_wallet_info(&fixture.wallet_id)
+                .unwrap()
+                .tracked_asset_locks[&fixture.out_point];
+            assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+            assert!(row.proof.is_none());
+        }
     }
 
     /// The `RecoveredFromChain` proof-less fallback is bounded for the same
