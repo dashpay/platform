@@ -4,7 +4,9 @@
 //! the schema parser the protocol version registers schemas with, the `try_from_schema` slot of
 //! its tables: generation 4, or generation 5, which also reads `permissions`. Any other is an
 //! internal error, so the two entry points can not build one definition into two document
-//! types. This generation reaches that by sections: what it reads from the definition's typed fields it
+//! types. A definition declaring `permissions` is refused where generation 4 is selected, on
+//! every read: registration refuses the schema it writes back, and no read builds a type that
+//! dropped the rules the definition holds. This generation reaches that by sections: what it reads from the definition's typed fields it
 //! hands to the stages that apply it, and what it does not read yet it reads from the schema
 //! the definition writes back, with the parser. Each section moved from the second kind to the
 //! first is held to the parser by the tests beside this module, which build every document
@@ -34,6 +36,7 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -73,6 +76,18 @@ impl DocumentType {
             .class_method_versions
             .try_from_schema
         {
+            // Generation 4 reads no `permissions`. Registration refuses the schema declaring
+            // them; without its rules the parse would pass the keyword over and build a type
+            // without the rules the definition holds, so they are refused on every read
+            4 if definition_v0.permissions.is_some() => {
+                Err(consensus_or_protocol_data_contract_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "document type \"{name}\" declares permissions, which protocol version {} \
+                     does not read",
+                        platform_version.protocol_version
+                    )),
+                ))
+            }
             4 => DocumentType::try_from_definition_through_generation_4(
                 data_contract_id,
                 data_contract_system_version,

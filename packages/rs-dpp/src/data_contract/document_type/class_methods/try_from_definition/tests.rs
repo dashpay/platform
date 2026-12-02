@@ -221,9 +221,10 @@ fn should_select_a_definition_build_only_beside_a_schema_generation_it_builds_th
 }
 
 /// Every document type of the worked examples of document permissions builds from its
-/// definition as from its schema at the mock version selecting the permission tables: its
-/// rules and the roles they name included, so a definition declaring `permissions` never builds
-/// a type that drops them. A rule registration refuses is refused from the definition too.
+/// definition as from its schema at the mock version selecting the permission tables, under the
+/// rules of registration and as a contract already holds it alike: its rules and the roles they
+/// name included, so a definition declaring `permissions` never builds a type that drops them.
+/// A rule registration refuses is refused from the definition too.
 #[test]
 fn should_build_every_permission_example_from_its_definition_as_from_its_schema() {
     use crate::data_contract::accessors::v0::DataContractV0Getters;
@@ -236,44 +237,45 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     let platform_version = &TEST_PLATFORM_V5;
-    let both_ways = |contract: &DataContract, name: &str, schema: &serde_json::Value| {
-        let schema = Value::from(schema.clone());
-        let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
-            .unwrap_or_else(|error| panic!("{name}: expected the schema to read: {error}"));
-        let build = |from_definition: bool| {
-            let mut operations = vec![];
-            if from_definition {
-                DocumentType::try_from_definition(
-                    contract.id(),
-                    1,
-                    contract.config().version(),
-                    name,
-                    &definition,
-                    None,
-                    &BTreeMap::new(),
-                    contract.config(),
-                    true,
-                    &mut operations,
-                    platform_version,
-                )
-            } else {
-                DocumentType::try_from_schema(
-                    contract.id(),
-                    1,
-                    contract.config().version(),
-                    name,
-                    schema.clone(),
-                    None,
-                    &BTreeMap::new(),
-                    contract.config(),
-                    true,
-                    &mut operations,
-                    platform_version,
-                )
-            }
+    let both_ways =
+        |contract: &DataContract, name: &str, schema: &serde_json::Value, full_validation: bool| {
+            let schema = Value::from(schema.clone());
+            let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+                .unwrap_or_else(|error| panic!("{name}: expected the schema to read: {error}"));
+            let build = |from_definition: bool| {
+                let mut operations = vec![];
+                if from_definition {
+                    DocumentType::try_from_definition(
+                        contract.id(),
+                        1,
+                        contract.config().version(),
+                        name,
+                        &definition,
+                        None,
+                        &BTreeMap::new(),
+                        contract.config(),
+                        full_validation,
+                        &mut operations,
+                        platform_version,
+                    )
+                } else {
+                    DocumentType::try_from_schema(
+                        contract.id(),
+                        1,
+                        contract.config().version(),
+                        name,
+                        schema.clone(),
+                        None,
+                        &BTreeMap::new(),
+                        contract.config(),
+                        full_validation,
+                        &mut operations,
+                        platform_version,
+                    )
+                }
+            };
+            (build(false), build(true))
         };
-        (build(false), build(true))
-    };
     let compiled = |document_type: &DocumentType| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
@@ -299,22 +301,22 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
             .as_object()
             .expect("document schemas");
         for (name, schema) in schemas {
-            let (from_schema, from_definition) = both_ways(&contract, name, schema);
-            let from_schema = from_schema
-                .unwrap_or_else(|error| panic!("{example}.{name}: from its schema: {error}"));
-            let from_definition = from_definition
-                .unwrap_or_else(|error| panic!("{example}.{name}: from its definition: {error}"));
-            assert_eq!(
-                from_definition.permissions(),
-                from_schema.permissions(),
-                "{example}.{name}"
-            );
-            assert_eq!(
-                compiled(&from_definition),
-                compiled(&from_schema),
-                "{example}.{name}"
-            );
-            with_permissions += usize::from(from_schema.permissions().is_some());
+            for full_validation in [true, false] {
+                let (from_schema, from_definition) =
+                    both_ways(&contract, name, schema, full_validation);
+                let at = format!("{example}.{name} (full validation: {full_validation})");
+                let from_schema =
+                    from_schema.unwrap_or_else(|error| panic!("{at}: from its schema: {error}"));
+                let from_definition = from_definition
+                    .unwrap_or_else(|error| panic!("{at}: from its definition: {error}"));
+                assert_eq!(
+                    from_definition.permissions(),
+                    from_schema.permissions(),
+                    "{at}"
+                );
+                assert_eq!(compiled(&from_definition), compiled(&from_schema), "{at}");
+                with_permissions += usize::from(from_schema.permissions().is_some());
+            }
         }
 
         // A create rule granting the owner, which registration refuses, is refused both ways
@@ -322,12 +324,12 @@ fn should_build_every_permission_example_from_its_definition_as_from_its_schema(
             let mut schema = schemas["award"].clone();
             schema["permissions"]["ownerCreates"] =
                 serde_json::json!({ "roles": "$owner", "actions": ["create"], "fields": ["*"] });
-            let (from_schema, from_definition) = both_ways(&contract, "award", &schema);
+            let (from_schema, from_definition) = both_ways(&contract, "award", &schema, true);
             from_schema.expect_err("expected the schema to be refused");
             from_definition.expect_err("expected the definition to be refused");
         }
     }
-    assert!(with_permissions > 10, "{with_permissions}");
+    assert!(with_permissions > 20, "{with_permissions}");
 }
 
 /// A table selecting `try_from_definition` 0 beside a schema generation it does not build
@@ -354,4 +356,58 @@ fn should_refuse_as_an_internal_error_a_schema_generation_it_does_not_build_thro
         ),
         "{error}"
     );
+}
+
+/// Parser generation 4, which protocol version 16 registers schemas with, reads no
+/// `permissions`. A definition declaring them is refused there on every read, validating or
+/// not, as registration refuses the schema it writes back: it never builds a document type
+/// without the rules it holds. Under the rules of registration both entry points refuse.
+#[test]
+fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    assert_eq!(
+        version_16
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema,
+        4
+    );
+    let mut schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    schema
+        .set_value(
+            "permissions",
+            platform_value!({
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            }),
+        )
+        .expect("sets");
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&schema, version_16).expect("the schema reads");
+    from_schema(&schema, version_16).expect_err("registration refuses the keyword");
+    for full_validation in [true, false] {
+        let config =
+            DataContractConfig::default_for_version(version_16).expect("expected a config");
+        let built = DocumentType::try_from_definition(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "note",
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            &mut vec![],
+            version_16,
+        );
+        let error = built.expect_err(&format!(
+            "expected the definition to be refused (full validation: {full_validation})"
+        ));
+        assert!(
+            matches!(error, ProtocolError::ConsensusError(_)),
+            "full validation {full_validation}: {error}"
+        );
+    }
 }
