@@ -1428,9 +1428,10 @@ fn should_refuse_as_a_typed_definition_a_key_registration_passes_over() {
 /// How `case` builds from its typed definition against how it builds from its schema, where the
 /// schema reads as a definition: `None` where it does not, and then whether both built, with the
 /// difference between them if there is one. Built both ways, the document types compile alike;
-/// refused one way, the case is refused the other. Which rule refuses first is not compared:
-/// a definition writes its keywords in the order of the grammar, and a schema holds them in its
-/// author's.
+/// refused one way, the case is refused the other. Which rule refuses the author's schema first
+/// is not compared, since a definition writes its keywords in the order of the grammar and a
+/// schema holds them in its author's: the refusal of the definition is the refusal of the schema
+/// the definition writes back to, which holds them in the definition's order.
 fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<String>)> {
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
@@ -1486,7 +1487,31 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
                 format!("{origin}: its definition builds another document type than its schema")
             }),
         ),
-        (Err(_), Err(_)) => (false, None),
+        (Err(_), Err(from_definition)) => (
+            false,
+            match verdict_on_the_written_schema(
+                case,
+                &definition,
+                definitions.as_ref(),
+                full_validation,
+            ) {
+                // The definition is refused for not writing back
+                WrittenSchema::NotWritten => None,
+                WrittenSchema::Builds => Some(format!(
+                    "{origin}: refused from its definition, where the schema it writes back to \
+                     builds: {from_definition}"
+                )),
+                WrittenSchema::Refused(from_written) => {
+                    (from_written != from_definition.to_string()).then(|| {
+                        format!(
+                            "{origin}: refused from its definition with another refusal than from \
+                         the schema it writes back to: {from_definition}, where the schema is \
+                         refused with: {from_written}"
+                        )
+                    })
+                }
+            },
+        ),
         (Ok(_), Err(error)) => (
             false,
             Some(format!(
@@ -1500,6 +1525,52 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
             )),
         ),
     })
+}
+
+/// What registration makes of the schema a definition writes back to.
+enum WrittenSchema {
+    /// The definition, or the definitions of its contract, do not write back.
+    NotWritten,
+    /// The schema builds a document type.
+    Builds,
+    /// The schema is refused, with this refusal.
+    Refused(String),
+}
+
+/// What becomes of the schema `definition` writes back to, with the `$defs` `definitions`
+/// write back to.
+fn verdict_on_the_written_schema(
+    case: &Case,
+    definition: &DocumentTypeDefinition,
+    definitions: Option<&SchemaDefinitions>,
+    full_validation: bool,
+) -> WrittenSchema {
+    let platform_version = PlatformVersion::latest();
+    let Ok(schema) = definition.to_schema(platform_version) else {
+        return WrittenSchema::NotWritten;
+    };
+    let schema_defs =
+        match definitions.map(|definitions| definitions.to_schema_defs(platform_version)) {
+            Some(Ok(schema_defs)) => Some(schema_defs),
+            Some(Err(_)) => return WrittenSchema::NotWritten,
+            None => None,
+        };
+    match DocumentType::try_from_schema(
+        case.contract_id,
+        1,
+        case.config.version(),
+        &case.name,
+        schema,
+        schema_defs.as_ref(),
+        &case.tokens,
+        &case.config,
+        full_validation,
+        &mut vec![],
+        platform_version,
+    ) {
+        Ok(_) => WrittenSchema::Builds,
+        Err(error) => WrittenSchema::Refused(error.to_string()),
+    }
 }
 
 /// A document type is built from its typed definition as it is built from its schema: on the
@@ -1605,6 +1676,125 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 "additionalProperties": false,
             });
         }),
+        changed(named("profile"), "integers of several widths", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            let integers = [
+                ("capped", json!({ "type": "integer", "maximum": 300 })),
+                (
+                    "small",
+                    json!({ "type": "integer", "minimum": -100, "maximum": 100 }),
+                ),
+                (
+                    "wide",
+                    json!({ "type": "integer", "minimum": -70000, "maximum": 70000 }),
+                ),
+                ("floor", json!({ "type": "integer", "minimum": -1 })),
+                (
+                    "listed",
+                    json!({ "type": "integer", "enum": [1, 2, 70000] }),
+                ),
+                ("signed", json!({ "type": "integer", "enum": [-1, 0, 1] })),
+                ("free", json!({ "type": "integer" })),
+            ];
+            for (offset, (name, mut integer)) in integers.into_iter().enumerate() {
+                integer["position"] = json!(next + offset as u64);
+                target["schema"]["properties"][name] = integer;
+            }
+        }),
+        changed(named("profile"), "typed arrays", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            let arrays = [
+                (
+                    "scores",
+                    json!({
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1, "maximum": 300 },
+                    }),
+                ),
+                (
+                    "grades",
+                    json!({
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": { "type": "integer", "enum": [1, 5, 10] },
+                    }),
+                ),
+                (
+                    "levels",
+                    json!({
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": { "type": "string", "maxLength": 8, "enum": ["low", "high"] },
+                    }),
+                ),
+                (
+                    "friends",
+                    json!({
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": identifier_property(0)
+                            .as_object()
+                            .map(|identifier| {
+                                let mut identifier = identifier.clone();
+                                identifier.remove("position");
+                                JsonValue::Object(identifier)
+                            })
+                            .expect("expected an identifier schema"),
+                    }),
+                ),
+            ];
+            for (offset, (name, mut array)) in arrays.into_iter().enumerate() {
+                array["position"] = json!(next + offset as u64);
+                target["schema"]["properties"][name] = array;
+            }
+        }),
+        changed(named("profile"), "bounded and distinct", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            let identifier = || {
+                let mut identifier = identifier_property(0);
+                identifier
+                    .as_object_mut()
+                    .expect("expected an identifier schema")
+                    .remove("position");
+                identifier
+            };
+            let mut other = identifier();
+            other["distinctFrom"] = json!("$ownerId");
+            let mut others = identifier();
+            others["distinctFrom"] = json!("$ownerId");
+            let properties = [
+                (
+                    "motto",
+                    json!({ "type": "string", "minLength": 2, "maxLength": 20, "maxBytes": 40 }),
+                ),
+                (
+                    "mottos",
+                    json!({
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": { "type": "string", "maxLength": 20, "maxBytes": 60 },
+                    }),
+                ),
+                ("other", other),
+                (
+                    "others",
+                    json!({ "type": "array", "maxItems": 3, "items": others }),
+                ),
+            ];
+            for (offset, (name, mut property)) in properties.into_iter().enumerate() {
+                property["position"] = json!(next + offset as u64);
+                target["schema"]["properties"][name] = property;
+            }
+        }),
         changed(named("profile"), "an object two down", |target| {
             let next = target["schema"]["properties"]
                 .as_object()
@@ -1627,6 +1817,72 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 "additionalProperties": false,
                 "position": next,
             });
+        }),
+        // `requiredSince` on a member, and on what a `$ref` refers to: a definition of the
+        // contract, a member of one, and another property of the type
+        changed(named("profile"), "a member required since", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            target["schema"]["properties"]["versioned"] = json!({
+                "type": "object",
+                "properties": {
+                    "since": {
+                        "type": "string",
+                        "maxLength": 10,
+                        "requiredSince": 2,
+                        "position": 0,
+                    },
+                },
+                "required": ["since"],
+                "additionalProperties": false,
+                "position": next,
+            });
+        }),
+        changed(named("profile"), "referring to definitions", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            if !target["defs"].is_object() {
+                target["defs"] = json!({});
+            }
+            target["defs"]["stamp"] =
+                json!({ "type": "string", "maxLength": 10, "requiredSince": 2 });
+            target["defs"]["box"] = json!({
+                "type": "object",
+                "properties": {
+                    "inner": {
+                        "type": "string",
+                        "maxLength": 10,
+                        "requiredSince": 3,
+                        "position": 0,
+                    },
+                },
+                "additionalProperties": false,
+            });
+            target["schema"]["properties"]["stamped"] =
+                json!({ "$ref": "#/$defs/stamp", "position": next });
+            target["schema"]["properties"]["boxed"] =
+                json!({ "$ref": "#/$defs/box/properties/inner", "position": next + 1 });
+            let mut required = target["schema"]["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            required.extend([json!("stamped"), json!("boxed")]);
+            target["schema"]["required"] = json!(required);
+        }),
+        changed(named("constrained"), "referring to a property", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            target["schema"]["properties"]["again"] =
+                json!({ "$ref": "#/properties/late", "position": next });
+            let mut required = target["schema"]["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            required.push(json!("again"));
+            target["schema"]["required"] = json!(required);
         }),
         changed(named("constrained"), "two conditions", |target| {
             target["schema"]["immutable"] = json!([
@@ -1718,6 +1974,223 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     cases.push(changed(&private, "with a security level", |target| {
         target["schema"]["signatureSecurityLevelRequirement"] = json!(2);
     }));
+
+    // The document type with a value at every keyword of a few names or codes: it declares
+    // `encryptedFor` and `generatedFrom`
+    let mut closed = written[0].clone();
+    closed.origin = "written closed keywords".to_string();
+    closed.defs = None;
+    closed.schema = closed_keywords_schema();
+    cases.push(closed);
+
+    // `encryptedFor` on a property that is no byte array is refused both ways
+    cases.push(changed(
+        named("reference"),
+        "a string encrypted",
+        |target| {
+            let properties = target["schema"]["properties"]
+                .as_object_mut()
+                .expect("expected the properties");
+            let encrypted = properties
+                .values_mut()
+                .find(|property| property["encryptedFor"].is_object())
+                .expect("expected a property encrypted for a recipient");
+            let position = encrypted["position"].clone();
+            let encrypted_for = encrypted["encryptedFor"].clone();
+            *encrypted = json!({
+                "type": "string",
+                "maxLength": 64,
+                "encryptedFor": encrypted_for,
+                "position": position,
+            });
+        },
+    ));
+
+    // A token's decimals generated onto an integer property, the same on an integer that does
+    // not admit every one of them, and a generated element of a typed array: the last two are
+    // refused both ways
+    let order = |what: &str, decimals: JsonValue| {
+        changed(named("profile"), what, |target| {
+            target["defs"] = JsonValue::Null;
+            target["schema"] = json!({
+                "type": "object",
+                "properties": {
+                    "tokenId": identifier_property(0),
+                    "decimals": decimals,
+                    "label": { "type": "string", "maxLength": 32, "position": 2 },
+                },
+                "required": ["tokenId", "decimals"],
+                "additionalProperties": false,
+            });
+        })
+    };
+    let generated = json!({ "function": "sys.tokens.decimals", "params": ["tokenId"] });
+    cases.extend([
+        order(
+            "an order",
+            json!({
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "generatedFrom": generated,
+                "position": 1,
+            }),
+        ),
+        order(
+            "an order of decimals above zero",
+            json!({
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 255,
+                "generatedFrom": generated,
+                "position": 1,
+            }),
+        ),
+        order(
+            "an order with generated elements",
+            json!({
+                "type": "array",
+                "maxItems": 2,
+                "items": { "type": "integer", "generatedFrom": generated },
+                "position": 1,
+            }),
+        ),
+    ]);
+
+    // A `$ref` to a property schema spelled in a `const`, where a definition holds a literal:
+    // the walk reads the schema written back for it, and the document type builds both ways
+    cases.push(changed(named("profile"), "a ref into a const", |target| {
+        target["defs"] = JsonValue::Null;
+        target["schema"] = json!({
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "position": 0,
+                    "const": {
+                        "type": "string",
+                        "maxLength": 63,
+                        "position": 1,
+                        "pattern": "^[a-z]+$",
+                    },
+                },
+                "code": { "$ref": "#/properties/title/const", "position": 1 },
+            },
+            "additionalProperties": false,
+        });
+    }));
+
+    // Document types that register with the index keywords no written one declares, taken
+    // from the tests of those keywords (`index_keyword_cases.json`), and the same with a phase
+    // on each range
+    let index_keyword_cases: Vec<JsonValue> =
+        serde_json::from_str(include_str!("index_keyword_cases.json"))
+            .expect("expected the index keyword cases to parse");
+    for (position, fixture) in index_keyword_cases.iter().enumerate() {
+        let mut case = written[0].clone();
+        case.name = fixture["name"]
+            .as_str()
+            .expect("expected a document type name")
+            .to_string();
+        case.origin = format!("index keywords {position} {}", case.name);
+        case.defs = None;
+        case.schema = fixture["schema"].clone();
+        if fixture["moderated"] == json!(true) {
+            case.config = moderated_config(PlatformVersion::latest());
+        }
+        let phased = changed(&case, "with a phase", |target| {
+            for index in target["schema"]["indices"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                for range in ["timeRange", "integerRange"] {
+                    if index[range].is_object() {
+                        index[range]["phase"] = json!(1);
+                    }
+                }
+            }
+        });
+        // Naming every optional property of an index is the flag spelled out, so a named
+        // skip set is only told from the flag where the index has an optional property left
+        // unnamed
+        if case.schema["indices"][0]["skipIfAbsent"].is_array() {
+            cases.push(changed(
+                &case,
+                "with an optional property unnamed",
+                |target| {
+                    target["schema"]["indices"][0]["properties"]
+                        .as_array_mut()
+                        .expect("expected the properties of the index")
+                        .push(json!({ "author": "asc" }));
+                },
+            ));
+        }
+        if case.schema["indices"][0]["contested"]["resolution"] == json!(1) {
+            cases.push(changed(&case, "resolved among documents", |target| {
+                target["schema"]["indices"][0]["contested"]["resolution"] = json!(2);
+            }));
+        }
+        // An index averaged over a range counts and sums over it: said not to do either, it
+        // is refused both ways, where left unsaid it does both
+        for axis in ["rangeCountable", "rangeSummable"] {
+            let averaged = case.schema["indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .position(|index| index["rangeAverageable"] == json!(true));
+            if let Some(averaged) = averaged {
+                cases.push(changed(&case, &format!("said not {axis}"), |target| {
+                    target["schema"]["indices"][averaged][axis] = json!(false);
+                }));
+            }
+        }
+        // A keyword that names a property, properties or an index, naming none, is refused
+        // both ways with the refusal of that keyword
+        for (keyword, empty) in [
+            ("averageable", json!("")),
+            ("skipIfAbsent", json!([])),
+            ("summableOffCountIndex", json!("")),
+        ] {
+            let declaring = case.schema["indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .position(|index| !index[keyword].is_null());
+            if let Some(declaring) = declaring {
+                cases.push(changed(
+                    &case,
+                    &format!("with an empty {keyword}"),
+                    |target| {
+                        target["schema"]["indices"][declaring][keyword] = empty;
+                    },
+                ));
+            }
+        }
+        cases.extend([case, phased]);
+    }
+
+    // An index counted over a range and said not to be countable is refused both ways: left
+    // unsaid, the range count would imply it
+    cases.push(changed(named("summed"), "said not countable", |target| {
+        target["schema"]["indices"][0]["countable"] = json!(false);
+    }));
+
+    // An element keyword on a typed array itself is refused both ways
+    let bounded = cases
+        .iter()
+        .find(|case| case.origin.ends_with("(bounded and distinct)"))
+        .expect("expected the bounded document type")
+        .clone();
+    cases.extend([
+        changed(&bounded, "maxBytes on the array", |target| {
+            target["schema"]["properties"]["mottos"]["maxBytes"] = json!(60);
+        }),
+        changed(&bounded, "distinctFrom on the array", |target| {
+            target["schema"]["properties"]["others"]["distinctFrom"] = json!("$ownerId");
+        }),
+    ]);
 
     // The keywords read from the definition's typed fields, and whether a case declares one
     type Declares = fn(&JsonValue) -> bool;
@@ -1930,16 +2403,570 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 })
             },
         ),
+        ("requiredSince", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["requiredSince"].is_u64())
+            })
+        }),
+        ("requiredSince, on a member", |schema| {
+            schema["properties"]["versioned"]["properties"]["since"]["requiredSince"].is_u64()
+        }),
+        ("$ref, to a definition of the contract", |schema| {
+            schema["properties"]["stamped"]["$ref"] == json!("#/$defs/stamp")
+        }),
+        ("$ref, to a member of a definition", |schema| {
+            schema["properties"]["boxed"]["$ref"] == json!("#/$defs/box/properties/inner")
+        }),
+        ("$ref, to a property of the type", |schema| {
+            schema["properties"]["again"]["$ref"] == json!("#/properties/late")
+        }),
+        ("an integer with a minimum and a maximum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["minimum"].is_i64()
+                        && property["maximum"].is_i64()
+                })
+            })
+        }),
+        (
+            "an integer with a negative minimum and a maximum",
+            |schema| {
+                schema["properties"].as_object().is_some_and(|properties| {
+                    properties.values().any(|property| {
+                        property["type"] == json!("integer")
+                            && property["minimum"]
+                                .as_i64()
+                                .is_some_and(|minimum| minimum < 0)
+                            && property["maximum"].is_i64()
+                    })
+                })
+            },
+        ),
+        ("an integer with a minimum alone", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["minimum"].is_i64()
+                        && property.get("maximum").is_none()
+                })
+            })
+        }),
+        ("an integer with a maximum alone", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["maximum"].is_i64()
+                        && property.get("minimum").is_none()
+                })
+            })
+        }),
+        ("an integer with an enum alone", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["enum"].is_array()
+                        && property.get("minimum").is_none()
+                        && property.get("maximum").is_none()
+                })
+            })
+        }),
+        ("an integer with no bound", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property.get("enum").is_none()
+                        && property.get("minimum").is_none()
+                        && property.get("maximum").is_none()
+                })
+            })
+        }),
+        ("a string with a minimum length", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string") && property["minLength"].is_u64()
+                })
+            })
+        }),
+        ("a string with a maximum length", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string") && property["maxLength"].is_u64()
+                })
+            })
+        }),
+        ("a byte array with a minimum size", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["byteArray"] == json!(true)
+                        && property["minItems"].is_u64()
+                        && property.get("contentMediaType").is_none()
+                })
+            })
+        }),
+        ("a byte array with a maximum size", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["byteArray"] == json!(true)
+                        && property["maxItems"].is_u64()
+                        && property.get("contentMediaType").is_none()
+                })
+            })
+        }),
+        ("an identifier", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["contentMediaType"] == json!("application/x.dash.dpp.identifier")
+                })
+            })
+        }),
+        ("an object", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["type"] == json!("object"))
+            })
+        }),
+        ("a boolean", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["type"] == json!("boolean"))
+            })
+        }),
+        ("a number", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["type"] == json!("number"))
+            })
+        }),
+        ("a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["maxItems"].is_u64()
+                })
+            })
+        }),
+        ("a typed array with a minimum of items", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["minItems"].as_u64().is_some_and(|items| items > 0)
+                })
+            })
+        }),
+        ("a typed array of unique items", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["uniqueItems"] == json!(true)
+                })
+            })
+        }),
+        ("a typed array of strings", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["type"] == json!("string")
+                })
+            })
+        }),
+        ("a typed array of integers", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["type"] == json!("integer")
+                })
+            })
+        }),
+        ("a typed array of identifiers", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["contentMediaType"]
+                            == json!("application/x.dash.dpp.identifier")
+                })
+            })
+        }),
+        ("a typed array whose elements have an enum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["enum"].is_array()
+                })
+            })
+        }),
+        ("a typed array whose elements have a minimum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["minimum"].is_number()
+                })
+            })
+        }),
+        ("a typed array whose elements have a maximum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["maximum"].is_number()
+                })
+            })
+        }),
+        ("maxBytes on a string", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string") && property["maxBytes"].is_u64()
+                })
+            })
+        }),
+        ("maxBytes on the elements of a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["items"]["maxBytes"].is_u64())
+            })
+        }),
+        ("distinctFrom on an identifier", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["distinctFrom"].is_string())
+            })
+        }),
+        ("distinctFrom on the elements of a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["items"]["distinctFrom"].is_string())
+            })
+        }),
+        ("encryptedFor", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["encryptedFor"]["recipient"].is_string())
+            })
+        }),
+        ("generatedFrom", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["generatedFrom"]["function"].is_string())
+            })
+        }),
+        ("generatedFrom, a token's decimals", |schema| {
+            schema["properties"]["decimals"]["generatedFrom"]["function"]
+                == json!("sys.tokens.decimals")
+        }),
+        ("an index of two properties", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["properties"]
+                        .as_array()
+                        .is_some_and(|properties| properties.len() > 1)
+                })
+            })
+        }),
+        ("a unique index", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["unique"] == json!(true)))
+        }),
+        ("an index not searchable by null", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["nullSearchable"] == json!(false))
+            })
+        }),
+        ("a contested index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["resolution"].is_u64())
+            })
+        }),
+        ("a contested index with field matches", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["fieldMatches"].is_array())
+            })
+        }),
+        ("an index countable by a flag", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["countable"] == json!(true))
+            })
+        }),
+        ("an index countable by a mode", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["countable"] == json!("countableAllowingOffset"))
+            })
+        }),
+        ("a range countable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rangeCountable"] == json!(true))
+            })
+        }),
+        ("a summable index", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["summable"].is_string()))
+        }),
+        ("a range summable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rangeSummable"] == json!(true))
+            })
+        }),
+        ("an index ranked countable by a flag", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedCountable"] == json!(true))
+            })
+        }),
+        ("an index over a time range", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["timeRange"]["on"].is_string())
+            })
+        }),
+        ("a terminal of one property", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["terminal"].is_string()))
+        }),
+        ("a terminal of several properties", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["terminal"]
+                        .as_array()
+                        .is_some_and(|terminal| terminal.len() > 1)
+                })
+            })
+        }),
+        ("an index skipped for named properties", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["skipIfAbsent"].is_array()))
+        }),
+        ("an averageable index", |schema| {
+            schema["indices"]
+                .as_array()
+                .is_some_and(|indices| indices.iter().any(|index| index["averageable"].is_string()))
+        }),
+        ("a range averageable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rangeAverageable"] == json!(true))
+            })
+        }),
+        ("a ranked summable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedSummable"] == json!(true))
+            })
+        }),
+        ("a ranked averageable index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedAverageable"] == json!(true))
+            })
+        }),
+        ("a time range with a phase", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["timeRange"]["phase"]
+                        .as_u64()
+                        .is_some_and(|phase| phase > 0)
+                })
+            })
+        }),
+        ("a time range with a ttl", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["timeRange"]["ttl"].is_u64())
+            })
+        }),
+        ("an index over an integer range", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["integerRange"]["on"].is_string())
+            })
+        }),
+        ("an integer range with a phase", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices.iter().any(|index| {
+                    index["integerRange"]["phase"]
+                        .as_u64()
+                        .is_some_and(|phase| phase > 0)
+                })
+            })
+        }),
+        ("an index that outlives a delete", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["outlivesDelete"] == json!(true))
+            })
+        }),
+        ("an index skipped by a flag", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["skipIfAbsent"] == json!(true))
+            })
+        }),
+        (
+            "an index skipped for some of its optional properties",
+            |schema| {
+                let required: Vec<&str> = schema["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(JsonValue::as_str)
+                    .collect();
+                schema["indices"].as_array().is_some_and(|indices| {
+                    indices.iter().any(|index| {
+                        let optional = index["properties"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(JsonValue::as_object)
+                            .flat_map(|property| property.keys())
+                            .filter(|name| !required.contains(&name.as_str()))
+                            .count();
+                        index["skipIfAbsent"]
+                            .as_array()
+                            .is_some_and(|names| !names.is_empty() && names.len() < optional)
+                    })
+                })
+            },
+        ),
+        ("a contested index resolved without locking", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["resolution"] == json!(1))
+            })
+        }),
+        ("a count ranking at named levels", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedCountable"]["at"].is_array())
+            })
+        }),
+        ("a sum ranking at named levels", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedSummable"]["at"].is_array())
+            })
+        }),
+        ("an average ranking at named levels", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["rankedAverageable"]["at"].is_array())
+            })
+        }),
+        ("a preallocated index", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["preallocated"] == json!(true))
+            })
+        }),
+        ("an index summed off the counts of another", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["summableOffCountIndex"].is_string())
+            })
+        }),
+        ("a contested index resolved among documents", |schema| {
+            schema["indices"].as_array().is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|index| index["contested"]["resolution"] == json!(2))
+            })
+        }),
+        ("a $ref into a literal", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["$ref"]
+                        .as_str()
+                        .is_some_and(|schema_ref| schema_ref.ends_with("/const"))
+                })
+            })
+        }),
     ];
+    // The cases above made to be refused: one that builds says nothing of the refusal it was
+    // made for
+    let refused = [
+        "with a security level",
+        "a string encrypted",
+        "an order of decimals above zero",
+        "an order with generated elements",
+        "said not rangeCountable",
+        "said not rangeSummable",
+        "with an empty averageable",
+        "with an empty skipIfAbsent",
+        "with an empty summableOffCountIndex",
+        "said not countable",
+        "maxBytes on the array",
+        "distinctFrom on the array",
+    ];
+    let mut refused_as_expected = vec![0usize; refused.len()];
     let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);
     let mut differences = Vec::new();
     for case in &cases {
+        let expected_refusal = refused
+            .iter()
+            .position(|what| case.origin.ends_with(&format!("({what})")));
         for full_validation in [true, false] {
             let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
                 continue;
             };
             read += 1;
+            match expected_refusal {
+                Some(_) if both_built => differences.push(format!(
+                    "{}: built, where it was made to be refused (full validation: \
+                     {full_validation})",
+                    case.origin
+                )),
+                Some(expected) => refused_as_expected[expected] += 1,
+                None => {}
+            }
             if both_built {
                 built += 1;
                 for (count, (_, declares)) in declared_and_built.iter_mut().zip(&typed) {
@@ -1976,6 +3003,16 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     assert!(
         never_built.is_empty(),
         "no document type that builds declares {never_built:?}"
+    );
+    let never_refused: Vec<&str> = refused_as_expected
+        .iter()
+        .zip(&refused)
+        .filter(|(count, _)| **count == 0)
+        .map(|(_, what)| *what)
+        .collect();
+    assert!(
+        never_refused.is_empty(),
+        "no case read as a definition was made {never_refused:?}"
     );
 }
 

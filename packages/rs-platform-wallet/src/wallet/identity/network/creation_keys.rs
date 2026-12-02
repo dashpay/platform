@@ -951,6 +951,7 @@ mod tests {
             KeyType::ECDSA_SECP256K1,
             KeyType::ECDSA_HASH160,
             KeyType::BLS12_381,
+            KeyType::ML_DSA_65,
         ] {
             let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
             for (id, level) in [
@@ -1360,7 +1361,8 @@ mod tests {
             "{err:?}"
         );
         let invitation = ParsedInvitation {
-            voucher_key: dpp::secp256k1::SecretKey::from_secret_bytes([1; 32]).expect("test key"),
+            voucher_key: dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&[1; 32])
+                .expect("test key"),
             voucher_key_network: dashcore::Network::Mainnet,
             funding_txid: "00".repeat(32),
             islock_hex: None,
