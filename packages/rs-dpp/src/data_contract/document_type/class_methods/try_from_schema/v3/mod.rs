@@ -928,7 +928,7 @@ fn parse_generation_3(
     #[cfg(feature = "validation")]
     if full_validation {
         if let Some(validator) =
-            common::require_validation_schema(&v2.schema, schema_defs, platform_version)?
+            common::require_validation_schema(&v2.schema, schema_defs, typed, platform_version)?
         {
             keep_native_validator(&v2.json_schema_validator, validator);
         }

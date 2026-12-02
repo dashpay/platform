@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **66**
+Capabilities tracked: **67**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 45 | 19 | 1 | 1 |
-| Swift | Example app | 8 | 43 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 11 | 1 |
-| Kotlin | Example app | 7 | 35 | 13 | 11 |
+| Swift | SDK | 45 | 20 | 1 | 1 |
+| Swift | Example app | 8 | 44 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 12 | 1 |
+| Kotlin | Example app | 7 | 35 | 14 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 44 |
-| Kotlin | 9 | 18 | 39 |
+| Swift | 2 | 21 | 44 |
+| Kotlin | 9 | 19 | 39 |
 
 ## Capability status
 
@@ -88,6 +88,7 @@ Capabilities tracked: **66**
 | `dashpay.profile_payment_addresses` | partial / partial / not_applicable | partial / partial / tested |
 | `dashpay.shielded_tips` | supported / partial / required | supported / partial / required |
 | `shielded.shield_from_identity_to_recipient` | supported / unsupported / not_applicable | supported / unsupported / not_applicable |
+| `dashpay.contact_request_shielded_address` | partial / partial / required | unsupported / unsupported / required |
 | `network.masternodes_by_voting_key` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
 | `voting.emergency_switches` | partial / unsupported / not_applicable | partial / unsupported / not_applicable |
 

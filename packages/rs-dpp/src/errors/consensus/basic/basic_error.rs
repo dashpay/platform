@@ -29,10 +29,11 @@ use crate::consensus::basic::data_contract::{
     GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
     IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
     IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
-    InvalidDataContractVersionError, InvalidDocumentTypeNameError,
-    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
-    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
-    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
+    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
+    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
+    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
+    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
+    InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
@@ -912,6 +913,11 @@ pub enum BasicError {
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForPurposeError(IdentityPublicKeyTypeNotAllowedForPurposeError),
 
+    // A document type's typed definition that breaks a rule of registration (protocol
+    // version 16).
+    #[error(transparent)]
+    InvalidDocumentTypeDefinitionError(InvalidDocumentTypeDefinitionError),
+
     // A token order's structure (protocol version 16).
     #[error(transparent)]
     InvalidTokenOrderPriceError(InvalidTokenOrderPriceError),
@@ -1200,26 +1206,38 @@ mod tests {
             )),
             214
         );
+        // A document type's typed definition that breaks a rule of registration (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidDocumentTypeDefinitionError(
+                InvalidDocumentTypeDefinitionError::new(
+                    "note".to_string(),
+                    "indices".to_string(),
+                    "reason".to_string()
+                )
+            )),
+            215
+        );
         // A token order's structure (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderPriceError(
                 InvalidTokenOrderPriceError::new(0, 1)
             )),
-            215
+            216
         );
         // A token order's structure (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderFillRangeError(
                 InvalidTokenOrderFillRangeError::new(0, 1)
             )),
-            216
+            217
         );
         // A token order's structure (protocol version 16): the tail of the enum.
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderValueError(
                 InvalidTokenOrderValueError::new(u64::MAX, u64::MAX, 0)
             )),
-            217
+            218
         );
     }
 

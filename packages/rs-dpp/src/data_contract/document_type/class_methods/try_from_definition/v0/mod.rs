@@ -33,10 +33,37 @@
 //! * the rule language (`property_constraints/typed.rs`): `propertyConstraints`,
 //!   `deleteConstraints`, `retractedWhen` and the conditions of `immutable`.
 //!
-//! Still read from the written-back schema: a property a `$ref` reaches through the literal
-//! of a `const` or an `enum`, which a definition holds as a literal; and, built from that
-//! schema, the schema check of registration and the validator of documents. The document
-//! type also keeps the schema, as one built from a schema does.
+//! A `$ref` of a definition names one of the contract's definitions, `#/$defs/<name>`, and
+//! nothing else. Registration refuses a definition holding any other `$ref`
+//! (`try_from_schema/typed_schema_check`), and the walk of the properties and the builder of
+//! the validator refuse one wherever they meet it, so a property a `$ref` reaches is always
+//! read from the contract's typed definition. A schema may still point a `$ref` anywhere in
+//! its JSON; its definition may not.
+//!
+//! Still read from the written-back schema, with the contract's written-back `$defs`:
+//!
+//! * the walk of the repeated keys and the depth check of registration, which also bill the
+//!   size of the schema (`refuse_a_repeated_doctype_key`,
+//!   `validate_schema_depth_and_account_for_size`);
+//! * the shape the walk of the properties follows: the written property each typed one is
+//!   paired with (`in_position_order`), an object's members, and a `$ref`, resolved in the
+//!   schema for the walk's cycle check before the definition it names is read
+//!   (`insert_values`, `insert_values_nested`);
+//! * the schemas a few checks read through `$ref`s into `$defs`: the key id properties of an
+//!   `encryptedFor` (`validate_encrypted_for_declarations`), the bounds of the property a type
+//!   sums (`apply_summed_value_width` and the summed value bound checks), and the properties a
+//!   rule or a condition of `immutable` reads (`validate_property_constraint_reads`,
+//!   `parse_replace_condition`).
+//!
+//! The validator of documents is built from the definition at registration
+//! (`ValidationSchema::try_from_definition`). The document type keeps the schema, as one built
+//! from a schema does, and a document type loaded without full validation builds its validator
+//! from that schema when a document first needs it.
+//!
+//! Registration checks a definition as a definition (`try_from_schema/typed_schema_check`),
+//! with the rules the schema check makes of the schema it writes back to and an error of its
+//! own, and bills the size of what it was given: the bytes the definition and the contract's
+//! definitions encode to, where a schema is billed the values it holds.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -46,6 +73,9 @@ use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use bincode::enc::write::SizeWriter;
+use bincode::Encode;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::Identifier;
 use std::collections::BTreeMap;
 
@@ -66,14 +96,39 @@ impl DocumentType {
     ) -> Result<Self, ProtocolError> {
         let DocumentTypeDefinition::V0(definition_v0) = definition;
         // A definition whose schema nests deeper than a schema registers does not write: a
-        // refusal of the contract, as the depth check of the schema parse is
-        let schema = definition
-            .to_schema(platform_version)
-            .map_err(refusal_of_the_contract)?;
-        let schema_defs = schema_definitions
-            .map(|definitions| definitions.to_schema_defs(platform_version))
-            .transpose()
-            .map_err(refusal_of_the_contract)?;
+        // refusal of the contract, as the depth check of the schema parse is. Registration
+        // records the size of the definition it was given all the same, as that depth check
+        // records the size it measured before it refuses
+        let written = definition.to_schema(platform_version).and_then(|schema| {
+            let schema_defs = schema_definitions
+                .map(|definitions| definitions.to_schema_defs(platform_version))
+                .transpose()?;
+            Ok((schema, schema_defs))
+        });
+        let (schema, schema_defs) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                if full_validation {
+                    // A definition too deep to encode has no size to record
+                    if let Ok(size) = registered_size(definition, schema_definitions) {
+                        validation_operations.extend(std::iter::once(
+                            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                        ));
+                    }
+                }
+                return Err(refusal_of_the_contract(error));
+            }
+        };
+        // Only registration records the size it read
+        let size = if full_validation {
+            registered_size(definition, schema_definitions)?
+        } else {
+            0
+        };
+        let mut validation_operations = DefinitionSizeBilling {
+            operations: validation_operations,
+            size,
+        };
         DocumentType::try_from_definition_through_generation_4(
             data_contract_id,
             data_contract_system_version,
@@ -86,9 +141,59 @@ impl DocumentType {
             token_configurations,
             data_contact_config,
             full_validation,
-            validation_operations,
+            &mut validation_operations,
             platform_version,
         )
+    }
+}
+
+/// The size registration records for `definition` and the contract's `schema_definitions`:
+/// the bytes the two encode to.
+fn registered_size(
+    definition: &DocumentTypeDefinition,
+    schema_definitions: Option<&SchemaDefinitions>,
+) -> Result<u64, ProtocolError> {
+    Ok(encoded_size(definition)?.saturating_add(
+        schema_definitions
+            .map(encoded_size)
+            .transpose()?
+            .unwrap_or_default(),
+    ))
+}
+
+/// The bytes `value` encodes to, counted without writing them.
+fn encoded_size(value: &impl Encode) -> Result<u64, ProtocolError> {
+    let mut written = SizeWriter::default();
+    bincode::encode_into_writer(value, &mut written, PLATFORM_BINCODE_CONFIG).map_err(|error| {
+        ProtocolError::PlatformSerializationError(format!(
+            "unable to size a document type definition: {error}"
+        ))
+    })?;
+    Ok(written.bytes_written as u64)
+}
+
+/// The operations a parse of a definition records, forwarded as they come, except the size
+/// registration bills (`DocumentTypeSchemaValidationForSize`): the parse measures the schema
+/// the definition writes back to, in values, and what registration was given is the
+/// definition, so the operation is recorded with the bytes the definition and the contract's
+/// definitions encode to.
+struct DefinitionSizeBilling<'a, E> {
+    operations: &'a mut E,
+    size: u64,
+}
+
+impl<E: Extend<ProtocolValidationOperation>> Extend<ProtocolValidationOperation>
+    for DefinitionSizeBilling<'_, E>
+{
+    fn extend<I: IntoIterator<Item = ProtocolValidationOperation>>(&mut self, operations: I) {
+        let size = self.size;
+        self.operations
+            .extend(operations.into_iter().map(|operation| match operation {
+                ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(_) => {
+                    ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size)
+                }
+                operation => operation,
+            }));
     }
 }
 
