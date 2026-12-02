@@ -1632,6 +1632,58 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 target["schema"]["properties"][name] = integer;
             }
         }),
+        changed(named("profile"), "typed arrays", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            let arrays = [
+                (
+                    "scores",
+                    json!({
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1, "maximum": 300 },
+                    }),
+                ),
+                (
+                    "grades",
+                    json!({
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": { "type": "integer", "enum": [1, 5, 10] },
+                    }),
+                ),
+                (
+                    "levels",
+                    json!({
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": { "type": "string", "maxLength": 8, "enum": ["low", "high"] },
+                    }),
+                ),
+                (
+                    "friends",
+                    json!({
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": identifier_property(0)
+                            .as_object()
+                            .map(|identifier| {
+                                let mut identifier = identifier.clone();
+                                identifier.remove("position");
+                                JsonValue::Object(identifier)
+                            })
+                            .expect("expected an identifier schema"),
+                    }),
+                ),
+            ];
+            for (offset, (name, mut array)) in arrays.into_iter().enumerate() {
+                array["position"] = json!(next + offset as u64);
+                target["schema"]["properties"][name] = array;
+            }
+        }),
         changed(named("profile"), "an object two down", |target| {
             let next = target["schema"]["properties"]
                 .as_object()
@@ -2161,6 +2213,88 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 properties
                     .values()
                     .any(|property| property["type"] == json!("number"))
+            })
+        }),
+        ("a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["maxItems"].is_u64()
+                })
+            })
+        }),
+        ("a typed array with a minimum of items", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["minItems"].as_u64().is_some_and(|items| items > 0)
+                })
+            })
+        }),
+        ("a typed array of unique items", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["uniqueItems"] == json!(true)
+                })
+            })
+        }),
+        ("a typed array of strings", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["type"] == json!("string")
+                })
+            })
+        }),
+        ("a typed array of integers", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["type"] == json!("integer")
+                })
+            })
+        }),
+        ("a typed array of identifiers", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["contentMediaType"]
+                            == json!("application/x.dash.dpp.identifier")
+                })
+            })
+        }),
+        ("a typed array whose elements have an enum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["enum"].is_array()
+                })
+            })
+        }),
+        ("a typed array whose elements have a minimum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["minimum"].is_number()
+                })
+            })
+        }),
+        ("a typed array whose elements have a maximum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("array")
+                        && property["items"].is_object()
+                        && property["items"]["maximum"].is_number()
+                })
             })
         }),
     ];

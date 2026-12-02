@@ -5091,7 +5091,7 @@ where
 }
 
 /// A length or a count of a definition as the 16 bits a property's sizes are held in.
-fn defined_size(size: Option<u64>) -> Result<Option<u16>, DataContractError> {
+pub(crate) fn defined_size(size: Option<u64>) -> Result<Option<u16>, DataContractError> {
     size.map(|size| u16::try_from(size).map_err(|_| platform_value::Error::IntegerSizeError.into()))
         .transpose()
 }

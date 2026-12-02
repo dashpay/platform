@@ -257,8 +257,11 @@ fn insert_values(
         };
 
         let options: DocumentPropertyTypeParsingOptions = config.into();
-        let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
-        {
+        let typed_array = match typed {
+            Some(typed) => typed.typed_array(&inner_properties, &options, platform_version)?,
+            None => parse_typed_array(&inner_properties, &options, platform_version)?,
+        };
+        let property_type = match typed_array {
             Some(typed_array) => typed_array,
             None => match typed {
                 Some(typed) => typed.property_type(&options)?,
@@ -403,7 +406,11 @@ fn insert_values_nested(
     };
 
     let options: DocumentPropertyTypeParsingOptions = config.into();
-    let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
+    let typed_array = match typed {
+        Some(typed) => typed.typed_array(&inner_properties, &options, platform_version)?,
+        None => parse_typed_array(&inner_properties, &options, platform_version)?,
+    };
+    let property_type = match typed_array {
         Some(typed_array) => typed_array,
         None => match typed {
             Some(typed) => typed.property_type(&options)?,

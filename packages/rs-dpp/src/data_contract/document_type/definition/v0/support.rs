@@ -476,6 +476,18 @@ pub enum Number {
     Float(Finite),
 }
 
+impl Number {
+    /// The number as the value a schema holds for it: an unsigned or a signed integer, or a
+    /// float.
+    pub(crate) fn to_value(self) -> Value {
+        match self {
+            Number::Unsigned(integer) => Value::U64(integer),
+            Number::Signed(integer) => Value::I64(integer.get()),
+            Number::Float(number) => Value::Float(number.get()),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Number {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct NumberVisitor;

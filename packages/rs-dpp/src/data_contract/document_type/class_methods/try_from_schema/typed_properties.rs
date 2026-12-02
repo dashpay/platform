@@ -7,6 +7,7 @@
 
 use crate::data_contract::document_type::class_methods::apply_required_since::DeclaredRequiredSince;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array_from_definition;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -17,7 +18,8 @@ use crate::data_contract::document_type::property_names;
 use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 use platform_value::Value;
-use std::collections::BTreeSet;
+use platform_version::version::PlatformVersion;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a document type is built from when it is built from its typed definition: the
 /// definition, and the definitions of its contract (`$defs`), which a property may refer to.
@@ -164,6 +166,23 @@ impl<'a> TypedProperty<'a> {
             }),
             _ => Err(not_a_property()),
         }
+    }
+
+    /// The typed array the property declares, `None` where it declares none, as
+    /// `parse_typed_array` decides it from the property's schema. `inner_properties` is that
+    /// schema.
+    pub(super) fn typed_array(
+        self,
+        inner_properties: &BTreeMap<String, &Value>,
+        options: &DocumentPropertyTypeParsingOptions,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<DocumentPropertyType>, DataContractError> {
+        parse_typed_array_from_definition(
+            self.property,
+            inner_properties,
+            options,
+            platform_version,
+        )
     }
 
     /// The type of the property where it is not a typed array, as
