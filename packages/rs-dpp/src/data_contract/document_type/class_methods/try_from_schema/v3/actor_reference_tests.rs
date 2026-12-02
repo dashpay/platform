@@ -44,13 +44,13 @@ fn refused_with_the_actor(contract: serde_json::Value, fragment: &str) {
     }
 }
 
-/// Refused by every shipped protocol version, whose `apply_property_reference` is 0 (14) or 1
-/// (15, 16): under full validation by the schema check, at `$actorId`, and as a stored contract
-/// is read by the parser, with `fragment`.
+/// Refused by every protocol version whose `apply_property_reference` is 0 (14) or 1 (15, and
+/// 16 until the permission slots are switched on there): under full validation by the schema
+/// check, at `$actorId`, and as a stored contract is read by the parser, with `fragment`.
 fn refused_below_the_actor(contract: serde_json::Value, fragment: &str) {
     for (protocol_version, slot) in [(14, 0), (15, 1), (16, 1)] {
         let platform_version =
-            PlatformVersion::get(protocol_version).expect("a shipped protocol version");
+            PlatformVersion::get(protocol_version).expect("a known protocol version");
         assert_eq!(
             platform_version
                 .dpp
