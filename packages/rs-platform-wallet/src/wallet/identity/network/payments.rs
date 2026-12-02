@@ -11353,9 +11353,15 @@ mod tests {
 
     /// The account and the address its request carries are one store round:
     /// there is no later write that could fail and leave the account built
-    /// without the address.
+    /// without the address. For a channel marked broken, whose account is
+    /// absent, the same round also clears the flag.
     #[tokio::test]
     async fn should_store_the_shielded_address_in_the_round_that_stores_the_account() {
+        address_round_beside_a_channel(false).await;
+        address_round_beside_a_channel(true).await;
+    }
+
+    async fn address_round_beside_a_channel(broken: bool) {
         use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
 
         let shared = [0x55u8; 32];
@@ -11364,6 +11370,16 @@ mod tests {
         let (manager, persister, wallet_id, owner, contact, payload) =
             wallet_with_contact_awaiting_its_account(&shared, field.to_vec()).await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .and_then(|info| info.identity_manager.managed_identity_mut(&owner))
+            .and_then(|managed| managed.established_contact_mut(&contact))
+            .expect("established")
+            .payment_channel_broken = broken;
 
         persister.stores.lock().unwrap().clear();
         let registration = wallet
@@ -11392,10 +11408,20 @@ mod tests {
                 .and_then(|contacts| contacts.established.values().next())
                 .expect("the contact rides the account's round");
             assert_eq!(stored.contact_shielded_address, Some(address));
+            assert!(!stored.payment_channel_broken, "broken {broken}");
         }
         assert_eq!(
             stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
             Some(address)
+        );
+        let wm = manager.wallet_manager.read().await;
+        assert!(
+            !wm.get_wallet_info(&wallet_id)
+                .and_then(|info| info.identity_manager.managed_identity(&owner))
+                .and_then(|managed| managed.established_contact(&contact))
+                .expect("established")
+                .payment_channel_broken,
+            "broken {broken}: the flag is cleared in memory too"
         );
     }
 
