@@ -19,14 +19,24 @@
 //!   `rangeSummable`, `documentsAverageable`, `rangeAverageable`;
 //! * `indexOnly`, `entryPayload`, `ttl`, `private`, `actionFees`, `tokenCost`,
 //!   `moderatorAbilities`;
-//! * `immutable`, its conditions still handed on as the written-back schema holds them;
+//! * `immutable`, with the conditions of its entries;
 //! * of the properties (`try_from_schema/typed_properties.rs`): which the type has and the
-//!   order of their positions, and which are required, at any depth, or transient.
+//!   order of their positions, and which are required, at any depth, or transient;
+//! * each property itself, into an object's members and through a `$ref`: its type and its
+//!   bounds, a typed array with the constraints on its elements, `requiredSince`, `maxBytes`,
+//!   `distinctFrom`, `encryptedFor` and `generatedFrom`;
+//! * the indexes (`Index::try_from_definition_for_platform_version`);
+//! * what a value refers to (`try_from_schema/typed_references.rs`, and
+//!   `try_from_schema/dynamic_reference/typed.rs` for a target the referring document names):
+//!   `refersTo` on a property and on the elements of a typed array, `ownerRefersTo` and
+//!   `creatorRefersTo`;
+//! * the rule language (`property_constraints/typed.rs`): `propertyConstraints`,
+//!   `deleteConstraints`, `retractedWhen` and the conditions of `immutable`.
 //!
-//! Still read from the written-back schema: each property itself (its type, its bounds and
-//! what it refers to, is generated from or is encrypted for), the indexes, `ownerRefersTo` and `creatorRefersTo`, and the rules (`propertyConstraints`,
-//! `deleteConstraints`, `retractedWhen`); the schema check of registration and the validator
-//! of documents are built from it too.
+//! Still read from the written-back schema: a property a `$ref` reaches through the literal
+//! of a `const` or an `enum`, which a definition holds as a literal; and, built from that
+//! schema, the schema check of registration and the validator of documents. The document
+//! type also keeps the schema, as one built from a schema does.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -70,6 +80,7 @@ impl DocumentType {
             contract_config_version,
             name,
             definition_v0,
+            schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
             schema,
             schema_defs.as_ref(),
             token_configurations,
