@@ -8,8 +8,8 @@
 //! [`IdentityCreationKeys`] is the write-path pre-flight. Every
 //! identity-creating entry point of this crate takes it instead of a raw
 //! key map, so a key set without an AUTHENTICATION key that can sign at each
-//! of MASTER, CRITICAL and HIGH, or with a disabled key, is refused before
-//! anything is signed or broadcast. Consensus does not enforce the level
+//! of MASTER, CRITICAL and HIGH, or with a disabled or expired key, is refused
+//! before anything is signed or broadcast. Consensus does not enforce the level
 //! rule, so this client check does not duplicate a `rs-dpp` validation.
 //! The structure rules consensus does enforce are `rs-dpp`'s, which the
 //! pre-flight calls.
@@ -30,6 +30,7 @@ use dpp::consensus::ConsensusError;
 use dpp::data_contracts::SystemDataContract;
 use dpp::fee::Credits;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
@@ -47,7 +48,7 @@ use dpp::ProtocolError;
 
 use super::IdentityWallet;
 use crate::error::PlatformWalletError;
-use crate::util::ceil_credits_to_duffs;
+use crate::util::{ceil_credits_to_duffs, now_ms};
 use crate::wallet::asset_lock::AssetLockFunding;
 
 /// DashPay document type the ENCRYPTION / DECRYPTION keys are bound to. It is
@@ -200,6 +201,12 @@ pub enum IdentityCreationKeysError {
         /// The disabled key's id.
         key_id: KeyID,
     },
+    /// A key has reached its expiry according to the local clock.
+    #[error("key id {key_id} is expired according to the device clock")]
+    ExpiredKey {
+        /// The expired key's id.
+        key_id: KeyID,
+    },
     /// Key id 0 is missing or cannot sign as AUTHENTICATION at MASTER level.
     /// It signs the identity-creation transition.
     #[error("key id 0 must be an AUTHENTICATION key at MASTER security level that can sign state transitions")]
@@ -254,9 +261,10 @@ pub struct IdentityCreationKeys {
 
 impl IdentityCreationKeys {
     /// Validate `keys` for a new identity: non-empty, each key under its own
-    /// id, no key disabled, key id 0 AUTHENTICATION/MASTER, and an
-    /// AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, each with a
-    /// type that can sign state transitions. Security levels are minimums
+    /// id, no key disabled or expired as of the local clock, key id 0
+    /// AUTHENTICATION/MASTER, and an AUTHENTICATION key at each of MASTER,
+    /// CRITICAL and HIGH, each with a type that can sign state transitions.
+    /// Security levels are minimums
     /// for signing, but one key AT each level is required here. Then runs
     /// `rs-dpp`'s structure validation for identity creation at `platform_version`,
     /// which leaves secp256k1 key data to the proof of possession made when signing.
@@ -275,6 +283,10 @@ impl IdentityCreationKeys {
         }
         if let Some(key) = keys.values().find(|key| key.disabled_at().is_some()) {
             return Err(IdentityCreationKeysError::DisabledKey { key_id: key.id() });
+        }
+        let now = now_ms();
+        if let Some(key) = keys.values().find(|key| key.is_expired_at(now)) {
+            return Err(IdentityCreationKeysError::ExpiredKey { key_id: key.id() });
         }
         match keys.get(&0) {
             Some(key)
@@ -550,9 +562,10 @@ mod tests {
     use key_wallet::signer::{ExtendedPubKeySigner, Signer as CoreSigner, SignerMethod};
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
 
+    use crate::error::PaymentDelivery;
     use crate::test_support::{
-        test_platform_wallet_manager, test_platform_wallet_manager_with_sdk,
-        track_registration_asset_lock, NoopTestPersister,
+        fund_test_platform_wallet, test_platform_wallet_manager,
+        test_platform_wallet_manager_with_sdk, track_registration_asset_lock, NoopTestPersister,
     };
     use crate::wallet::identity::crypto::ParsedInvitation;
     use crate::{PlatformWallet, PlatformWalletManager};
@@ -1138,6 +1151,80 @@ mod tests {
             id: SystemDataContract::Dashpay.id(),
         });
         vec![version_one, group_bound]
+    }
+
+    fn keys_with_expiring_high_key(expires_at: Option<u64>) -> BTreeMap<KeyID, IdentityPublicKey> {
+        let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+        let IdentityPublicKey::V0(key) = keys.remove(&2).expect("high key") else {
+            panic!("layout uses V0 keys")
+        };
+        keys.insert(
+            2,
+            IdentityPublicKeyV1::from_v0_with_limits(key, None, expires_at).into(),
+        );
+        keys
+    }
+
+    #[test]
+    fn should_refuse_creation_keys_with_past_expiry() {
+        let result = new_identity(keys_with_expiring_high_key(Some(0)));
+        assert!(
+            matches!(
+                result,
+                Err(IdentityCreationKeysError::ExpiredKey { key_id: 2 })
+            ),
+            "expected an expired key refusal, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn should_accept_creation_keys_with_future_or_no_expiry() {
+        for expires_at in [Some(u64::MAX), None] {
+            new_identity(keys_with_expiring_high_key(expires_at)).expect("unexpired key");
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_expired_creation_keys_before_building_an_asset_lock() {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with_sdk(Arc::new(sdk), Arc::new(NoopTestPersister)).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
+        // A key set can expire after it has passed the factory pre-flight.
+        let keys = IdentityCreationKeys {
+            keys: keys_with_expiring_high_key(Some(0)),
+        };
+        let error = wallet
+            .identity()
+            .register_identity_with_funding(
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs: 1_000_000,
+                    account_index: 0,
+                },
+                0,
+                keys,
+                &UnreachableSigner,
+                &UnreachableSigner,
+                None,
+            )
+            .await
+            .expect_err("expired key must be refused before funding");
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
+                    key_id: 2
+                })
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(wallet.asset_locks().list_tracked_locks().await.is_empty());
     }
 
     async fn assert_format_activation(keys: BTreeMap<KeyID, IdentityPublicKey>) {
