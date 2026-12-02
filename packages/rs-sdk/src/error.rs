@@ -173,9 +173,7 @@ pub enum Error {
     #[error("identity {0} named by the contact request is not on Platform")]
     ContactRequestIdentityNotFound(Identifier),
 
-    /// A new contact request names a key the identity, as Platform holds it now, does not
-    /// have or has disabled: the request would encrypt the payment xpub to a key that is no
-    /// longer valid.
+    /// A new contact request names a key that is absent or disabled in the identity checked.
     #[error(
         "key {key_id} of identity {identity_id} {}; a new contact request needs a valid key",
         describe_contact_request_key(*.disabled_at)
@@ -185,7 +183,7 @@ pub enum Error {
         identity_id: Identifier,
         /// The key the request names.
         key_id: KeyID,
-        /// When Platform shows the key disabled; `None` when the identity has no such key.
+        /// When the checked identity shows the key disabled, or `None` if it is absent.
         disabled_at: Option<TimestampMillis>,
     },
 
@@ -226,8 +224,8 @@ pub enum Error {
 /// Why [`Error::ContactRequestKeyNotValid`]'s key is not valid.
 fn describe_contact_request_key(disabled_at: Option<TimestampMillis>) -> String {
     match disabled_at {
-        Some(disabled_at) => format!("is disabled on Platform (at timestamp {disabled_at})"),
-        None => "is not on Platform".to_string(),
+        Some(disabled_at) => format!("is disabled in the identity (timestamp {disabled_at})"),
+        None => "is absent from the checked identity".to_string(),
     }
 }
 

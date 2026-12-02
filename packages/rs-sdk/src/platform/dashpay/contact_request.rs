@@ -282,15 +282,8 @@ fn contact_request_keys<'a>(
     recipient_identity: &'a Identity,
     recipient_key_index: u32,
 ) -> Result<(&'a IdentityPublicKey, &'a IdentityPublicKey), Error> {
-    let sender_key = sender_identity
-        .public_keys()
-        .get(&sender_key_index)
-        .ok_or_else(|| {
-            Error::Generic(format!(
-                "Sender identity does not have encryption key at index {}",
-                sender_key_index
-            ))
-        })?;
+    let sender_key = refuse_key_not_current(sender_identity, sender_key_index)?;
+    let recipient_key = refuse_key_not_current(recipient_identity, recipient_key_index)?;
 
     // Sender always references its own ENCRYPTION key (the live
     // convention of both on-chain cohorts).
@@ -300,16 +293,6 @@ fn contact_request_keys<'a>(
             sender_key_index
         )));
     }
-
-    let recipient_key = recipient_identity
-        .public_keys()
-        .get(&recipient_key_index)
-        .ok_or_else(|| {
-            Error::Generic(format!(
-                "Recipient identity does not have a key at index {}",
-                recipient_key_index
-            ))
-        })?;
 
     // Accept either a DECRYPTION key (newest cohort / our original
     // convention) OR an ENCRYPTION key (the dominant mobile cohort, whose
@@ -322,26 +305,17 @@ fn contact_request_keys<'a>(
         )));
     }
 
-    for (side, key_index, key) in [
-        ("Sender", sender_key_index, sender_key),
-        ("Recipient", recipient_key_index, recipient_key),
-    ] {
-        if let Some(disabled_at) = key.disabled_at() {
-            return Err(Error::Generic(format!(
-                "{side} key at index {key_index} is disabled (at timestamp {disabled_at}); a new \
-                 contact request needs a valid key"
-            )));
-        }
-    }
-
     Ok((sender_key, recipient_key))
 }
 
-/// Refuse the key `identity` has at `key_index` when it is absent or disabled.
-fn refuse_key_not_current(identity: &Identity, key_index: u32) -> Result<(), Error> {
+/// Return the key `identity` has at `key_index`, or refuse if it is absent or disabled.
+fn refuse_key_not_current(
+    identity: &Identity,
+    key_index: u32,
+) -> Result<&IdentityPublicKey, Error> {
     let disabled_at = match identity.public_keys().get(&key_index) {
         Some(key) => match key.disabled_at() {
-            None => return Ok(()),
+            None => return Ok(key),
             disabled_at => disabled_at,
         },
         None => None,
@@ -1059,32 +1033,42 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_a_disabled_sender_key() {
-        let sender = identity_with_key(Purpose::ENCRYPTION, Some(1_700_000_000_000));
-        let recipient = identity_with_key(Purpose::DECRYPTION, None);
-        let error = contact_request_keys(&sender, 0, &recipient, 0)
-            .expect_err("a disabled sender key must be refused");
-        assert!(
-            error
-                .to_string()
-                .contains("Sender key at index 0 is disabled"),
-            "{error}"
-        );
+    fn should_refuse_an_absent_or_disabled_sender_key() {
+        let sender = identity_with_key(Purpose::AUTHENTICATION, Some(1_700_000_000_000));
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        for (index, timestamp) in [(0, Some(1_700_000_000_000)), (1, None)] {
+            let error = contact_request_keys(&sender, index, &recipient, 0)
+                .expect_err("an absent or disabled sender key must be refused before purpose");
+            assert!(
+                matches!(
+                    error,
+                    Error::ContactRequestKeyNotValid { identity_id, key_id, disabled_at }
+                        if identity_id == sender.id() && key_id == index && disabled_at == timestamp
+                ),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]
-    fn should_refuse_a_disabled_recipient_key() {
-        // Encrypting the payment xpub to a revoked key hands it to whoever holds the key.
-        let sender = identity_with_key(Purpose::ENCRYPTION, None);
-        let recipient = identity_with_key(Purpose::ENCRYPTION, Some(1_700_000_000_000));
-        let error = contact_request_keys(&sender, 0, &recipient, 0)
-            .expect_err("a disabled recipient key must be refused");
-        assert!(
-            error
-                .to_string()
-                .contains("Recipient key at index 0 is disabled"),
-            "{error}"
+    fn should_refuse_an_absent_or_disabled_recipient_key() {
+        let sender = identity_with_key(Purpose::AUTHENTICATION, None);
+        let recipient = with_id(
+            identity_with_key(Purpose::ENCRYPTION, Some(1_700_000_000_000)),
+            3,
         );
+        for (index, timestamp) in [(0, Some(1_700_000_000_000)), (1, None)] {
+            let error = contact_request_keys(&sender, 0, &recipient, index)
+                .expect_err("an absent or disabled recipient key must be refused before purpose");
+            assert!(
+                matches!(
+                    error,
+                    Error::ContactRequestKeyNotValid { identity_id, key_id, disabled_at }
+                        if identity_id == recipient.id() && key_id == index && disabled_at == timestamp
+                ),
+                "{error:?}"
+            );
+        }
     }
 
     /// A send of `sender` to `recipient`, both snapshots, over a mock SDK
