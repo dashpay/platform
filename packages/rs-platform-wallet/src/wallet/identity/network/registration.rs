@@ -112,7 +112,8 @@ impl IdentityWallet {
     /// 1. Pre-flight — `keys` passed [`Self::identity_creation_keys`]
     ///    (an AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, with
     ///    key id 0 the MASTER key,
-    ///    and Platform's structure validation).
+    ///    and Platform's structure validation). The default policy refuses disabled
+    ///    keys and keys expiring at or before now plus 15 minutes.
     ///    Build `keys` from [`IdentityCreationKeyLayout`] unless the caller
     ///    owns its layout. The lock must pay for `keys`
     ///    ([`Self::identity_creation_min_funding_duffs`]): a

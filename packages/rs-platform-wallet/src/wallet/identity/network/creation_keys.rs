@@ -82,11 +82,16 @@ pub struct CreationKeyPolicy {
     pub expiry_margin: Duration,
 }
 
+impl CreationKeyPolicy {
+    /// Default expiry margin in seconds.
+    pub const DEFAULT_EXPIRY_MARGIN_SECS: u64 = 900;
+}
+
 impl Default for CreationKeyPolicy {
     fn default() -> Self {
         Self {
             allow_missing_levels: Vec::new(),
-            expiry_margin: Duration::from_secs(15 * 60),
+            expiry_margin: Duration::from_secs(Self::DEFAULT_EXPIRY_MARGIN_SECS),
         }
     }
 }
@@ -283,9 +288,8 @@ fn join_consensus_errors(errors: &[ConsensusError]) -> String {
 ///
 /// Build it with [`IdentityWallet::identity_creation_keys`], which validates at
 /// the wallet's own protocol version. Creation writes revalidate against a pinned
-/// operation version before funding or signing. A caller-built set (for example one
-/// with `ECDSA_HASH160` keys) passes as long as it has the required
-/// authentication levels and Platform's structure validation accepts it.
+/// operation version before funding or signing. The default policy refuses
+/// disabled keys and keys expiring at or before 15 minutes from now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentityCreationKeys {
     keys: BTreeMap<KeyID, IdentityPublicKey>,
@@ -567,6 +571,7 @@ impl IdentityWallet {
     /// network's version (a proved refresh, best effort; a pinned SDK keeps
     /// its own). A refusal happens before any lock is built, waited on or
     /// signed for.
+    /// The default policy refuses disabled keys and keys expiring at or before now plus 15 minutes.
     pub async fn identity_creation_keys(
         &self,
         keys: BTreeMap<KeyID, IdentityPublicKey>,

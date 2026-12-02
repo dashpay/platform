@@ -101,6 +101,13 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
     })
 }
 
+/// Default expiry margin in seconds for new identity keys.
+pub const PLATFORM_WALLET_DEFAULT_CREATION_KEY_EXPIRY_MARGIN_SECS: u64 = 900;
+const _: () = assert!(
+    PLATFORM_WALLET_DEFAULT_CREATION_KEY_EXPIRY_MARGIN_SECS
+        == CreationKeyPolicy::DEFAULT_EXPIRY_MARGIN_SECS
+);
+
 /// Caller-supplied policy for validating new identity keys.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -109,8 +116,8 @@ pub struct CreationKeyPolicyFFI {
     pub allow_missing_levels: *const u8,
     /// Number of level bytes, at most four. Only CRITICAL (1) and HIGH (2) may be omitted.
     pub allow_missing_levels_count: usize,
-    /// Required remaining key validity in seconds. Use 900 for the wallet default or 0
-    /// to accept any key still unexpired at pre-flight.
+    /// Expiry margin in seconds. Use `PLATFORM_WALLET_DEFAULT_CREATION_KEY_EXPIRY_MARGIN_SECS`
+    /// for the wallet default or 0 to accept any key still unexpired at pre-flight.
     pub expiry_margin_secs: u64,
 }
 
