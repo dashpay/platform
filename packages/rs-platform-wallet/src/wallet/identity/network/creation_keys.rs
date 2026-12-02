@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::ConsensusError;
 use dpp::data_contracts::SystemDataContract;
@@ -389,8 +390,9 @@ fn asset_lock_create_min_duffs(
     .map(ceil_credits_to_duffs)
 }
 
-/// Measure the signed transition with the shortest asset-lock proof, so an
-/// oversized InstantSend proof can still use the ChainLock fallback.
+/// Bound the signed size with a ChainLock proof, using the longest varint
+/// encodings for the Core height and credit-output index. An oversized
+/// InstantSend proof can still use the ChainLock fallback.
 pub(super) fn validate_asset_lock_create_size(
     keys: &IdentityCreationKeys,
     user_fee_increase: UserFeeIncrease,
@@ -401,7 +403,11 @@ pub(super) fn validate_asset_lock_create_size(
         .keys()
         .values()
         .map(|key| {
-            let signature_size = match key.key_type() {
+            let key_type = key.key_type();
+            if !key_type.is_unique_key_type() {
+                return key.into();
+            }
+            let signature_size = match key_type {
                 KeyType::ECDSA_SECP256K1 => RECOVERABLE_ECDSA_SIGNATURE_SIZE,
                 KeyType::BLS12_381 => 96,
                 KeyType::ML_DSA_65 => ml_dsa_65::SIGNATURE_SIZE,
@@ -416,7 +422,10 @@ pub(super) fn validate_asset_lock_create_size(
         .collect();
     let transition = StateTransition::from(IdentityCreateTransitionV0 {
         public_keys,
-        asset_lock_proof: AssetLockProof::Chain(ChainAssetLockProof::new(0, [0; 36])),
+        asset_lock_proof: AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: u32::MAX,
+            out_point: OutPoint::null(), // vout is u32::MAX
+        }),
         user_fee_increase,
         signature: BinaryData::new(vec![0; RECOVERABLE_ECDSA_SIGNATURE_SIZE]),
         ..Default::default()
@@ -624,21 +633,25 @@ mod tests {
     };
     use dash_sdk::platform::types::epoch::EpochQuery;
     use dash_sdk::platform::LimitQuery;
-    use dashcore::{OutPoint, Txid};
+    use dashcore::Txid;
     use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness};
     use dpp::balances::credits::CREDITS_PER_DUFF;
     use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
+    use dpp::bls::native_bls::NativeBlsModule;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::state_error::StateError;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
     use dpp::identity::signer::Signer as IdentitySigner;
+    use dpp::identity::{v0::IdentityV0, Identity};
+    use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
     use dpp::state_transition::StateTransitionStructureValidation;
     use dpp::validation::SimpleConsensusValidationResult;
     use drive_proof_verifier::types::ExtendedEpochInfos;
     use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
     use key_wallet::signer::{ExtendedPubKeySigner, Signer as CoreSigner, SignerMethod};
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+    use simple_signer::signer::SimpleSigner;
 
     use crate::error::PaymentDelivery;
     use crate::test_support::{
@@ -2008,6 +2021,73 @@ mod tests {
             )
             .await
             .expect_err("the test must stop before building a lock")
+    }
+
+    #[tokio::test]
+    async fn should_bound_the_signed_chain_lock_identity_create_size() {
+        use KeyType::{BLS12_381, ECDSA_HASH160, ECDSA_SECP256K1, ML_DSA_65};
+
+        let platform_version = PlatformVersion::latest();
+        let mut signer = SimpleSigner::default();
+        let mut keys = BTreeMap::new();
+        for (slot, key_type) in LAYOUTS[0].slots().into_iter().zip([
+            ECDSA_SECP256K1,
+            BLS12_381,
+            ML_DSA_65,
+            ECDSA_HASH160,
+        ]) {
+            let private_key = [slot.key_id as u8 + 1; 32];
+            let mut key = key(slot.key_id, key_type, slot.purpose, slot.security_level);
+            key.set_data(
+                key_type
+                    .public_key_data_from_private_key_data(&private_key, dashcore::Network::Testnet)
+                    .unwrap()
+                    .into(),
+            );
+            signer.add_identity_public_key(key.clone(), private_key);
+            keys.insert(slot.key_id, key);
+        }
+        let identity = Identity::V0(IdentityV0 {
+            public_keys: keys.clone(),
+            ..Default::default()
+        });
+        let keys = new_identity(keys).unwrap();
+        let proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 1_000_000,
+            out_point: OutPoint::new(Txid::from_byte_array([7; 32]), 251),
+        });
+        let signed = IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+            &identity,
+            proof,
+            &[5; 32],
+            &signer,
+            &NativeBlsModule,
+            0,
+            platform_version,
+        )
+        .await
+        .unwrap();
+        let actual = signed.serialize_to_bytes().unwrap().len() as u64;
+
+        // Force a size refusal so the preflight reports its exact estimate.
+        let mut version = platform_version.clone();
+        version.system_limits.max_state_transition_size = 1;
+        let result = validate_asset_lock_create_size(&keys, 0, &version);
+        let Err(IdentityCreationKeysError::StructureRefused { errors }) = result else {
+            panic!("expected a size refusal, got {result:?}");
+        };
+        let [ConsensusError::BasicError(BasicError::StateTransitionMaxSizeExceededError(size))] =
+            errors.as_slice()
+        else {
+            panic!("expected a size refusal, got {errors:?}");
+        };
+        let estimate = size.actual_size_bytes();
+        // The sampled output index takes two fewer bytes than the longest u32 varint.
+        assert_eq!(
+            estimate,
+            actual + 2,
+            "signed size {actual}, estimate {estimate}"
+        );
     }
 
     #[tokio::test]

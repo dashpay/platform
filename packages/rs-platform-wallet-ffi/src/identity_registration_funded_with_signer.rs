@@ -53,6 +53,10 @@ fn existing_asset_lock_funding(
 /// funding or privacy choice. CoinJoin funding remains drain-only and
 /// is not reachable here.
 ///
+/// On success writes the new identity id to `*out_identity_id` and a handle into
+/// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
+/// [`crate::managed_identity_destroy`]).
+///
 /// # Safety
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
 ///   produced by `dash_sdk_signer_create_with_ctx`. The caller retains
@@ -105,6 +109,10 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 /// Only 1 (CRITICAL) and 2 (HIGH) are accepted. MASTER (0), MEDIUM (3), other values
 /// and counts above four return `ErrorInvalidParameter`. An empty list requires
 /// all three levels (MASTER, CRITICAL and HIGH).
+///
+/// On success writes the new identity id to `*out_identity_id` and a handle into
+/// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
+/// [`crate::managed_identity_destroy`]).
 ///
 /// # Safety
 /// See [`platform_wallet_register_identity_with_funding_signer`]. A non-null `out_point`
