@@ -54,6 +54,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     case setDirectPurchasePrice
     case setConventions
     case updateMaxSupply
+    case updateTradeMode
+    case updateNewTokensDestination
+    case updateMintingDestinationChoice
+    case updateMainControlGroup
+    case updatePermissions
     case changeDistribution
 
     var id: String { rawValue }
@@ -73,6 +78,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .setDirectPurchasePrice: return "Set Direct Purchase Price"
         case .setConventions: return "Set / Change Conventions"
         case .updateMaxSupply: return "Update Max Supply"
+        case .updateTradeMode: return "Update Trade Mode"
+        case .updateNewTokensDestination: return "Update Mint Destination"
+        case .updateMintingDestinationChoice: return "Update Mint Recipient Choice"
+        case .updateMainControlGroup: return "Update Main Control Group"
+        case .updatePermissions: return "Change Permissions"
         case .changeDistribution: return "Change Distribution Rules"
         }
     }
@@ -92,6 +102,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .setDirectPurchasePrice: return "Configure or disable the price for direct purchase"
         case .setConventions: return "Update token name / localizations"
         case .updateMaxSupply: return "Change the maximum supply"
+        case .updateTradeMode: return "Allow or stop marketplace trading"
+        case .updateNewTokensDestination: return "Change where newly minted tokens go"
+        case .updateMintingDestinationChoice: return "Let a mint name its recipient, or not"
+        case .updateMainControlGroup: return "Change the group that main-group rules refer to"
+        case .updatePermissions: return "Change who may do something, or who may change that rule"
         case .changeDistribution: return "Change perpetual / pre-programmed distribution"
         }
     }
@@ -111,6 +126,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .setDirectPurchasePrice: return "dollarsign.circle"
         case .setConventions: return "textformat"
         case .updateMaxSupply: return "chart.line.uptrend.xyaxis"
+        case .updateTradeMode: return "storefront"
+        case .updateNewTokensDestination: return "tray.and.arrow.down"
+        case .updateMintingDestinationChoice: return "arrow.triangle.branch"
+        case .updateMainControlGroup: return "person.3"
+        case .updatePermissions: return "person.badge.key"
         case .changeDistribution: return "slider.horizontal.3"
         }
     }
@@ -520,6 +540,27 @@ enum TokenActionResolver {
                 token: token
             )
         ))
+
+        // Marketplace trade mode. Not gated on the cached rule: the wallet
+        // builds the update from the live contract and Platform decides
+        // whether this identity may make the change, so a rule that changed
+        // since the contract was stored cannot lock the form.
+        rows.append(ResolvedTokenAction(
+            kind: .updateTradeMode,
+            permission: .allowed
+        ))
+
+        // The mint destination, the mint recipient choice, the main control
+        // group and the rules themselves. Not gated on the cached rules, for
+        // the same reason as the trade mode.
+        for kind in [
+            TokenActionKind.updateNewTokensDestination,
+            .updateMintingDestinationChoice,
+            .updateMainControlGroup,
+            .updatePermissions,
+        ] {
+            rows.append(ResolvedTokenAction(kind: kind, permission: .allowed))
+        }
 
         // Change distribution rules — `TokenDistributionChangeRules`
         // bundles four sub-rules. We pick perpetualDistributionRules
@@ -1218,6 +1259,16 @@ struct TokenActionPermissionsView: View {
             TokenSetPriceActionView(token: token, identity: identity)
         case .updateMaxSupply:
             TokenUpdateMaxSupplyActionView(token: token, identity: identity)
+        case .updateTradeMode:
+            TokenUpdateTradeModeActionView(token: token, identity: identity)
+        case .updateNewTokensDestination:
+            TokenUpdateNewTokensDestinationActionView(token: token, identity: identity)
+        case .updateMintingDestinationChoice:
+            TokenUpdateMintingDestinationChoiceActionView(token: token, identity: identity)
+        case .updateMainControlGroup:
+            TokenUpdateMainControlGroupActionView(token: token, identity: identity)
+        case .updatePermissions:
+            TokenUpdateActionTakersActionView(token: token, identity: identity)
         case .setConventions, .changeDistribution:
             // Set Conventions / Change Distribution editors are out of
             // scope for the current wave — full localization tables

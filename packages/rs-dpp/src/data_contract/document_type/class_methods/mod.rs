@@ -11,6 +11,9 @@ mod create_document_types_from_document_schemas;
 mod parse_typed_array;
 mod should_use_creator_id;
 mod system_properties;
+// Reads the schema a definition writes back, until every section is read from the definition
+#[cfg(feature = "json-conversion")]
+mod try_from_definition;
 mod try_from_schema;
 
 #[cfg(all(test, feature = "validation"))]
