@@ -79,6 +79,10 @@ loop {
     match subscription.next().await? {
         SubscriptionEvent::StateTransition(event) => handle(event),
         SubscriptionEvent::Checkpoint { block_height } => save_cursor(block_height + 1),
+        // No source could stream for a few attempts in a row: poll proved queries meanwhile.
+        SubscriptionEvent::Interrupted => start_polling(),
+        // A source streams again; what was committed in between follows.
+        SubscriptionEvent::Resumed => stop_polling(),
     }
 }
 ```

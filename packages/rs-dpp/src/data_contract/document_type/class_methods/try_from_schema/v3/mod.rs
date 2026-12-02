@@ -76,6 +76,7 @@ use super::dynamic_reference::validate_dynamic_reference_sources;
 use super::schema_at_path;
 use super::typed_keywords;
 use super::typed_properties::TypedSource;
+use super::typed_references;
 use super::{
     apply_property_constraints, parse_doctype_reference, validate_encrypted_for_declarations,
     validate_generated_from_declarations, validate_list_element_sources,
@@ -625,7 +626,7 @@ fn parse_generation_3(
         None => common::parse_seconds_keyword(&schema, property_names::TTL)?,
     };
     let immutable = match definition {
-        Some(definition) => typed_keywords::immutable(definition, &schema, name)?,
+        Some(definition) => typed_keywords::immutable(definition, name)?,
         None => common::parse_immutable_keyword(&schema, name)?,
     };
     let deleted_only_when_consumed = match definition {
@@ -684,21 +685,39 @@ fn parse_generation_3(
     // Read from the stored schema once the core parse has run the meta-schema,
     // so under full validation a malformed declaration is the meta-schema's to
     // report, as a malformed `refersTo` on a property is
-    let owner_reference = parse_doctype_reference(
-        &v2.schema,
-        property_names::OWNER_REFERS_TO,
-        "the writer",
-        v2.documents_mutable,
-        platform_version,
-    )
+    let owner_reference = match definition {
+        Some(definition) => typed_references::defined_doctype_reference(
+            definition.owner_refers_to.as_ref(),
+            property_names::OWNER_REFERS_TO,
+            "the writer",
+            v2.documents_mutable,
+            platform_version,
+        ),
+        None => parse_doctype_reference(
+            &v2.schema,
+            property_names::OWNER_REFERS_TO,
+            "the writer",
+            v2.documents_mutable,
+            platform_version,
+        ),
+    }
     .map_err(consensus_or_protocol_data_contract_error)?;
-    let creator_reference = parse_doctype_reference(
-        &v2.schema,
-        property_names::CREATOR_REFERS_TO,
-        "the creator",
-        v2.documents_mutable,
-        platform_version,
-    )
+    let creator_reference = match definition {
+        Some(definition) => typed_references::defined_doctype_reference(
+            definition.creator_refers_to.as_ref(),
+            property_names::CREATOR_REFERS_TO,
+            "the creator",
+            v2.documents_mutable,
+            platform_version,
+        ),
+        None => parse_doctype_reference(
+            &v2.schema,
+            property_names::CREATOR_REFERS_TO,
+            "the creator",
+            v2.documents_mutable,
+            platform_version,
+        ),
+    }
     .map_err(consensus_or_protocol_data_contract_error)?;
     // A document that can change owner, by a transfer or a purchase, would end
     // up held by an owner the declaration never checked, since neither is a
@@ -755,6 +774,7 @@ fn parse_generation_3(
     // flag and the parsed properties the condition reads.
     common::apply_retracted_when(
         &mut v2,
+        definition,
         data_contact_config,
         schema_defs,
         name,
@@ -792,6 +812,7 @@ fn parse_generation_3(
     // stored documents declares them.
     apply_property_constraints(
         &mut v2,
+        definition,
         schema_defs,
         name,
         full_validation,
