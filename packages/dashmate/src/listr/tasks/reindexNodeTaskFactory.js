@@ -55,6 +55,8 @@ export default function reindexNodeTaskFactory(
    * @param {Config} config
    */
   function reindexNodeTask(config) {
+    const configPath = 'core/dash.conf';
+    const templatePath = path.join(TEMPLATES_DIR, `${configPath}.dot`);
     return new Listr([
       {
         title: 'Check services are not running',
@@ -87,11 +89,8 @@ export default function reindexNodeTaskFactory(
         title: 'Start Core in reindex mode',
         task: async () => {
           // Temporary (for the first run) set reindex=1 to dashd.conf
-          const configPath = 'core/dash.conf';
-          const templatePath = `${configPath}.dot`;
-
           const serviceConfig = renderTemplate(
-            path.join(TEMPLATES_DIR, templatePath),
+            templatePath,
             { ...config.options, reindex: true },
           );
 
@@ -107,6 +106,10 @@ export default function reindexNodeTaskFactory(
 
           // start node in case nothing is running
           return startNodeTask(config);
+        },
+        // Listr also runs this rollback when a returned start or restart subtask fails.
+        rollback: () => {
+          writeServiceConfigs(config.getName(), { [configPath]: renderTemplate(templatePath, config.options) });
         },
       },
       {

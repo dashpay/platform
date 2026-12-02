@@ -59,21 +59,38 @@ function normalizeImagePlatform(os, architecture, variant = '') {
   return { os: osName === 'macos' ? 'darwin' : osName, architecture: arch, ...(cpu && { variant: cpu }) };
 }
 
+// Engine metadata uses containerd's ARM64 aliases even when older Compose
+// versions cannot parse those spellings in DOCKER_DEFAULT_PLATFORM.
+function normalizeInspectedPlatform(os, architecture, variant) {
+  let cpu = variant;
+  if (typeof architecture === 'string' && ['arm64', 'aarch64'].includes(architecture.toLowerCase())
+    && typeof variant === 'string') {
+    if (variant.toLowerCase() === 'v8.0') {
+      cpu = 'v8';
+    } else if (['9', '9.0', 'v9.0'].includes(variant.toLowerCase())) {
+      cpu = 'v9';
+    }
+  }
+  return normalizeImagePlatform(os, architecture, cpu);
+}
+
 export function getInspectedImagePlatform(metadata) {
   // Engine may return the index descriptor even when inspecting a single platform.
   const descriptor = metadata?.Descriptor;
   const selected = imageManifestTypes.has(descriptor?.mediaType) ? descriptor.platform : undefined;
-  const manifest = normalizeImagePlatform(selected?.os, selected?.architecture, selected?.variant);
+  const manifest = normalizeInspectedPlatform(selected?.os, selected?.architecture, selected?.variant);
+  const config = normalizeInspectedPlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
   if (!manifest) {
-    return normalizeImagePlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
+    return config;
   }
 
-  // A selected manifest can carry the variant missing from the image config.
-  // When it omits the variant, only use the config's variant for the same OS and architecture.
-  if (!selected.variant && metadata.Variant) {
-    const config = normalizeImagePlatform(metadata.Os, metadata.Architecture);
-    if (config?.os === manifest.os && config.architecture === manifest.architecture) {
-      return normalizeImagePlatform(selected.os, selected.architecture, metadata.Variant);
+  if (metadata.Os && metadata.Architecture) {
+    if (!config || manifest.os !== config.os || manifest.architecture !== config.architecture
+      || (selected.variant && metadata.Variant && manifest.variant !== config.variant)) {
+      return undefined;
+    }
+    if (!selected.variant && metadata.Variant) {
+      return config;
     }
   }
 

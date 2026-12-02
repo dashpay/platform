@@ -128,6 +128,8 @@ describe('restart image platform', () => {
     ['OCI image manifest', manifestType,
       { os: 'linux', architecture: 'arm64', variant: 'v9' }, arm64],
     ['Docker image manifest', 'application/vnd.docker.distribution.manifest.v2+json', { os: 'linux', architecture: 'arm64', variant: 'v9' }, arm64],
+    ['dot-zero manifest variant', manifestType, { os: 'linux', architecture: 'arm64', variant: 'v9.0' }, arm64],
+    ['numeric config variant', indexType, undefined, { ...arm64, Variant: '9.0' }],
     ['config variant', manifestType, { os: 'linux', architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
     ['index without a platform', indexType, undefined, { ...arm64, Variant: 'v9' }],
     ['incomplete descriptor', manifestType, { architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
@@ -141,15 +143,21 @@ describe('restart image platform', () => {
   });
 
   [
-    { os: 'linux', architecture: 'arm64', variant: 'v8' },
-    { os: 'linux', architecture: 'amd64' },
-  ].forEach((platform) => {
-    it(`should honor a differing selected manifest (${platform.architecture}/${platform.variant || 'default'})`, async () => {
+    { ...arm64, Variant: 'v8' },
+    { ...arm64, Os: 'windows' },
+    amd64,
+  ].forEach((config) => {
+    it(`should keep the group running when the manifest conflicts with ${JSON.stringify(config)}`, async () => {
       process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64/v9';
-      const cached = { ...arm64, Variant: 'v9', Descriptor: { mediaType: manifestType, platform } };
+      const platform = { os: 'linux', architecture: 'arm64', variant: 'v9' };
+      const cached = { ...config, Descriptor: { mediaType: manifestType, platform } };
       inspectResults.push(cached, cached);
-      await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('expected linux/arm64/v9');
+      const error = await restart().then(() => null, (e) => e);
+      expect(error).not.to.equal(null);
+      expect(error.getError().message).to.include('no verifiable platform metadata');
       expect(pulls).to.deep.equal(['linux/arm64/v9']);
+      expect(stop).not.to.have.been.called();
+      expect(start).not.to.have.been.called();
     });
   });
 
@@ -176,6 +184,7 @@ describe('restart image platform', () => {
   });
 
   [
+    ['linux/arm64', { ...arm64, Variant: 'v8.0' }, { os: 'linux', architecture: 'arm64' }],
     ['linux/x86_64/v1', amd64, selector],
     ['linux/aarch64/v8', arm64, { os: 'linux', architecture: 'arm64' }],
     ['linux/arm/v7', { Os: 'linux', Architecture: 'arm', Variant: '7' },
@@ -219,7 +228,7 @@ describe('restart image platform', () => {
     process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64';
     const cached = {
       ...arm64,
-      Variant: '9',
+      Variant: 'invalid!',
       Descriptor: { mediaType: manifestType, platform: { os: 'linux', architecture: 'arm64' } },
     };
     inspectResults.push(cached, cached);
