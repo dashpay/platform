@@ -3949,13 +3949,13 @@ mod tests {
 
         /// An identity update adding an ECDSA_SECP256K1 key with its proof of possession.
         async fn update_adding_an_ecdsa_key(owner: &Owner) -> StateTransition {
-            let key_pair = Keypair::new(&mut SecpStdRng::seed_from_u64(65));
+            let secret_key = random_secret_key(&mut SecpStdRng::seed_from_u64(65));
             update(
                 owner,
                 ECDSA_SECP256K1,
-                key_pair.public_key().serialize().to_vec(),
+                secret_key.public_key().to_compressed().to_vec(),
                 |signable_bytes| {
-                    signer::sign(signable_bytes, &key_pair.secret_key().to_secret_bytes())
+                    signer::sign(signable_bytes, secret_key.to_bytes().as_ref())
                         .expect("expected to sign")
                         .to_vec()
                 },
