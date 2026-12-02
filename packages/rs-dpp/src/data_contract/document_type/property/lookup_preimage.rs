@@ -178,16 +178,7 @@ impl LookupHashKey {
                     "a refersTo {keyword} function names its function, a string"
                 ))
             })?;
-        let function = match SystemFunction::from_wire_name(function_name) {
-            Some(SystemFunction::Hash(function)) => function,
-            _ => {
-                return Err(DataContractError::InvalidContractStructure(format!(
-                    "a refersTo {keyword} function {function_name:?} is not a hash, \
-                     expected one of {:?}",
-                    HashFunction::ALL.map(|function| function.as_str())
-                )))
-            }
-        };
+        let function = Self::hash_named(function_name, keyword)?;
         let values = map
             .get(LOOKUP_KEY_PARAMS)
             .and_then(|value| value.as_array())
@@ -196,18 +187,43 @@ impl LookupHashKey {
                     "a refersTo {keyword} function lists its params"
                 ))
             })?;
-        if values.is_empty() || values.len() > MAX_LOOKUP_KEY_PARAMS {
-            return Err(DataContractError::InvalidContractStructure(format!(
-                "a refersTo {keyword} function lists between 1 and {MAX_LOOKUP_KEY_PARAMS} \
-                 params, found {}",
-                values.len()
-            )));
-        }
+        Self::checked_param_count(values.len(), keyword)?;
         let params = values
             .iter()
             .map(|value| parse_param(value, keyword))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(LookupHashKey { function, params })
+    }
+
+    /// The hash a function declared under the `refersTo` keyword `keyword` names: a
+    /// `sys.hash` function, and no other.
+    pub(crate) fn hash_named(
+        function_name: &str,
+        keyword: &str,
+    ) -> Result<HashFunction, DataContractError> {
+        match SystemFunction::from_wire_name(function_name) {
+            Some(SystemFunction::Hash(function)) => Ok(function),
+            _ => Err(DataContractError::InvalidContractStructure(format!(
+                "a refersTo {keyword} function {function_name:?} is not a hash, \
+                 expected one of {:?}",
+                HashFunction::ALL.map(|function| function.as_str())
+            ))),
+        }
+    }
+
+    /// Refuses a function declared under `keyword` that lists no param, or more than
+    /// [`MAX_LOOKUP_KEY_PARAMS`].
+    pub(crate) fn checked_param_count(
+        count: usize,
+        keyword: &str,
+    ) -> Result<(), DataContractError> {
+        if count == 0 || count > MAX_LOOKUP_KEY_PARAMS {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "a refersTo {keyword} function lists between 1 and {MAX_LOOKUP_KEY_PARAMS} \
+                 params, found {count}"
+            )));
+        }
+        Ok(())
     }
 
     /// How many params are `"."`, the value carrying the reference.
@@ -465,20 +481,7 @@ impl WriterPreimage {
 /// `{ "const": text }`.
 fn parse_param(value: &Value, keyword: &str) -> Result<LookupKeyParam, DataContractError> {
     if let Some(path) = value.as_text() {
-        if path == LOOKUP_KEY_REFERENCE_VALUE {
-            return Ok(LookupKeyParam::ReferenceValue);
-        }
-        if path == OWNER_ID {
-            return Ok(LookupKeyParam::Writer);
-        }
-        if path.is_empty() || path.len() > MAX_LOOKUP_KEY_PATH_LENGTH || path.starts_with('$') {
-            return Err(DataContractError::InvalidContractStructure(format!(
-                "a refersTo {keyword} function param is \".\", \"$ownerId\", {{ \"const\": text }} \
-                 or the path of a schema property of 1 to {MAX_LOOKUP_KEY_PATH_LENGTH} \
-                 characters, not {path:?}"
-            )));
-        }
-        return Ok(LookupKeyParam::Property(path.to_string()));
+        return LookupKeyParam::named(path, keyword);
     }
     let map = value.to_btree_ref_string_map().map_err(|_| {
         DataContractError::InvalidContractStructure(format!(
@@ -502,13 +505,40 @@ fn parse_param(value: &Value, keyword: &str) -> Result<LookupKeyParam, DataContr
             "a refersTo {keyword} function const must be a string"
         ))
     })?;
-    if text.is_empty() || text.len() > MAX_LOOKUP_KEY_CONST_BYTES {
-        return Err(DataContractError::InvalidContractStructure(format!(
-            "a refersTo {keyword} function const holds between 1 and \
-             {MAX_LOOKUP_KEY_CONST_BYTES} bytes"
-        )));
+    LookupKeyParam::constant(text, keyword)
+}
+
+impl LookupKeyParam {
+    /// The param a name written in the params of a function declared under `keyword` is:
+    /// `"."`, `"$ownerId"`, or the path of a schema property.
+    pub(crate) fn named(path: &str, keyword: &str) -> Result<Self, DataContractError> {
+        if path == LOOKUP_KEY_REFERENCE_VALUE {
+            return Ok(LookupKeyParam::ReferenceValue);
+        }
+        if path == OWNER_ID {
+            return Ok(LookupKeyParam::Writer);
+        }
+        if path.is_empty() || path.len() > MAX_LOOKUP_KEY_PATH_LENGTH || path.starts_with('$') {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "a refersTo {keyword} function param is \".\", \"$ownerId\", {{ \"const\": text }} \
+                 or the path of a schema property of 1 to {MAX_LOOKUP_KEY_PATH_LENGTH} \
+                 characters, not {path:?}"
+            )));
+        }
+        Ok(LookupKeyParam::Property(path.to_string()))
     }
-    Ok(LookupKeyParam::Const(text.to_string()))
+
+    /// The param a `{ "const": text }` written in the params of a function declared under
+    /// `keyword` is: 1 to [`MAX_LOOKUP_KEY_CONST_BYTES`] bytes of text.
+    pub(crate) fn constant(text: &str, keyword: &str) -> Result<Self, DataContractError> {
+        if text.is_empty() || text.len() > MAX_LOOKUP_KEY_CONST_BYTES {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "a refersTo {keyword} function const holds between 1 and \
+                 {MAX_LOOKUP_KEY_CONST_BYTES} bytes"
+            )));
+        }
+        Ok(LookupKeyParam::Const(text.to_string()))
+    }
 }
 
 /// How a param is named in the errors.
