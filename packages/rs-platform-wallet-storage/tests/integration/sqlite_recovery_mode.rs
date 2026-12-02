@@ -1443,6 +1443,7 @@ fn a_torn_contact_blob_costs_the_contact_not_the_wallet() {
                 auto_accept_proof: None,
                 core_height_created_at: 0,
                 created_at: 0,
+                encrypted_shielded_address: None,
             },
         };
         let readable = dpp::prelude::Identifier::from([0x71; 32]);
@@ -1463,10 +1464,10 @@ fn a_torn_contact_blob_costs_the_contact_not_the_wallet() {
 
         let conn = strict.lock_conn_for_test();
         conn.execute(
-            "UPDATE contacts SET outgoing_request = X'00' WHERE contact_id = ?1",
+            "UPDATE contacts SET outgoing_sender_id = X'00' WHERE contact_id = ?1",
             params![torn.as_slice()],
         )
-        .expect("tear one request blob");
+        .expect("tear one request column");
     });
 
     let state = persister
