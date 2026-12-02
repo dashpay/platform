@@ -155,13 +155,15 @@ block after the newest one a proved read shows, so no node's opening checkpoint 
 the streams start. Nothing below that height is delivered. A stream that opens on a node
 another stream reads from opens again, up to 4 times in a row, and then shares that node, so
 streams share one when the SDK's active set of nodes is smaller than the number of streams, or
-the opens keep landing on taken ones. Once a node refused the height a stream resumes from, the
-stream opens again once for each distinct node that refused that height, until the height
-moves, and not after 4 refusals of it, repeats included, half the refusals that end the
-subscription. Once a node refused the height with `OUT_OF_RANGE`, as behind its replay window,
-the stream keeps the first taken node at once: nodes further along refuse it too, and the taken
-node admits it only until its own tip moves on. The nodes come from one rotation that every request of the SDK moves on, so streams reading from distinct
-nodes is best effort. Nodes differ in how far their state has come: once a node
+the opens keep landing on taken ones. Once a node refused the height a stream resumes from, an
+open on a taken node is held, unread, while the stream probes for a node of its own: once for
+each distinct node that refused that height, until the height moves, and not after 4 refusals
+of it, repeats included, half the refusals that end the subscription. A probe that reaches a
+node of its own reads from it, and the held stream is dropped once that node moves the height;
+otherwise the stream reads the held one rather than opening it again, as a node near the edge
+of its replay window may not admit the height a second time. The nodes come from one rotation
+that every request of the SDK moves on, so streams reading from distinct nodes is best effort.
+Nodes differ in how far their state has come: once a node
 has opened another stream of the subscription, a node that refuses a stream with `NOT_FOUND` or
 `OUT_OF_RANGE` is passed over like one that lacks the heights, up to 8 nodes in a row. The read
 for a live start asks for a proof even when the SDK does not verify proofs, as the protocol
