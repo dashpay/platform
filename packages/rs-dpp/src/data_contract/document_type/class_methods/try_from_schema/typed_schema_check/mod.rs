@@ -11,6 +11,10 @@
 //! so a definition is refused exactly when that schema is: the tests beside this module check
 //! every case both ways.
 //!
+//! One rule is a definition's own. A `$ref` names one of the contract's definitions,
+//! `#/$defs/<name>`, where a schema's `$ref` is a pointer that may lead to any value of its
+//! JSON: a definition is not JSON, and a `$ref` of it has nothing else to name.
+//!
 //! The rules read the typed values. A list whose entries must differ and are more than names
 //! (the members of an `enum`, the rules of an `anyOf`) is the one place values are written as
 //! JSON: each entry alone, to be compared by [`is_unique`], as the schema check compares them.
