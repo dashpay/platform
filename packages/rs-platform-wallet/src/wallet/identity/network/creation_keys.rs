@@ -5,7 +5,7 @@
 //! SDKs) register a new identity with. Hosts derive one key per slot and
 //! stamp the slot's role on it; they never decide the layout themselves.
 //!
-//! [`IdentityCreationKeys`] applies DPP's structure rules and rejects disabled or expired keys.
+//! [`IdentityCreationKeys`] applies DPP's structure rules and the wallet's creation key policy.
 //! The wallet requires signing-capable AUTHENTICATION keys at MASTER, CRITICAL and HIGH.
 //! Callers of [`IdentityWallet::register_identity_with_funding_and_custom_keys`] can supply
 //! a raw map and explicitly omit CRITICAL or HIGH, or both.
@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
 use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
@@ -71,6 +72,24 @@ const REQUIRED_AUTHENTICATION_LEVELS: [SecurityLevel; 3] = [
     SecurityLevel::CRITICAL,
     SecurityLevel::HIGH,
 ];
+
+/// Wallet-side validation policy for new identity keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreationKeyPolicy {
+    /// Authentication levels the caller permits omitting. Only CRITICAL and HIGH are waivable.
+    pub allow_missing_levels: Vec<SecurityLevel>,
+    /// Expiry must be later than the current time plus this margin. Defaults to 15 minutes.
+    pub expiry_margin: Duration,
+}
+
+impl Default for CreationKeyPolicy {
+    fn default() -> Self {
+        Self {
+            allow_missing_levels: Vec::new(),
+            expiry_margin: Duration::from_secs(15 * 60),
+        }
+    }
+}
 
 /// Which key layout an identity-creation flow registers.
 ///
@@ -204,10 +223,10 @@ pub enum IdentityCreationKeysError {
         /// The disabled key's id.
         key_id: KeyID,
     },
-    /// A key has reached its expiry according to the local clock.
-    #[error("key id {key_id} is expired according to the device clock")]
+    /// A key is expired or expires within the policy's margin according to the local clock.
+    #[error("key id {key_id} has expired or expires within the margin")]
     ExpiredKey {
-        /// The expired key's id.
+        /// The rejected key's id.
         key_id: KeyID,
     },
     /// Key id 0 is missing or cannot sign as AUTHENTICATION at MASTER level.
@@ -264,22 +283,23 @@ fn join_consensus_errors(errors: &[ConsensusError]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentityCreationKeys {
     keys: BTreeMap<KeyID, IdentityPublicKey>,
-    policy: Vec<SecurityLevel>,
+    policy: CreationKeyPolicy,
 }
 
 impl IdentityCreationKeys {
-    /// Validate a non-empty set with each key under its own ID and no disabled
-    /// or expired keys. Key 0 must be a MASTER AUTHENTICATION key that can
-    /// sign state transitions. CRITICAL and HIGH each need a signing AUTHENTICATION
+    /// Validate a non-empty set with each key under its own ID. Reject disabled
+    /// keys and keys expiring within the margin. Key 0 must be a signing MASTER
+    /// AUTHENTICATION key. CRITICAL and HIGH each need a signing AUTHENTICATION
     /// key unless listed in `policy`. Then check key-format activation and DPP
     /// creation structure at `platform_version`.
     fn validate(
         keys: BTreeMap<KeyID, IdentityPublicKey>,
-        policy: Vec<SecurityLevel>,
+        policy: CreationKeyPolicy,
         platform_version: &PlatformVersion,
     ) -> Result<Self, IdentityCreationKeysError> {
         let waivable = [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
-        if let Some(&level) = policy.iter().find(|level| !waivable.contains(level)) {
+        let allowed = &policy.allow_missing_levels;
+        if let Some(&level) = allowed.iter().find(|level| !waivable.contains(level)) {
             return Err(IdentityCreationKeysError::CannotWaiveAuthenticationLevel(
                 level,
             ));
@@ -296,8 +316,9 @@ impl IdentityCreationKeys {
         if let Some(key) = keys.values().find(|key| key.disabled_at().is_some()) {
             return Err(IdentityCreationKeysError::DisabledKey { key_id: key.id() });
         }
-        let now = now_ms();
-        if let Some(key) = keys.values().find(|key| key.is_expired_at(now)) {
+        let margin_ms = u64::try_from(policy.expiry_margin.as_millis()).unwrap_or(u64::MAX);
+        let cutoff = now_ms().saturating_add(margin_ms);
+        if let Some(key) = keys.values().find(|key| key.is_expired_at(cutoff)) {
             return Err(IdentityCreationKeysError::ExpiredKey { key_id: key.id() });
         }
         match keys.get(&0) {
@@ -313,7 +334,7 @@ impl IdentityCreationKeys {
                     && key.security_level() == security_level
                     && key.key_type().can_sign_state_transitions()
             });
-            if !present && !policy.contains(&security_level) {
+            if !present && !allowed.contains(&security_level) {
                 return Err(IdentityCreationKeysError::MissingAuthenticationKey { security_level });
             }
         }
@@ -538,15 +559,15 @@ impl IdentityWallet {
         &self,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
     ) -> Result<IdentityCreationKeys, PlatformWalletError> {
-        self.prepare_creation_keys(keys, &[]).await
+        self.prepare_creation_keys(keys, CreationKeyPolicy::default())
+            .await
     }
 
     pub(super) async fn prepare_creation_keys(
         &self,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
-        allow_missing_levels: &[SecurityLevel],
+        policy: CreationKeyPolicy,
     ) -> Result<IdentityCreationKeys, PlatformWalletError> {
-        let policy = allow_missing_levels.to_vec();
         match IdentityCreationKeys::validate(keys.clone(), policy.clone(), self.sdk.version()) {
             Err(IdentityCreationKeysError::InactiveKeyFormat {
                 protocol_version,
@@ -618,7 +639,7 @@ impl IdentityCreationKeys {
         keys: BTreeMap<KeyID, IdentityPublicKey>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, IdentityCreationKeysError> {
-        Self::validate(keys, Vec::new(), platform_version)
+        Self::validate(keys, CreationKeyPolicy::default(), platform_version)
     }
 }
 
@@ -1000,7 +1021,7 @@ mod tests {
                     &wallet,
                     IdentityCreationKeys {
                         keys,
-                        policy: Vec::new(),
+                        policy: CreationKeyPolicy::default(),
                     },
                 )
                 .await;
@@ -1284,6 +1305,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn should_require_fifteen_minutes_of_key_validity_by_default() {
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        let now = now_ms();
+        let error = wallet
+            .identity()
+            .identity_creation_keys(keys_with_expiring_high_key(Some(now + 10 * 60_000)))
+            .await
+            .expect_err("a key expiring in ten minutes must be refused");
+        assert!(matches!(
+            error,
+            PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
+                key_id: 2
+            })
+        ));
+        assert!(error.to_string().contains("expires within the margin"));
+        wallet
+            .identity()
+            .identity_creation_keys(keys_with_expiring_high_key(Some(now + 20 * 60_000)))
+            .await
+            .expect("a key expiring in twenty minutes must pass");
+    }
+
+    #[tokio::test]
     async fn should_refuse_expired_creation_keys_before_building_an_asset_lock() {
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
@@ -1297,7 +1342,7 @@ mod tests {
         // A key set can expire after it has passed the factory pre-flight.
         let keys = IdentityCreationKeys {
             keys: keys_with_expiring_high_key(Some(0)),
-            policy: Vec::new(),
+            policy: CreationKeyPolicy::default(),
         };
         let error = wallet
             .identity()
@@ -2003,7 +2048,7 @@ mod tests {
     async fn refused_custom_registration(
         wallet: &PlatformWallet,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
-        allow_missing_levels: &[SecurityLevel],
+        policy: CreationKeyPolicy,
     ) -> PlatformWalletError {
         wallet
             .identity()
@@ -2014,13 +2059,49 @@ mod tests {
                 },
                 0,
                 keys,
-                allow_missing_levels,
+                policy,
                 &UnreachableSigner,
                 &UnreachableSigner,
                 None,
             )
             .await
             .expect_err("the test must stop before building a lock")
+    }
+
+    fn allowing(levels: &[SecurityLevel]) -> CreationKeyPolicy {
+        CreationKeyPolicy {
+            allow_missing_levels: levels.to_vec(),
+            ..CreationKeyPolicy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn should_apply_the_custom_expiry_margin_before_funding() {
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        let keys = keys_with_expiring_high_key(Some(now_ms() + 10 * 60_000));
+        let opt_out = CreationKeyPolicy {
+            expiry_margin: std::time::Duration::ZERO,
+            ..CreationKeyPolicy::default()
+        };
+        assert!(matches!(
+            refused_custom_registration(&wallet, keys.clone(), opt_out.clone()).await,
+            PlatformWalletError::AssetLockInsufficientFunds { available: 1, .. }
+        ));
+        let expired = keys_with_expiring_high_key(Some(0));
+        let largest_margin = CreationKeyPolicy {
+            expiry_margin: std::time::Duration::MAX,
+            ..CreationKeyPolicy::default()
+        };
+        for (keys, policy) in [(keys, largest_margin), (expired, opt_out)] {
+            assert!(matches!(
+                refused_custom_registration(&wallet, keys, policy).await,
+                PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
+                    key_id: 2
+                })
+            ));
+        }
+        assert!(wallet.asset_locks().list_tracked_locks().await.is_empty());
     }
 
     #[tokio::test]
@@ -2124,7 +2205,8 @@ mod tests {
         let sdk_version_limit = PlatformVersion::latest()
             .system_limits
             .max_state_transition_size;
-        let error = refused_custom_registration(&wallet, keys.clone(), &[]).await;
+        let error =
+            refused_custom_registration(&wallet, keys.clone(), CreationKeyPolicy::default()).await;
         assert!(
             matches!(
                 &error,
@@ -2140,7 +2222,7 @@ mod tests {
 
         keys.insert(3, transfer_key);
         assert!(matches!(
-            refused_custom_registration(&wallet, keys, &[]).await,
+            refused_custom_registration(&wallet, keys, CreationKeyPolicy::default()).await,
             PlatformWalletError::AssetLockInsufficientFunds { .. }
         ));
     }
@@ -2158,7 +2240,7 @@ mod tests {
             for id in missing_ids {
                 keys.remove(id);
             }
-            let error = refused_custom_registration(&wallet, keys, allowed).await;
+            let error = refused_custom_registration(&wallet, keys, allowing(allowed)).await;
             assert!(
                 matches!(
                     error,
@@ -2169,7 +2251,7 @@ mod tests {
         }
 
         keys.remove(&1);
-        let error = refused_custom_registration(&wallet, keys, &[HIGH]).await;
+        let error = refused_custom_registration(&wallet, keys, allowing(&[HIGH])).await;
         assert!(
             matches!(
                 error,
@@ -2189,7 +2271,8 @@ mod tests {
         let (manager, wallet_id) = test_platform_wallet_manager().await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
         let keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
-        let error = refused_custom_registration(&wallet, keys, &[SecurityLevel::MASTER]).await;
+        let error =
+            refused_custom_registration(&wallet, keys, allowing(&[SecurityLevel::MASTER])).await;
         assert!(
             matches!(
                 error,
@@ -2221,7 +2304,7 @@ mod tests {
                 CRITICAL,
             ),
         );
-        let error = refused_custom_registration(&wallet, bad_zero, &[HIGH]).await;
+        let error = refused_custom_registration(&wallet, bad_zero, allowing(&[HIGH])).await;
         assert!(
             matches!(
                 error,
@@ -2237,7 +2320,8 @@ mod tests {
             .get_mut(&1)
             .expect("critical key")
             .set_disabled_at(1);
-        let error = refused_custom_registration(&wallet, disabled, &[HIGH, CRITICAL]).await;
+        let error =
+            refused_custom_registration(&wallet, disabled, allowing(&[HIGH, CRITICAL])).await;
         assert!(
             matches!(
                 error,
@@ -2248,9 +2332,12 @@ mod tests {
             "{error:?}"
         );
 
-        let error =
-            refused_custom_registration(&wallet, keys_with_expiring_high_key(Some(0)), &[HIGH])
-                .await;
+        let error = refused_custom_registration(
+            &wallet,
+            keys_with_expiring_high_key(Some(0)),
+            allowing(&[HIGH]),
+        )
+        .await;
         assert!(
             matches!(
                 error,
@@ -2265,7 +2352,7 @@ mod tests {
             keys,
             key(4, KeyType::ECDSA_SECP256K1, Purpose::AUTHENTICATION, MASTER),
         );
-        let error = refused_custom_registration(&wallet, two_masters, &[HIGH]).await;
+        let error = refused_custom_registration(&wallet, two_masters, allowing(&[HIGH])).await;
         assert!(
             matches!(
                 error,
@@ -2290,7 +2377,8 @@ mod tests {
 
         let mut keys = keys_with_expiring_high_key(None);
         keys.remove(&1);
-        let error = refused_custom_registration(&wallet, keys, &[SecurityLevel::CRITICAL]).await;
+        let error =
+            refused_custom_registration(&wallet, keys, allowing(&[SecurityLevel::CRITICAL])).await;
         assert!(
             matches!(
                 error,

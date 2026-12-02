@@ -145,6 +145,7 @@ pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub use creation_keys::CreationKeyPolicy;
 pub use creation_keys::{
     IdentityCreationKeyLayout, IdentityCreationKeySlot, IdentityCreationKeys,
     IdentityCreationKeysError,

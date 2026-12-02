@@ -16,11 +16,12 @@
 //!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`].
 
 use std::slice;
+use std::time::Duration;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
-use platform_wallet::AssetLockFunding;
+use platform_wallet::{AssetLockFunding, CreationKeyPolicy};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
 use crate::check_ptr;
@@ -95,9 +96,22 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
             core_signer_handle,
             out_identity_id,
             out_identity_handle,
-            Vec::new(),
+            CreationKeyPolicy::default(),
         )
     })
+}
+
+/// Caller-supplied policy for validating new identity keys.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CreationKeyPolicyFFI {
+    /// DPP security-level bytes. May be null when the count is zero.
+    pub allow_missing_levels: *const u8,
+    /// Number of level bytes, at most four. Only CRITICAL (1) and HIGH (2) may be omitted.
+    pub allow_missing_levels_count: usize,
+    /// Required remaining key validity in seconds. Use 900 for the wallet default or 0
+    /// to accept any key still unexpired at pre-flight.
+    pub expiry_margin_secs: u64,
 }
 
 /// Register caller-built keys with asset-lock funding. A non-null `out_point`
@@ -105,10 +119,8 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 /// invitation vouchers. With a null `out_point`, `account_index` pools wallet accounts
 /// as in [`platform_wallet_register_identity_with_funding_signer`].
 ///
-/// `allow_missing_levels` lists up to four AUTHENTICATION levels the keys may omit.
-/// Only 1 (CRITICAL) and 2 (HIGH) are accepted. MASTER (0), MEDIUM (3), other values
-/// and counts above four return `ErrorInvalidParameter`. An empty list requires
-/// all three levels (MASTER, CRITICAL and HIGH).
+/// An empty list in `policy` requires all three AUTHENTICATION levels
+/// (MASTER, CRITICAL and HIGH).
 ///
 /// On success writes the new identity id to `*out_identity_id` and a handle into
 /// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
@@ -116,8 +128,8 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 ///
 /// # Safety
 /// See [`platform_wallet_register_identity_with_funding_signer`]. A non-null `out_point`
-/// must be readable. The level array holds `allow_missing_levels_count` DPP
-/// security-level bytes and may be null when the count is zero.
+/// must be readable. `policy` must point to a readable policy and its level array
+/// must be readable for `allow_missing_levels_count` bytes when the count is nonzero.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_register_identity_with_custom_keys_signer(
@@ -128,14 +140,19 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_custom_keys_sign
     identity_index: u32,
     identity_pubkeys: *const IdentityPubkeyFFI,
     identity_pubkeys_count: usize,
-    allow_missing_levels: *const u8,
-    allow_missing_levels_count: usize,
+    policy: *const CreationKeyPolicyFFI,
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
     catch_funding_panic("custom-key funded identity registration", || {
+        check_ptr!(policy);
+        let CreationKeyPolicyFFI {
+            allow_missing_levels,
+            allow_missing_levels_count,
+            expiry_margin_secs,
+        } = *policy;
         if allow_missing_levels_count > SecurityLevel::full_range().len() {
             return PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -173,7 +190,10 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_custom_keys_sign
             core_signer_handle,
             out_identity_id,
             out_identity_handle,
-            levels,
+            CreationKeyPolicy {
+                allow_missing_levels: levels,
+                expiry_margin: Duration::from_secs(expiry_margin_secs),
+            },
         )
     })
 }
@@ -196,7 +216,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
-    allow_missing_levels: Vec<SecurityLevel>,
+    policy: CreationKeyPolicy,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -244,7 +264,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
                     funding,
                     identity_index,
                     keys_map,
-                    &allow_missing_levels,
+                    policy,
                     identity_signer,
                     &asset_lock_signer,
                     None,
@@ -796,17 +816,25 @@ mod creation_keys_wiring_tests {
     }
 
     #[test]
-    fn should_check_custom_security_levels_before_building_an_asset_lock() {
+    fn should_marshal_the_creation_key_policy_before_building_an_asset_lock() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
         let (_manager, wallet) = live_wallet_handle();
         let other_key = [0x03; 33];
         let mut rows = rows_without(2);
         rows.retain(|row| row.key_id != 3);
         rows[1].pubkey_bytes = other_key.as_ptr();
+        rows[1].has_expires_at = true;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        rows[1].expires_at = now_ms + 5 * 60_000;
 
         let resolver_calls = AtomicUsize::new(0);
         let signers = test_signers(&resolver_calls);
         let (signer, core_signer) = (signers.identity, signers.core);
-        let invoke = |out_point: *const OutPointFFI, levels: *const u8, len: usize| {
+        let invoke = |out_point: *const OutPointFFI, policy: *const CreationKeyPolicyFFI| {
             let mut out_id = [0xAA; 32];
             let mut out_handle: Handle = 0;
             let result = take(unsafe {
@@ -818,8 +846,7 @@ mod creation_keys_wiring_tests {
                     0,
                     rows.as_ptr(),
                     rows.len(),
-                    levels,
-                    len,
+                    policy,
                     signer,
                     core_signer,
                     &mut out_id,
@@ -832,17 +859,27 @@ mod creation_keys_wiring_tests {
         };
 
         let high = [SecurityLevel::HIGH as u8];
-        let allow_high = invoke(ptr::null(), high.as_ptr(), high.len());
-        let allow_none = invoke(ptr::null(), ptr::null(), 0);
-        let null = invoke(ptr::null(), ptr::null(), 1);
-        let invalid = invoke(ptr::null(), [u8::MAX].as_ptr(), 1);
-        let oversized = invoke(ptr::null(), high.as_ptr(), usize::MAX);
-        let master = invoke(ptr::null(), [SecurityLevel::MASTER as u8].as_ptr(), 1);
+        let policy = |levels, count, margin_secs| CreationKeyPolicyFFI {
+            allow_missing_levels: levels,
+            allow_missing_levels_count: count,
+            expiry_margin_secs: margin_secs,
+        };
+        let allow_high = invoke(ptr::null(), &policy(high.as_ptr(), high.len(), 0));
+        let expiry_margin = invoke(ptr::null(), &policy(high.as_ptr(), high.len(), 600));
+        let allow_none = invoke(ptr::null(), &policy(ptr::null(), 0, 0));
+        let null_policy = invoke(ptr::null(), ptr::null());
+        let null_levels = invoke(ptr::null(), &policy(ptr::null(), 1, 0));
+        let invalid = invoke(ptr::null(), &policy([u8::MAX].as_ptr(), 1, 0));
+        let oversized = invoke(ptr::null(), &policy(high.as_ptr(), usize::MAX, 0));
+        let master = invoke(
+            ptr::null(),
+            &policy([SecurityLevel::MASTER as u8].as_ptr(), 1, 0),
+        );
         let out_point = OutPointFFI {
             txid: [7; 32],
             vout: 0,
         };
-        let resume = invoke(&out_point, high.as_ptr(), high.len());
+        let resume = invoke(&out_point, &policy(high.as_ptr(), high.len(), 0));
         assert_eq!(
             resume.0,
             PlatformWalletFFIResultCode::ErrorAssetLockNotTracked,
@@ -859,7 +896,16 @@ mod creation_keys_wiring_tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         assert!(allow_none.1.contains("HIGH"), "{allow_none:?}");
-        assert_eq!(null.0, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(
+            expiry_margin.0,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert!(
+            expiry_margin.1.contains("expires within the margin"),
+            "{expiry_margin:?}"
+        );
+        assert_eq!(null_policy.0, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(null_levels.0, PlatformWalletFFIResultCode::ErrorNullPointer);
         assert_eq!(
             invalid.0,
             PlatformWalletFFIResultCode::ErrorInvalidParameter

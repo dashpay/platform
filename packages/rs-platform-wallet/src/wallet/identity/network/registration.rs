@@ -63,7 +63,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
-use dpp::identity::{IdentityPublicKey, KeyID, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, KeyID};
 use dpp::prelude::Identifier;
 use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -88,23 +88,21 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 impl IdentityWallet {
-    /// Register caller-built keys with explicit CRITICAL or HIGH omissions.
-    /// The allowance stays with the keys through operation-time validation.
+    /// Register caller-built keys with an explicit creation key policy.
+    /// The policy stays with the keys through operation-time validation.
     /// `core` signs the asset lock.
-    #[expect(clippy::too_many_arguments, reason = "explicit key allowance")]
+    #[expect(clippy::too_many_arguments, reason = "explicit key policy")]
     pub async fn register_identity_with_funding_and_custom_keys(
         &self,
         funding: AssetLockFunding,
         identity_index: u32,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
-        allow_missing_levels: &[SecurityLevel],
+        policy: CreationKeyPolicy,
         signer: &impl Signer<IdentityPublicKey>,
         core: &(impl ExtendedPubKeySigner + Send + Sync),
         settings: Option<PutSettings>,
     ) -> Result<Identity, PlatformWalletError> {
-        let keys = self
-            .prepare_creation_keys(keys, allow_missing_levels)
-            .await?;
+        let keys = self.prepare_creation_keys(keys, policy).await?;
         self.register_identity_with_funding(funding, identity_index, keys, signer, core, settings)
             .await
     }
