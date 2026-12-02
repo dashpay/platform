@@ -5,12 +5,9 @@
 //! runs here; that gate lives in the resolver-backed signing entrypoints.
 
 use key_wallet::account::account_collection::AccountCollection;
-use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{Account, AccountType};
-use key_wallet::bip32::ChildNumber;
-use key_wallet::bip32::DerivationPath;
 use key_wallet::managed_account::address_pool::{
-    AddressInfo, AddressPool, AddressPoolType, AddressState, KeySource, PublicKeyType,
+    AddressPool, AddressPoolType, KeySource, PublicKeyType,
 };
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
@@ -19,23 +16,20 @@ use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use dashcore::transaction::special_transaction::TransactionPayload;
 
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
-use platform_wallet::changeset::{
-    AccountAddressPoolEntry, AccountRegistrationEntry, CoreChangeSet,
-};
-use platform_wallet::manager::restore_account_address_pools;
+use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
 use platform_wallet::registered_collaterals;
 use platform_wallet::wallet::address_pool_restore::derive_through;
 
 use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, PlatformNodePoolError};
 
-use crate::sqlite::load_ctx::{LoadCtx, LoadSite, SiteCoords};
+use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
 use crate::sqlite::schema::core_pool::{self, OwningAccount};
 use crate::WalletStorageError;
@@ -127,8 +121,8 @@ pub(crate) fn restore_provider_platform_node_pool(
         return Ok(());
     }
 
-    // TODO(#4188): `reserved_at` is persisted but deliberately not consumed here;
-    // restoring it requires widening `provider_accounts::insert_platform_node_pool_entry`.
+    // `reserved_at` is not consumed here: `core_pool::restore_pools` runs next
+    // and overlays each row's reservation state on the entries inserted below.
     for (index, script_bytes, public_key, used) in entries {
         let PublicKeyType::EdDSA(public_key) = public_key else {
             return Err(WalletStorageError::blob_decode(
@@ -159,6 +153,7 @@ pub(crate) fn restore_provider_platform_node_pool(
                     SiteCoords {
                         wallet_id: Some(*wallet_id),
                         account_type: &AccountType::ProviderPlatformKeys,
+                        contact: None,
                         affected: 1,
                         detail: Some(&AddressPoolType::AbsentHardened),
                     },
@@ -178,8 +173,15 @@ pub(crate) fn restore_provider_platform_node_pool(
                 PlatformNodePoolError::MissingHardenedPool => WalletStorageError::blob_decode(
                     "provider platform account has no AbsentHardened pool",
                 ),
-                PlatformNodePoolError::InvalidChildIndex { source, .. }
-                | PlatformNodePoolError::PoolRefused { source, .. } => {
+                PlatformNodePoolError::InvalidChildIndex { index, source }
+                | PlatformNodePoolError::PoolRefused { index, source } => {
+                    tracing::error!(
+                        wallet_id = %hex::encode(wallet_id),
+                        account_type = %AccountType::ProviderPlatformKeys,
+                        pool_type = ?AddressPoolType::AbsentHardened,
+                        address_index = index,
+                        "provider platform pool row refused; its wallet does not load"
+                    );
                     WalletStorageError::AccountRecordInvalid { e: source }
                 }
             })?;
@@ -187,185 +189,52 @@ pub(crate) fn restore_provider_platform_node_pool(
     Ok(())
 }
 
-/// Restore the address pools of the asset-lock funding key accounts
-/// (identity registration, bound and unbound identity top-up, invitation,
-/// address and shielded-address top-up) from their stored rows, and return
-/// the issuance floor of each pool that could not reach its rows.
+/// Move the window of each asset-lock funding pool past every address a lock
+/// stored on chain pays, as sync moved it on seeing the lock.
 ///
-/// These accounts fund OP_RETURN-payload credit outputs that never appear as
-/// on-chain UTXOs, so no scan rediscovers their used indices: the stored pool
-/// is the only record of which keys were handed out and how far the pool was
-/// generated. Without it a restart rebuilds each account with its initial
-/// window only, all unused: a lock built on a later index could not be signed
-/// on resume (its key is not in the pool), and an index already handed out
-/// could be handed out again.
-///
-/// The rows go through the wallet's shared restore
-/// ([`restore_account_address_pools`]), the one the FFI loader uses: rows
-/// stored without a public key (older writers stored the addresses sync
-/// derived that way) take it from the pool, an index missing below a stored
-/// one is derived from the account xpub and marked used, since its key may
-/// have been handed out, and a pool that cannot reach its highest row gets an
-/// issuance floor instead of failing the wallet's load.
-///
-/// A pool's window then moves past each address a lock stored on chain pays,
-/// as sync moved it on seeing the lock (`extend_past_funding_locks_on_chain`):
-/// older writers dropped the addresses sync derived, so a pool stored before
-/// [`core_pool::insert_derived_funding_address`] existed may hold only used
-/// addresses. Used marks alone do not move it. An index marked used by a lock
-/// that never reached the chain is cleared when the wallet hands it back
-/// ([`core_pool::release_unsent_address`]); one that stays marked is left so,
-/// and a pool used up that way refuses the next lock rather than build it past
-/// the addresses a recovery from scratch scans, where it could not be found
-/// again.
-pub(crate) fn restore_asset_lock_funding_pools(
+/// Runs after [`core_pool::restore_pools`] has restored these pools from
+/// their rows. Their credit outputs never appear as on-chain UTXOs, so no
+/// scan rediscovers them, and older writers dropped the addresses sync
+/// derived: a pool stored before [`core_pool::insert_derived_funding_address`]
+/// existed may hold only used addresses, and the next lock would have no
+/// address to sign with. Used marks alone do not move the window: an index
+/// marked used by a lock that never reached the chain is cleared when the
+/// wallet hands it back ([`core_pool::release_unsent_address`]); one that
+/// stays marked is left so, and a pool used up that way refuses the next
+/// lock rather than build it past the addresses a recovery from scratch
+/// scans, where it could not be found again.
+pub(crate) fn extend_funding_pools_past_locks_on_chain(
     wallet: &Wallet,
     wallet_info: &mut ManagedWalletInfo,
     records: &[TransactionRecord],
-    conn: &rusqlite::Connection,
     wallet_id: &platform_wallet::wallet::platform_wallet::WalletId,
-    network: Network,
     ctx: &LoadCtx,
-) -> Result<BTreeMap<AccountType, u32>, WalletStorageError> {
-    let mut entries = Vec::new();
-    // Indices whose row could neither be read nor derived again: no key at or
-    // below them may fund a lock, as for a row the shared restore cannot reach.
-    let mut unreadable_floors: Vec<(AccountType, u32)> = Vec::new();
-    for (account_type, pool_type, base_path) in funding_pools(wallet_info) {
-        let rows = core_pool::load_funding_pool_rows(conn, wallet_id, &account_type, pool_type)?;
-        let account = wallet.accounts.account_of_type(account_type);
-        // The address and compressed key the account derives at an index.
-        let derive = |index: u32| -> Option<(dashcore::Address, Vec<u8>)> {
-            let key = account?.derive_public_key_at(pool_type, index, None).ok()?;
-            Some((dashcore::Address::p2pkh(&key, network), key.to_bytes()))
-        };
-        let mut addresses = Vec::with_capacity(rows.len());
-        for (stored_index, script, public_key, mut used) in rows {
-            // An index outside the normal child range (negative, past `u32`,
-            // or hardened) is no key the account can derive or hand out, so it
-            // cannot stand for one already used: the row is skipped (no floor,
-            // which would close the whole pool), and only under Strict does it
-            // fail the load.
-            let normal = u32::try_from(stored_index)
-                .ok()
-                .and_then(|index| Some((index, ChildNumber::from_normal_idx(index).ok()?)));
-            let Some((index, child)) = normal else {
-                ctx.tolerate_at(
-                    LoadSite::UnresolvedUtxoAddress,
-                    SiteCoords {
-                        wallet_id: Some(*wallet_id),
-                        account_type: &account_type,
-                        affected: 1,
-                        detail: Some(&pool_type),
-                    },
-                    WalletStorageError::blob_decode(
-                        "core_address_pool.address_index is not a normal child index",
-                    ),
-                )?;
-                continue;
-            };
-            let script_pubkey = dashcore::ScriptBuf::from_bytes(script);
-            // A lock is paid to the pool's address and signed with the key at
-            // the index's path, so a row is restored as the account derives
-            // it. One that cannot be decoded, or holds an address the key
-            // does not derive, is replaced by the derivation, used: the key
-            // the damaged row stood for may have been handed out. Its derived
-            // key goes with it, so the next pool snapshot stores the row
-            // repaired (`core_pool::apply_pools`).
-            let (address, public_key) = match (
-                dashcore::Address::from_script(&script_pubkey, network),
-                derive(index),
-            ) {
-                (Ok(stored), Some((derived, _))) if stored == derived => (stored, public_key),
-                (Ok(stored), None) => (stored, public_key),
-                (decoded, derived) => {
-                    if let Err(e) = decoded {
-                        ctx.tolerate_at(
-                            LoadSite::UndecodableAddressScript,
-                            SiteCoords {
-                                wallet_id: Some(*wallet_id),
-                                account_type: &account_type,
-                                affected: 1,
-                                detail: Some(&pool_type),
-                            },
-                            WalletStorageError::from(e),
-                        )?;
-                    }
-                    let Some((derived, key)) = derived else {
-                        unreadable_floors.push((account_type, index));
-                        continue;
-                    };
-                    tracing::warn!(
-                        wallet_id = %hex::encode(wallet_id),
-                        ?account_type,
-                        ?pool_type,
-                        index,
-                        "load: stored funding address is unreadable or not its derivation; \
-                         restoring the derived address as used"
-                    );
-                    used = true;
-                    (derived, Some(key))
-                }
-            };
-            let mut path = base_path.clone();
-            path.push(child);
-            addresses.push(AddressInfo {
-                address,
-                public_key: public_key.map(PublicKeyType::ECDSA),
-                index,
-                path,
-                state: if used {
-                    AddressState::Used
-                } else {
-                    AddressState::Available
-                },
-            });
-        }
-        if !addresses.is_empty() {
-            entries.push(AccountAddressPoolEntry {
-                account_type,
-                pool_type,
-                addresses,
-            });
-        }
-    }
-    let mut floors =
-        restore_account_address_pools(wallet, wallet_info, entries).funding_issuance_floors;
-    for (account_type, index) in unreadable_floors {
-        let floor = floors.entry(account_type).or_insert(index);
-        *floor = (*floor).max(index);
-    }
+) -> Result<(), WalletStorageError> {
     let paid_on_chain = funding_scripts_on_chain(records);
-    if !paid_on_chain.is_empty() {
-        let pools: Vec<_> = funding_pools(wallet_info)
-            .into_iter()
-            .map(|(account_type, ..)| account_type)
-            .collect();
-        for account_type in pools {
-            let key_source = wallet.key_source_for_account(account_type);
-            let Some(managed) = funding_account_mut(wallet_info, &account_type) else {
-                continue;
-            };
-            for pool in managed.address_pools_mut() {
-                extend_past_funding_locks_on_chain(
-                    pool,
-                    &key_source,
-                    &paid_on_chain,
-                    &account_type,
-                    wallet_id,
-                    ctx,
-                )?;
-            }
+    if paid_on_chain.is_empty() {
+        return Ok(());
+    }
+    for account_type in funding_account_types(wallet_info) {
+        let key_source = wallet.key_source_for_account(account_type);
+        let Some(managed) = funding_account_mut(wallet_info, &account_type) else {
+            continue;
+        };
+        for pool in managed.address_pools_mut() {
+            extend_past_funding_locks_on_chain(
+                pool,
+                &key_source,
+                &paid_on_chain,
+                &account_type,
+                wallet_id,
+                ctx,
+            )?;
         }
     }
-    Ok(floors)
+    Ok(())
 }
 
-/// Every pool of the asset-lock funding accounts `wallet_info` holds, as
-/// `(account, pool type, base path)`.
-fn funding_pools(
-    wallet_info: &mut ManagedWalletInfo,
-) -> Vec<(AccountType, AddressPoolType, DerivationPath)> {
+/// Every asset-lock funding account `wallet_info` holds.
+fn funding_account_types(wallet_info: &ManagedWalletInfo) -> Vec<AccountType> {
     let accounts = &wallet_info.accounts;
     let mut account_types = Vec::new();
     if accounts.identity_registration.is_some() {
@@ -388,15 +257,7 @@ fn funding_pools(
     if accounts.asset_lock_shielded_address_topup.is_some() {
         account_types.push(AccountType::AssetLockShieldedAddressTopUp);
     }
-    let mut pools = Vec::new();
-    for account_type in account_types {
-        if let Some(managed) = funding_account_mut(wallet_info, &account_type) {
-            for pool in managed.address_pools_mut() {
-                pools.push((account_type, pool.pool_type(), pool.base_path().clone()));
-            }
-        }
-    }
-    pools
+    account_types
 }
 
 /// The managed account of one asset-lock funding account type.
@@ -475,6 +336,7 @@ fn extend_past_funding_locks_on_chain(
                 SiteCoords {
                     wallet_id: Some(*wallet_id),
                     account_type,
+                    contact: None,
                     affected: 1,
                     detail: Some(&pool.pool_type()),
                 },
@@ -540,6 +402,11 @@ fn extend_past_funding_locks_on_chain(
 /// - **Address-pool used-state**: every `used_pool_addresses` entry is
 ///   re-marked used (in union with the unspent-UTXO addresses), so an
 ///   address whose funds were since spent is not re-handed-out as fresh.
+///   Every entry is offered to funding pools, including reciprocal DashPay
+///   receiving pools. A used address restored in a non-funding pool skips
+///   discovery unless a reciprocal receiving account exists, and suppresses
+///   `UnresolvedUtxoAddress`; it suppresses `OrphanedUtxoOwner` only when that
+///   pool belongs to the entry's named owner.
 /// - **InstantSend locks**: every `instant_locks_for_non_final_records`
 ///   entry is replayed through `mark_instant_send_utxos` after the UTXO
 ///   restore, so instant-locked funds come back instant-locked instead of
@@ -672,11 +539,68 @@ pub fn apply_persisted_core_state(
         .filter(|u| !spent_outpoints.contains(&u.outpoint))
         .collect();
 
+    let account_keys: Vec<OwningAccount> = wallet_info
+        .accounts
+        .all_funding_accounts()
+        .into_iter()
+        .map(owning_account_of)
+        .collect();
+    // Suppress diagnostics only for addresses actually restored as used.
+    // Contact addresses can also belong to a reciprocal receiving pool.
+    let mut non_funding_used: HashMap<_, Vec<OwningAccount>> = HashMap::new();
+    let mut non_funding_only_used = HashSet::new();
+    for account in wallet_info.accounts.all_accounts() {
+        let account_type = account.managed_account_type();
+        let kind = account_type.to_account_type();
+        let owner = owning_account_for(&kind);
+        if account_keys.contains(&owner) {
+            continue;
+        }
+        // Contact labels do not identify keys: supplied xpubs can overlap.
+        let has_shared_receiver = match kind {
+            AccountType::DashpayExternalAccount { .. } => {
+                let source = manifest.iter().find(|entry| entry.account_type == kind);
+                wallet_info
+                    .accounts
+                    .dashpay_receival_accounts
+                    .keys()
+                    .any(|key| {
+                        let receiver = AccountType::DashpayReceivingFunds {
+                            index: key.index,
+                            user_identity_id: key.user_identity_id,
+                            friend_identity_id: key.friend_identity_id,
+                        };
+                        let target = manifest.iter().find(|entry| entry.account_type == receiver);
+                        match (source, target) {
+                            (Some(source), Some(target)) => {
+                                source.account_xpub.public_key == target.account_xpub.public_key
+                                    && source.account_xpub.chain_code
+                                        == target.account_xpub.chain_code
+                            }
+                            // Missing key material cannot prove disjoint derivations.
+                            _ => true,
+                        }
+                    })
+            }
+            _ => false,
+        };
+        for pool in account_type.address_pools() {
+            for info in pool.addresses().values().filter(|info| info.is_used()) {
+                non_funding_used
+                    .entry(info.address.clone())
+                    .or_default()
+                    .push(owner.clone());
+                if !has_shared_receiver {
+                    non_funding_only_used.insert(info.address.clone());
+                }
+            }
+        }
+    }
+
     let mut funding = wallet_info.accounts.all_funding_accounts_mut();
     if !unspent.is_empty() && funding.is_empty() {
         return Err(WalletStorageError::MissingAccount { wallet_id });
     }
-    let account_keys: Vec<OwningAccount> = funding.iter().map(|a| owning_account_of(a)).collect();
     // Every stored used address, whatever owner its row names: marked
     // wherever the pools, once extended, derive it. None without a funds
     // account, which has no pool to mark one in.
@@ -717,23 +641,24 @@ pub fn apply_persisted_core_state(
             };
             match account_keys.iter().position(|k| k == owner) {
                 Some(target) => per_account_addrs[target].push(addr.clone()),
-                None => orphaned_owners.push(owner_label(owner)),
+                None if !non_funding_used
+                    .get(addr)
+                    .is_some_and(|owners| owners.contains(owner)) =>
+                {
+                    orphaned_owners.push(owner_label(owner))
+                }
+                None => {}
             }
         }
 
-        // Degraded in BOTH policies, never fatal. An owner absent from the
-        // funds accounts is not necessarily corruption: provider accounts are
-        // first-class in the schema yet sit on a non-secp256k1 curve, so they
-        // are not `ManagedCoreFundsAccount` and a used provider-owned address
-        // has no funds account to route to. Telling that apart needs an
-        // upstream `key-wallet` enumerator over every account kind; until then,
-        // failing here would brick a masternode-operator wallet.
+        // A non-funding owner is harmless only when its used address was restored.
         if !orphaned_owners.is_empty() {
             ctx.note_degraded(
                 LoadSite::OrphanedUtxoOwner,
                 SiteCoords {
                     wallet_id: Some(wallet_id),
-                    account_type: &orphaned_owners,
+                    account_type: &format_args!("{orphaned_owners:?}"),
+                    contact: None,
                     affected: orphaned_owners.len(),
                     detail: None,
                 },
@@ -794,7 +719,10 @@ pub fn apply_persisted_core_state(
         if restorable {
             let mut outside = outside_funds_pools(
                 wallet_info,
-                (unspent.iter().map(|u| &u.address)).chain(&used),
+                (unspent.iter().map(|u| &u.address)).chain(
+                    used.iter()
+                        .filter(|addr| !non_funding_only_used.contains(*addr)),
+                ),
             );
             if !outside.is_empty()
                 && discover_in_funds_accounts(wallet_info, manifest, &mut outside, wallet_id, ctx)?
@@ -820,11 +748,14 @@ pub fn apply_persisted_core_state(
                  were placed by their stored owner, or in the first funds account"
             );
         }
-        // Every stored address no funds pool holds now, counted once: the
-        // fallback coins' and the used ones', whatever owner their rows name.
+        // Count fallback coins and used addresses still outside funds pools,
+        // except used addresses already restored in a non-funding pool.
         let unresolved = outside_funds_pools(
             wallet_info,
-            (unmatched.iter().map(|u| &u.address)).chain(&used),
+            (unmatched.iter().map(|u| &u.address)).chain(
+                used.iter()
+                    .filter(|addr| !non_funding_used.contains_key(*addr)),
+            ),
         )
         .len();
         let mut funding = wallet_info.accounts.all_funding_accounts_mut();
@@ -848,6 +779,7 @@ pub fn apply_persisted_core_state(
                 SiteCoords {
                     wallet_id: Some(wallet_id),
                     account_type: &"any funds account",
+                    contact: None,
                     affected: unresolved,
                     detail: None,
                 },
@@ -1082,6 +1014,7 @@ fn gap_refills_bounded(
                     SiteCoords {
                         wallet_id: Some(wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(&wallet_id, &account_type),
                         affected: 1,
                         detail: Some(&pool.pool_type()),
                     },
@@ -1132,6 +1065,9 @@ fn discover_in_funds_accounts(
 ) -> Result<usize, WalletStorageError> {
     use key_wallet::managed_account::address_pool::KeySource;
 
+    #[cfg(test)]
+    tests::DISCOVERY_RUNS.with(|runs| runs.set(runs.get() + 1));
+
     let mut derived = 0;
     for account in wallet_info.accounts.all_funding_accounts_mut() {
         if wanted.is_empty() {
@@ -1175,7 +1111,8 @@ fn discover_in_funds_accounts(
             if index.saturating_sub(start) > REHYDRATION_DEEP_SCAN_WARN_INDEX {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
-                    account_type = ?account_type,
+                    account_type = %account_type,
+                    contact = contact_log_id(&wallet_id, &account_type).as_deref().map(tracing::field::display),
                     pool_type = ?pool.pool_type(),
                     scanned_to = index.saturating_sub(1),
                     "rehydration: discovery past the pool scanned abnormally deep — \
@@ -1191,6 +1128,7 @@ fn discover_in_funds_accounts(
                     SiteCoords {
                         wallet_id: Some(wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(&wallet_id, &account_type),
                         affected: 1,
                         detail: Some(&pool.pool_type()),
                     },
@@ -1217,6 +1155,7 @@ fn restore_failed(
         SiteCoords {
             wallet_id: Some(wallet_id),
             account_type: &"restore_utxos",
+            contact: None,
             affected: 1,
             detail: None,
         },
@@ -1234,11 +1173,16 @@ fn owning_account_of(
     account: &key_wallet::managed_account::ManagedCoreFundsAccount,
 ) -> OwningAccount {
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    let at = account.managed_account_type().to_account_type();
-    let (user_identity_id, friend_identity_id) = accounts::account_dashpay_ids(&at);
+    owning_account_for(&account.managed_account_type().to_account_type())
+}
+
+/// Owning-account identity of any account type, on the discriminators
+/// [`owning_account_of`] describes.
+fn owning_account_for(at: &AccountType) -> OwningAccount {
+    let (user_identity_id, friend_identity_id) = accounts::account_dashpay_ids(at);
     OwningAccount {
-        account_type: accounts::account_type_db_label(&at).to_string(),
-        account_index: accounts::account_index(&at),
+        account_type: accounts::account_type_db_label(at).to_string(),
+        account_index: accounts::account_index(at),
         user_identity_id,
         friend_identity_id,
     }
@@ -1251,7 +1195,7 @@ fn owning_account_of(
 /// rescan to re-warm — generous enough to cover any realistic per-account
 /// derivation depth. The common (single funds account) path terminates at
 /// the true high-water mark well before this and never reaches the cap.
-const MAX_REHYDRATION_DERIVATION_INDEX: u32 = 10_000;
+pub(crate) const MAX_REHYDRATION_DERIVATION_INDEX: u32 = 10_000;
 
 /// Soft threshold past which a single chain's discovery scan is treated as
 /// abnormally deep and worth a `tracing::warn!`. Real funds chains anchor
@@ -1414,7 +1358,8 @@ fn extend_pools_for_restored_addresses(
             if index > REHYDRATION_DEEP_SCAN_WARN_INDEX {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
-                    account_type = ?account_type,
+                    account_type = %account_type,
+                    contact = contact_log_id(&wallet_id, &account_type).as_deref().map(tracing::field::display),
                     pool_type = ?probe.pool_type(),
                     deepest_resolved = ?deepest_resolved,
                     scanned_to = index.saturating_sub(1),
@@ -1479,6 +1424,7 @@ fn extend_pools_for_restored_addresses(
                         SiteCoords {
                             wallet_id: Some(wallet_id),
                             account_type: &account_type,
+                            contact: contact_log_id(&wallet_id, &account_type),
                             affected: 1,
                             detail: Some(&pool.pool_type()),
                         },
@@ -1502,8 +1448,15 @@ fn extend_pools_for_restored_addresses(
         // reaches 50 and derives idx 45). A single mark-then-refill pass
         // would leave that address in the pool with `used = false`, handing
         // a previously-used address back out as fresh. Terminates: each
-        // round marks at least one new address from the finite restored set
-        // (`mark_used` returns `true` only on an unused→used flip).
+        // round after the first marks at least one new address from the
+        // finite restored set (`mark_used` returns `true` only on an
+        // unused→used flip).
+        //
+        // A pool restored from its stored rows enters with those entries
+        // already used, so no flip announces them. Its window is refilled
+        // once regardless, or the addresses past the stored rows would stay
+        // underived: unobserved, and a funded one among them never marked.
+        let mut restored_used = pool.highest_used().is_some();
         loop {
             let mut marked_any = false;
             for addr in restored_addresses {
@@ -1511,7 +1464,8 @@ fn extend_pools_for_restored_addresses(
                     marked_any = true;
                 }
             }
-            if !marked_any {
+            let refill_restored = std::mem::take(&mut restored_used);
+            if !marked_any && !refill_restored {
                 break;
             }
             // Refill the gap window past the deepest used index (needs the
@@ -1540,6 +1494,7 @@ fn extend_pools_for_restored_addresses(
                         SiteCoords {
                             wallet_id: Some(wallet_id),
                             account_type: &account_type,
+                            contact: contact_log_id(&wallet_id, &account_type),
                             affected: 1,
                             detail: Some(&pool.pool_type()),
                         },
@@ -1561,6 +1516,7 @@ fn extend_pools_for_restored_addresses(
                     SiteCoords {
                         wallet_id: Some(wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(&wallet_id, &account_type),
                         affected: 1,
                         detail: Some(&pool.pool_type()),
                     },
@@ -1652,6 +1608,10 @@ mod tests {
     use super::*;
     use key_wallet::managed_account::address_pool::MAX_GAP_LIMIT;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    thread_local! {
+        pub(super) static DISCOVERY_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn manifest_for(w: &Wallet) -> Vec<AccountRegistrationEntry> {
         w.accounts
@@ -2227,10 +2187,9 @@ mod tests {
         }
     }
 
-    /// A used address whose owning account is not one of this wallet's funds
-    /// accounts — what a masternode-operator wallet looks like, since provider
-    /// accounts sit on a non-secp256k1 curve and are not funds accounts at all.
-    /// Degraded in every policy, fatal in none (dashpay/platform#3968).
+    /// A used address whose owning account this wallet did not rebuild at
+    /// all — its registration is gone while its pool row stayed. Degraded in
+    /// every policy, fatal in none (dashpay/platform#3968).
     #[test]
     fn rehydration_orphaned_used_address_owner_is_degraded_not_fatal() {
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -2246,13 +2205,13 @@ mod tests {
         let manifest = manifest_for(&wallet);
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
 
-        // An owner this wallet has no funds account for.
+        // An owner this wallet has no account of any kind for.
         let mut used: HashMap<Address, Option<OwningAccount>> = HashMap::new();
         used.insert(
             first_external_address(&wallet_info, &manifest),
             Some(OwningAccount {
-                account_type: "provider_platform".to_string(),
-                account_index: 0,
+                account_type: "identity_topup".to_string(),
+                account_index: 7,
                 user_identity_id: [0u8; 32],
                 friend_identity_id: [0u8; 32],
             }),
@@ -2284,6 +2243,112 @@ mod tests {
         );
     }
 
+    #[test]
+    fn should_keep_funds_reuse_guard_for_a_mislabeled_provider_address() {
+        assert_provider_used_address_restored(false, None);
+    }
+
+    #[test]
+    fn should_not_report_a_used_address_restored_in_a_provider_pool() {
+        assert_provider_used_address_restored(true, None);
+    }
+
+    #[test]
+    fn should_report_a_missing_owner_even_when_a_provider_pool_holds_the_used_address() {
+        assert_provider_used_address_restored(
+            true,
+            Some(owning_account_for(&AccountType::CoinJoin { index: 9 })),
+        );
+    }
+
+    fn assert_provider_used_address_restored(
+        real_provider: bool,
+        stored_owner: Option<OwningAccount>,
+    ) {
+        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+        use key_wallet::Address;
+        use platform_wallet::wallet::provider_key_at_index::{
+            derive_platform_node_public_keys, populate_platform_node_pool,
+        };
+        use std::collections::HashMap;
+
+        let wallet = Wallet::from_seed_bytes(
+            [15u8; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        let manifest = manifest_for(&wallet);
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
+        assert!(
+            wallet_info.accounts.provider_platform_keys.is_some(),
+            "precondition: the wallet rebuilds a provider platform key account"
+        );
+        let address = if real_provider {
+            let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 1).unwrap();
+            populate_platform_node_pool(&mut wallet_info, &keys, Network::Testnet).unwrap();
+            let account = wallet_info
+                .accounts
+                .provider_platform_keys
+                .as_mut()
+                .unwrap();
+            let mut pools = account.managed_account_type_mut().address_pools_mut();
+            let address = pools[0].address_at_index(0).unwrap();
+            assert!(pools[0].mark_used(&address));
+            address
+        } else {
+            first_external_address(&wallet_info, &manifest)
+        };
+
+        let expect_orphan = !real_provider || stored_owner.is_some();
+        let mut used: HashMap<Address, Option<OwningAccount>> = HashMap::new();
+        used.insert(
+            address.clone(),
+            Some(stored_owner.unwrap_or(OwningAccount {
+                account_type: "provider_platform".to_string(),
+                account_index: 0,
+                user_identity_id: [0u8; 32],
+                friend_identity_id: [0u8; 32],
+            })),
+        );
+
+        let core = platform_wallet::changeset::CoreChangeSet {
+            last_processed_height: Some(1),
+            synced_height: Some(1),
+            ..Default::default()
+        };
+        let ctx = LoadCtx::strict();
+        apply_persisted_core_state(
+            &mut wallet_info,
+            &manifest,
+            &core,
+            &Default::default(),
+            &used,
+            &ctx,
+        )
+        .unwrap();
+
+        let funds = wallet_info.accounts.all_funding_accounts();
+        assert_eq!(
+            funds.iter().any(
+                |account| account
+                    .managed_account_type()
+                    .address_pools()
+                    .iter()
+                    .any(|pool| pool
+                        .address_info(&address)
+                        .is_some_and(|info| info.is_used()))
+            ),
+            !real_provider,
+            "a mislabeled funds address must retain its reuse guard"
+        );
+        assert_eq!(ctx.degradation().degraded, expect_orphan);
+        assert_eq!(
+            ctx.degradation().by_site.get(&LoadSite::OrphanedUtxoOwner),
+            if expect_orphan { Some(&1) } else { None }
+        );
+    }
+
     /// Two unroutable owners are two incidents. Every existing test at this
     /// site seeds exactly one address, which cannot tell "count the rows"
     /// apart from "count the times the reader decided to tolerate them" —
@@ -2304,8 +2369,8 @@ mod tests {
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
 
         let orphan_owner = OwningAccount {
-            account_type: "provider_platform".to_string(),
-            account_index: 0,
+            account_type: "identity_topup".to_string(),
+            account_index: 7,
             user_identity_id: [0u8; 32],
             friend_identity_id: [0u8; 32],
         };
@@ -4733,6 +4798,140 @@ mod tests {
             let shared = first_pool_address(&wallet, &receiving, past);
             assert_eq!(first_pool_address(&wallet, &reverse, past), shared);
             (wallet, manifest, receiving, reverse, shared)
+        }
+
+        #[test]
+        fn should_skip_discovery_for_a_used_contact_with_an_unrelated_receiving_account() {
+            let (mut wallet, _) = fixture(59);
+            let receiving = AccountType::DashpayReceivingFunds {
+                index: 0,
+                user_identity_id: [0xaa; 32],
+                friend_identity_id: [0xcc; 32],
+            };
+            for account in [receiving, contact()] {
+                wallet.add_account(account, None).unwrap();
+            }
+            let manifest = manifest_for(&wallet);
+            let address = first_pool_address(&wallet, &contact(), 0);
+            for ctx in [LoadCtx::strict(), LoadCtx::recovery()] {
+                let mut info = ManagedWalletInfo::from_wallet(&wallet, 1);
+                let external = info
+                    .accounts
+                    .dashpay_external_accounts
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                assert!(
+                    external.managed_account_type_mut().address_pools_mut()[0].mark_used(&address)
+                );
+                DISCOVERY_RUNS.with(|runs| runs.set(0));
+                load_into(
+                    &mut info,
+                    &manifest,
+                    Vec::new(),
+                    &HashMap::new(),
+                    &HashMap::from([(address.clone(), Some(owning_account_for(&contact())))]),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+                DISCOVERY_RUNS.with(|runs| {
+                    assert_eq!(
+                        runs.get(),
+                        0,
+                        "unrelated contact must not trigger discovery"
+                    )
+                });
+            }
+        }
+
+        #[test]
+        fn should_restore_a_deeper_reciprocal_coin_after_a_spent_contact_payout() {
+            let (wallet, manifest, receiving, reverse, shared) = befriended_both_ways(58);
+            let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
+            let coin = utxo(1, &first_pool_address(&wallet, &receiving, 2 * past));
+            let mut info = with_deeper_contact_pool(&wallet, &receiving, &reverse);
+            let contact = info
+                .accounts
+                .dashpay_external_accounts
+                .values_mut()
+                .next()
+                .unwrap();
+            let mut pools = contact.managed_account_type_mut().address_pools_mut();
+            assert!(pools[0].mark_used(&shared));
+            ensure_derived(pools[0], &wallet.key_source_for_account(reverse), 2 * past).unwrap();
+            let ctx = LoadCtx::strict();
+            load_into(
+                &mut info,
+                &manifest,
+                vec![coin.clone()],
+                &HashMap::new(),
+                &HashMap::from([(shared, Some(owning_account_for(&reverse)))]),
+                &ctx,
+            )
+            .unwrap();
+            assert_eq!(info.balance.total(), VALUE);
+            assert_eq!(every_holder(&info, &coin.outpoint), vec![receiving]);
+            assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+        }
+
+        #[test]
+        fn should_restore_a_deeper_coin_with_shared_keys_and_unrelated_contact_ids() {
+            let (mut wallet, manifest, receiving, _, shared) = befriended_both_ways(58);
+            let reverse = AccountType::DashpayExternalAccount {
+                index: 0,
+                user_identity_id: [0xcc; 32],
+                friend_identity_id: [0xdd; 32],
+            };
+            let xpub = manifest
+                .iter()
+                .find(|e| e.account_type == receiving)
+                .unwrap()
+                .account_xpub;
+            wallet.accounts.dashpay_external_accounts.clear();
+            wallet
+                .accounts
+                .insert(
+                    Account::from_xpub(Some(wallet.wallet_id), reverse, xpub, Network::Testnet)
+                        .unwrap(),
+                )
+                .unwrap();
+            let manifest = manifest_for(&wallet);
+            for ctx in [LoadCtx::strict(), LoadCtx::recovery()] {
+                let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
+                let coin = utxo(1, &first_pool_address(&wallet, &receiving, 2 * past));
+                let mut info = with_deeper_contact_pool(&wallet, &receiving, &reverse);
+                let contact = info
+                    .accounts
+                    .dashpay_external_accounts
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                let mut pools = contact.managed_account_type_mut().address_pools_mut();
+                assert!(pools[0].mark_used(&shared));
+                ensure_derived(pools[0], &wallet.key_source_for_account(reverse), 2 * past)
+                    .unwrap();
+
+                load_into(
+                    &mut info,
+                    &manifest,
+                    vec![coin.clone()],
+                    &HashMap::new(),
+                    &HashMap::from([(shared.clone(), Some(owning_account_for(&reverse)))]),
+                    &ctx,
+                )
+                .unwrap();
+                assert_eq!(info.balance.total(), VALUE);
+                assert_eq!(every_holder(&info, &coin.outpoint), vec![receiving]);
+                assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+                let funds = info.accounts.funds_account(&receiving).unwrap();
+                assert!(funds.managed_account_type().address_pools()[0]
+                    .addresses()
+                    .values()
+                    .find(|a| a.address == shared)
+                    .unwrap()
+                    .is_used());
+            }
         }
 
         /// `wallet`'s managed state with the reverse contact pool derived one
