@@ -1,3 +1,4 @@
+use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -82,6 +83,36 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      withdrawal limit is measured from. A transaction Core already holds is not recalled.
 ///    - The proofs of the statuses and of the flips are verified by
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
+///
+/// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
+///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
+///    typed form of its schema, to the document type its schema builds. Nothing carries a
+///    definition yet: contract create and update still carry schemas and register through
+///    `try_from_schema` 4, so no state transition is validated differently.
+///
+/// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
+///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version
+///    (`ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION`). It names no table of its own: the key type is
+///    refused while a transition is decoded, so every method reads it only from this version on.
+///    - `KeyType::ML_DSA_65` is 5. Its data is the 1,952 byte public key, stored whole, and its
+///      signature is 3,309 bytes over the signable bytes themselves, with the empty context
+///      string. Like an ECDSA_SECP256K1 or a BLS12_381 key it belongs to one identity and is
+///      found by its hash.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603), as
+///      software that cannot decode the key type refuses it.
+///    - Key structure validation 1 refuses key data that is not 1,952 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511), and a key of the type registered for
+///      ENCRYPTION or DECRYPTION, which a signing key cannot serve
+///      (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - A proof of possession that does not verify is `BasicMLDSAError` (20019), and a
+///      transition signature that does not verify is `InvalidStateTransitionSignatureError`
+///      (20002), as for the other key types.
+///    - Checking one signature costs `verify_signature_ml_dsa_65`, 100,000 credits, a new entry
+///      of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeMlDsa65` (note 2), so the evonodes
+///      can pause or turn off the scheme alone.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -91,6 +122,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         ..PLATFORM_V15.dpp
     },

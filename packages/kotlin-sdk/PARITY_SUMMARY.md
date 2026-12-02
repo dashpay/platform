@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **65**
+Capabilities tracked: **68**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 43 | 19 | 2 | 1 |
-| Swift | Example app | 8 | 41 | 6 | 10 |
-| Kotlin | SDK | 31 | 24 | 9 | 1 |
-| Kotlin | Example app | 7 | 36 | 11 | 11 |
+| Swift | SDK | 45 | 20 | 2 | 1 |
+| Swift | Example app | 8 | 44 | 6 | 10 |
+| Kotlin | SDK | 31 | 24 | 12 | 1 |
+| Kotlin | Example app | 7 | 36 | 14 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 21 | 42 |
-| Kotlin | 9 | 19 | 37 |
+| Swift | 2 | 22 | 44 |
+| Kotlin | 9 | 20 | 39 |
 
 ## Capability status
 
@@ -58,6 +58,7 @@ Capabilities tracked: **65**
 | `tokens.config_update_refreshed_contract` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `tokens.marketplace_trade_mode_update` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `tokens.config_update_simple_values` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
+| `tokens.config_update_action_takers` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `tokens.max_supply_proposal_discovery` | partial / partial / not_applicable | partial / partial / not_applicable |
 | `core.immature_balance_display` | supported / supported / not_applicable | supported / supported / not_applicable |
 | `security.key_security_policy_alias_split` | not-applicable / not-applicable / not_applicable | supported / supported / tested |
@@ -76,6 +77,7 @@ Capabilities tracked: **65**
 | `identity.load_masternode_voting_key` | supported / partial / not_applicable | partial / partial / tested |
 | `identity.load_shared_masternode_for_voting` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `addresses.balance_history` | supported / partial / not_applicable | supported / partial / not_applicable |
+| `addresses.withdraw_amount` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `shielded.shield_from_identity` | supported / partial / required | supported / partial / required |
 | `shielded.identity_top_up_from_pool` | supported / partial / required | supported / partial / required |
 | `shielded.token_purchase_from_pool` | partial / partial / required | partial / partial / required |
@@ -87,6 +89,7 @@ Capabilities tracked: **65**
 | `dashpay.profile_payment_addresses` | partial / partial / not_applicable | partial / partial / tested |
 | `dashpay.shielded_tips` | supported / partial / required | supported / partial / required |
 | `shielded.shield_from_identity_to_recipient` | supported / unsupported / not_applicable | supported / unsupported / not_applicable |
+| `dashpay.contact_request_shielded_address` | partial / partial / required | unsupported / unsupported / required |
 | `network.masternodes_by_voting_key` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
 | `voting.emergency_switches` | partial / unsupported / not_applicable | partial / unsupported / not_applicable |
 

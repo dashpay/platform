@@ -74,6 +74,9 @@ use platform_value::btreemap_extensions::BTreeValueMapHelper;
 use super::common;
 use super::dynamic_reference::validate_dynamic_reference_sources;
 use super::schema_at_path;
+use super::typed_keywords;
+use super::typed_properties::TypedSource;
+use super::typed_references;
 use super::{
     apply_property_constraints, parse_doctype_reference, validate_encrypted_for_declarations,
     validate_generated_from_declarations, validate_list_element_sources,
@@ -397,6 +400,46 @@ pub(super) fn try_from_schema_generation_3(
     generation: &common::ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    build_generation_3(
+        data_contract_id,
+        data_contract_system_version,
+        contract_config_version,
+        name,
+        schema,
+        schema_defs,
+        None,
+        token_configurations,
+        data_contact_config,
+        full_validation,
+        validation_operations,
+        generation,
+        platform_version,
+    )
+}
+
+/// The generation-3 parse of `schema`, from a schema or from a typed definition.
+///
+/// `typed` is `None` for a document type registered or loaded from its schema, which is
+/// every one before protocol version 16: each stage then reads `schema` exactly as it did
+/// before this parameter existed. With a definition, `schema` is the schema that definition
+/// writes back, and a stage that has a typed reader takes its keyword from the definition's
+/// field instead of reading it from the schema (`DocumentType::try_from_definition`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_generation_3(
+    data_contract_id: Identifier,
+    data_contract_system_version: u16,
+    contract_config_version: u16,
+    name: &str,
+    schema: Value,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
+    token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+    data_contact_config: &DataContractConfig,
+    full_validation: bool,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    generation: &common::ParserGeneration,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentTypeV2, ProtocolError> {
     let mut operations = SchemaReadBilling {
         operations: validation_operations,
         held_schema_size: None,
@@ -409,6 +452,7 @@ pub(super) fn try_from_schema_generation_3(
         name,
         schema,
         schema_defs,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -478,6 +522,7 @@ fn parse_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -485,6 +530,7 @@ fn parse_generation_3(
     generation: &common::ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    let definition = typed.map(|typed| typed.definition);
     // Generation 3 refuses `-` in a document type name, as meta-schema v3
     // refuses it in a property name: the path syntax was written for word
     // characters, and no contract on mainnet or testnet ever used one. A
@@ -547,22 +593,46 @@ fn parse_generation_3(
     // function's own gate, `parse_private_document`, is `None` there, so it reads nothing and
     // answers `false`.
     let declares_private_document =
-        common::declares_private_document(&schema, name, platform_version)?;
+        common::declares_private_document(&schema, definition, name, platform_version)?;
 
     // Read the doctype-level keywords before the core parser consumes
     // `schema`. Each is read wherever it appears, and its shape is enforced on
     // both paths: see "Doctype-level keywords on contracts that predate them"
     // above.
-    let aggregates = common::parse_doctype_aggregate_keywords(&schema, name)?;
-    let index_only = common::parse_index_only_keyword(&schema)?;
-    let entry_payload =
-        common::parse_property_name_list_keyword(&schema, name, property_names::ENTRY_PAYLOAD)?;
-    let action_fees = DocumentActionFees::try_from_document_schema(&schema, name)?;
-    let moderator_abilities = common::parse_moderator_abilities_keyword(&schema, name)?;
-    let documents_ttl = common::parse_seconds_keyword(&schema, property_names::TTL)?;
-    let immutable = common::parse_immutable_keyword(&schema, name)?;
-    let deleted_only_when_consumed =
-        common::parse_can_be_deleted_only_when_consumed_keyword(&schema);
+    let aggregates = match definition {
+        Some(definition) => typed_keywords::aggregates(definition, name)?,
+        None => common::parse_doctype_aggregate_keywords(&schema, name)?,
+    };
+    let index_only = match definition {
+        Some(definition) => typed_keywords::index_only(definition),
+        None => common::parse_index_only_keyword(&schema)?,
+    };
+    let entry_payload = match definition {
+        Some(definition) => typed_keywords::entry_payload(definition),
+        None => {
+            common::parse_property_name_list_keyword(&schema, name, property_names::ENTRY_PAYLOAD)?
+        }
+    };
+    let action_fees = match definition {
+        Some(definition) => typed_keywords::action_fees(definition, name)?,
+        None => DocumentActionFees::try_from_document_schema(&schema, name)?,
+    };
+    let moderator_abilities = match definition {
+        Some(definition) => typed_keywords::moderator_abilities(definition, name)?,
+        None => common::parse_moderator_abilities_keyword(&schema, name)?,
+    };
+    let documents_ttl = match definition {
+        Some(definition) => typed_keywords::ttl(definition),
+        None => common::parse_seconds_keyword(&schema, property_names::TTL)?,
+    };
+    let immutable = match definition {
+        Some(definition) => typed_keywords::immutable(definition, name)?,
+        None => common::parse_immutable_keyword(&schema, name)?,
+    };
+    let deleted_only_when_consumed = match definition {
+        Some(definition) => typed_keywords::deleted_only_when_consumed(definition),
+        None => common::parse_can_be_deleted_only_when_consumed_keyword(&schema),
+    };
 
     let v1 = common::parse_document_type_core(
         data_contract_id,
@@ -571,6 +641,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -593,7 +664,10 @@ fn parse_generation_3(
     // under full validation the native schema check there reports a malformed declaration,
     // and the flags, properties and references this reads are parsed
     let private_document = if declares_private_document {
-        common::parse_private_document_keyword(&v2.schema, name)?
+        match definition {
+            Some(definition) => typed_keywords::private_document(definition, name)?,
+            None => common::parse_private_document_keyword(&v2.schema, name)?,
+        }
     } else {
         None
     };
@@ -611,21 +685,39 @@ fn parse_generation_3(
     // Read from the stored schema once the core parse has run the meta-schema,
     // so under full validation a malformed declaration is the meta-schema's to
     // report, as a malformed `refersTo` on a property is
-    let owner_reference = parse_doctype_reference(
-        &v2.schema,
-        property_names::OWNER_REFERS_TO,
-        "the writer",
-        v2.documents_mutable,
-        platform_version,
-    )
+    let owner_reference = match definition {
+        Some(definition) => typed_references::defined_doctype_reference(
+            definition.owner_refers_to.as_ref(),
+            property_names::OWNER_REFERS_TO,
+            "the writer",
+            v2.documents_mutable,
+            platform_version,
+        ),
+        None => parse_doctype_reference(
+            &v2.schema,
+            property_names::OWNER_REFERS_TO,
+            "the writer",
+            v2.documents_mutable,
+            platform_version,
+        ),
+    }
     .map_err(consensus_or_protocol_data_contract_error)?;
-    let creator_reference = parse_doctype_reference(
-        &v2.schema,
-        property_names::CREATOR_REFERS_TO,
-        "the creator",
-        v2.documents_mutable,
-        platform_version,
-    )
+    let creator_reference = match definition {
+        Some(definition) => typed_references::defined_doctype_reference(
+            definition.creator_refers_to.as_ref(),
+            property_names::CREATOR_REFERS_TO,
+            "the creator",
+            v2.documents_mutable,
+            platform_version,
+        ),
+        None => parse_doctype_reference(
+            &v2.schema,
+            property_names::CREATOR_REFERS_TO,
+            "the creator",
+            v2.documents_mutable,
+            platform_version,
+        ),
+    }
     .map_err(consensus_or_protocol_data_contract_error)?;
     // A document that can change owner, by a transfer or a purchase, would end
     // up held by an owner the declaration never checked, since neither is a
@@ -682,6 +774,7 @@ fn parse_generation_3(
     // flag and the parsed properties the condition reads.
     common::apply_retracted_when(
         &mut v2,
+        definition,
         data_contact_config,
         schema_defs,
         name,
@@ -719,6 +812,7 @@ fn parse_generation_3(
     // stored documents declares them.
     apply_property_constraints(
         &mut v2,
+        definition,
         schema_defs,
         name,
         full_validation,
@@ -758,7 +852,10 @@ fn parse_generation_3(
     apply_derived_index_properties(&mut v2, data_contract_id, name, full_validation)?;
 
     if generation.admit_lifecycle {
-        let can_be_erased = common::parse_can_be_erased_keyword(&v2.schema)?;
+        let can_be_erased = match definition {
+            Some(definition) => typed_keywords::can_be_erased(definition),
+            None => common::parse_can_be_erased_keyword(&v2.schema)?,
+        };
         common::apply_can_be_erased(&mut v2, can_be_erased, name)?;
         if full_validation {
             common::reject_contested_keep_history(&v2, name)?;

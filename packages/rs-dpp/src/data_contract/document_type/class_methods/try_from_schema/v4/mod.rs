@@ -19,6 +19,10 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -54,19 +58,21 @@ fn try_from_schema_generation_4(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
-    let v2 = super::v3::try_from_schema_generation_3(
+    let v2 = super::v3::build_generation_3(
         data_contract_id,
         data_contract_system_version,
         contract_config_version,
         name,
         schema,
         schema_defs,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -137,6 +143,46 @@ impl DocumentType {
             name,
             schema,
             schema_defs,
+            None,
+            token_configurations,
+            data_contact_config,
+            full_validation,
+            validation_operations,
+            platform_version,
+        )
+        .map(DocumentType::V2)
+    }
+
+    /// The generation-4 parse for a document type built from its typed definition: `schema` and
+    /// `schema_defs` are what `definition` and the contract's `definitions` write back, and each
+    /// stage that has a typed reader takes its keyword from `definition` instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_4(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        schema: Value,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        try_from_schema_generation_4(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            schema,
+            schema_defs,
+            Some(TypedSource {
+                definition,
+                definitions,
+            }),
             token_configurations,
             data_contact_config,
             full_validation,

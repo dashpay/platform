@@ -867,10 +867,7 @@ mod topup_existing_lock_guard_tests {
             let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
                 .to_string_lossy()
                 .into_owned();
-            assert!(
-                message.contains("outside any Tokio runtime"),
-                "{message}"
-            );
+            assert!(message.contains("outside any Tokio runtime"), "{message}");
             unsafe { platform_wallet_ffi_result_free(&mut result) };
         }
     }
