@@ -10,8 +10,9 @@
 //! on a node another source reads from opens again, up to 4 times in a row, and then shares
 //! that node, so the sources read from distinct nodes as far as the opens find them. Once a
 //! node refused its place to resume from, it drops one such open for each distinct node that
-//! refused that place, and none once 4 nodes refused it, half the refusals that end the
-//! subscription: the node another source reads from serves the place, and the next may not.
+//! refused that place, and none after 4 refusals of it, repeats included, half the refusals
+//! that end the subscription: the node another source reads from serves the place, and the
+//! next may not.
 //! The nodes come from one rotation that every request of the SDK moves on, so reading from
 //! distinct nodes is best effort. The place moving lets it look for a node of its own as
 //! before. A node can
@@ -177,10 +178,11 @@ const MAX_REMEMBERED_TRANSITIONS: usize = 10_000;
 /// lands elsewhere; a network with fewer live nodes than sources has to share them.
 const MAX_SHARED_NODE_OPENS: u32 = 4;
 
-/// Nodes passed over at a source's place to resume from after which it keeps the first open
-/// on a node another source reads from: half of [`MAX_NODES_PASSED_OVER_IN_A_ROW`], the rest
-/// kept in reserve for reaching the node that serves the place. Before then it drops one such
-/// open for each distinct node passed over there.
+/// Nodes passed over at a source's place to resume from, a node refusing it again counted
+/// again, after which it keeps the first open on a node another source reads from: half of
+/// [`MAX_NODES_PASSED_OVER_IN_A_ROW`], the rest kept in reserve for reaching the node that
+/// serves the place. Before then it drops one such open for each distinct node passed over
+/// there.
 const MAX_NODES_PASSED_OVER_LOOKING_ON: u32 = MAX_NODES_PASSED_OVER_IN_A_ROW / 2;
 
 /// Settings of a state transition subscription.
@@ -422,7 +424,8 @@ pub struct StateTransitionSubscription {
 /// resumes on its own. It opens again when it lands on a node another source reads from, up
 /// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node. Once a node was
 /// passed over at its place to resume from, it drops one such open for each distinct node
-/// passed over there, and none once [`MAX_NODES_PASSED_OVER_LOOKING_ON`] were.
+/// passed over there, and none once [`MAX_NODES_PASSED_OVER_LOOKING_ON`] refusals were
+/// counted there, repeats included.
 struct Source {
     sdk: Sdk,
     filters: Vec<StateTransitionFilter>,
