@@ -24,20 +24,26 @@ final class PaymentHoldSitesTests: XCTestCase {
         PlatformWalletError.walletOperation("refused", payment: payment)
     }
 
-    /// A paid submission is unconfirmed by Rust's class, whatever the case.
-    func testUnconfirmedSubmissionIsReadFromTheClass() {
-        let unconfirmed: [PlatformWalletError] = [
-            .walletOperation("x", payment: .maybeSent),
-            .deserialization("x", payment: .maybeSent),
-            .transactionBroadcastUnconfirmed("x"),
-            .masternodeWithdrawalUnconfirmed("x"),
-        ]
-        for error in unconfirmed {
-            XCTAssertTrue(error.isUnconfirmedSubmission, "\(error)")
+    /// A paid submission is held by Rust's class alone, whatever the case:
+    /// `.maybeSent`, `.lockHeld` and no class hold it (a classless result is
+    /// how a paid call whose output Rust could not hand back arrives), any
+    /// `.notSent` releases it, and an error that is not an SDK error (the
+    /// screen's own input check) never holds.
+    func testSubmissionHoldIsReadFromTheClass() {
+        for (payment, permits) in Self.table {
+            for error: Error in [
+                PlatformWalletError.walletOperation("x", payment: payment),
+                PlatformWalletError.serialization("x", payment: payment),
+                PlatformWalletError.transactionBroadcastUnconfirmed("x", payment: payment),
+            ] {
+                XCTAssertEqual(
+                    PaymentFailure.holdsSubmission(after: error), !permits,
+                    "\(error) \(String(describing: payment))"
+                )
+            }
         }
-        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
-        XCTAssertFalse(PlatformWalletError.walletOperation("x", payment: notSent).isUnconfirmedSubmission)
-        XCTAssertFalse(PlatformWalletError.walletOperation("x").isUnconfirmedSubmission)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: SDKError.networkError("x")))
+        XCTAssertFalse(PaymentFailure.holdsSubmission(after: CocoaError(.fileNoSuchFile)))
     }
 
     /// A progress footer names Dismiss only where the failure releases its slot.

@@ -185,7 +185,7 @@ struct CreateDecisionProposalView: View {
     }
 
     private func unconfirmedSection(message: String) -> some View {
-        Section("Sent, not confirmed") {
+        Section("May have been sent, not confirmed") {
             Text("The create may have gone through, with the decision proposal fund paid. Do not create it again. The proposal can take a while to appear under Mine, and it not being listed there does not mean the create failed, so it is no reason to try again.")
             Text(message)
                 .font(.caption)
@@ -267,7 +267,7 @@ struct CreateDecisionProposalView: View {
                 let proposalIdBase58 = proposalId.toBase58String()
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
-            } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
                 let detail = error.localizedDescription
                 // The create may have landed; the wallet does not retry it.
                 // Hold the form so the fund is not paid a second time.

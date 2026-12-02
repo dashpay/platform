@@ -23,9 +23,10 @@ struct MasternodeDetailView: View {
     @State private var claimDestinationText = ""
     @State private var claiming = false
     @State private var claimError: String?
-    /// Set when a claim's outcome is ambiguous (`masternodeWithdrawalUnconfirmed`):
-    /// it may have executed and the nonce was consumed, so Confirm stays
-    /// disabled until the balance is refreshed (which clears it).
+    /// Set when a claim's outcome is ambiguous (its failure holds the slot):
+    /// it may have executed and the nonce was consumed, so no claim is
+    /// submitted, from this sheet or a reopened one, until a balance read
+    /// succeeds (which clears it).
     @State private var claimOutcomeUnconfirmed = false
 
     /// Which withdrawal signing keys this wallet holds (SDK preflight —
@@ -364,8 +365,9 @@ struct MasternodeDetailView: View {
     }
 
     private func prepareClaim() {
-        claimError = nil
-        claimOutcomeUnconfirmed = false
+        // An unconfirmed claim keeps its hold and its warning: reopening the
+        // sheet is not a reconciliation.
+        if !claimOutcomeUnconfirmed { claimError = nil }
         claimAmountText = Self.creditsAsDash(defaultClaimCredits)
             .replacingOccurrences(of: " DASH", with: "")
         claimDestinationText = withdrawalKeys?.payoutAddress ?? ""
@@ -470,7 +472,8 @@ struct MasternodeDetailView: View {
 
     @MainActor
     private func submitClaim() async {
-        guard let credits = parsedClaimCredits, let signingKey = claimSigningKey else { return }
+        guard !claimOutcomeUnconfirmed,
+              let credits = parsedClaimCredits, let signingKey = claimSigningKey else { return }
         claiming = true
         claimError = nil
         do {
@@ -492,7 +495,7 @@ struct MasternodeDetailView: View {
             showClaimSheet = false
             // Reflect the new (reduced) balance.
             await fetchClaimableBalance()
-        } catch let error as PlatformWalletError where error.isUnconfirmedSubmission {
+        } catch let error where PaymentFailure.holdsSubmission(after: error) {
             let detail = error.localizedDescription
             // Ambiguous: the claim may have executed and its nonce may have
             // been taken, so never re-submit blindly. Confirm stays disabled
@@ -516,8 +519,6 @@ struct MasternodeDetailView: View {
     /// blocking, so it runs off the main actor (matching `loadPreviewKeys`).
     @MainActor
     private func fetchClaimableBalance() async {
-        // A fresh balance read is the reconciliation an ambiguous claim waits for.
-        claimOutcomeUnconfirmed = false
         guard let sdk = platformState.sdk else {
             balanceError = "Platform SDK not ready"
             return
@@ -532,6 +533,9 @@ struct MasternodeDetailView: View {
                 try sdk.identities.getBalance(id: identityId)
             }.value
             claimableCredits = credits
+            // A balance read that succeeded is the reconciliation an
+            // ambiguous claim waits for; a started or failed one is not.
+            claimOutcomeUnconfirmed = false
         } catch {
             claimableCredits = nil
             // Distinguish "no identity registered" from a transport failure

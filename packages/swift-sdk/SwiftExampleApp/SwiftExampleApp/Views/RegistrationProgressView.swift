@@ -504,10 +504,9 @@ struct RegistrationProgressSection: View {
 
     private func footerText(step: Int, isUnconfirmed: Bool) -> String {
         if isUnconfirmed {
-            return "The transition was broadcast, but confirmation of its "
-                + "result proof failed. The identity may already exist on "
-                + "chain and will appear after the next sync — do not "
-                + "re-submit."
+            return "The transition may have reached the network, but its result is not confirmed. "
+                + "If it went through, the identity may appear after a later sync. "
+                + "Not seeing it does not prove registration failed — do not re-submit."
         }
         if case .failed(let failure) = controller.phase {
             return failure.progressFooter(

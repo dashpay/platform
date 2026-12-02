@@ -244,16 +244,15 @@ struct PaymentFailure: Equatable {
     }
 }
 
-extension PlatformWalletError {
-    /// Whether a paid submission ended unconfirmed, so the screen must not
-    /// offer it again: Rust classed the failure `.maybeSent`, whatever its
-    /// case (a success whose output could not be read, a node's refusal), or
-    /// it is one of the two cases that always mean unconfirmed.
-    var isUnconfirmedSubmission: Bool {
-        if delivery == .maybeSent { return true }
-        if case .transactionBroadcastUnconfirmed = self { return true }
-        if case .masternodeWithdrawalUnconfirmed = self { return true }
-        return false
+extension PaymentFailure {
+    /// Whether a screen whose paid submission threw `error` must not offer
+    /// it again: an SDK error whose failure holds its slot (`holdsSlot`:
+    /// `.maybeSent`, `.lockHeld`, or no class, which is how a paid call's
+    /// result Rust could not hand back arrives). Read from Rust's class
+    /// alone, never from the error's case. An error that is not an SDK error
+    /// (the screen's own input check) never holds.
+    static func holdsSubmission(after error: Error) -> Bool {
+        ofPayment(error)?.holdsSlot ?? false
     }
 }
 
