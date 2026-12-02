@@ -536,7 +536,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // A cancelled wait answers at once, even behind a wallet writer: the
         // lock it names stays tracked for resume, as its class says.
         if matches!(
-            error,
+            *error.dispatched_source(),
             PlatformWalletError::FinalityCancelled(Some(cancelled)) if Some(cancelled) == out_point
         ) {
             return error;
@@ -761,7 +761,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             };
         if let Err(e) = &result {
             self.invalidate_rejected_chain_proof(&out_point, &effective_proof, e)
-                .await;
+                .await?;
         }
         let result = result.map_err(|e| {
             if maybe_dispatched.load(Ordering::Relaxed)

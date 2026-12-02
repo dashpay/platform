@@ -3,6 +3,7 @@
 use crate::broadcaster::TransactionBroadcaster;
 use std::future::Future;
 use std::time::Duration;
+use tokio_util::task::AbortOnDropHandle;
 
 use dashcore::{BlockHash, OutPoint, Txid};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -275,19 +276,22 @@ pub(super) fn record_or_persister(
     persister.get_core_tx_record(txid)
 }
 
-/// [`record_or_persister`], reading a transient backend failure as a miss,
-/// for [`AssetLockManager::upgrade_to_chain_lock_proof`]: a miss there leads
-/// into the ChainLock wait, which re-reads the record every round, so a busy
-/// store is no reason to fail the upgrade. Any other failure is returned.
-pub(super) fn record_or_persister_tolerating_transient(
+/// Keep in-memory hits in this poll. The blocking worker owns the host callback
+/// context until the read finishes, even if its waiter has already returned.
+async fn read_finality_record(
     in_memory: Option<TransactionRecord>,
     persister: &WalletPersister,
-    txid: &Txid,
+    txid: Txid,
 ) -> Result<Option<TransactionRecord>, PersistenceError> {
-    if let Some(record) = in_memory {
-        return Ok(Some(record));
+    if in_memory.is_some() {
+        return Ok(in_memory);
     }
-    persister.get_core_tx_record_or_transient_miss(txid, &mut TransientMissTally::default())
+    let persister = persister.clone();
+    AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+        persister.get_core_tx_record(&txid)
+    }))
+    .await
+    .map_err(PersistenceError::backend)?
 }
 
 /// Family-aware in-memory funding-tx record lookup, shared by EVERY proof,
@@ -414,16 +418,12 @@ pub(in crate::wallet::asset_lock) fn record_holds_local_finality(
 /// Both failure classes report once per wait, via `state`: per-iteration
 /// logging would let a broken backend flood the log from inside an unbounded
 /// poll loop, saying the same thing every time.
-pub(super) fn record_or_persister_for_poll(
-    in_memory: Option<TransactionRecord>,
-    persister: &crate::wallet::persister::WalletPersister,
+fn record_or_persister_for_poll(
+    record: Result<Option<TransactionRecord>, PersistenceError>,
     txid: &Txid,
     state: &mut PollReadState,
 ) -> Option<TransactionRecord> {
-    if let Some(record) = in_memory {
-        return Some(record);
-    }
-    match persister.get_core_tx_record_or_transient_miss(txid, &mut state.transient_misses) {
+    match state.transient_misses.record_or_miss(txid, record) {
         Ok(found) => found,
         Err(e) => {
             if !state.permanent_reported {
@@ -485,13 +485,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // wm dropped at end of block — release before persister + DAPI calls.
         };
 
-        let record =
-            record_or_persister(in_memory, &self.persister, &out_point.txid).map_err(|e| {
-                PlatformWalletError::AssetLockProofWait(format!(
-                    "Persister lookup for tx {} failed: {}",
-                    out_point.txid, e
-                ))
-            })?;
+        let read = read_finality_record(in_memory, &self.persister, out_point.txid);
+        let record = tokio::select! {
+            biased;
+            result = read => result,
+            _ = self.finality_cancel.cancelled() => return Ok(proof),
+        };
+        let record = record.map_err(|e| {
+            PlatformWalletError::AssetLockProofWait(format!(
+                "Persister lookup for tx {} failed: {}",
+                out_point.txid, e
+            ))
+        })?;
         // No record to read the context from (evicted after a ChainLock
         // promotion, on a backend that keeps none): nothing here proves a
         // ChainLock, so the InstantSend proof is returned as it is. If
@@ -622,7 +627,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_tx_record(&info.core_wallet.accounts, account_index, &txid)
         };
 
-        let record = record_or_persister_tolerating_transient(in_memory, &self.persister, &txid)
+        let read = read_finality_record(in_memory, &self.persister, txid);
+        let record = self.unless_cancelled(*out_point, timeout, read).await?;
+        let record = TransientMissTally::default()
+            .record_or_miss(&txid, record)
             .map_err(|e| {
                 PlatformWalletError::AssetLockProofWait(format!(
                     "Persister lookup for tx {} failed: {}",
@@ -790,12 +798,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
-            let record = record_or_persister_for_poll(
-                in_memory,
-                &self.persister,
-                &out_point.txid,
-                &mut read_state,
-            );
+            let read = read_finality_record(in_memory, &self.persister, out_point.txid);
+            let record = self.unless_cancelled(*out_point, timeout, read).await?;
+            let record = record_or_persister_for_poll(record, &out_point.txid, &mut read_state);
             // Any record path goes through the one eligibility check, so a
             // record the SPV headers contradict is refused here exactly as it
             // is in `wait_for_proof`.
@@ -1313,12 +1318,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
-            let record = record_or_persister_for_poll(
-                in_memory,
-                &self.persister,
-                &out_point.txid,
-                &mut read_state,
-            );
+            let read = read_finality_record(in_memory, &self.persister, out_point.txid);
+            let record = self.unless_cancelled(*out_point, timeout, read).await?;
+            let record = record_or_persister_for_poll(record, &out_point.txid, &mut read_state);
             // Whether this round's record cannot back a ChainLock proof: it is
             // gone, has no height, or the SPV headers contradict it.
             let mut record_cannot_prove = record.is_none();
@@ -1787,6 +1789,7 @@ mod tests {
     /// configurable in-memory map. `store` records each changeset in
     /// `stored`; `flush` is a no-op and `load` returns the default state.
     pub(super) struct FakeRecordStore {
+        pub(super) before_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         records: Mutex<HashMap<Txid, TransactionRecord>>,
         /// Every changeset `store` received, in order.
         pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
@@ -1796,6 +1799,7 @@ mod tests {
         pub(super) fn with_records<I: IntoIterator<Item = TransactionRecord>>(records: I) -> Self {
             let map = records.into_iter().map(|r| (r.txid, r)).collect();
             Self {
+                before_read: Mutex::new(None),
                 records: Mutex::new(map),
                 stored: Mutex::new(Vec::new()),
             }
@@ -1822,6 +1826,9 @@ mod tests {
             _wallet_id: WalletId,
             txid: &Txid,
         ) -> Result<Option<TransactionRecord>, PersistenceError> {
+            if let Some(gate) = self.before_read.lock().unwrap().take() {
+                gate();
+            }
             Ok(self.records.lock().unwrap().get(txid).cloned())
         }
     }
@@ -1960,7 +1967,11 @@ mod tests {
         let persister = wallet_persister(Arc::new(ErroringStore));
         let mut state = PollReadState::default();
 
-        let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
+        let resolved = record_or_persister_for_poll(
+            persister.get_core_tx_record(&unknown_txid),
+            &unknown_txid,
+            &mut state,
+        );
         assert!(
             resolved.is_none(),
             "a permanent read failure must read as a miss, not abort the wait"
@@ -1971,7 +1982,11 @@ mod tests {
         );
 
         // Subsequent iterations of the SAME wait stay silent.
-        let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
+        let resolved = record_or_persister_for_poll(
+            persister.get_core_tx_record(&unknown_txid),
+            &unknown_txid,
+            &mut state,
+        );
         assert!(resolved.is_none());
         assert!(state.permanent_reported);
     }
@@ -1995,9 +2010,12 @@ mod tests {
 
         // Three iterations of ONE wait, as a poll loop would.
         for _ in 0..3 {
-            assert!(
-                record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state).is_none()
-            );
+            assert!(record_or_persister_for_poll(
+                persister.get_core_tx_record(&unknown_txid),
+                &unknown_txid,
+                &mut state
+            )
+            .is_none());
         }
 
         let reports = recorder
@@ -2020,7 +2038,11 @@ mod tests {
         let persister = wallet_persister(Arc::new(TransientErroringStore));
         let mut state = PollReadState::default();
 
-        let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
+        let resolved = record_or_persister_for_poll(
+            persister.get_core_tx_record(&unknown_txid),
+            &unknown_txid,
+            &mut state,
+        );
         assert!(resolved.is_none());
         assert!(
             !state.permanent_reported,
@@ -3918,6 +3940,137 @@ mod chain_lock_wait_tests {
         )))
     }
 
+    #[tokio::test]
+    async fn should_keep_the_rejected_proof_when_its_replacement_read_is_cancelled() {
+        for status in [
+            AssetLockStatus::ChainLocked,
+            AssetLockStatus::RecoveredFromChain,
+        ] {
+            let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+            let proof = chain_proof_at(&ctx, 100);
+            ctx.manager
+                .advance_asset_lock_status(&ctx.out_point, status.clone(), Some(proof.clone()))
+                .await
+                .unwrap();
+            let first_writer = ctx.wallet_manager.write().await;
+            let submit = ctx.manager.submit_with_chain_lock_fallback(
+                proof.clone(),
+                None,
+                None,
+                "test",
+                |_, _| async { Err::<(), _>(height_rejection()) },
+            );
+            let submit = ctx.manager.with_funded_lock(Some(ctx.out_point), submit);
+            tokio::pin!(submit);
+            assert!(futures::poll!(&mut submit).is_pending());
+            // The status snapshot can finish, but the next read queues behind this writer.
+            let writer = ctx.wallet_manager.write();
+            tokio::pin!(writer);
+            assert!(futures::poll!(&mut writer).is_pending());
+            drop(first_writer);
+            assert!(futures::poll!(&mut submit).is_pending());
+            let guard = writer.await;
+            ctx.manager.finality_cancel.cancel();
+            let result = futures::poll!(&mut submit);
+            drop(guard);
+            let error = match result {
+                std::task::Poll::Ready(Err(error)) => error,
+                other => panic!("cancelled replacement read did not return: {other:?}"),
+            };
+            assert!(
+                matches!(error.dispatched_source(), PlatformWalletError::FinalityCancelled(Some(op)) if *op == ctx.out_point)
+            );
+            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+            assert!(!error.is_retryable());
+            let row = tracked_row(&ctx).await;
+            assert_eq!(row.status, status);
+            assert_eq!(row.proof, Some(proof));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_cancel_a_stalled_host_record_read_before_the_host_returns() {
+        #[derive(Clone, Copy)]
+        enum Read {
+            Proof,
+            Chain,
+            Upgrade,
+            Validate,
+        }
+        for path in [Read::Proof, Read::Chain, Read::Upgrade, Read::Validate] {
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            let (finished, exited) = tokio::sync::oneshot::channel();
+            let waiting_thread = std::thread::current().id();
+            let ctx = ctx_with_persister(instant_send_context(), Network::Testnet, None, |_| {
+                let store = FakeRecordStore::with_records([]);
+                *store.before_read.lock().unwrap() = Some(Box::new(move || {
+                    assert_ne!(
+                        std::thread::current().id(),
+                        waiting_thread,
+                        "host read blocked the waiting task"
+                    );
+                    entered.send(()).unwrap();
+                    let _ = gate.recv();
+                    let _ = finished.send(());
+                }));
+                Arc::new(store)
+            })
+            .await;
+            ctx.wallet_manager
+                .write()
+                .await
+                .get_wallet_info_mut(&ctx.wallet_id)
+                .unwrap()
+                .core_wallet
+                .accounts
+                .standard_bip44_accounts
+                .get_mut(&0)
+                .unwrap()
+                .transactions_mut()
+                .remove(&ctx.out_point.txid)
+                .unwrap();
+            let wait = async {
+                match path {
+                    Read::Chain => ctx
+                        .manager
+                        .wait_for_chain_lock(0, &ctx.out_point, None)
+                        .await
+                        .map(|_| ()),
+                    Read::Upgrade => ctx
+                        .manager
+                        .upgrade_to_chain_lock_proof(&ctx.out_point, None)
+                        .await
+                        .map(|_| ()),
+                    Read::Validate => ctx
+                        .manager
+                        .validate_or_upgrade_proof(ctx.instant_proof.clone(), 0, &ctx.out_point)
+                        .await
+                        .map(|proof| assert_eq!(proof, ctx.instant_proof)),
+                    Read::Proof => ctx
+                        .manager
+                        .wait_for_proof(&ctx.out_point, None)
+                        .await
+                        .map(|_| ()),
+                }
+            };
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            started.await.unwrap();
+            ctx.manager.finality_cancel.cancel();
+            let result = futures::poll!(&mut wait);
+            drop(release);
+            exited.await.unwrap();
+            if matches!(path, Read::Validate) {
+                assert!(matches!(result, std::task::Poll::Ready(Ok(()))));
+            } else {
+                assert!(
+                    matches!(result, std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op)))) if op == ctx.out_point)
+                );
+            }
+        }
+    }
+
     /// A Chain proof rejected on the first submit — one loaded from the row,
     /// not built by this attempt — falls back to the record's InstantSend proof.
     #[tokio::test]
@@ -3929,7 +4082,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
-            .await;
+            .await
+            .unwrap();
 
         let row = tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
@@ -3946,7 +4100,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
-            .await;
+            .await
+            .unwrap();
 
         let row = tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::Broadcast);
@@ -3968,7 +4123,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
-            .await;
+            .await
+            .unwrap();
 
         let row = tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
@@ -3988,12 +4144,14 @@ mod chain_lock_wait_tests {
                 &ctx.instant_proof.clone(),
                 &height_rejection(),
             )
-            .await;
+            .await
+            .unwrap();
         assert_eq!(tracked_row(&ctx).await.status, AssetLockStatus::ChainLocked);
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &unrelated_rejection())
-            .await;
+            .await
+            .unwrap();
         let row = tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
         assert_eq!(chain_proof_height(row.proof.expect("proof")), 100);
@@ -4007,7 +4165,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
-            .await;
+            .await
+            .unwrap();
 
         let row = tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
@@ -4197,7 +4356,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
-            .await;
+            .await
+            .unwrap();
 
         let row = ok_tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
@@ -4242,7 +4402,8 @@ mod chain_lock_wait_tests {
 
             ctx.manager
                 .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
-                .await;
+                .await
+                .unwrap();
 
             let row = ok_tracked_row(&ctx).await;
             assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{label}");
@@ -4270,7 +4431,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
-            .await;
+            .await
+            .unwrap();
         let cleared = ok_tracked_row(&ctx).await;
         assert_eq!(cleared.status, AssetLockStatus::RecoveredFromChain);
         assert!(
@@ -4308,7 +4470,8 @@ mod chain_lock_wait_tests {
         let rejected = recovered_chain_proof(&ctx, 100).await;
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
-            .await;
+            .await
+            .unwrap();
         assert!(ok_tracked_row(&ctx).await.proof.is_none());
 
         let (proof, _path) = tokio::time::timeout(
@@ -4353,7 +4516,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
-            .await;
+            .await
+            .unwrap();
         let cleared = ok_tracked_row(&ctx).await;
         assert_eq!(cleared.status, AssetLockStatus::Broadcast);
         assert!(cleared.proof.is_none());
@@ -4598,7 +4762,8 @@ mod chain_lock_wait_tests {
 
         ctx.manager
             .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
-            .await;
+            .await
+            .unwrap();
 
         let row = tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::Broadcast);

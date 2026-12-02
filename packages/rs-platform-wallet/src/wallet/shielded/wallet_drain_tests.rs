@@ -1353,6 +1353,50 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
     );
 }
 
+#[tokio::test]
+async fn should_cancel_a_seed_retry_waiting_to_read_the_recorded_recipient() {
+    let (mut lock, keys) = drain_lock_fixture();
+    let recipient = crate::test_support::orchard_address_fixture(7);
+    lock.shielded_recipient = Some(recipient.to_raw_bytes());
+    let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
+    let coordinator = Arc::new(coordinator);
+    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let writer = wallet.wallet_manager().write().await;
+    let wait = wallet.shielded_fund_from_asset_lock_inner(
+        &coordinator,
+        AssetLockFunding::FromExistingAssetLock {
+            out_point: lock.out_point,
+            consume_invitation_voucher: false,
+        },
+        vec![(recipient, None)],
+        &signer,
+        &super::prover::CachedOrchardProver,
+        None,
+        0,
+        None,
+        None,
+        None,
+    );
+    tokio::pin!(wait);
+    assert!(futures::poll!(&mut wait).is_pending());
+    wallet.asset_locks.finality_cancel.cancel();
+    let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+        panic!("recipient read must return while the writer is held");
+    };
+    assert!(
+        matches!(error.dispatched_source(), PlatformWalletError::FinalityCancelled(Some(op)) if *op == lock.out_point)
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!error.is_retryable());
+    let tracked = &writer
+        .get_wallet_info(&wallet.wallet_id())
+        .unwrap()
+        .tracked_asset_locks[&lock.out_point];
+    assert_eq!(tracked.shielded_recipient, lock.shielded_recipient);
+    assert_eq!(tracked.status, lock.status);
+    assert!(persistence.staged.lock().unwrap().is_empty());
+}
+
 /// A row tracked before recipients were recorded carries none and accepts
 /// the resuming caller's recipient: the resume gets past the recipient check
 /// (and fails later, at the network, in this fixture).
