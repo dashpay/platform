@@ -11,10 +11,12 @@ use crate::data_contract::document_type::definition::v0::property::{
     EncryptedFor as DefinedEncryptedFor, Property as DefinedProperty,
 };
 use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
 };
+use crate::data_contract::document_type::property_constraints::typed as typed_rules;
 use crate::data_contract::document_type::property_constraints::{
     either_version_path, parse_delete_constraints, parse_property_constraints, referenced_path,
     referenced_read, stored_version_path, whole_integer, AffixPosition, AggregateBinding,
@@ -4121,6 +4123,7 @@ pub(super) fn validate_generated_from_declarations(
 /// entirely.
 pub(super) fn apply_property_constraints(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
     full_validation: bool,
@@ -4142,6 +4145,7 @@ pub(super) fn apply_property_constraints(
         // state reads it makes
         Some(0) | Some(1) => apply_property_constraints_v0(
             document_type,
+            definition,
             schema_defs,
             document_type_name,
             full_validation,
@@ -4155,6 +4159,7 @@ pub(super) fn apply_property_constraints(
 
 fn apply_property_constraints_v0(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
     full_validation: bool,
@@ -4162,12 +4167,21 @@ fn apply_property_constraints_v0(
 ) -> Result<(), DataContractError> {
     let property_kind =
         |path: &str| property_equality_kind(&document_type.flattened_properties, path);
-    let constraints = parse_property_constraints(
-        &document_type.schema,
-        document_type_name,
-        &property_kind,
-        platform_version,
-    )?;
+    let constraints = match definition {
+        Some(definition) => typed_rules::named_rules(
+            definition.property_constraints.as_ref(),
+            property_names::PROPERTY_CONSTRAINTS,
+            document_type_name,
+            &property_kind,
+            platform_version,
+        )?,
+        None => parse_property_constraints(
+            &document_type.schema,
+            document_type_name,
+            &property_kind,
+            platform_version,
+        )?,
+    };
     let structure_error = |message: String| {
         DataContractError::InvalidContractStructure(format!(
             "document type \"{document_type_name}\" propertyConstraints {message}"
@@ -4199,6 +4213,7 @@ fn apply_property_constraints_v0(
     // The rules gating the owner's delete, in the same grammar and under the same version
     apply_delete_constraints_v0(
         document_type,
+        definition,
         schema_defs,
         document_type_name,
         full_validation,
@@ -4303,6 +4318,7 @@ fn aggregate_state_reads(
 /// meta-schema admits.
 fn apply_delete_constraints_v0(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
     full_validation: bool,
@@ -4310,12 +4326,21 @@ fn apply_delete_constraints_v0(
 ) -> Result<(), DataContractError> {
     let property_kind =
         |path: &str| property_equality_kind(&document_type.flattened_properties, path);
-    let constraints = parse_delete_constraints(
-        &document_type.schema,
-        document_type_name,
-        &property_kind,
-        platform_version,
-    )?;
+    let constraints = match definition {
+        Some(definition) => typed_rules::named_rules(
+            definition.delete_constraints.as_ref(),
+            property_names::DELETE_CONSTRAINTS,
+            document_type_name,
+            &property_kind,
+            platform_version,
+        )?,
+        None => parse_delete_constraints(
+            &document_type.schema,
+            document_type_name,
+            &property_kind,
+            platform_version,
+        )?,
+    };
     if constraints.is_empty() {
         return Ok(());
     }

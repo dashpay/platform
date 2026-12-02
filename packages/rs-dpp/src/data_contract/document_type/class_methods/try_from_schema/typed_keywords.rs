@@ -11,8 +11,9 @@
 //! once. The tests of `try_from_definition` hold each to its reader.
 
 use super::common::{
-    desugar_doctype_aggregates, settled_deletion_rule, DeclaredDoctypeAggregates,
-    DoctypeAggregates, DocumentTypeFlags, ImmutableKeyword, ModeratorAbilitiesKeyword,
+    desugar_doctype_aggregates, settled_deletion_rule, DeclaredCondition,
+    DeclaredDoctypeAggregates, DoctypeAggregates, DocumentTypeFlags, ImmutableKeyword,
+    ModeratorAbilitiesKeyword,
 };
 use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::DataContractConfig;
@@ -29,7 +30,6 @@ use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
-use platform_value::Value;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
@@ -189,12 +189,10 @@ pub(super) fn moderator_abilities(
 /// `immutable`: the properties listed by name, and those listed with a condition, each with
 /// its `when`. A property listed twice is refused, as `parse_immutable_keyword` refuses it.
 ///
-/// A condition is kept as the stage that applies it takes it, as it is written: that stage
-/// parses the rule language from a schema, so the `when` of an entry is taken from `schema`,
-/// the schema the definition writes back, at the entry's place in the list.
+/// A condition is kept as the definition holds it, for the stage that applies it once the
+/// properties it reads are parsed.
 pub(super) fn immutable(
     definition: &DocumentTypeDefinitionV0,
-    schema: &Value,
     name: &str,
 ) -> Result<ImmutableKeyword, ProtocolError> {
     let keyword = property_names::IMMUTABLE;
@@ -202,29 +200,10 @@ pub(super) fn immutable(
     let Some(entries) = &definition.immutable else {
         return Ok(listed);
     };
-    let written_when = |position: usize| {
-        schema
-            .to_map()
-            .ok()
-            .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
-            .and_then(|written| written.as_array())
-            .and_then(|written| written.get(position))
-            .and_then(|entry| entry.to_map().ok())
-            .and_then(|entry| {
-                Value::get_optional_from_map(entry, property_names::immutable_entry::WHEN)
-            })
-            .cloned()
-            .ok_or_else(|| {
-                ProtocolError::CorruptedCodeExecution(format!(
-                    "document type \"{name}\": the schema written from its definition holds no \
-                     `when` for entry {position} of `{keyword}`"
-                ))
-            })
-    };
-    for (position, entry) in entries.iter().enumerate() {
+    for entry in entries.iter() {
         let (property, when) = match entry {
             Immutable::Property(property) => (property, None),
-            Immutable::When(entry) => (&entry.property, Some(written_when(position)?)),
+            Immutable::When(entry) => (&entry.property, Some(entry.when.clone())),
         };
         if listed.always.contains(property) || listed.conditional.contains_key(property) {
             return Err(consensus_or_protocol_data_contract_error(
@@ -238,7 +217,9 @@ pub(super) fn immutable(
                 listed.always.insert(property.clone());
             }
             Some(when) => {
-                listed.conditional.insert(property.clone(), when);
+                listed
+                    .conditional
+                    .insert(property.clone(), DeclaredCondition::Typed(when));
             }
         }
     }

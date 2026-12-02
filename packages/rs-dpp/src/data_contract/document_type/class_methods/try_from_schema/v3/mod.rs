@@ -626,7 +626,7 @@ fn parse_generation_3(
         None => common::parse_seconds_keyword(&schema, property_names::TTL)?,
     };
     let immutable = match definition {
-        Some(definition) => typed_keywords::immutable(definition, &schema, name)?,
+        Some(definition) => typed_keywords::immutable(definition, name)?,
         None => common::parse_immutable_keyword(&schema, name)?,
     };
     let deleted_only_when_consumed = match definition {
@@ -774,6 +774,7 @@ fn parse_generation_3(
     // flag and the parsed properties the condition reads.
     common::apply_retracted_when(
         &mut v2,
+        definition,
         data_contact_config,
         schema_defs,
         name,
@@ -811,6 +812,7 @@ fn parse_generation_3(
     // stored documents declares them.
     apply_property_constraints(
         &mut v2,
+        definition,
         schema_defs,
         name,
         full_validation,

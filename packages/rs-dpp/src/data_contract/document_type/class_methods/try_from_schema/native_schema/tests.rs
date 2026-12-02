@@ -1301,6 +1301,38 @@ fn find_by_functions_of(schema: &JsonValue) -> Vec<JsonValue> {
         .collect()
 }
 
+/// The key of every condition and of every operation of the rules `schema` declares, under
+/// `propertyConstraints`, `deleteConstraints`, `retractedWhen` and the entries of `immutable`.
+fn rule_keys_of(schema: &JsonValue) -> Vec<&str> {
+    fn keys<'a>(rule: &'a JsonValue, found: &mut Vec<&'a str>) {
+        match rule {
+            JsonValue::Object(entries) => {
+                for (key, operand) in entries {
+                    found.push(key.as_str());
+                    keys(operand, found);
+                }
+            }
+            JsonValue::Array(operands) => operands.iter().for_each(|operand| keys(operand, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for keyword in ["propertyConstraints", "deleteConstraints"] {
+        for rule in schema[keyword]
+            .as_object()
+            .into_iter()
+            .flat_map(|rules| rules.values())
+        {
+            keys(rule, &mut found);
+        }
+    }
+    keys(&schema["retractedWhen"], &mut found);
+    for entry in schema["immutable"].as_array().into_iter().flatten() {
+        keys(&entry["when"], &mut found);
+    }
+    found
+}
+
 /// A change to a reference, with what it does.
 type ReferenceChange = (&'static str, fn(&mut JsonValue));
 
@@ -3172,6 +3204,86 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         cases.extend([case, phased]);
     }
 
+    // The rule language: a document type with a property of each kind (`rule_cases.json`),
+    // and each rule of its list as a rule of `propertyConstraints` and as the condition of an
+    // `immutable` entry, some of them as a rule of `deleteConstraints` and as `retractedWhen`.
+    // The list holds every condition and every operation in the forms that build, and each
+    // rule of the language broken
+    let rule_cases: JsonValue = serde_json::from_str(include_str!("rule_cases.json"))
+        .expect("expected the rule cases to parse");
+    let mut ruled = written[0].clone();
+    ruled.name = rule_cases["name"]
+        .as_str()
+        .expect("expected a document type name")
+        .to_string();
+    ruled.origin = "ruled".to_string();
+    ruled.defs = None;
+    ruled.schema = rule_cases["schema"].clone();
+    ruled.config = moderated_config(PlatformVersion::latest());
+    for (position, rule) in rule_cases["rules"]
+        .as_array()
+        .expect("expected a list of rules")
+        .iter()
+        .enumerate()
+    {
+        cases.push(changed(&ruled, &format!("rule {position}"), |target| {
+            target["schema"]["propertyConstraints"] = json!({ "rule": rule });
+        }));
+        cases.push(changed(
+            &ruled,
+            &format!("rule {position} as a condition of immutable"),
+            |target| {
+                target["schema"]["immutable"] = json!([{ "property": "label", "when": rule }]);
+            },
+        ));
+        if position % 4 == 0 {
+            cases.push(changed(
+                &ruled,
+                &format!("rule {position} of deletes"),
+                |target| {
+                    target["schema"]["deleteConstraints"] = json!({ "rule": rule });
+                },
+            ));
+            cases.push(changed(
+                &ruled,
+                &format!("rule {position} of a retraction"),
+                |target| {
+                    target["schema"]["retractedWhen"] = rule.clone();
+                },
+            ));
+        }
+    }
+    // A rule nested deeper than the language allows. It is read as a contract holds it alone,
+    // as the cases that change a reference are: registration checks the schema first
+    let mut nested_past_the_limit = json!({ "lessThan": ["count", 10] });
+    for _ in 0..33 {
+        nested_past_the_limit =
+            json!({ "not": { "anyOf": [nested_past_the_limit, { "present": "other" }] } });
+    }
+    let nested_past_the_limit = changed(&ruled, "a rule nested past the limit", |target| {
+        target["schema"]["propertyConstraints"] = json!({ "rule": nested_past_the_limit });
+    });
+    let read_as_held_alone = nested_past_the_limit.origin.clone();
+    cases.push(nested_past_the_limit);
+    cases.extend([
+        changed(&ruled, "a rule with a name that is no word", |target| {
+            target["schema"]["propertyConstraints"] =
+                json!({ "not a word": { "lessThan": ["count", 10] } });
+        }),
+        changed(&ruled, "no rule", |target| {
+            target["schema"]["propertyConstraints"] = json!({});
+        }),
+        changed(&ruled, "no rule of deletes", |target| {
+            target["schema"]["deleteConstraints"] = json!({});
+        }),
+        changed(&ruled, "two rules", |target| {
+            target["schema"]["propertyConstraints"] = json!({
+                "second": { "present": "other" },
+                "first": { "lessThan": ["count", 10] },
+            });
+        }),
+    ]);
+
     // Document types that register with the forms of a reference no written one declares,
     // taken from the tests of those forms (`reference_keyword_cases.json`), and the forms
     // those do not declare either, made from them
@@ -4300,6 +4412,133 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 .iter()
                 .any(|key| key == "ifThenElse")
         }),
+        ("a rule of deletes", |schema| {
+            schema["deleteConstraints"].is_object()
+        }),
+        ("a condition a retraction meets", |schema| {
+            schema["retractedWhen"].is_object()
+        }),
+        ("a condition of an immutable entry", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(|entry| entry["when"].is_object()))
+        }),
+        ("two rules", |schema| {
+            schema["propertyConstraints"]
+                .as_object()
+                .is_some_and(|rules| rules.len() > 1)
+        }),
+        ("a rule by equal", |schema| {
+            rule_keys_of(schema).contains(&"equal")
+        }),
+        ("a rule by notEqual", |schema| {
+            rule_keys_of(schema).contains(&"notEqual")
+        }),
+        ("a rule by lessThan", |schema| {
+            rule_keys_of(schema).contains(&"lessThan")
+        }),
+        ("a rule by lessThanOrEqual", |schema| {
+            rule_keys_of(schema).contains(&"lessThanOrEqual")
+        }),
+        ("a rule by greaterThan", |schema| {
+            rule_keys_of(schema).contains(&"greaterThan")
+        }),
+        ("a rule by greaterThanOrEqual", |schema| {
+            rule_keys_of(schema).contains(&"greaterThanOrEqual")
+        }),
+        ("a rule by in", |schema| {
+            rule_keys_of(schema).contains(&"in")
+        }),
+        ("a rule by notIn", |schema| {
+            rule_keys_of(schema).contains(&"notIn")
+        }),
+        ("a rule by startsWith", |schema| {
+            rule_keys_of(schema).contains(&"startsWith")
+        }),
+        ("a rule by endsWith", |schema| {
+            rule_keys_of(schema).contains(&"endsWith")
+        }),
+        ("a rule by contains", |schema| {
+            rule_keys_of(schema).contains(&"contains")
+        }),
+        ("a rule by present", |schema| {
+            rule_keys_of(schema).contains(&"present")
+        }),
+        ("a rule by absent", |schema| {
+            rule_keys_of(schema).contains(&"absent")
+        }),
+        ("a rule by anyOf", |schema| {
+            rule_keys_of(schema).contains(&"anyOf")
+        }),
+        ("a rule by allOf", |schema| {
+            rule_keys_of(schema).contains(&"allOf")
+        }),
+        ("a rule by not", |schema| {
+            rule_keys_of(schema).contains(&"not")
+        }),
+        ("a rule by ifThen", |schema| {
+            rule_keys_of(schema).contains(&"ifThen")
+        }),
+        ("a rule by ifThenElse", |schema| {
+            rule_keys_of(schema).contains(&"ifThenElse")
+        }),
+        ("a rule by referenced", |schema| {
+            rule_keys_of(schema).contains(&"referenced")
+        }),
+        ("a rule by ifAbsent", |schema| {
+            rule_keys_of(schema).contains(&"ifAbsent")
+        }),
+        ("a rule by add", |schema| {
+            rule_keys_of(schema).contains(&"add")
+        }),
+        ("a rule by multiply", |schema| {
+            rule_keys_of(schema).contains(&"multiply")
+        }),
+        ("a rule by subtract", |schema| {
+            rule_keys_of(schema).contains(&"subtract")
+        }),
+        ("a rule by divide", |schema| {
+            rule_keys_of(schema).contains(&"divide")
+        }),
+        ("a rule by modulo", |schema| {
+            rule_keys_of(schema).contains(&"modulo")
+        }),
+        ("a rule by power", |schema| {
+            rule_keys_of(schema).contains(&"power")
+        }),
+        ("a rule by min", |schema| {
+            rule_keys_of(schema).contains(&"min")
+        }),
+        ("a rule by max", |schema| {
+            rule_keys_of(schema).contains(&"max")
+        }),
+        ("a rule by abs", |schema| {
+            rule_keys_of(schema).contains(&"abs")
+        }),
+        ("a rule by length", |schema| {
+            rule_keys_of(schema).contains(&"length")
+        }),
+        ("a rule by byteLength", |schema| {
+            rule_keys_of(schema).contains(&"byteLength")
+        }),
+        ("a rule by count", |schema| {
+            rule_keys_of(schema).contains(&"count")
+        }),
+        ("a rule by countPresent", |schema| {
+            rule_keys_of(schema).contains(&"countPresent")
+        }),
+        ("a rule by byteAt", |schema| {
+            rule_keys_of(schema).contains(&"byteAt")
+        }),
+        ("a rule by countOf", |schema| {
+            rule_keys_of(schema).contains(&"countOf")
+        }),
+        ("a rule by sumOf", |schema| {
+            rule_keys_of(schema).contains(&"sumOf")
+        }),
+        ("a rule by const", |schema| {
+            rule_keys_of(schema).contains(&"const")
+        }),
         ("a $ref into a literal", |schema| {
             schema["properties"].as_object().is_some_and(|properties| {
                 properties.values().any(|property| {
@@ -4646,11 +4885,12 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         // checks the schema before the parse, which would refuse most of these cases first:
         // the cases that change one reference are read as a contract holds them alone, where
         // the reader of the reference is what refuses
-        let modes: &[bool] = if case.origin.contains(" (reference ") {
-            &[false]
-        } else {
-            &[true, false]
-        };
+        let modes: &[bool] =
+            if case.origin.contains(" (reference ") || case.origin == read_as_held_alone {
+                &[false]
+            } else {
+                &[true, false]
+            };
         for &full_validation in modes {
             let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
                 continue;
