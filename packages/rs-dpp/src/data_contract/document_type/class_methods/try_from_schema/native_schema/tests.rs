@@ -1605,6 +1605,33 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 "additionalProperties": false,
             });
         }),
+        changed(named("profile"), "integers of several widths", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            let integers = [
+                ("capped", json!({ "type": "integer", "maximum": 300 })),
+                (
+                    "small",
+                    json!({ "type": "integer", "minimum": -100, "maximum": 100 }),
+                ),
+                (
+                    "wide",
+                    json!({ "type": "integer", "minimum": -70000, "maximum": 70000 }),
+                ),
+                ("floor", json!({ "type": "integer", "minimum": -1 })),
+                (
+                    "listed",
+                    json!({ "type": "integer", "enum": [1, 2, 70000] }),
+                ),
+                ("signed", json!({ "type": "integer", "enum": [-1, 0, 1] })),
+                ("free", json!({ "type": "integer" })),
+            ];
+            for (offset, (name, mut integer)) in integers.into_iter().enumerate() {
+                integer["position"] = json!(next + offset as u64);
+                target["schema"]["properties"][name] = integer;
+            }
+        }),
         changed(named("profile"), "an object two down", |target| {
             let next = target["schema"]["properties"]
                 .as_object()
@@ -2014,6 +2041,127 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         }),
         ("$ref, to a property of the type", |schema| {
             schema["properties"]["again"]["$ref"] == json!("#/properties/late")
+        }),
+        ("an integer with a minimum and a maximum", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["minimum"].is_i64()
+                        && property["maximum"].is_i64()
+                })
+            })
+        }),
+        (
+            "an integer with a negative minimum and a maximum",
+            |schema| {
+                schema["properties"].as_object().is_some_and(|properties| {
+                    properties.values().any(|property| {
+                        property["type"] == json!("integer")
+                            && property["minimum"]
+                                .as_i64()
+                                .is_some_and(|minimum| minimum < 0)
+                            && property["maximum"].is_i64()
+                    })
+                })
+            },
+        ),
+        ("an integer with a minimum alone", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["minimum"].is_i64()
+                        && property.get("maximum").is_none()
+                })
+            })
+        }),
+        ("an integer with a maximum alone", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["maximum"].is_i64()
+                        && property.get("minimum").is_none()
+                })
+            })
+        }),
+        ("an integer with an enum alone", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property["enum"].is_array()
+                        && property.get("minimum").is_none()
+                        && property.get("maximum").is_none()
+                })
+            })
+        }),
+        ("an integer with no bound", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("integer")
+                        && property.get("enum").is_none()
+                        && property.get("minimum").is_none()
+                        && property.get("maximum").is_none()
+                })
+            })
+        }),
+        ("a string with a minimum length", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string") && property["minLength"].is_u64()
+                })
+            })
+        }),
+        ("a string with a maximum length", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string") && property["maxLength"].is_u64()
+                })
+            })
+        }),
+        ("a byte array with a minimum size", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["byteArray"] == json!(true)
+                        && property["minItems"].is_u64()
+                        && property.get("contentMediaType").is_none()
+                })
+            })
+        }),
+        ("a byte array with a maximum size", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["byteArray"] == json!(true)
+                        && property["maxItems"].is_u64()
+                        && property.get("contentMediaType").is_none()
+                })
+            })
+        }),
+        ("an identifier", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["contentMediaType"] == json!("application/x.dash.dpp.identifier")
+                })
+            })
+        }),
+        ("an object", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["type"] == json!("object"))
+            })
+        }),
+        ("a boolean", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["type"] == json!("boolean"))
+            })
+        }),
+        ("a number", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["type"] == json!("number"))
+            })
         }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];

@@ -10,6 +10,9 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_va
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::property::{
+    DocumentPropertyType, DocumentPropertyTypeParsingOptions,
+};
 use crate::data_contract::document_type::property_names;
 use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
@@ -161,6 +164,15 @@ impl<'a> TypedProperty<'a> {
             }),
             _ => Err(not_a_property()),
         }
+    }
+
+    /// The type of the property where it is not a typed array, as
+    /// `DocumentPropertyType::try_from_value_map` decides it from the property's schema.
+    pub(super) fn property_type(
+        self,
+        options: &DocumentPropertyTypeParsingOptions,
+    ) -> Result<DocumentPropertyType, DataContractError> {
+        DocumentPropertyType::try_from_definition(self.property, options)
     }
 
     /// `requiredSince`, as the definition holds it.

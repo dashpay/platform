@@ -260,7 +260,10 @@ fn insert_values(
         let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
         {
             Some(typed_array) => typed_array,
-            None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+            None => match typed {
+                Some(typed) => typed.property_type(&options)?,
+                None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+            },
         };
 
         match property_type {
@@ -402,7 +405,10 @@ fn insert_values_nested(
     let options: DocumentPropertyTypeParsingOptions = config.into();
     let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
         Some(typed_array) => typed_array,
-        None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+        None => match typed {
+            Some(typed) => typed.property_type(&options)?,
+            None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+        },
     };
 
     let property_type = match property_type {
