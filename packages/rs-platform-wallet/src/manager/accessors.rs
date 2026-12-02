@@ -20,6 +20,7 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -696,6 +697,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// invoke [`DashPaySyncManager::start`] which takes `&Arc<Self>`.
     pub fn dashpay_sync_arc(&self) -> Arc<DashPaySyncManager> {
         Arc::clone(&self.dashpay_sync_manager)
+    }
+
+    /// Access the state transition stream that wakes the platform address
+    /// and DashPay coordinators.
+    pub fn state_transition_watch(&self) -> &StateTransitionWatch {
+        &self.state_transition_watch
     }
 
     /// Access the recurring DPNS username-marketplace sync coordinator.
