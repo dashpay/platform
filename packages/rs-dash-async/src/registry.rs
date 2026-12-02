@@ -61,8 +61,7 @@ impl<T: Copy + Ord + Eq + std::fmt::Debug + Send + Sync + 'static> RegistryKey f
 // Status
 // ---------------------------------------------------------------------
 
-/// Terminal status of one worker as classified by the registry at the end
-/// of [`quiesce`](ThreadRegistry::quiesce) or the orphan reap.
+/// Status of one worker after quiesce or an orphan reap, or in a shutdown report.
 ///
 /// Consumers may re-export this directly on their public surface; the
 /// variants distinguish clean exits (`Ok`, `NotRunning`) from every
@@ -87,6 +86,7 @@ pub enum WorkerStatus {
     /// non-clean.
     Detached,
     /// Number of tasks still in flight when the shutdown report was taken.
+    /// Assigned by a caller reporting its own tasks outside the registry.
     InFlight(usize),
     /// No thread/task was running to join — never started, or already
     /// joined by a prior teardown.

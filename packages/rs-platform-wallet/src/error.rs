@@ -47,6 +47,10 @@ pub enum PlatformWalletError {
     #[error("failed to load persisted client state: {0}")]
     PersisterLoad(#[source] crate::changeset::PersistenceError),
 
+    /// The wallet manager refused a new persister read during shutdown.
+    #[error("Wallet manager shutdown has started")]
+    ManagerShuttingDown,
+
     /// A wallet changeset could not be stored. Wallet registration and balance
     /// refresh preserve the typed cause; other best-effort writers may log it.
     /// See [`Self::PersisterLoad`] for why the typed cause is carried.
@@ -1886,7 +1890,8 @@ impl PlatformWalletError {
             // Persistence that a payment completes before its broadcast (an
             // unstored reservation is never broadcast), and the start-up
             // reads.
-            Self::PersisterLoad(_)
+            Self::ManagerShuttingDown
+            | Self::PersisterLoad(_)
             | Self::PersisterStore(_)
             | Self::PersisterFlush(_)
             | Self::PersisterRestore(_) => NotSent,
@@ -2238,6 +2243,7 @@ impl PlatformWalletError {
                 // change first.
                 Self::DocumentEraseBusy
                 | Self::WalletCreation(_)
+                | Self::ManagerShuttingDown
                 | Self::PersisterRestore(_)
                 | Self::AccountNotFound(_)
                 | Self::DashpayAccountBuild { .. }
@@ -3394,7 +3400,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 133;
+    const VARIANT_COUNT: usize = 134;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3536,6 +3542,7 @@ mod payment_delivery_tests {
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::FinalityCancelled(_) => 132,
+            E::ManagerShuttingDown => 133,
         }
     }
 
@@ -3550,6 +3557,7 @@ mod payment_delivery_tests {
         vec![
             (E::WalletCreation(s()), NotSent),
             (E::PersisterLoad(persistence()), NotSent),
+            (E::ManagerShuttingDown, NotSent),
             (E::PersisterStore(persistence()), NotSent),
             (E::PersisterFlush(persistence()), NotSent),
             (E::PersisterRestore(Box::new(E::WalletLocked)), NotSent),

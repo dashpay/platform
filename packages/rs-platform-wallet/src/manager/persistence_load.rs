@@ -11,7 +11,7 @@ use super::PlatformWalletManager;
 /// A storage read refused because the wallet manager is shutting down.
 #[derive(Debug, thiserror::Error)]
 #[error("wallet manager shutdown has started")]
-pub struct PersisterReadAfterShutdown;
+pub(crate) struct PersisterReadAfterShutdown;
 
 /// Share admission and in-flight accounting across a manager and its wallets.
 #[derive(Clone, Default)]
@@ -32,9 +32,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Err(PersistenceError::Backend { source, .. })
                 if source.is::<PersisterReadAfterShutdown>() =>
             {
-                let error = dash_sdk::Error::Cancelled(source.to_string());
-                tracing::debug!(%error, "persister load cancelled");
-                Err(PlatformWalletError::from(error).before_dispatch())
+                let error = PlatformWalletError::ManagerShuttingDown;
+                tracing::debug!(%error, "persister load refused");
+                Err(error)
             }
             result => result.map_err(PlatformWalletError::from_load_failure),
         }
@@ -272,9 +272,8 @@ mod tests {
         drop(release);
         drop(adapter_join);
         assert!(matches!(
-            result.unwrap().as_ref().map_err(PlatformWalletError::dispatched_source),
-            Err(PlatformWalletError::Sdk(dash_sdk::Error::Cancelled(reason)))
-                if reason.contains("wallet manager shutdown")
+            result.unwrap(),
+            Err(PlatformWalletError::ManagerShuttingDown)
         ));
         assert!(persister.load.lock().unwrap().is_some());
         assert!(shutdown.await.all_clean());
@@ -299,9 +298,8 @@ mod tests {
         .await;
         drop(release);
         assert!(matches!(
-            result.unwrap().as_ref().map_err(PlatformWalletError::dispatched_source),
-            Err(PlatformWalletError::Sdk(dash_sdk::Error::Cancelled(reason)))
-                if reason.contains("wallet manager shutdown")
+            result.unwrap(),
+            Err(PlatformWalletError::ManagerShuttingDown)
         ));
         assert!(persister.load.lock().unwrap().is_some());
     }

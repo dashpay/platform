@@ -1885,7 +1885,7 @@ impl PlatformWalletFFIResult {
                 cause: None,
                 ..
             }) => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
-            PlatformWalletError::Sdk(dash_sdk::Error::Cancelled(_)) => {
+            PlatformWalletError::ManagerShuttingDown => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
             _ => PlatformWalletFFIResultCode::ErrorUnknown,

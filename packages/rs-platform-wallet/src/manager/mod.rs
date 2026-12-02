@@ -27,7 +27,7 @@ mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
-pub use persistence_load::PersisterReadAfterShutdown;
+pub(crate) use persistence_load::PersisterReadAfterShutdown;
 pub(crate) use persistence_load::{run_blocking_load, BlockingPersisterReads};
 
 use std::collections::BTreeMap;
