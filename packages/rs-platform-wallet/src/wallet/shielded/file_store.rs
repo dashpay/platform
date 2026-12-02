@@ -2193,14 +2193,11 @@ impl ShieldedStore for FileBackedShieldedStore {
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
             })?;
+            super::token_pool::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge token pools for wallet: {e}"))
+            })?;
             tx.commit().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("commit wallet purge: {e}"))
-            })?;
-        }
-        {
-            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_wallet(&mut conn, wallet_id).map_err(|e| {
-                FileShieldedStoreError::Storage(format!("purge token pools for wallet: {e}"))
             })?;
         }
         // Per-subwallet note / watermark / checkpoint state is
@@ -2242,14 +2239,11 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge account scan ledger: {e}"))
             })?;
+            super::token_pool::purge_subwallet(&tx, id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge token pools for subwallet: {e}"))
+            })?;
             tx.commit().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("commit account purge: {e}"))
-            })?;
-        }
-        {
-            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_subwallet(&mut conn, id).map_err(|e| {
-                FileShieldedStoreError::Storage(format!("purge token pools for subwallet: {e}"))
             })?;
         }
         let identity_redrives = self
@@ -2283,14 +2277,11 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge all spend records: {e}"))
             })?;
-            tx.commit()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("commit full purge: {e}")))?;
-        }
-        {
-            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_all(&mut conn).map_err(|e| {
+            super::token_pool::purge_all(&tx).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge all token pools: {e}"))
             })?;
+            tx.commit()
+                .map_err(|e| FileShieldedStoreError::Storage(format!("commit full purge: {e}")))?;
         }
         self.subwallets.clear();
         self.private_contact_payments.clear();
@@ -2479,6 +2470,59 @@ mod tests {
             vec![(wallet.to_vec(), 1), (other.to_vec(), 0)]
         );
         assert_eq!(rows(&store), vec![(other.to_vec(), 0)]);
+    }
+
+    #[test]
+    fn should_keep_recorded_spends_when_token_pool_purge_fails() {
+        let purges: [fn(&mut FileBackedShieldedStore, SubwalletId) -> _; 3] = [
+            |store, _| store.purge_all_subwallets(),
+            |store, id| store.purge_wallet(id.wallet_id),
+            FileBackedShieldedStore::purge_subwallet,
+        ];
+        let mut missing_evidence = Vec::new();
+        for (scope, purge) in ["all", "wallet", "account"].into_iter().zip(purges) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tree.sqlite");
+            let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            let id = SubwalletId::new([7; 32], 0);
+            let spent = [8; 32];
+            let ledger = [&[SCAN_LEDGER_FORMAT][..], &[0; 32], &spent].concat();
+            {
+                let conn = store.pending_conn.lock().unwrap();
+                conn.execute(
+                    "INSERT INTO shielded_rebuild_scan VALUES (?1, ?2, -1, ?3)",
+                    rusqlite::params![id.wallet_id.as_slice(), id.account_index, ledger],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO shielded_token_pool_watermarks VALUES (?1, ?2, zeroblob(32), 1)",
+                    rusqlite::params![id.wallet_id.as_slice(), id.account_index],
+                )
+                .unwrap();
+                conn.execute_batch(
+                    "CREATE TRIGGER reject_token_pool_delete
+                     BEFORE DELETE ON shielded_token_pool_watermarks
+                     BEGIN SELECT RAISE(ABORT, 'injected token pool purge failure'); END;",
+                )
+                .unwrap();
+            }
+            let error = purge(&mut store, id).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("injected token pool purge failure"));
+            drop(store);
+            let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            let conn = reopened.pending_conn.lock().unwrap();
+            if read_rebuild_scan(&conn, id).unwrap().map(|scan| scan.spent)
+                != Some(BTreeSet::from([spent]))
+            {
+                missing_evidence.push(scope);
+            }
+        }
+        assert!(
+            missing_evidence.is_empty(),
+            "recorded spend lost after {missing_evidence:?} purge"
+        );
     }
 
     /// A [`PendingRedrive`] survives a store reopen — record, attempt

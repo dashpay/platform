@@ -674,19 +674,26 @@ async fn assert_recorded_spend_excluded_after_restart(partial_tail: bool) {
 async fn should_reject_a_recorded_spend_that_does_not_match_the_registered_key() {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
+    let (earlier_receipt, earlier_nullifier) = owned_note_with_nullifier(&keys, SECOND_VALUE);
     let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
     let mut spend = opaque_note(u64::MAX);
     spend.nullifier = spent.to_vec();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
     let host = Arc::new(RecordingPersistence::default());
-    let (sdk, _) = chunked_pool(&[vec![receipt], vec![spend]]).await;
+    let (sdk, _) = chunked_pool(&[vec![earlier_receipt, receipt], vec![spend]]).await;
     let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
     coordinator.rebuild_shielded_tree().await.unwrap();
     let pass = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(pass.success_count(), 1);
-    let snapshot = host.start_state();
-    assert!(snapshot.per_subwallet[&sub].notes[0].is_spent);
+    let mut snapshot = host.start_state();
+    let notes = &mut snapshot.per_subwallet.get_mut(&sub).unwrap().notes;
+    notes.sort_by_key(|note| note.position);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].nullifier, earlier_nullifier);
+    assert!(!notes[0].is_spent);
+    assert_eq!(notes[1].nullifier, spent);
+    assert!(notes[1].is_spent);
     assert!(!snapshot.viewing_keys.contains_key(&sub));
     drop(coordinator);
 
@@ -707,7 +714,10 @@ async fn should_reject_a_recorded_spend_that_does_not_match_the_registered_key()
         "{error:?}"
     );
     let store = coordinator.store().read().await;
-    assert!(store.get_all_notes(sub).unwrap().is_empty());
+    assert!(
+        store.get_all_notes(sub).unwrap().is_empty(),
+        "a rejected snapshot must leave no earlier receipts in the store"
+    );
     assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
 }
 

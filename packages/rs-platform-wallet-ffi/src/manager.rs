@@ -910,6 +910,7 @@ pub unsafe extern "C" fn platform_wallet_manager_get_wallet(
 /// handle. Shutdown waits are bounded except for SPV's waits for a
 /// concurrent start/stop and in-flight client queries. Always returns
 /// `Success` for a live handle.
+/// Before shutdown, destroy waits without a deadline on any in-flight shielded rebuild's lease.
 ///
 /// A non-clean shutdown — a worker that outlived its join budget — is
 /// logged, **not** surfaced as an error, because it is no longer a

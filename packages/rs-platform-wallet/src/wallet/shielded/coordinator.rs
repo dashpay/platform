@@ -1773,6 +1773,7 @@ impl NetworkShieldedCoordinator {
         }
 
         let mut store = self.store.write().await;
+        let mut restores = Vec::new();
         for (id, sub) in &snapshot.per_subwallet {
             // Only restore subwallets that are registered on this
             // coordinator — `registered` holds `wallet_id`'s alone, so
@@ -1798,6 +1799,19 @@ impl NetworkShieldedCoordinator {
                 }
             }
             let (index, recorded_spends) = store.rebuild_restore_state(*id, &fvk_bytes, sub)?;
+            if sub.notes.iter().any(|note| {
+                recorded_spends.contains(&note.nullifier)
+                    && deserialize_note(&note.note_data).is_none_or(|parsed| {
+                        parsed.nullifier(registered_fvk).to_bytes() != note.nullifier
+                    })
+            }) {
+                return Err(PlatformWalletError::ShieldedStoreError(
+                    "restored note does not match the registered key for a recorded spend".into(),
+                ));
+            }
+            restores.push((id, sub, index, recorded_spends));
+        }
+        for (id, sub, index, recorded_spends) in restores {
             // This restore writes state an in-flight pass over the wallet
             // may have snapshotted (or be about to overwrite).
             self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1820,18 +1834,6 @@ impl NetworkShieldedCoordinator {
                 .collect();
             for note in &sub.notes {
                 let recorded_spent = recorded_spends.contains(&note.nullifier);
-                // Orchard nullifiers bind spends to the viewing key even
-                // when the host ledger cannot validate the scan cursor.
-                if recorded_spent
-                    && !deserialize_note(&note.note_data).is_some_and(|decoded| {
-                        decoded.nullifier(registered_fvk).to_bytes() == note.nullifier
-                    })
-                {
-                    return Err(PlatformWalletError::ShieldedStoreError(
-                        "restored note does not match the registered key for a recorded spend"
-                            .into(),
-                    ));
-                }
                 let known = known_nullifiers.contains(&note.nullifier);
                 if known && !recorded_spent {
                     continue;
