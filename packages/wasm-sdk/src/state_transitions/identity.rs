@@ -9,7 +9,6 @@ use crate::sdk::WasmSdk;
 use crate::settings::PutSettingsInput;
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dash_sdk::dpp::identity::key_disable_rule::check_keys_can_be_disabled;
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dash_sdk::dpp::platform_value::Identifier;
@@ -684,23 +683,17 @@ impl WasmSdk {
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
 
-        // DIP-11 refusal before the nonce is reserved: a refused update is never
-        // broadcast, so it must not advance the SDK's nonce cache.
-        check_keys_can_be_disabled(&identity, &keys_to_add, &keys_to_disable, None).map_err(
-            |refusal| {
-                WasmSdkError::with_context(
-                    "Failed to create update transition",
-                    ProtocolError::from(refusal),
-                )
-            },
-        )?;
-
-        // Get identity nonce
+        // The SDK refuses a DIP-11 violation before it reserves the nonce.
         let identity_nonce = self
             .inner_sdk()
-            .get_identity_nonce(identity.id(), true, settings)
+            .identity_update_nonce(&identity, &keys_to_add, &keys_to_disable, settings)
             .await
-            .map_err(|e| WasmSdkError::generic(format!("Failed to get identity nonce: {}", e)))?;
+            .map_err(|e| match e {
+                dash_sdk::Error::Protocol(refusal @ ProtocolError::LastAuthenticationKey(_)) => {
+                    WasmSdkError::with_context("Failed to create update transition", refusal)
+                }
+                e => WasmSdkError::generic(format!("Failed to get identity nonce: {}", e)),
+            })?;
 
         // Create the identity update transition
         use crate::settings::get_user_fee_increase;
