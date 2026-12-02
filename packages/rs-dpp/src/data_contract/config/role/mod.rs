@@ -479,9 +479,9 @@ mod json_convertible_tests {
     }
 
     /// A whole float past the integers JSON writes is refused as the role is read, as a float
-    /// past 2^53, which may not be the integer written; an integer past 64 bits is refused as one
-    /// JSON cannot write (`role_declaration`'s tests, from a platform value's 128-bit integers):
-    /// every role read writes back through JSON.
+    /// of magnitude 2^53 or more, which may not be the integer written; an integer past 64 bits
+    /// is refused as one JSON cannot write (`role_declaration`'s tests, from a platform value's
+    /// 128-bit integers): every role read writes back through JSON.
     #[test]
     fn should_refuse_a_role_bounded_by_an_integer_json_cannot_write() {
         for (rank, tiers, refused) in [
@@ -498,9 +498,10 @@ mod json_convertible_tests {
         ] {
             let read = ContractRole::from_object(member_bounded(rank, tiers));
             assert!(
-                read.as_ref().is_err_and(|error| error
-                    .to_string()
-                    .contains(&format!("{refused}, read as a float past 2^53"))),
+                read.as_ref()
+                    .is_err_and(|error| error.to_string().contains(&format!(
+                        "{refused}, read as a float of magnitude 2^53 or more"
+                    ))),
                 "{read:?}"
             );
         }
@@ -515,7 +516,7 @@ mod json_convertible_tests {
         assert!(
             read.as_ref().is_err_and(|error| error
                 .to_string()
-                .contains("18446744073709552000, read as a float past 2^53")),
+                .contains("18446744073709552000, read as a float of magnitude 2^53 or more")),
             "{read:?}"
         );
     }
@@ -527,31 +528,46 @@ mod json_convertible_tests {
         )
     }
 
-    /// JSON reads an integer past 64 bits as a float, rounded: `i64::MIN - 1` becomes
-    /// `i64::MIN`. A float past 2^53 may not be the integer written, so a role refuses one; the
-    /// same integer written within 64 bits reads exactly.
+    /// JSON reads an integer past 64 bits, or one written with an exponent, as a float, rounded:
+    /// `i64::MIN - 1` becomes `i64::MIN`, `9007199254740993e0` becomes 2^53. A float of
+    /// magnitude 2^53 or more may not be the integer written, so a role refuses one; the same
+    /// integer written as one, within 64 bits, reads exactly.
     #[test]
     fn should_refuse_a_role_integer_json_read_as_a_rounded_float() {
-        for written in ["-9223372036854775809", "18446744073709551617", "1e19"] {
+        // From 2^53 on a float holds every other integer at most, so one that reads as exactly
+        // 2^53 may have been written as 2^53 + 1
+        for written in [
+            "-9223372036854775809",
+            "18446744073709551617",
+            "1e19",
+            "9007199254740993e0",
+            "-9007199254740993e0",
+            "9007199254740992.0",
+        ] {
             let text = rank_bounded_text(written);
             let read = serde_json::from_str::<ContractRole>(&text);
             assert!(
-                read.as_ref()
-                    .is_err_and(|error| error.to_string().contains("read as a float past 2^53")),
+                read.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains("read as a float of magnitude 2^53 or more")),
                 "{written}: {read:?}"
             );
             let json: serde_json::Value = serde_json::from_str(&text).expect("the text is JSON");
             let read = ContractRole::from_json(json);
             assert!(
-                read.as_ref()
-                    .is_err_and(|error| error.to_string().contains("read as a float past 2^53")),
+                read.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains("read as a float of magnitude 2^53 or more")),
                 "{written}: {read:?}"
             );
         }
         for (written, exact) in [
             ("-9223372036854775808", i128::from(i64::MIN)),
             ("18446744073709551615", i128::from(u64::MAX)),
-            ("9007199254740992.0", 9_007_199_254_740_992),
+            ("9007199254740993", 9_007_199_254_740_993),
+            ("-9007199254740993", -9_007_199_254_740_993),
+            ("1e15", 1_000_000_000_000_000),
+            ("12.0", 12),
         ] {
             let role = serde_json::from_str::<ContractRole>(&rank_bounded_text(written))
                 .unwrap_or_else(|error| panic!("{written}: {error}"));
