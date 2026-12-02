@@ -10,8 +10,8 @@
 
 use super::dynamic_reference;
 use super::{
-    doctype_reference_target, expression_leaf_refusal_reason, refuse_doctype_reference_type,
-    MAX_PROPERTY_PATH_LENGTH,
+    doctype_reference_target, expression_leaf_refusal_reason, parse_where_referring_property,
+    refuse_doctype_reference_type, MAX_PROPERTY_PATH_LENGTH,
 };
 use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
 use crate::data_contract::document_type::definition::v0::reference::{
@@ -26,10 +26,7 @@ use crate::data_contract::document_type::definition::v0::support::{
     Scalar as DefinedScalar,
 };
 use crate::data_contract::document_type::property::defined_integer;
-use crate::data_contract::document_type::property::lookup_preimage::{
-    LookupKeyParam, LOOKUP_KEY_REFERENCE_VALUE, MAX_LOOKUP_KEY_CONST_BYTES, MAX_LOOKUP_KEY_PARAMS,
-    MAX_LOOKUP_KEY_PATH_LENGTH,
-};
+use crate::data_contract::document_type::property::lookup_preimage::LookupKeyParam;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_NOT_EQUAL,
 };
@@ -41,11 +38,10 @@ use crate::data_contract::document_type::{
     is_referenced_system_agreement_property, is_referring_system_agreement_property,
     property_names, ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
     ContractReferenceRequirements, DocumentPropertyReferenceTarget, DocumentPropertyType,
-    DocumentReferenceLookup, HashFunction, IdentityKeyReferenceRequirements, KeyIdReference,
+    DocumentReferenceLookup, IdentityKeyReferenceRequirements, KeyIdReference,
     KeyReferenceIdentityProperty, ListElementReference, LookupChooseFirst, LookupHashKey,
-    LookupKeySource, ReferenceCombinator, ReferenceOperands, SystemFunction, WhereCondition,
-    WhereContainsBound, WhereLiteral, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
-    REFERRING_DOCUMENT_PREFIX,
+    LookupKeySource, ReferenceCombinator, ReferenceOperands, WhereCondition, WhereContainsBound,
+    WhereLiteral, WhereNotEqualBound, WhereOrdering, WhereOrderingBound, REFERRING_DOCUMENT_PREFIX,
 };
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::{ID, OWNER_ID};
@@ -448,23 +444,16 @@ fn validate_reference_target_keys(
     Ok(())
 }
 
-/// The id a declaration writes for the contract of the document it refers to, read as a
-/// schema's reader reads the value the definition writes for it.
+/// The id a declaration holds for the contract of the document it refers to: its text read
+/// as a schema's reader reads it, base58, or its 32 bytes, which that reader takes as they
+/// are.
 fn contract_id(contract_id: &DefinedContractId) -> Result<Identifier, DataContractError> {
-    let written = match contract_id {
-        DefinedContractId::Text(text) => Value::Text(text.clone()),
-        // A schema writes the bytes as a list of numbers
-        DefinedContractId::Bytes(bytes) => Value::Array(
-            bytes
-                .0
-                .iter()
-                .map(|byte| Value::U64(u64::from(*byte)))
-                .collect(),
-        ),
-    };
-    written
-        .to_identifier()
-        .map_err(|e| DataContractError::ValueWrongType(e.to_string()))
+    match contract_id {
+        DefinedContractId::Text(text) => Value::Text(text.clone())
+            .to_identifier()
+            .map_err(|e| DataContractError::ValueWrongType(e.to_string())),
+        DefinedContractId::Bytes(bytes) => Ok(Identifier::new(bytes.0)),
+    }
 }
 
 /// The document type a document reference names (`parse_document_reference_type`).
@@ -696,7 +685,8 @@ fn where_of(
             }
             DefinedWhereCondition::Property(referring_property) => referring_property,
         };
-        let referring_property = where_referring_property(referenced_property, referring_property)?;
+        let referring_property =
+            parse_where_referring_property(referenced_property, referring_property)?;
         if pairs
             .insert(
                 referring_property.to_string(),
@@ -711,34 +701,6 @@ fn where_of(
         }
     }
     Ok((pairs, conditions))
-}
-
-/// The referring-side value a `where` entry names (`parse_where_referring_property`).
-fn where_referring_property<'a>(
-    referenced_property: &str,
-    referring_property: &'a str,
-) -> Result<&'a str, DataContractError> {
-    if referring_property.is_empty() || referring_property.len() > MAX_PROPERTY_PATH_LENGTH {
-        return Err(invalid(format!(
-            "refersTo where property paths must be between 1 and {MAX_PROPERTY_PATH_LENGTH} \
-             characters"
-        )));
-    }
-    if referring_property == LOOKUP_REFERENCE_VALUE {
-        return Err(invalid(format!(
-            "refersTo where \"{referenced_property}\" reads \".\", the reference's own \
-             value, which only findBy reads"
-        )));
-    }
-    if referring_property.starts_with('$')
-        && !is_referring_system_agreement_property(referring_property)
-    {
-        return Err(invalid(
-            "refersTo where values must name a property of the referring document type or \
-             its $ownerId",
-        ));
-    }
-    Ok(referring_property)
 }
 
 /// A literal of a definition as the value a schema holds for it.
@@ -796,7 +758,7 @@ fn where_condition(
             NameOrConstant::Name(path) => match SystemProperty::from_name(path) {
                 Some(property) => WhereOrderingBound::System(property),
                 None => WhereOrderingBound::Property(
-                    where_referring_property(referenced_property, path)?.to_string(),
+                    parse_where_referring_property(referenced_property, path)?.to_string(),
                 ),
             },
             NameOrConstant::Constant(constant) => match literal(
@@ -823,7 +785,7 @@ fn where_condition(
             let bound = match body {
                 NameOrConstant::Name(path) if path == OWNER_ID => WhereNotEqualBound::Writer,
                 NameOrConstant::Name(path) => WhereNotEqualBound::Property(
-                    where_referring_property(referenced_property, path)?.to_string(),
+                    parse_where_referring_property(referenced_property, path)?.to_string(),
                 ),
                 NameOrConstant::Constant(constant) => WhereNotEqualBound::Constant(literal(
                     &written_scalar(&constant.constant),
@@ -865,7 +827,7 @@ fn where_condition(
                 WhereContainsBound::Writer
             } else {
                 WhereContainsBound::Property(
-                    where_referring_property(referenced_property, path)?.to_string(),
+                    parse_where_referring_property(referenced_property, path)?.to_string(),
                 )
             };
             Ok(WhereCondition::Contains(bound))
@@ -886,7 +848,7 @@ fn where_condition(
                 ));
             }
             Ok(WhereCondition::ContainsAll(
-                where_referring_property(referenced_property, path)?.to_string(),
+                parse_where_referring_property(referenced_property, path)?.to_string(),
             ))
         }
         DefinedWhereComparison::GreaterThan(bound) => ordering(WhereOrdering::GreaterThan, bound),
@@ -985,54 +947,15 @@ fn lookup_hash_key(
     function: &DefinedLookupFunction,
     keyword: &str,
 ) -> Result<LookupHashKey, DataContractError> {
-    let function_name = function.function.name();
-    let hash = match SystemFunction::from_wire_name(function_name) {
-        Some(SystemFunction::Hash(hash)) => hash,
-        _ => {
-            return Err(invalid(format!(
-                "a refersTo {keyword} function {function_name:?} is not a hash, \
-                 expected one of {:?}",
-                HashFunction::ALL.map(|function| function.as_str())
-            )))
-        }
-    };
-    let declared = &function.params;
-    if declared.is_empty() || declared.len() > MAX_LOOKUP_KEY_PARAMS {
-        return Err(invalid(format!(
-            "a refersTo {keyword} function lists between 1 and {MAX_LOOKUP_KEY_PARAMS} \
-             params, found {}",
-            declared.len()
-        )));
-    }
-    let params = declared
+    let hash = LookupHashKey::hash_named(function.function.name(), keyword)?;
+    LookupHashKey::checked_param_count(function.params.len(), keyword)?;
+    let params = function
+        .params
         .iter()
         .map(|param| match param {
-            NameOrConstant::Name(path) if path == LOOKUP_KEY_REFERENCE_VALUE => {
-                Ok(LookupKeyParam::ReferenceValue)
-            }
-            NameOrConstant::Name(path) if path == OWNER_ID => Ok(LookupKeyParam::Writer),
-            NameOrConstant::Name(path) => {
-                if path.is_empty()
-                    || path.len() > MAX_LOOKUP_KEY_PATH_LENGTH
-                    || path.starts_with('$')
-                {
-                    return Err(invalid(format!(
-                        "a refersTo {keyword} function param is \".\", \"$ownerId\", \
-                         {{ \"const\": text }} or the path of a schema property of 1 to \
-                         {MAX_LOOKUP_KEY_PATH_LENGTH} characters, not {path:?}"
-                    )));
-                }
-                Ok(LookupKeyParam::Property(path.clone()))
-            }
+            NameOrConstant::Name(path) => LookupKeyParam::named(path, keyword),
             NameOrConstant::Constant(constant) => {
-                let text = &constant.constant;
-                if text.is_empty() || text.len() > MAX_LOOKUP_KEY_CONST_BYTES {
-                    return Err(invalid(format!(
-                        "a refersTo {keyword} function const holds between 1 and \
-                         {MAX_LOOKUP_KEY_CONST_BYTES} bytes"
-                    )));
-                }
-                Ok(LookupKeyParam::Const(text.clone()))
+                LookupKeyParam::constant(&constant.constant, keyword)
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1483,19 +1406,19 @@ pub(in crate::data_contract::document_type::class_methods) fn defined_doctype_re
     documents_mutable: bool,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPropertyReferenceTarget>, DataContractError> {
-    let version = platform_version
+    let Some(version) = platform_version
         .dpp
         .contract_versions
         .document_type_versions
         .schema
-        .apply_property_reference;
-    if version.is_none() {
+        .apply_property_reference
+    else {
         return Ok(None);
-    }
+    };
     let Some(declaration) = declaration else {
         return Ok(None);
     };
-    if version == Some(1) {
+    if version == 1 {
         refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
     }
 
@@ -1506,17 +1429,16 @@ pub(in crate::data_contract::document_type::class_methods) fn defined_doctype_re
     refuse_doctype_reference_type(reference_type, keyword, value)?;
 
     let applied = match version {
-        Some(0) | Some(1) => apply_property_reference_v0(
+        0 | 1 => apply_property_reference_v0(
             (None, None),
             Some(declaration),
             DocumentPropertyType::Identifier,
         )?,
-        Some(version) => {
+        version => {
             return Err(DataContractError::Unsupported(format!(
                 "apply_property_reference version {version} is not supported"
             )))
         }
-        None => DocumentPropertyType::Identifier,
     };
     let target = match applied {
         DocumentPropertyType::IdentifierWithReference(target) => target,

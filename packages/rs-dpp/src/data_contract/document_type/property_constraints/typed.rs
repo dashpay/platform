@@ -290,7 +290,7 @@ fn leaf_condition(
                          left: &DefinedExpression,
                          right: &DefinedExpression,
                          at: &mut String|
-     -> Result<Result<PropertyConstraint, PropertyConstraint>, String> {
+     -> Result<PropertyConstraint, String> {
         let (left_kind, right_kind) = side_kinds(context, left, right);
         let open = |side: &DefinedExpression| {
             named_path(side, "")
@@ -329,8 +329,7 @@ fn leaf_condition(
                 _ => text_comparison(comparison, left, right, at)?,
             };
             at.truncate(parent);
-            // Returned at once, as the reader returns it
-            return compare.map(Err).ok_or_else(|| {
+            return compare.ok_or_else(|| {
                 format!(
                     "{}reads no property, so it would hold for every document or for \
                      none",
@@ -346,11 +345,11 @@ fn leaf_condition(
                 located(at)
             ));
         }
-        Ok(Ok(PropertyConstraint::Compare {
+        Ok(PropertyConstraint::Compare {
             comparison,
             left,
             right,
-        }))
+        })
     };
     Ok(match rule {
         DefinedRule::In(operand, values) | DefinedRule::NotIn(operand, values) => {
@@ -517,40 +516,22 @@ fn leaf_condition(
         DefinedRule::Present(path) => PropertyConstraint::Present(rule_path(path, at)?),
         DefinedRule::Absent(path) => PropertyConstraint::Absent(rule_path(path, at)?),
         DefinedRule::Equal(left, right) => {
-            match comparison_of(ConstraintComparison::Equal, left, right, at)? {
-                Ok(compared) => compared,
-                Err(returned) => return Ok(returned),
-            }
+            comparison_of(ConstraintComparison::Equal, left, right, at)?
         }
         DefinedRule::NotEqual(left, right) => {
-            match comparison_of(ConstraintComparison::NotEqual, left, right, at)? {
-                Ok(compared) => compared,
-                Err(returned) => return Ok(returned),
-            }
+            comparison_of(ConstraintComparison::NotEqual, left, right, at)?
         }
         DefinedRule::LessThan(left, right) => {
-            match comparison_of(ConstraintComparison::LessThan, left, right, at)? {
-                Ok(compared) => compared,
-                Err(returned) => return Ok(returned),
-            }
+            comparison_of(ConstraintComparison::LessThan, left, right, at)?
         }
         DefinedRule::LessThanOrEqual(left, right) => {
-            match comparison_of(ConstraintComparison::LessThanOrEqual, left, right, at)? {
-                Ok(compared) => compared,
-                Err(returned) => return Ok(returned),
-            }
+            comparison_of(ConstraintComparison::LessThanOrEqual, left, right, at)?
         }
         DefinedRule::GreaterThan(left, right) => {
-            match comparison_of(ConstraintComparison::GreaterThan, left, right, at)? {
-                Ok(compared) => compared,
-                Err(returned) => return Ok(returned),
-            }
+            comparison_of(ConstraintComparison::GreaterThan, left, right, at)?
         }
         DefinedRule::GreaterThanOrEqual(left, right) => {
-            match comparison_of(ConstraintComparison::GreaterThanOrEqual, left, right, at)? {
-                Ok(compared) => compared,
-                Err(returned) => return Ok(returned),
-            }
+            comparison_of(ConstraintComparison::GreaterThanOrEqual, left, right, at)?
         }
         // The conditions that hold conditions are the caller's
         DefinedRule::AnyOf(_)

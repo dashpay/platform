@@ -1303,13 +1303,17 @@ fn find_by_functions_of(schema: &JsonValue) -> Vec<JsonValue> {
 
 /// The key of every condition and of every operation of the rules `schema` declares, under
 /// `propertyConstraints`, `deleteConstraints`, `retractedWhen` and the entries of `immutable`.
+/// The operands of a total are not looked into: they are names and a filter, whose keys are
+/// properties and what it binds them to, none of them a condition or an operation.
 fn rule_keys_of(schema: &JsonValue) -> Vec<&str> {
     fn keys<'a>(rule: &'a JsonValue, found: &mut Vec<&'a str>) {
         match rule {
             JsonValue::Object(entries) => {
                 for (key, operand) in entries {
                     found.push(key.as_str());
-                    keys(operand, found);
+                    if !matches!(key.as_str(), "countOf" | "sumOf") {
+                        keys(operand, found);
+                    }
                 }
             }
             JsonValue::Array(operands) => operands.iter().for_each(|operand| keys(operand, found)),
@@ -4557,6 +4561,11 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             references_of(schema).iter().any(|reference| {
                 reference["contractId"].is_string() && reference["documentType"].is_string()
             })
+        }),
+        ("a contract named by the bytes of its id", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractId"].is_array())
         }),
         ("a reference to a moderated document", |schema| {
             references_of(schema)

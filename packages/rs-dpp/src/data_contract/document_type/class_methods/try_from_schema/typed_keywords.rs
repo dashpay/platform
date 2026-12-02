@@ -191,10 +191,10 @@ pub(super) fn moderator_abilities(
 ///
 /// A condition is kept as the definition holds it, for the stage that applies it once the
 /// properties it reads are parsed.
-pub(super) fn immutable(
-    definition: &DocumentTypeDefinitionV0,
+pub(super) fn immutable<'a>(
+    definition: &'a DocumentTypeDefinitionV0,
     name: &str,
-) -> Result<ImmutableKeyword, ProtocolError> {
+) -> Result<ImmutableKeyword<'a>, ProtocolError> {
     let keyword = property_names::IMMUTABLE;
     let mut listed = ImmutableKeyword::default();
     let Some(entries) = &definition.immutable else {
@@ -203,7 +203,7 @@ pub(super) fn immutable(
     for entry in entries.iter() {
         let (property, when) = match entry {
             Immutable::Property(property) => (property, None),
-            Immutable::When(entry) => (&entry.property, Some(entry.when.clone())),
+            Immutable::When(entry) => (&entry.property, Some(&entry.when)),
         };
         if listed.always.contains(property) || listed.conditional.contains_key(property) {
             return Err(consensus_or_protocol_data_contract_error(

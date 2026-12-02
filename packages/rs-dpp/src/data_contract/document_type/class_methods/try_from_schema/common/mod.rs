@@ -4306,21 +4306,21 @@ pub(super) fn parse_property_name_list_keyword(
 /// A condition as it is declared: the value a schema writes for it, or the rule a typed
 /// definition holds.
 #[derive(Debug)]
-pub(super) enum DeclaredCondition {
+pub(super) enum DeclaredCondition<'a> {
     Written(Value),
-    Typed(DefinedRule),
+    Typed(&'a DefinedRule),
 }
 
 /// What the `immutable` keyword lists (protocol version 14), read before the
 /// core parse consumes `schema`.
 #[derive(Debug, Default)]
-pub(super) struct ImmutableKeyword {
+pub(super) struct ImmutableKeyword<'a> {
     /// The properties listed by name, frozen at document creation.
     pub(super) always: BTreeSet<String>,
     /// The properties listed with a condition, each with its `when` as
     /// declared: its paths are judged against the parsed document type, so it
     /// is parsed by [`apply_immutable_fields`].
-    pub(super) conditional: BTreeMap<String, DeclaredCondition>,
+    pub(super) conditional: BTreeMap<String, DeclaredCondition<'a>>,
 }
 
 /// Reads the doctype-level `immutable` keyword: an array whose entries are a
@@ -4338,7 +4338,7 @@ pub(super) struct ImmutableKeyword {
 pub(super) fn parse_immutable_keyword(
     schema: &Value,
     name: &str,
-) -> Result<ImmutableKeyword, ProtocolError> {
+) -> Result<ImmutableKeyword<'static>, ProtocolError> {
     let structure_error = |message: String| {
         consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
             message,
@@ -4446,7 +4446,7 @@ pub(super) fn parse_immutable_keyword(
 /// contract unreadable.
 pub(super) fn apply_immutable_fields(
     document_type: &mut DocumentTypeV2,
-    listed: ImmutableKeyword,
+    listed: ImmutableKeyword<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
     full_validation: bool,
@@ -4774,7 +4774,7 @@ fn index_only_array_index_error(
 #[allow(clippy::too_many_arguments)]
 fn parse_replace_condition(
     document_type: &DocumentTypeV2,
-    when: &DeclaredCondition,
+    when: &DeclaredCondition<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
     keyword: &str,
@@ -4881,7 +4881,7 @@ pub(super) fn apply_retracted_when(
     let declared = match definition {
         Some(definition) => definition
             .retracted_when
-            .clone()
+            .as_ref()
             .map(DeclaredCondition::Typed),
         None => document_type
             .schema
