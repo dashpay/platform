@@ -1155,7 +1155,7 @@ struct CreateIdentityView: View {
         // Keychain (not handed across the FFI).
         //
         // We pre-persist ONLY the identity-key private keys, looked
-        // up by pubkey bytes (`key_type < 5` dispatch). Identity keys
+        // up by pubkey bytes (the identity-key dispatch). Identity keys
         // ARE meant to live in the Keychain as primary storage —
         // they are not seed-derived afresh per request, but read
         // back from the Keychain by the trampoline.

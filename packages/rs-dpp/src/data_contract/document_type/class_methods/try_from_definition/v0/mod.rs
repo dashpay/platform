@@ -21,12 +21,16 @@
 //!   `moderatorAbilities`;
 //! * `immutable`, its conditions still handed on as the written-back schema holds them;
 //! * of the properties (`try_from_schema/typed_properties.rs`): which the type has and the
-//!   order of their positions, and which are required, at any depth, or transient.
+//!   order of their positions, and which are required, at any depth, or transient;
+//! * each property itself, into an object's members and through a `$ref`: its type and its
+//!   bounds, a typed array with the constraints on its elements, `requiredSince`, `maxBytes`,
+//!   `distinctFrom`, `encryptedFor` and `generatedFrom`;
+//! * the indexes (`Index::try_from_definition_for_platform_version`).
 //!
-//! Still read from the written-back schema: each property itself (its type, its bounds and
-//! what it refers to, is generated from or is encrypted for), the indexes, `ownerRefersTo` and `creatorRefersTo`, and the rules (`propertyConstraints`,
-//! `deleteConstraints`, `retractedWhen`); the schema check of registration and the validator
-//! of documents are built from it too.
+//! Still read from the written-back schema: what a property or the elements of a typed array
+//! refer to (`refersTo`), `ownerRefersTo` and `creatorRefersTo`, and the rules
+//! (`propertyConstraints`, `deleteConstraints`, `retractedWhen`); the schema check of
+//! registration and the validator of documents are built from it too.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -70,6 +74,7 @@ impl DocumentType {
             contract_config_version,
             name,
             definition_v0,
+            schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
             schema,
             schema_defs.as_ref(),
             token_configurations,

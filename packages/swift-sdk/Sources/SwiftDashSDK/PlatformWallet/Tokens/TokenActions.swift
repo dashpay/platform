@@ -33,6 +33,74 @@ public enum GroupActionMode: Equatable, Sendable {
 }
 
 // MARK: - Token configuration change
+/// A token configuration item whose value is who may do something: the 26
+/// `TokenConfigurationChangeItem` variants that carry an
+/// `AuthorizedActionTakers`.
+///
+/// An item without a suffix (`freeze`) or ending in `ControlGroup` names who
+/// may perform or change the thing. The `AdminGroup` item next to it names
+/// who may change that rule.
+///
+/// The raw value is the FFI `change_item_tag`. It must agree with
+/// `ACTION_TAKERS_ITEMS` in
+/// `packages/rs-platform-wallet-ffi/src/tokens/update_config.rs`.
+public enum TokenConfigRuleItem: UInt8, CaseIterable, Sendable {
+    case conventionsControlGroup = 6
+    case conventionsAdminGroup = 7
+    case maxSupplyControlGroup = 8
+    case maxSupplyAdminGroup = 9
+    case perpetualDistributionControlGroup = 10
+    case perpetualDistributionAdminGroup = 11
+    case newTokensDestinationIdentityControlGroup = 12
+    case newTokensDestinationIdentityAdminGroup = 13
+    case mintingAllowChoosingDestinationControlGroup = 14
+    case mintingAllowChoosingDestinationAdminGroup = 15
+    case manualMinting = 16
+    case manualMintingAdminGroup = 17
+    case manualBurning = 18
+    case manualBurningAdminGroup = 19
+    case freeze = 20
+    case freezeAdminGroup = 21
+    case unfreeze = 22
+    case unfreezeAdminGroup = 23
+    case destroyFrozenFunds = 24
+    case destroyFrozenFundsAdminGroup = 25
+    case emergencyAction = 26
+    case emergencyActionAdminGroup = 27
+    case marketplaceTradeModeControlGroup = 28
+    case marketplaceTradeModeAdminGroup = 29
+    case minimumPoolNotesForOutgoingControlGroup = 30
+    case minimumPoolNotesForOutgoingAdminGroup = 31
+}
+
+/// Who a token rule names, as a configuration update sends it: rs-dpp's
+/// `AuthorizedActionTakers`. (`AuthorizedActionTakers` in this SDK is the
+/// text form a stored token keeps, not this value.)
+public enum TokenActionTakers: Sendable, Equatable {
+    case noOne
+    case contractOwner
+    /// The token's main control group.
+    case mainGroup
+    case identity(Identifier)
+    /// The contract group at `position`.
+    case group(position: UInt16)
+
+    /// rs-dpp's JSON form of the value: a flat object tagged by `$type`.
+    func json() -> String {
+        switch self {
+        case .noOne:
+            return "{\"$type\":\"\(AuthorizedActionTakers.WireType.noOne)\"}"
+        case .contractOwner:
+            return "{\"$type\":\"\(AuthorizedActionTakers.WireType.contractOwner)\"}"
+        case .mainGroup:
+            return "{\"$type\":\"\(AuthorizedActionTakers.WireType.mainGroup)\"}"
+        case .identity(let identityId):
+            return "{\"$type\":\"\(AuthorizedActionTakers.WireType.identity)\",\"identity\":\"\(identityId.toBase58String())\"}"
+        case .group(let position):
+            return "{\"$type\":\"\(AuthorizedActionTakers.WireType.group)\",\"position\":\(position)}"
+        }
+    }
+}
 
 /// One variant of `dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem`
 /// surfaceable through the FFI.
@@ -74,6 +142,15 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// shielded pool has the setting.
     case minimumPoolNotesForOutgoing(UInt64)
 
+    /// One of the 26 items that name who may do something, and who it names
+    /// from now on. Platform decides whether the change is allowed (the
+    /// signing identity administers the rule, the rule may be set to no one)
+    /// and refuses the update otherwise. It also refuses a group that does
+    /// not exist and an identity that does not exist, except that for the
+    /// trade mode and perpetual distribution rules it does not look the
+    /// identity up.
+    case actionTakers(TokenConfigRuleItem, TokenActionTakers)
+
     /// FFI tag for `change_item_tag`. Must agree with the constants in
     /// `packages/rs-platform-wallet-ffi/src/tokens/update_config.rs`.
     public var ffiTag: UInt8 {
@@ -84,6 +161,7 @@ public enum TokenConfigChange: Sendable, Equatable {
         case .mintingAllowChoosingDestination: return 3
         case .mainControlGroup: return 4
         case .minimumPoolNotesForOutgoing: return 5
+        case .actionTakers(let item, _): return item.rawValue
         }
     }
 
@@ -95,7 +173,8 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// MintingAllowChoosingDestination it is `allow` (a boolean); for
     /// MainControlGroup it is `groupPosition` (a number or null); for
     /// MinimumPoolNotesForOutgoing it is `minimumPoolNotes` (string-encoded
-    /// u64).
+    /// u64); for every `actionTakers` item it is `actionTakers`, rs-dpp's
+    /// JSON form of the takers.
     public func payloadJSON() -> String {
         switch self {
         case .maxSupply(let newValue):
@@ -119,6 +198,8 @@ public enum TokenConfigChange: Sendable, Equatable {
             return "{\"groupPosition\":null}"
         case .minimumPoolNotesForOutgoing(let minimum):
             return "{\"minimumPoolNotes\":\"\(minimum)\"}"
+        case .actionTakers(_, let takers):
+            return "{\"actionTakers\":\(takers.json())}"
         }
     }
 }
