@@ -303,10 +303,24 @@ fn insert_values(
             property_type => {
                 let property_type =
                     apply_property_reference(&inner_properties, property_type, platform_version)?;
-                let property_type =
-                    apply_max_bytes(&inner_properties, property_type, platform_version)?;
-                let distinct_from =
-                    apply_distinct_from(&inner_properties, &property_type, platform_version)?;
+                let property_type = match typed {
+                    Some(typed) => apply_declared_max_bytes(
+                        |property_type| typed.max_bytes(property_type),
+                        property_type,
+                        platform_version,
+                    )?,
+                    None => apply_max_bytes(&inner_properties, property_type, platform_version)?,
+                };
+                let distinct_from = match typed {
+                    Some(typed) => apply_declared_distinct_from(
+                        |property_type| typed.distinct_from(property_type),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => {
+                        apply_distinct_from(&inner_properties, &property_type, platform_version)?
+                    }
+                };
                 let encrypted_for =
                     apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
                 let generated_from =
@@ -503,8 +517,22 @@ fn insert_values_nested(
 
     let property_type =
         apply_property_reference(&inner_properties, property_type, platform_version)?;
-    let property_type = apply_max_bytes(&inner_properties, property_type, platform_version)?;
-    let distinct_from = apply_distinct_from(&inner_properties, &property_type, platform_version)?;
+    let property_type = match typed {
+        Some(typed) => apply_declared_max_bytes(
+            |property_type| typed.max_bytes(property_type),
+            property_type,
+            platform_version,
+        )?,
+        None => apply_max_bytes(&inner_properties, property_type, platform_version)?,
+    };
+    let distinct_from = match typed {
+        Some(typed) => apply_declared_distinct_from(
+            |property_type| typed.distinct_from(property_type),
+            &property_type,
+            platform_version,
+        )?,
+        None => apply_distinct_from(&inner_properties, &property_type, platform_version)?,
+    };
     let encrypted_for = apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
     let generated_from = apply_generated_from(&inner_properties, &property_type, platform_version)?;
     let revealed_reference =
@@ -544,6 +572,20 @@ fn apply_distinct_from(
     property_type: &DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DistinctFrom>, DataContractError> {
+    apply_declared_distinct_from(
+        |property_type| written_distinct_from(inner_properties, property_type),
+        property_type,
+        platform_version,
+    )
+}
+
+/// [`apply_distinct_from`] on what the property declares, which `declared` reads once the
+/// protocol version is known to have the keyword: from a schema, or from a typed definition.
+pub(in crate::data_contract::document_type::class_methods) fn apply_declared_distinct_from<'d>(
+    declared: impl FnOnce(&DocumentPropertyType) -> Result<Option<DeclaredText<'d>>, DataContractError>,
+    property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<Option<DistinctFrom>, DataContractError> {
     match platform_version
         .dpp
         .contract_versions
@@ -552,60 +594,90 @@ fn apply_distinct_from(
         .apply_distinct_from
     {
         None => Ok(None),
-        Some(0) => apply_distinct_from_v0(inner_properties, property_type),
+        Some(0) => apply_distinct_from_v0(declared(property_type)?, property_type),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_distinct_from version {version} is not supported"
         ))),
     }
 }
 
-fn apply_distinct_from_v0(
-    inner_properties: &BTreeMap<String, &Value>,
+/// A keyword whose value is a name, as a property declares it: the value a schema writes,
+/// read as text only once the rules on where the keyword may stand are met, or the name a
+/// typed definition holds.
+pub(in crate::data_contract::document_type::class_methods) enum DeclaredText<'a> {
+    /// The value under the keyword in a schema.
+    Written(&'a Value),
+    /// The name a definition holds.
+    Typed(&'a str),
+}
+
+impl<'a> DeclaredText<'a> {
+    /// The name declared, `None` where a schema's value is not text.
+    fn text(&self) -> Option<&'a str> {
+        match self {
+            DeclaredText::Written(written) => written.as_text(),
+            DeclaredText::Typed(name) => Some(name),
+        }
+    }
+}
+
+/// The refusal of an element keyword declared on a typed array itself: the keyword binds every
+/// element, so it belongs on the items. `binds` finishes the refusal ("applies to every
+/// element").
+pub(in crate::data_contract::document_type::class_methods) fn keyword_on_a_typed_array(
+    keyword: &str,
+    binds: &str,
+) -> DataContractError {
+    DataContractError::InvalidContractStructure(format!(
+        "{keyword} on a typed array belongs on its items, where it {binds}"
+    ))
+}
+
+/// `distinctFrom` as a schema declares it: on the property, or, for a typed array, on its
+/// `items`.
+fn written_distinct_from<'a>(
+    inner_properties: &BTreeMap<String, &'a Value>,
     property_type: &DocumentPropertyType,
-) -> Result<Option<DistinctFrom>, DataContractError> {
+) -> Result<Option<DeclaredText<'a>>, DataContractError> {
     // A typed array carries the declaration on its `items`: every element must
     // differ from the named value, so the elements must be identifiers
-    if let DocumentPropertyType::TypedArray(typed_array) = property_type {
-        let Some(distinct_from_value) = typed_array_items_keyword(
+    let declared = if matches!(property_type, DocumentPropertyType::TypedArray(_)) {
+        typed_array_items_keyword(
             inner_properties,
             property_names::DISTINCT_FROM,
             "applies to every element",
         )?
-        else {
-            return Ok(None);
-        };
-        if !matches!(
-            *typed_array.item_type,
-            DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_)
-        ) {
-            return Err(DataContractError::InvalidContractStructure(
-                "distinctFrom is only allowed on identifier elements of a typed array".to_string(),
-            ));
-        }
-        let name = distinct_from_value.as_text().ok_or_else(|| {
-            DataContractError::InvalidContractStructure(
-                "distinctFrom must be a string naming $ownerId or a property of the same \
-                 document type"
-                    .to_string(),
-            )
-        })?;
-        return DistinctFrom::from_wire_name(name).map(Some);
-    }
+    } else {
+        inner_properties.get(property_names::DISTINCT_FROM).copied()
+    };
+    Ok(declared.map(DeclaredText::Written))
+}
 
-    let Some(distinct_from_value) = inner_properties.get(property_names::DISTINCT_FROM) else {
+fn apply_distinct_from_v0(
+    declared: Option<DeclaredText<'_>>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DistinctFrom>, DataContractError> {
+    let Some(declared) = declared else {
         return Ok(None);
     };
 
+    let (compared, allowed_on) = match property_type {
+        DocumentPropertyType::TypedArray(typed_array) => (
+            typed_array.item_type.as_ref(),
+            "identifier elements of a typed array",
+        ),
+        property_type => (property_type, "identifier properties"),
+    };
     if !matches!(
-        property_type,
+        compared,
         DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_)
     ) {
-        return Err(DataContractError::InvalidContractStructure(
-            "distinctFrom is only allowed on identifier properties".to_string(),
-        ));
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "distinctFrom is only allowed on {allowed_on}"
+        )));
     }
 
-    let name = distinct_from_value.as_text().ok_or_else(|| {
+    let name = declared.text().ok_or_else(|| {
         DataContractError::InvalidContractStructure(
             "distinctFrom must be a string naming $ownerId or a property of the same document \
              type"
@@ -707,9 +779,7 @@ fn typed_array_items_keyword<'a>(
     binds: &str,
 ) -> Result<Option<&'a Value>, DataContractError> {
     if inner_properties.contains_key(keyword) {
-        return Err(DataContractError::InvalidContractStructure(format!(
-            "{keyword} on a typed array belongs on its items, where it {binds}"
-        )));
+        return Err(keyword_on_a_typed_array(keyword, binds));
     }
     let Some(items) = inner_properties.get(property_names::ITEMS) else {
         return Ok(None);
@@ -732,6 +802,22 @@ fn apply_max_bytes(
     property_type: DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentPropertyType, DataContractError> {
+    apply_declared_max_bytes(
+        |property_type| written_max_bytes(inner_properties, property_type),
+        property_type,
+        platform_version,
+    )
+}
+
+/// [`apply_max_bytes`] on what the property declares, which `declared` reads once the protocol
+/// version is known to have the keyword: from a schema, or from a typed definition.
+pub(in crate::data_contract::document_type::class_methods) fn apply_declared_max_bytes<'d>(
+    declared: impl FnOnce(
+        &DocumentPropertyType,
+    ) -> Result<Option<DeclaredMaxBytes<'d>>, DataContractError>,
+    property_type: DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
     match platform_version
         .dpp
         .contract_versions
@@ -740,17 +826,41 @@ fn apply_max_bytes(
         .apply_max_bytes
     {
         None => Ok(property_type),
-        Some(0) => apply_max_bytes_v0(inner_properties, property_type),
+        Some(0) => {
+            let declared = declared(&property_type)?;
+            apply_max_bytes_v0(declared, property_type)
+        }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_max_bytes version {version} is not supported"
         ))),
     }
 }
 
-fn apply_max_bytes_v0(
-    inner_properties: &BTreeMap<String, &Value>,
-    mut property_type: DocumentPropertyType,
-) -> Result<DocumentPropertyType, DataContractError> {
+/// `maxBytes` as a property declares it: the value a schema writes, read as a number of bytes
+/// only once the rules on where the keyword may stand are met, or the number a typed
+/// definition holds.
+pub(in crate::data_contract::document_type::class_methods) enum DeclaredMaxBytes<'a> {
+    /// The value under `maxBytes` in a schema.
+    Written(&'a Value),
+    /// The number of bytes a definition holds.
+    Typed(u16),
+}
+
+impl DeclaredMaxBytes<'_> {
+    /// The number of bytes declared, `None` where a schema's value is no integer of 16 bits.
+    fn bytes(&self) -> Option<u16> {
+        match self {
+            DeclaredMaxBytes::Written(written) => written.to_integer::<u16>().ok(),
+            DeclaredMaxBytes::Typed(bytes) => Some(*bytes),
+        }
+    }
+}
+
+/// `maxBytes` as a schema declares it: on the property, or, for a typed array, on its `items`.
+fn written_max_bytes<'a>(
+    inner_properties: &BTreeMap<String, &'a Value>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DeclaredMaxBytes<'a>>, DataContractError> {
     let declared = if matches!(property_type, DocumentPropertyType::TypedArray(_)) {
         typed_array_items_keyword(
             inner_properties,
@@ -760,7 +870,14 @@ fn apply_max_bytes_v0(
     } else {
         inner_properties.get(property_names::MAX_BYTES).copied()
     };
-    let Some(max_bytes_value) = declared else {
+    Ok(declared.map(DeclaredMaxBytes::Written))
+}
+
+fn apply_max_bytes_v0(
+    declared: Option<DeclaredMaxBytes<'_>>,
+    mut property_type: DocumentPropertyType,
+) -> Result<DocumentPropertyType, DataContractError> {
+    let Some(declared) = declared else {
         return Ok(property_type);
     };
     let sizes = match &mut property_type {
@@ -779,17 +896,19 @@ fn apply_max_bytes_v0(
             ))
         }
     };
-    sizes.max_bytes = Some(parse_max_bytes(max_bytes_value, sizes.min_length)?);
+    sizes.max_bytes = Some(parse_max_bytes(&declared, sizes.min_length)?);
     Ok(property_type)
 }
 
 /// A `maxBytes` bound: 1 to 65535, and no lower than `minLength`, since a
 /// string of `minLength` characters is at least that many bytes and a bound
 /// below it would refuse every value.
-fn parse_max_bytes(value: &Value, min_length: Option<u16>) -> Result<u16, DataContractError> {
-    let max_bytes = value
-        .to_integer::<u16>()
-        .ok()
+fn parse_max_bytes(
+    declared: &DeclaredMaxBytes<'_>,
+    min_length: Option<u16>,
+) -> Result<u16, DataContractError> {
+    let max_bytes = declared
+        .bytes()
         .filter(|max_bytes| *max_bytes > 0)
         .ok_or_else(|| {
             DataContractError::InvalidContractStructure(

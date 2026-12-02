@@ -1684,6 +1684,46 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 target["schema"]["properties"][name] = array;
             }
         }),
+        changed(named("profile"), "bounded and distinct", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len()) as u64;
+            let identifier = || {
+                let mut identifier = identifier_property(0);
+                identifier
+                    .as_object_mut()
+                    .expect("expected an identifier schema")
+                    .remove("position");
+                identifier
+            };
+            let mut other = identifier();
+            other["distinctFrom"] = json!("$ownerId");
+            let mut others = identifier();
+            others["distinctFrom"] = json!("$ownerId");
+            let properties = [
+                (
+                    "motto",
+                    json!({ "type": "string", "minLength": 2, "maxLength": 20, "maxBytes": 40 }),
+                ),
+                (
+                    "mottos",
+                    json!({
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": { "type": "string", "maxLength": 20, "maxBytes": 60 },
+                    }),
+                ),
+                ("other", other),
+                (
+                    "others",
+                    json!({ "type": "array", "maxItems": 3, "items": others }),
+                ),
+            ];
+            for (offset, (name, mut property)) in properties.into_iter().enumerate() {
+                property["position"] = json!(next + offset as u64);
+                target["schema"]["properties"][name] = property;
+            }
+        }),
         changed(named("profile"), "an object two down", |target| {
             let next = target["schema"]["properties"]
                 .as_object()
@@ -1863,6 +1903,21 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     cases.push(changed(&private, "with a security level", |target| {
         target["schema"]["signatureSecurityLevelRequirement"] = json!(2);
     }));
+
+    // An element keyword on a typed array itself is refused both ways
+    let bounded = cases
+        .iter()
+        .find(|case| case.origin.ends_with("(bounded and distinct)"))
+        .expect("expected the bounded document type")
+        .clone();
+    cases.extend([
+        changed(&bounded, "maxBytes on the array", |target| {
+            target["schema"]["properties"]["mottos"]["maxBytes"] = json!(60);
+        }),
+        changed(&bounded, "distinctFrom on the array", |target| {
+            target["schema"]["properties"]["others"]["distinctFrom"] = json!("$ownerId");
+        }),
+    ]);
 
     // The keywords read from the definition's typed fields, and whether a case declares one
     type Declares = fn(&JsonValue) -> bool;
@@ -2295,6 +2350,34 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                         && property["items"].is_object()
                         && property["items"]["maximum"].is_number()
                 })
+            })
+        }),
+        ("maxBytes on a string", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string") && property["maxBytes"].is_u64()
+                })
+            })
+        }),
+        ("maxBytes on the elements of a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["items"]["maxBytes"].is_u64())
+            })
+        }),
+        ("distinctFrom on an identifier", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["distinctFrom"].is_string())
+            })
+        }),
+        ("distinctFrom on the elements of a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["items"]["distinctFrom"].is_string())
             })
         }),
     ];

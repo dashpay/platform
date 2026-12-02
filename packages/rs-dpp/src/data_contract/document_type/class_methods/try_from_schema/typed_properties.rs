@@ -8,6 +8,9 @@
 use crate::data_contract::document_type::class_methods::apply_required_since::DeclaredRequiredSince;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array_from_definition;
+use crate::data_contract::document_type::class_methods::try_from_schema::{
+    keyword_on_a_typed_array, DeclaredMaxBytes, DeclaredText,
+};
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -192,6 +195,59 @@ impl<'a> TypedProperty<'a> {
         options: &DocumentPropertyTypeParsingOptions,
     ) -> Result<DocumentPropertyType, DataContractError> {
         DocumentPropertyType::try_from_definition(self.property, options)
+    }
+
+    /// The keyword `declared` reads off a property, where this one declares it: on the
+    /// property, or, for a typed array, on its `items`, and then refused on the array itself as
+    /// `typed_array_items_keyword` refuses it in a schema.
+    fn element_keyword<T>(
+        self,
+        property_type: &DocumentPropertyType,
+        keyword: &str,
+        binds: &str,
+        declared: impl Fn(&'a Property) -> Option<T>,
+    ) -> Result<Option<T>, DataContractError> {
+        if !matches!(property_type, DocumentPropertyType::TypedArray(_)) {
+            return Ok(declared(self.property));
+        }
+        if declared(self.property).is_some() {
+            return Err(keyword_on_a_typed_array(keyword, binds));
+        }
+        Ok(self
+            .property
+            .items
+            .as_ref()
+            .and_then(|items| declared(&items.0)))
+    }
+
+    /// `maxBytes`, as the definition holds it for a property of the type `property_type`.
+    pub(super) fn max_bytes(
+        self,
+        property_type: &DocumentPropertyType,
+    ) -> Result<Option<DeclaredMaxBytes<'a>>, DataContractError> {
+        Ok(self
+            .element_keyword(
+                property_type,
+                property_names::MAX_BYTES,
+                "bounds every element",
+                |property| property.max_bytes,
+            )?
+            .map(DeclaredMaxBytes::Typed))
+    }
+
+    /// `distinctFrom`, as the definition holds it for a property of the type `property_type`.
+    pub(super) fn distinct_from(
+        self,
+        property_type: &DocumentPropertyType,
+    ) -> Result<Option<DeclaredText<'a>>, DataContractError> {
+        Ok(self
+            .element_keyword(
+                property_type,
+                property_names::DISTINCT_FROM,
+                "applies to every element",
+                |property| property.distinct_from.as_deref(),
+            )?
+            .map(DeclaredText::Typed))
     }
 
     /// `requiredSince`, as the definition holds it.
