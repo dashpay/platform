@@ -1240,13 +1240,31 @@ fn for_each_reference(schema: &mut JsonValue, visit: &mut dyn FnMut(&mut JsonVal
     }
 }
 
-/// Every reference `schema` declares, as [`for_each_reference`] visits them.
-fn references_of(schema: &JsonValue) -> Vec<JsonValue> {
-    let mut schema = schema.clone();
+/// Every reference `schema` declares, in the order [`for_each_reference`] visits them.
+fn references_of(schema: &JsonValue) -> Vec<&JsonValue> {
+    fn with_operands<'a>(reference: &'a JsonValue, found: &mut Vec<&'a JsonValue>) {
+        if !reference.is_object() {
+            return;
+        }
+        found.push(reference);
+        for combinator in ["anyOf", "allOf"] {
+            for operand in reference[combinator].as_array().into_iter().flatten() {
+                with_operands(operand, found);
+            }
+        }
+    }
     let mut references = Vec::new();
-    for_each_reference(&mut schema, &mut |reference| {
-        references.push(reference.clone())
-    });
+    for keyword in ["ownerRefersTo", "creatorRefersTo"] {
+        with_operands(&schema[keyword], &mut references);
+    }
+    for property in schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|properties| properties.values())
+    {
+        with_operands(&property["refersTo"], &mut references);
+        with_operands(&property["items"]["refersTo"], &mut references);
+    }
     references
 }
 
@@ -1285,6 +1303,501 @@ fn find_by_functions_of(schema: &JsonValue) -> Vec<JsonValue> {
 
 /// A change to a reference, with what it does.
 type ReferenceChange = (&'static str, fn(&mut JsonValue));
+
+/// Applies `change` to the first slot `reference` requires of a document type the referring
+/// document names, where it requires one.
+fn slot_change(reference: &mut JsonValue, change: fn(&mut JsonValue)) {
+    if let Some(slot) = reference
+        .get_mut("documentTypeRequirements")
+        .and_then(|requirements| requirements.get_mut("properties"))
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|slots| slots.values_mut().next())
+    {
+        change(slot);
+    }
+}
+
+/// Sets the condition of the first slot `reference` requires of a document type the referring
+/// document names, where it requires one.
+fn condition_change(reference: &mut JsonValue, condition: JsonValue) {
+    if let Some(slot) = reference
+        .get_mut("documentTypeRequirements")
+        .and_then(|requirements| requirements.get_mut("properties"))
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|slots| slots.values_mut().next())
+    {
+        slot["when"] = condition;
+    }
+}
+
+/// The slots the references of `schema` require of a document type the referring document
+/// names.
+fn required_slots_of(schema: &JsonValue) -> Vec<JsonValue> {
+    references_of(schema)
+        .iter()
+        .flat_map(|reference| {
+            reference["documentTypeRequirements"]["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|slots| slots.values().cloned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The key of every condition of a `when` among the references of `schema`, at any depth.
+fn condition_keys_of(schema: &JsonValue) -> Vec<String> {
+    fn keys(condition: &JsonValue, found: &mut Vec<String>) {
+        for (key, operand) in condition.as_object().into_iter().flatten() {
+            found.push(key.clone());
+            match operand {
+                JsonValue::Array(operands) => {
+                    operands.iter().for_each(|operand| keys(operand, found))
+                }
+                operand => keys(operand, found),
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for reference in references_of(schema) {
+        keys(&reference["documentTypeRequirements"]["when"], &mut found);
+    }
+    for slot in required_slots_of(schema) {
+        keys(&slot["when"], &mut found);
+    }
+    found
+}
+
+/// Changes to a reference whose target the referring document names, as
+/// [`reference_changes`] are to any reference: each acts on a reference that requires
+/// something of the document type named, and leaves another as it is.
+fn dynamic_reference_changes() -> Vec<ReferenceChange> {
+    vec![
+        // A target the referring document names
+        ("of a kind that does not stay", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["type"] = json!("deletableDocument");
+            }
+        }),
+        ("of either kind", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["type"] = json!(["permanentDocument", "moderatedDocument"]);
+            }
+        }),
+        ("of one kind listed", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["type"] = json!(["permanentDocument"]);
+            }
+        }),
+        ("of a kind listed that does not stay", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["type"] = json!(["permanentDocument", "deletableDocument"]);
+            }
+        }),
+        ("named by the document with a condition", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["where"] = json!({ "$ownerId": "$ownerId" });
+            }
+        }),
+        ("named by the document in part", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["documentType"] = json!("note");
+            }
+        }),
+        ("named by one property of the document", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["documentType"] = reference["contractId"].clone();
+            }
+        }),
+        ("named by a member of the document", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["documentType"] = json!("$self.target.kind");
+            }
+        }),
+        ("requiring no slot", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["documentTypeRequirements"]["properties"] = json!({});
+            }
+        }),
+        (
+            "requiring a slot with a name that is no word",
+            |reference| {
+                if let Some(slots) = reference
+                    .get_mut("documentTypeRequirements")
+                    .and_then(|requirements| requirements.get_mut("properties"))
+                    .and_then(JsonValue::as_object_mut)
+                {
+                    if let Some(slot) = slots.values().next().cloned() {
+                        slots.insert("not a word".to_string(), slot);
+                    }
+                }
+            },
+        ),
+        ("requiring a slot left out of require", |reference| {
+            if let Some(slots) = reference
+                .get_mut("documentTypeRequirements")
+                .and_then(|requirements| requirements.get_mut("properties"))
+                .and_then(JsonValue::as_object_mut)
+            {
+                slots.insert(
+                    "spare".to_string(),
+                    json!({ "name": "$any", "type": "string" }),
+                );
+            }
+        }),
+        ("requiring a slot no property names", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["documentTypeRequirements"]["require"] = json!("missing");
+            }
+        }),
+        ("requiring one term", |reference| {
+            if let Some(require) = reference
+                .get_mut("documentTypeRequirements")
+                .and_then(|requirements| requirements.get_mut("require"))
+            {
+                for combinator in ["anyOf", "allOf"] {
+                    if let Some(terms) = require
+                        .get_mut(combinator)
+                        .and_then(JsonValue::as_array_mut)
+                    {
+                        terms.truncate(1);
+                    }
+                }
+            }
+        }),
+        ("requiring a term twice", |reference| {
+            if let Some(require) = reference
+                .get_mut("documentTypeRequirements")
+                .and_then(|requirements| requirements.get_mut("require"))
+            {
+                for combinator in ["anyOf", "allOf"] {
+                    if let Some(terms) = require
+                        .get_mut(combinator)
+                        .and_then(JsonValue::as_array_mut)
+                    {
+                        if let Some(first) = terms.first().cloned() {
+                            terms.push(first);
+                        }
+                    }
+                }
+            }
+        }),
+        ("requiring a combination inside its like", |reference| {
+            if let Some(require) = reference
+                .get_mut("documentTypeRequirements")
+                .and_then(|requirements| requirements.get_mut("require"))
+            {
+                for combinator in ["anyOf", "allOf"] {
+                    if let Some(terms) = require[combinator].as_array().cloned() {
+                        require[combinator][0] = json!({ combinator: terms });
+                    }
+                }
+            }
+        }),
+        ("requiring a slot twice in a group", |reference| {
+            if let Some(require) = reference
+                .get_mut("documentTypeRequirements")
+                .and_then(|requirements| requirements.get_mut("require"))
+            {
+                for (combinator, other) in [("anyOf", "allOf"), ("allOf", "anyOf")] {
+                    if let Some(first) = require[combinator]
+                        .as_array()
+                        .and_then(|terms| terms.iter().find(|term| term.is_string()).cloned())
+                    {
+                        require[combinator][0] = json!({ other: [first.clone(), first] });
+                    }
+                }
+            }
+        }),
+        ("with a type condition on a property", |reference| {
+            if reference["documentTypeRequirements"].is_object() {
+                reference["documentTypeRequirements"]["when"] =
+                    json!({ "equal": ["$property", { "const": "title" }] });
+            }
+        }),
+        // The slots of such a target, each change on its first
+        ("with a slot of any name", |reference| {
+            slot_change(reference, |slot| {
+                slot["name"] = json!("$any");
+            })
+        }),
+        ("with a slot of a name that is no word", |reference| {
+            slot_change(reference, |slot| {
+                slot["name"] = json!("not a word");
+            })
+        }),
+        ("with a slot named by a member", |reference| {
+            slot_change(reference, |slot| {
+                slot["name"] = json!("$self.target.name");
+            })
+        }),
+        ("with a slot of a list", |reference| {
+            slot_change(reference, |slot| {
+                slot["type"] = json!("array");
+                slot.as_object_mut().map(|keys| keys.remove("byteArray"));
+            })
+        }),
+        ("with a slot of a string of bytes", |reference| {
+            slot_change(reference, |slot| {
+                slot["type"] = json!("string");
+                slot["byteArray"] = json!(true);
+            })
+        }),
+        ("with a slot of bounded integers", |reference| {
+            slot_change(reference, |slot| {
+                slot["type"] = json!("integer");
+                slot.as_object_mut().map(|keys| keys.remove("byteArray"));
+                slot["maxBytes"] = json!(8);
+            })
+        }),
+        ("with a slot of no bytes", |reference| {
+            slot_change(reference, |slot| {
+                if slot["maxBytes"].is_u64() {
+                    slot["maxBytes"] = json!(0);
+                }
+            })
+        }),
+        ("with a slot distinct from itself", |reference| {
+            if let Some(slots) = reference
+                .get_mut("documentTypeRequirements")
+                .and_then(|requirements| requirements.get_mut("properties"))
+                .and_then(JsonValue::as_object_mut)
+            {
+                if let Some((name, slot)) = slots.iter_mut().next() {
+                    slot["distinctFrom"] = json!(name);
+                }
+            }
+        }),
+        ("with a slot distinct from two others", |reference| {
+            let Some(requirements) = reference.get_mut("documentTypeRequirements") else {
+                return;
+            };
+            let Some(slots) = requirements
+                .get_mut("properties")
+                .and_then(JsonValue::as_object_mut)
+            else {
+                return;
+            };
+            let Some(mut spare) = slots.values().next().cloned() else {
+                return;
+            };
+            if let Some(keys) = spare.as_object_mut() {
+                keys.remove("distinctFrom");
+                keys.remove("when");
+            }
+            spare["name"] = json!("$any");
+            slots.insert("spare".to_string(), spare.clone());
+            slots.insert("spare2".to_string(), spare);
+            let names: Vec<String> = slots.keys().cloned().collect();
+            let Some((first, others)) = names.split_first() else {
+                return;
+            };
+            slots[first.as_str()]["distinctFrom"] = json!(others);
+            requirements["require"] = json!({ "allOf": names });
+        }),
+        ("with a slot distinct from no slot", |reference| {
+            slot_change(reference, |slot| {
+                slot["distinctFrom"] = json!("missing");
+            })
+        }),
+        ("with a slot distinct from none", |reference| {
+            slot_change(reference, |slot| {
+                slot["distinctFrom"] = json!([]);
+            })
+        }),
+        ("with a slot distinct from one twice", |reference| {
+            slot_change(reference, |slot| {
+                slot["distinctFrom"] = json!(["other", "other"]);
+            })
+        }),
+        // The conditions of such a target, each change on the condition of its first slot
+        ("when two literals are equal", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "equal": [{ "const": "a" }, { "const": "b" }] }
+                ),
+            )
+        }),
+        ("when the kind is one there is none of", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "notEqual": ["$kind", { "const": "deletableDocument" }] }
+                ),
+            )
+        }),
+        ("when the kind is permanent", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "equal": [{ "const": "permanentDocument" }, "$kind"] }
+                ),
+            )
+        }),
+        ("when the name is an empty text", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "equal": ["$property", { "const": "" }] }
+                ),
+            )
+        }),
+        ("when the name is among one", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "in": ["$property", ["title"]] }
+                ),
+            )
+        }),
+        ("when the name is among one twice", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "notIn": ["$property", ["title", "title"]] }
+                ),
+            )
+        }),
+        (
+            "when the kind is among ones there are none of",
+            |reference| {
+                condition_change(
+                    reference,
+                    json!(
+                        { "in": ["$kind", ["moderatedDocument", "deletableDocument"]] }
+                    ),
+                )
+            },
+        ),
+        ("when the kind is among both", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "in": ["$kind", ["permanentDocument", "moderatedDocument"]] }
+                ),
+            )
+        }),
+        ("when the name is among too many", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "in": ["$property", (0..500).map(|name| format!("n{name}")).collect::<Vec<_>>()] }
+                ),
+            )
+        }),
+        ("when the team may not do what is no ability", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "contains": ["$electedAbilities", { "const": "fly" }] }
+                ),
+            )
+        }),
+        ("when the team may do what the name says", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "contains": ["$electedAbilities", "$property"] }
+                ),
+            )
+        }),
+        ("when the kept fields hold the kind", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "contains": ["$moderatorAbilities.deleteKeepsFields", "$kind"] }
+                ),
+            )
+        }),
+        ("when the changeable fields hold the name", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "contains": ["$moderatorAbilities.changeFields", "$property"] }
+                ),
+            )
+        }),
+        ("when the kept fields hold the name", |reference| {
+            condition_change(
+                reference,
+                json!({ "contains": ["$moderatorAbilities.deleteKeepsFields", "$property"] }),
+            )
+        }),
+        ("when all of too many hold", |reference| {
+            condition_change(
+                reference,
+                json!({ "allOf": (0..300)
+                    .map(|name| json!({ "equal": ["$property", { "const": format!("n{name}") }] }))
+                    .collect::<Vec<_>>() }),
+            )
+        }),
+        ("when not not", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "not": { "not": { "present": "$moderatorAbilities.deleteWithin" } } }
+                ),
+            )
+        }),
+        ("when not among none", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "not": { "notIn": ["$property", ["a", "b"]] } }
+                ),
+            )
+        }),
+        ("when any of one", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "anyOf": [{ "present": "$moderatorAbilities.deleteWithin" }] }
+                ),
+            )
+        }),
+        ("when any of any", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "anyOf": [
+                        { "anyOf": [
+                            { "present": "$moderatorAbilities.deleteWithin" },
+                            { "absent": "$moderatorAbilities.deleteSettled" },
+                        ] },
+                        { "absent": "$moderatorAbilities.deleteSettled.approversPredateDocument" },
+                    ] }
+                ),
+            )
+        }),
+        ("when all of one twice", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "allOf": [
+                        { "present": "$moderatorAbilities.deleteWithin" },
+                        { "present": "$moderatorAbilities.deleteWithin" },
+                    ] }
+                ),
+            )
+        }),
+        ("when one then another, or a third", |reference| {
+            condition_change(
+                reference,
+                json!(
+                    { "ifThenElse": [
+                        { "present": "$moderatorAbilities.deleteWithin" },
+                        { "absent": "$moderatorAbilities.deleteSettled" },
+                        { "ifThen": [
+                            { "equal": ["$kind", { "const": "moderatedDocument" }] },
+                            { "notEqual": ["$property", { "const": "title" }] },
+                        ] },
+                    ] }
+                ),
+            )
+        }),
+    ]
+}
 
 /// Changes to a reference that break one of its rules, or bend it into another form it may
 /// take: each is applied to one reference of a document type that builds.
@@ -2665,6 +3178,7 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     let reference_keyword_cases: Vec<JsonValue> =
         serde_json::from_str(include_str!("reference_keyword_cases.json"))
             .expect("expected the reference keyword cases to parse");
+    let mut a_named_target_changed = false;
     for (position, fixture) in reference_keyword_cases.iter().enumerate() {
         let mut case = written[0].clone();
         case.name = fixture["name"]
@@ -2834,13 +3348,28 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         // The rules of a reference, each broken on one reference at a time: a definition is
         // refused as the schema it writes back to is, with the same refusal, whichever rule
         // comes first
+        // The changes to any reference are made to one document type alone of those whose
+        // reference names its target through the referring document: such a reference is
+        // refused for most of them before it is read
+        let names_its_target = references_of(&case.schema).iter().any(|reference| {
+            reference["contractId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("$self."))
+        });
+        let changes = if !names_its_target {
+            reference_changes()
+        } else if std::mem::replace(&mut a_named_target_changed, true) {
+            dynamic_reference_changes()
+        } else {
+            let mut changes = reference_changes();
+            changes.extend(dynamic_reference_changes());
+            changes
+        };
         let count = references_of(&case.schema).len();
-        for (what, change) in reference_changes() {
+        for (what, change) in changes {
             for position in 0..count {
-                cases.push(changed(
-                    &case,
-                    &format!("reference {position} {what}"),
-                    |target| {
+                let changed_case =
+                    changed(&case, &format!("reference {position} {what}"), |target| {
                         let mut visited = 0;
                         for_each_reference(&mut target["schema"], &mut |reference| {
                             if visited == position {
@@ -2848,8 +3377,11 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                             }
                             visited += 1;
                         });
-                    },
-                ));
+                    });
+                // A change that does not apply to this reference makes no new case
+                if changed_case.schema != case.schema {
+                    cases.push(changed_case);
+                }
             }
         }
         cases.push(case);
@@ -3603,6 +4135,171 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                     .any(|index| index["contested"]["resolution"] == json!(2))
             })
         }),
+        ("a target the referring document names", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["contractId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("$self."))
+            })
+        }),
+        ("a named target of either kind", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["type"].is_array())
+        }),
+        ("a named target that is moderated", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["type"] == json!("moderatedDocument")
+                    && reference["contractId"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("$self."))
+            })
+        }),
+        ("a named target with no requirement", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["contractId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("$self."))
+                    && reference["documentTypeRequirements"].is_null()
+            })
+        }),
+        ("a slot of any name", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["name"] == json!("$any"))
+        }),
+        ("a slot of a name", |schema| {
+            required_slots_of(schema).iter().any(|slot| {
+                slot["name"]
+                    .as_str()
+                    .is_some_and(|name| !name.starts_with('$'))
+            })
+        }),
+        ("a slot named by the document", |schema| {
+            required_slots_of(schema).iter().any(|slot| {
+                slot["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("$self."))
+            })
+        }),
+        ("a slot of a string", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["type"] == json!("string"))
+        }),
+        ("a slot of an identifier", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["type"] == json!("identifier"))
+        }),
+        ("a slot of an integer", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["type"] == json!("integer"))
+        }),
+        ("a slot of a boolean", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["type"] == json!("boolean"))
+        }),
+        ("a slot of bytes", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["byteArray"] == json!(true))
+        }),
+        ("a slot of bounded bytes", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["maxBytes"].is_u64())
+        }),
+        ("a slot distinct from another", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["distinctFrom"].is_string())
+        }),
+        ("a slot distinct from several", |schema| {
+            required_slots_of(schema).iter().any(|slot| {
+                slot["distinctFrom"]
+                    .as_array()
+                    .is_some_and(|others| others.len() > 1)
+            })
+        }),
+        ("a slot with a condition", |schema| {
+            required_slots_of(schema)
+                .iter()
+                .any(|slot| slot["when"].is_object())
+        }),
+        ("a condition on the named type", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["documentTypeRequirements"]["when"].is_object())
+        }),
+        ("a requirement of one slot", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["documentTypeRequirements"]["require"].is_string())
+        }),
+        ("a requirement of any of several", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["documentTypeRequirements"]["require"]["anyOf"].is_array()
+            })
+        }),
+        ("a requirement of all of several", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["documentTypeRequirements"]["require"]["allOf"].is_array()
+            })
+        }),
+        ("a requirement of a group", |schema| {
+            references_of(schema).iter().any(|reference| {
+                ["anyOf", "allOf"].iter().any(|combinator| {
+                    reference["documentTypeRequirements"]["require"][*combinator]
+                        .as_array()
+                        .is_some_and(|terms| terms.iter().any(JsonValue::is_object))
+                })
+            })
+        }),
+        ("a condition by equal", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "equal")
+        }),
+        ("a condition by notEqual", |schema| {
+            condition_keys_of(schema)
+                .iter()
+                .any(|key| key == "notEqual")
+        }),
+        ("a condition by in", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "in")
+        }),
+        ("a condition by notIn", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "notIn")
+        }),
+        ("a condition by contains", |schema| {
+            condition_keys_of(schema)
+                .iter()
+                .any(|key| key == "contains")
+        }),
+        ("a condition by present", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "present")
+        }),
+        ("a condition by absent", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "absent")
+        }),
+        ("a condition by not", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "not")
+        }),
+        ("a condition by anyOf", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "anyOf")
+        }),
+        ("a condition by allOf", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "allOf")
+        }),
+        ("a condition by ifThen", |schema| {
+            condition_keys_of(schema).iter().any(|key| key == "ifThen")
+        }),
+        ("a condition by ifThenElse", |schema| {
+            condition_keys_of(schema)
+                .iter()
+                .any(|key| key == "ifThenElse")
+        }),
         ("a $ref into a literal", |schema| {
             schema["properties"].as_object().is_some_and(|properties| {
                 properties.values().any(|property| {
@@ -3945,7 +4642,16 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         let expected_refusal = refused
             .iter()
             .position(|what| case.origin.ends_with(&format!("({what})")));
-        for full_validation in [true, false] {
+        // A reference is held to its rules on every parse, validating or not, and registration
+        // checks the schema before the parse, which would refuse most of these cases first:
+        // the cases that change one reference are read as a contract holds them alone, where
+        // the reader of the reference is what refuses
+        let modes: &[bool] = if case.origin.contains(" (reference ") {
+            &[false]
+        } else {
+            &[true, false]
+        };
+        for &full_validation in modes {
             let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
                 continue;
             };

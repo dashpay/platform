@@ -314,7 +314,6 @@ fn insert_values(
                 let property_type = match typed {
                     Some(typed) => typed_references::apply_defined_property_reference(
                         typed.property(),
-                        &inner_properties,
                         property_type,
                         platform_version,
                     )?,
@@ -570,7 +569,6 @@ fn insert_values_nested(
     let property_type = match typed {
         Some(typed) => typed_references::apply_defined_property_reference(
             typed.property(),
-            &inner_properties,
             property_type,
             platform_version,
         )?,

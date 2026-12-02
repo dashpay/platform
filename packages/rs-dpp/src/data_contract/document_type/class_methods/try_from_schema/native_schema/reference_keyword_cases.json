@@ -1510,5 +1510,1691 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "permanentDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType"
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "first": {
+                  "name": "title",
+                  "type": "string"
+                },
+                "second": {
+                  "name": "title",
+                  "type": "string",
+                  "distinctFrom": "first"
+                }
+              },
+              "require": {
+                "anyOf": [
+                  "second",
+                  {
+                    "allOf": [
+                      "first",
+                      "second"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "boolean"
+                }
+              },
+              "require": "body"
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "text": {
+                  "name": "text",
+                  "type": "string"
+                },
+                "bytes": {
+                  "name": "$any",
+                  "type": "array",
+                  "byteArray": true
+                },
+                "count": {
+                  "name": "count",
+                  "type": "integer"
+                }
+              },
+              "require": {
+                "allOf": [
+                  "count",
+                  {
+                    "anyOf": [
+                      "text",
+                      "bytes"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.label",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string"
+                },
+                "bodyBytes": {
+                  "name": "$any",
+                  "type": "array",
+                  "byteArray": true
+                }
+              },
+              "require": {
+                "anyOf": [
+                  "body",
+                  "bodyBytes"
+                ]
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionContractId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "slot": {
+                  "name": "$any",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "a": {
+                  "name": "$any",
+                  "type": "string",
+                  "maxBytes": 252,
+                  "distinctFrom": [
+                    "b"
+                  ]
+                },
+                "b": {
+                  "name": "$any",
+                  "type": "string",
+                  "maxBytes": 252
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "a": {
+                  "name": "$any",
+                  "type": "string",
+                  "maxBytes": 252
+                },
+                "b": {
+                  "name": "$any",
+                  "type": "string",
+                  "maxBytes": 252,
+                  "distinctFrom": "a"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$self.bodyProperty",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "additionalProperties": false,
+      "moderatorAbilities": {
+        "changeFields": [
+          "label"
+        ]
+      }
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "text": {
+                  "name": "tag",
+                  "type": "string",
+                  "maxBytes": 6
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "slot": {
+                  "name": "body",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "slot": {
+                  "name": "$any",
+                  "type": "array",
+                  "byteArray": true
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "slot": {
+                  "name": "$any",
+                  "type": "identifier"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "slot": {
+                  "name": "$any",
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "in": [
+                      "$property",
+                      [
+                        "body",
+                        "content"
+                      ]
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": [
+              "permanentDocument",
+              "moderatedDocument"
+            ],
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType"
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "when": {
+                "allOf": [
+                  {
+                    "contains": [
+                      "$electedAbilities",
+                      {
+                        "const": "deleteDocuments"
+                      }
+                    ]
+                  },
+                  {
+                    "absent": "$moderatorAbilities.deleteWithin"
+                  }
+                ]
+              },
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "ifThenElse": [
+                      {
+                        "equal": [
+                          "$kind",
+                          {
+                            "const": "permanentDocument"
+                          }
+                        ]
+                      },
+                      {
+                        "anyOf": [
+                          {
+                            "equal": [
+                              "$property",
+                              {
+                                "const": "body"
+                              }
+                            ]
+                          },
+                          {
+                            "equal": [
+                              "$property",
+                              {
+                                "const": "summary"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "notEqual": [
+                          "$property",
+                          {
+                            "const": "title"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "title",
+                  "type": "string",
+                  "when": {
+                    "notEqual": [
+                      "$property",
+                      {
+                        "const": "title"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "contains": [
+                      "$moderatorAbilities.changeFields",
+                      {
+                        "const": "label"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "equal": [
+                      "$kind",
+                      {
+                        "const": "permanentDocument"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "ifThen": [
+                      {
+                        "present": "$moderatorAbilities.deleteWithin"
+                      },
+                      {
+                        "notEqual": [
+                          "$property",
+                          {
+                            "const": "title"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "notIn": [
+                      "$property",
+                      [
+                        "title",
+                        "summary",
+                        "label"
+                      ]
+                    ]
+                  }
+                },
+                "named": {
+                  "name": "blob",
+                  "type": "array",
+                  "byteArray": true,
+                  "when": {
+                    "not": {
+                      "equal": [
+                        "$property",
+                        {
+                          "const": "raw"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "note",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "descriptionId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "contractId": "$self.descriptionContractId",
+            "documentType": "$self.descriptionDocumentType",
+            "documentTypeRequirements": {
+              "properties": {
+                "body": {
+                  "name": "$any",
+                  "type": "string",
+                  "when": {
+                    "notIn": [
+                      "$kind",
+                      [
+                        "moderatedDocument",
+                        "permanentDocument"
+                      ]
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "descriptionContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1
+        },
+        "descriptionDocumentType": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 2
+        },
+        "bodyProperty": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 4
+        }
+      },
+      "required": [
+        "descriptionId",
+        "descriptionContractId",
+        "descriptionDocumentType",
+        "bodyProperty"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

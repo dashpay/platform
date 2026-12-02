@@ -22,6 +22,8 @@ use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
+pub(super) mod typed;
+
 /// The keys of a dynamic reference beside its `type`.
 const DYNAMIC_KEYS: [&str; 3] = [
     property_names::CONTRACT_ID,

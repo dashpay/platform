@@ -1371,11 +1371,10 @@ fn identity_key_reference_requirements(
 }
 
 /// `apply_property_reference` of a definition's property: the dispatch on the version of the
-/// keyword a schema's goes through. A target the referring document names is still read from
-/// the schema written back for the property, `written`.
+/// keyword a schema's goes through, version 1 reading a target the referring document names
+/// as `apply_property_reference_v1` does.
 pub(in crate::data_contract::document_type::class_methods) fn apply_defined_property_reference(
     property: &DefinedProperty,
-    written: &BTreeMap<String, &Value>,
     property_type: DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentPropertyType, DataContractError> {
@@ -1390,12 +1389,23 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_defined_prop
         None => Ok(property_type),
         Some(0) => apply_property_reference_v0(declared_bounds(property), reference, property_type),
         Some(1) => {
-            if reference.is_some_and(declares_dynamic_target) {
-                return super::apply_property_reference_v1(
-                    written,
-                    property_type,
-                    platform_version,
-                );
+            if let Some(dynamic) = reference.filter(|reference| declares_dynamic_target(reference))
+            {
+                if !is_identifier(&property_type) {
+                    return Err(invalid(
+                        "a refersTo reading its contractId and documentType from the referring \
+                         document is only allowed on identifier properties: its value is the \
+                         referenced document's id",
+                    ));
+                }
+                return Ok(DocumentPropertyType::IdentifierWithReference(
+                    DocumentPropertyReferenceTarget::DynamicDocument(
+                        dynamic_reference::typed::dynamic_document_reference(
+                            dynamic,
+                            platform_version,
+                        )?,
+                    ),
+                ));
             }
             refuse_dynamic_target(reference, "in a reference expression")?;
             apply_property_reference_v0(declared_bounds(property), reference, property_type)
