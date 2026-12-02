@@ -842,8 +842,12 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_wit
 /// [`platform_wallet_manager_get_wallet`] per `wallet_id` it knows
 /// about.
 ///
-/// On error the handle stays valid and the manager is unchanged: fix the
-/// store and call again, or destroy the manager and reconstruct it. Reopening
+/// # Errors
+///
+/// Once shutdown starts, new reads return `ErrorWalletOperation` (6) and
+/// retrying on the same manager will be refused.
+/// On error the handle stays valid. Before shutdown, fix the store and call
+/// again, or destroy the manager and reconstruct it. Reopening
 /// the same store path requires all persister references to be released.
 /// [`platform_wallet_manager_destroy`] drops the manager's own references;
 /// wallet handles, workers and in-flight operations can retain others after
@@ -3149,7 +3153,7 @@ mod big_stack_polling_tests {
         );
         assert!(!result.message.is_null(), "expected a shutdown diagnostic");
         let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
-        assert!(message.contains("wallet manager shutdown"), "{message}");
+        assert_eq!(message, "Wallet manager shutdown has started");
         assert!(!result.retryable);
     }
 

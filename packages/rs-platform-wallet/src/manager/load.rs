@@ -75,12 +75,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// the inner [`WalletManager`] refuses, is neither a read nor a restore
     /// failure and stays
     /// [`WalletCreation`](PlatformWalletError::WalletCreation).
+    /// Once [`shutdown`](Self::shutdown) starts, new reads return
+    /// [`ManagerShuttingDown`](PlatformWalletError::ManagerShuttingDown).
+    /// A retry on the same manager will be refused.
     ///
     /// Persister errors surface after one attempt so the caller controls retry
     /// policy. The synchronous read runs on the blocking pool.
     ///
-    /// Any `Err` rolls back partial inserts and leaves the manager usable: fix
-    /// the store and call again, or reconstruct. Reconstructing over the same
+    /// Any `Err` rolls back partial inserts. Before shutdown, fix the store
+    /// and call again, or reconstruct. Reconstructing over the same
     /// path needs every strong persister reference released first. Dropping
     /// the manager releases its own references; wallet handles, workers and
     /// in-flight operations can retain others. [`shutdown`](Self::shutdown)
