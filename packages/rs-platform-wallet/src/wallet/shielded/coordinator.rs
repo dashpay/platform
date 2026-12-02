@@ -95,6 +95,7 @@ use super::balance::{
 };
 use super::file_store::{raise_balance_change, BalanceChangeSignal, FileBackedShieldedStore};
 use super::keys::AccountViewingKeys;
+use super::operations::deserialize_note;
 use super::store::{
     IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, PrivatePaymentRecord, ShieldedStore,
     StalePendingSpend, SubwalletId,
@@ -1759,12 +1760,12 @@ impl NetworkShieldedCoordinator {
         // Snapshot of this wallet's registered subwallets and their
         // viewing keys. Cheaper than holding the accounts read lock
         // across the store write below.
-        let registered: BTreeMap<SubwalletId, [u8; 96]> = {
+        let registered: BTreeMap<_, _> = {
             let accounts = self.accounts.read().await;
             accounts
                 .iter()
                 .filter(|(id, _)| id.wallet_id == wallet_id)
-                .map(|(id, views)| (*id, views.to_fvk_bytes()))
+                .map(|(id, views)| (*id, views.full_viewing_key.clone()))
                 .collect()
         };
         if registered.is_empty() {
@@ -1779,13 +1780,14 @@ impl NetworkShieldedCoordinator {
             let Some(registered_fvk) = registered.get(id) else {
                 continue;
             };
+            let fvk_bytes = registered_fvk.to_bytes();
             // ...and whose snapshot was produced under the key that is
             // registered now. A mismatch means these rows belong to a
             // key this account no longer holds: restoring them would
             // surface unspendable notes and carry over a watermark that
             // hides the current key's own history.
             if let Some(snapshot_fvk) = snapshot.viewing_keys.get(id) {
-                if snapshot_fvk.as_slice() != registered_fvk.as_slice() {
+                if snapshot_fvk.as_slice() != fvk_bytes.as_slice() {
                     tracing::warn!(
                         wallet_id = %hex::encode(id.wallet_id),
                         account = id.account_index,
@@ -1795,6 +1797,7 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             }
+            let (index, recorded_spends) = store.rebuild_restore_state(*id, &fvk_bytes, sub)?;
             // This restore writes state an in-flight pass over the wallet
             // may have snapshotted (or be about to overwrite).
             self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1816,16 +1819,28 @@ impl NetworkShieldedCoordinator {
                 .map(|n| n.nullifier)
                 .collect();
             for note in &sub.notes {
-                if known_nullifiers.contains(&note.nullifier) {
+                let recorded_spent = recorded_spends.contains(&note.nullifier);
+                // Orchard nullifiers bind spends to the viewing key even
+                // when the host ledger cannot validate the scan cursor.
+                if recorded_spent
+                    && !deserialize_note(&note.note_data).is_some_and(|decoded| {
+                        decoded.nullifier(registered_fvk).to_bytes() == note.nullifier
+                    })
+                {
+                    return Err(PlatformWalletError::ShieldedStoreError(
+                        "restored note does not match the registered key for a recorded spend"
+                            .into(),
+                    ));
+                }
+                let known = known_nullifiers.contains(&note.nullifier);
+                if known && !recorded_spent {
                     continue;
                 }
-                store.save_note(*id, note).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                if note.is_spent {
-                    store.mark_spent(*id, &note.nullifier).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
+                if !known {
+                    store.save_note(*id, note)?;
+                }
+                if note.is_spent || recorded_spent {
+                    store.mark_spent(*id, &note.nullifier)?;
                 }
             }
             // Rehydrate recovered outgoing (sent) notes so send history
@@ -1866,7 +1881,6 @@ impl NetworkShieldedCoordinator {
             // the store below what the pass just scanned and forces a
             // full rescan on every subsequent pass until restart.
             // Accept host coverage only through a completed scan after a reset.
-            let index = store.verified_host_cursor(*id, registered_fvk, sub)?;
             store.restore_balance_metadata(
                 *id,
                 index.unwrap_or_default(),

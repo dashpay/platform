@@ -580,6 +580,59 @@ async fn should_keep_a_complete_ledger_without_duplicates_after_an_interrupted_r
     assert_rebuild_after_restart(false).await;
 }
 
+#[tokio::test]
+async fn should_exclude_recorded_spends_from_a_stale_host_snapshot_after_restart() {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
+    let mut spend = opaque_note(u64::MAX);
+    spend.nullifier = spent.to_vec();
+    let tail = owned_note(&keys, SECOND_VALUE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, _) = chunked_pool(&[vec![receipt], vec![spend], vec![tail]]).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    assert_eq!(
+        coordinator
+            .sync(true, &CancellationToken::new())
+            .await
+            .success_count(),
+        1
+    );
+    let mut snapshot = host.start_state();
+    let state = snapshot.per_subwallet.get_mut(&sub).unwrap();
+    // The host may also have missed other receipts, so its digest cannot
+    // authenticate scan coverage. A second reset must invalidate only coverage.
+    state.notes.retain(|note| note.nullifier == spent);
+    assert!(state.notes[0].is_spent);
+    state.notes[0].is_spent = false;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    drop(coordinator);
+
+    let coordinator = coordinator_at(sdk, &path, &keys, host).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .unwrap();
+    coordinator.mark_hydrated(WALLET, true).await;
+    let ShieldedLocalBalanceState::Ready(balance) =
+        coordinator.local_balance_snapshot(WALLET).await.unwrap()
+    else {
+        panic!("expected hydrated balance");
+    };
+    assert_eq!(balance.accounts[&0].spendable_credits, 0);
+    assert_eq!(balance.accounts[&0].last_scanned_index, None);
+    assert!(coordinator
+        .store()
+        .read()
+        .await
+        .get_unspent_notes(sub)
+        .unwrap()
+        .is_empty());
+}
+
 async fn assert_rebuild_after_restart(missing_receipt: bool) {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
@@ -809,13 +862,16 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     let fvk = keys.to_fvk_bytes();
     let store = coordinator.store().read().await;
     assert_eq!(
-        store.verified_host_cursor(sub, &fvk, state).unwrap(),
-        Some(state.last_synced_index)
+        store.rebuild_restore_state(sub, &fvk, state).unwrap(),
+        (Some(state.last_synced_index), [own_nullifier].into())
     );
     for note in &mut state.notes {
         note.is_spent = false;
     }
-    assert_eq!(store.verified_host_cursor(sub, &fvk, state).unwrap(), None);
+    assert_eq!(
+        store.rebuild_restore_state(sub, &fvk, state).unwrap(),
+        (None, [own_nullifier].into())
+    );
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
