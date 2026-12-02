@@ -287,6 +287,10 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// can never be silently consumed into an unrelated local identity. Only the
 /// invitation reclaim flow passes `true`.
 ///
+/// On success writes the new identity id to `*out_identity_id` and a handle into
+/// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
+/// [`crate::managed_identity_destroy`]).
+///
 /// # Safety
 /// - `out_point` must be a valid, non-null pointer to an
 ///   `OutPointFFI` (32-byte raw txid + u32 vout). The caller retains
