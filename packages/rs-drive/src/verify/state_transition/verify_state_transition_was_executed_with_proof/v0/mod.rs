@@ -1549,7 +1549,10 @@ impl Drive {
                                         // placement is at most `max_total_price`, or the node
                                         // refused the placement, and a proof of an otherwise
                                         // identical offer signed with a higher limit does not
-                                        // prove this one.
+                                        // prove this one. Every limit the escrow fits passes,
+                                        // so the proof cannot tell which of them was signed,
+                                        // and an offer's proof proves only the state it
+                                        // affects.
                                         let placed_escrow = TokenOrder::order_value(
                                             order.amount,
                                             order.price,
@@ -3561,7 +3564,12 @@ impl Drive {
                         TokenTransition::BurnFromPool(_) => grouped,
                         // A listing's document carries its id, derived from the signer and the
                         // nonce, and the transition's terms, which the verification compares.
-                        TokenTransition::PlaceAsk(_) | TokenTransition::PlaceBid(_) => true,
+                        TokenTransition::PlaceAsk(_) => true,
+                        // An offer's document and id carry every signed term but the buyer's
+                        // `max_total_price`. Two offers with the same nonce and terms, signed
+                        // with different limits the escrow fits, leave the same offer behind,
+                        // so its proof does not prove which of them executed.
+                        TokenTransition::PlaceBid(_) => false,
                         // A fill leaves a balance snapshot and a cancel an absence, which the
                         // order being filled entirely would leave too.
                         TokenTransition::FillAsk(_)

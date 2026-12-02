@@ -56,7 +56,7 @@ created tradeable becomes tradeable only if its issuer kept the right to change 
 
 | Rule | Refused with | Where |
 |---|---|---|
-| `Tradeable` before protocol version 16 | `StateTransitionNotActiveError` (10603), as `TokenTradeModeTradeable` on a contract and `TokenConfigUpdateMarketplaceTradeModeTradeable` on an update | Contract create and update, and the batch carrying the update, before anything is charged. Software older than protocol version 15 cannot decode the mode, so this is the refusal it gives too. Protocol version 15 decodes the mode and gives the same refusal: it has no transitions that place or fill an order, so no contract stores the mode before they exist |
+| `Tradeable` before protocol version 16 | `StateTransitionNotActiveError` (10603), as `TokenTradeModeTradeable` on a contract and `TokenConfigUpdateMarketplaceTradeModeTradeable` on an update | Contract create and update, and the batch carrying the update, before anything is charged. Software built for protocol version 15 (5.1) knows only the earlier fieldless form of the mode, which no protocol version admits, and cannot decode `Tradeable` with its `minFill`; older software decodes neither. Both refuse the contract or the update while decoding it, without a state change, rather than with 10603. Newer software running at protocol version 15 decodes the mode and refuses it with 10603: protocol version 15 has no transitions that place or fill an order, so no contract stores the mode before they exist |
 | `Tradeable` on a [non-transferable token](non-transferable-tokens.md), from protocol version 16 | `NonTransferableTokenTradeableError` (10281) | Contract create and update before anything is charged, and the advanced structure validation of a `TokenConfigUpdate`, which charges the signer and runs in check_tx too, so the mempool refuses the update |
 
 A non-transferable token cannot be tradeable because filling a listing or an offer moves the token
@@ -244,7 +244,10 @@ buyer pays the storage of the `bid` and gets it back when the offer closes. A `T
 proven by its `bid` document while the offer is open, after sales into it too. The client checks
 the document's terms against the transition's, that `remaining` is between 1 and the amount, and
 that the escrow is what the offer holds after its sales (`TokenOrder::escrow_after_fills`: what it
-is worth at its decimals, rounded up, less what its sellers were paid). A `TokenFillBid` is proven
+is worth at its decimals, rounded up, less what its sellers were paid), and at most the
+transition's `maxTotalPrice`. The `bid` does not record `maxTotalPrice`, so two offers that differ
+only in their limits leave the same `bid`. The proof authenticates the offer's state, not which of
+them executed: wait for a `TokenPlaceBid` with the affected-state APIs. A `TokenFillBid` is proven
 by the seller's token balance.
 
 ## Frozen accounts

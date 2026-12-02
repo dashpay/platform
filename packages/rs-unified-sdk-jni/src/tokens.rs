@@ -1007,7 +1007,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
 /// Update the token configuration. `changeItemTag` selects the change
 /// variant and `changeItemPayloadJson` carries its payload:
 /// - `0` (MaxSupply): `{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}` to remove the cap.
-/// - `1` (MarketplaceTradeMode): `{"tradeMode":"Tradeable"}` or `{"tradeMode":"NotTradeable"}`.
+/// - `1` (MarketplaceTradeMode): `{"tradeMode":{"Tradeable":{"minFill":<u64>}}}` (for example
+///   `{"tradeMode":{"Tradeable":{"minFill":1000}}}`) or `{"tradeMode":"NotTradeable"}`. A bare
+///   `"Tradeable"` names no minimum fill and is refused.
 /// - `2` (NewTokensDestinationIdentity): `{"identityId":"<base58>"}` or `{"identityId":null}` to remove it.
 /// - `3` (MintingAllowChoosingDestination): `{"allow":true}` or `{"allow":false}`.
 /// - `4` (MainControlGroup): `{"groupPosition":<u16>}` or `{"groupPosition":null}` to remove it.

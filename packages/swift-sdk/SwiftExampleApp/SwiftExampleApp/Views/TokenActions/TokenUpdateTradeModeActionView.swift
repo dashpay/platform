@@ -7,11 +7,12 @@ import SwiftDashSDK
 /// configuration only: placing and filling orders are separate transitions.
 ///
 /// The submission is one `TokenConfigChange.marketplaceTradeMode`, which Rust
-/// turns into `TokenConfigurationChangeItem::MarketplaceTradeMode`. Platform
-/// decides whether the token may become tradeable (it must be transferable,
-/// and the network at protocol version 16 or later; setting `NotTradeable`
-/// has neither condition); this form does not check either and shows
-/// Platform's refusal as it arrives.
+/// turns into `TokenConfigurationChangeItem::MarketplaceTradeMode`. A
+/// tradeable mode carries the minimum fill typed here. Platform decides
+/// whether the token may become tradeable (it must be transferable, and the
+/// network at protocol version 16 or later; setting `NotTradeable` has
+/// neither condition) and which minimum fills it admits; this form does not
+/// check any of them and shows Platform's refusal as it arrives.
 ///
 /// Single-signer only: the update is sent without group information, and
 /// Platform decides whether the signing identity alone may make the change.
@@ -27,6 +28,8 @@ struct TokenUpdateTradeModeActionView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var newTradeMode: TokenTradeMode
+    /// The minimum fill, in base units, sent with a tradeable mode.
+    @State private var minFillText: String = ""
     @State private var publicNote: String = ""
     @State private var isSubmitting: Bool = false
     @State private var submitError: AlertMessage?
@@ -84,6 +87,18 @@ struct TokenUpdateTradeModeActionView: View {
                 .accessibilityIdentifier("tokenTradeMode.picker")
             }
 
+            if newTradeMode == .tradeable {
+                Section {
+                    TextField("Minimum fill", text: $minFillText)
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("tokenTradeMode.minFillField")
+                } header: {
+                    Text("Minimum fill (base units)")
+                } footer: {
+                    Text("The smallest amount a fill of one of the token's listings or offers takes, unless it takes all the order has left.")
+                }
+            }
+
             Section("Public note (optional)") {
                 TextField("Note", text: $publicNote, axis: .vertical)
                     .lineLimit(1...3)
@@ -104,7 +119,10 @@ struct TokenUpdateTradeModeActionView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(managedWallet == nil || isSubmitting || submissionMayHaveLanded)
+                .disabled(
+                    managedWallet == nil || tradeModeChange == nil || isSubmitting
+                        || submissionMayHaveLanded
+                )
                 .accessibilityIdentifier("tokenTradeMode.submitButton")
             }
         }
@@ -140,6 +158,18 @@ struct TokenUpdateTradeModeActionView: View {
         return walletManager.wallet(for: walletId)
     }
 
+    /// The change to submit; `nil` while a tradeable mode's minimum fill is
+    /// not a whole number of base units.
+    private var tradeModeChange: TokenTradeModeChange? {
+        switch newTradeMode {
+        case .notTradeable:
+            return .notTradeable
+        case .tradeable:
+            let trimmed = minFillText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return UInt64(trimmed).map { .tradeable(minFill: $0) }
+        }
+    }
+
     // MARK: - Submit
 
     private func submit() {
@@ -151,6 +181,10 @@ struct TokenUpdateTradeModeActionView: View {
             submitError = .init(message: "Invalid token position.")
             return
         }
+        guard let tradeModeChange else {
+            submitError = .init(message: "Enter the minimum fill as a whole number of base units.")
+            return
+        }
 
         isSubmitting = true
         submitGeneration &+= 1
@@ -158,7 +192,7 @@ struct TokenUpdateTradeModeActionView: View {
         let signer = KeychainSigner(modelContainer: modelContext.container)
         let identityId = identity.identityId
         let contractId = token.contractId
-        let change = TokenConfigChange.marketplaceTradeMode(newTradeMode)
+        let change = TokenConfigChange.marketplaceTradeMode(tradeModeChange)
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
         let publicNoteOrNil: String? = note.isEmpty ? nil : note
 
