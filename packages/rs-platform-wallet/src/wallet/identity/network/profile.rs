@@ -1155,6 +1155,7 @@ mod address_patch_tests {
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
             tokio_util::sync::CancellationToken::new(),
+            Default::default(),
         )
     }
 
@@ -1340,6 +1341,7 @@ mod address_patch_tests {
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
             tokio_util::sync::CancellationToken::new(),
+            Default::default(),
         );
         assert_eq!(
             wallet.identity().dashpay().sync_profiles().await.unwrap(),

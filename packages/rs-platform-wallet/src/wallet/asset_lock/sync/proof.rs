@@ -3,7 +3,6 @@
 use crate::broadcaster::TransactionBroadcaster;
 use std::future::Future;
 use std::time::Duration;
-use tokio_util::task::AbortOnDropHandle;
 
 use dashcore::{BlockHash, OutPoint, Txid};
 use key_wallet::bip32::ChildIndex;
@@ -13,6 +12,7 @@ use key_wallet::transaction_checking::TransactionContext;
 
 use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
+use crate::manager::{run_blocking_load, PersisterReadAfterShutdown};
 use crate::wallet::persister::{TransientMissTally, WalletPersister};
 
 use super::super::manager::AssetLockManager;
@@ -282,20 +282,20 @@ pub(super) fn record_or_persister(
 async fn read_finality_record(
     in_memory: Option<TransactionRecord>,
     persister: &WalletPersister,
-    txid: Txid,
-) -> Result<Option<TransactionRecord>, PersistenceError> {
+    out_point: OutPoint,
+) -> Result<Result<Option<TransactionRecord>, PersistenceError>, PlatformWalletError> {
     if in_memory.is_some() {
-        return Ok(in_memory);
+        return Ok(Ok(in_memory));
     }
-    let persister = persister.clone();
-    match AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
-        persister.get_core_tx_record(&txid)
-    }))
-    .await
-    {
-        Ok(record) => record,
-        Err(join_err) if join_err.is_panic() => std::panic::resume_unwind(join_err.into_panic()),
-        Err(cancelled) => Err(PersistenceError::backend(cancelled)),
+    let backend = persister.clone();
+    let read = move || backend.get_core_tx_record(&out_point.txid);
+    match run_blocking_load(&persister.blocking_reads, read).await {
+        Err(PersistenceError::Backend { source, .. })
+            if source.is::<PersisterReadAfterShutdown>() =>
+        {
+            Err(PlatformWalletError::FinalityCancelled(Some(out_point)))
+        }
+        result => Ok(result),
     }
 }
 
@@ -492,10 +492,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // wm dropped at end of block — release before persister + DAPI calls.
         };
 
-        let read = read_finality_record(in_memory, &self.persister, out_point.txid);
+        let read = read_finality_record(in_memory, &self.persister, *out_point);
         let record = tokio::select! {
             biased;
-            result = read => result,
+            result = read => match result {
+                Err(PlatformWalletError::FinalityCancelled(_)) => return Ok(proof),
+                result => result?,
+            },
             _ = self.finality_cancel.cancelled() => return Ok(proof),
         };
         let record = record.map_err(|e| {
@@ -634,8 +637,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_tx_record(&info.core_wallet.accounts, account_index, &txid)
         };
 
-        let read = read_finality_record(in_memory, &self.persister, txid);
-        let record = self.unless_cancelled(*out_point, timeout, read).await?;
+        let read = read_finality_record(in_memory, &self.persister, *out_point);
+        let record = self.unless_cancelled(*out_point, timeout, read).await??;
         let record = TransientMissTally::default()
             .record_or_miss(&txid, record)
             .map_err(|e| {
@@ -805,8 +808,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
-            let read = read_finality_record(in_memory, &self.persister, out_point.txid);
-            let record = self.unless_cancelled(*out_point, timeout, read).await?;
+            let read = read_finality_record(in_memory, &self.persister, *out_point);
+            let record = self.unless_cancelled(*out_point, timeout, read).await??;
             let record = record_or_persister_for_poll(record, &out_point.txid, &mut read_state);
             // Any record path goes through the one eligibility check, so a
             // record the SPV headers contradict is refused here exactly as it
@@ -1325,8 +1328,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
-            let read = read_finality_record(in_memory, &self.persister, out_point.txid);
-            let record = self.unless_cancelled(*out_point, timeout, read).await?;
+            let read = read_finality_record(in_memory, &self.persister, *out_point);
+            let record = self.unless_cancelled(*out_point, timeout, read).await??;
             let record = record_or_persister_for_poll(record, &out_point.txid, &mut read_state);
             // Whether this round's record cannot back a ChainLock proof: it is
             // gone, has no height, or the SPV headers contradict it.
@@ -1907,7 +1910,22 @@ mod tests {
         *storage.before_read.lock().unwrap() =
             Some(Box::new(|| panic!("test finality storage panic")));
         let persister = wallet_persister(storage);
-        let _ = read_finality_record(None, &persister, Txid::all_zeros()).await;
+        let _ = read_finality_record(None, &persister, OutPoint::null()).await;
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_blocking_persister_read_for_finality_after_shutdown_starts() {
+        let storage = Arc::new(FakeRecordStore::with_records([]));
+        *storage.before_read.lock().unwrap() =
+            Some(Box::new(|| panic!("refused read entered the persister")));
+        let persister = wallet_persister(storage);
+        persister.blocking_reads.lock().close();
+
+        let out_point = OutPoint::null();
+        assert!(matches!(
+            read_finality_record(None, &persister, out_point).await,
+            Err(PlatformWalletError::FinalityCancelled(Some(op))) if op == out_point
+        ));
     }
 
     #[test]

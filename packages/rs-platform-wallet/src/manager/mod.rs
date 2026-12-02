@@ -27,7 +27,8 @@ mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
-pub(crate) use persistence_load::run_blocking_load;
+pub use persistence_load::PersisterReadAfterShutdown;
+pub(crate) use persistence_load::{run_blocking_load, BlockingPersisterReads};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -122,6 +123,8 @@ pub enum WalletWorker {
     /// after the straggler ends). It fires host callbacks, so a straggler is
     /// reported non-clean.
     ShieldedBalanceEmitter,
+    /// Outstanding reads on the blocking pool, including those whose caller was cancelled.
+    PersisterReads,
 }
 
 // `dash_async::RegistryKey` is a blanket impl over
@@ -452,6 +455,7 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// Notified on InstantLock / ChainLock events for `AssetLockManager` waiters.
     pub(super) lock_notify: Arc<Notify>,
     pub(super) asset_lock_wait_cancel: CancellationToken,
+    blocking_persister_reads: BlockingPersisterReads,
     pub(super) spv_manager: Arc<SpvRuntime>,
     /// Periodic platform-address (BLAST) balance sync coordinator.
     /// Not auto-started — call `start` after wallets are registered.
@@ -782,6 +786,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             wallets,
             lock_notify,
             asset_lock_wait_cancel: CancellationToken::new(),
+            blocking_persister_reads: BlockingPersisterReads::default(),
             spv_manager: spv,
             platform_address_sync_manager: platform_address_sync,
             identity_sync_manager: identity_sync,
@@ -1569,9 +1574,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// work is excluded from the verdict. Inspect
     /// [`ShutdownReport::all_clean`] before freeing the host callback
     /// context. A non-clean status flags a still-live worker or orphan.
+    /// New blocking persister reads are refused once shutdown starts.
+    /// Reads still outstanding at the end are counted under [`WalletWorker::PersisterReads`].
     ///
     /// [`WorkerStatus`]: dash_async::WorkerStatus
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
+        self.blocking_persister_reads.lock().close();
         self.cancel_pending_asset_lock_waits();
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.
@@ -1760,6 +1768,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .per_worker
             .insert(WalletWorker::EventAdapter, adapter_status);
 
+        report.per_worker.insert(
+            WalletWorker::PersisterReads,
+            match self.blocking_persister_reads.lock().len() {
+                0 => WorkerStatus::NotRunning,
+                count => WorkerStatus::InFlight(count),
+            },
+        );
         report
     }
 }
@@ -2096,6 +2111,7 @@ mod tests {
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
             tokio_util::sync::CancellationToken::new(),
+            Default::default(),
         ));
         mgr.wallets.rcu(|wallets| {
             let mut next = std::collections::BTreeMap::clone(wallets);

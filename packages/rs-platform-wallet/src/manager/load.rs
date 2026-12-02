@@ -35,7 +35,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use super::accessors::is_watch_only_contact;
-use super::{run_blocking_load, PlatformWalletManager};
+use super::PlatformWalletManager;
 
 /// How long the load-time re-dispatch waits for the SPV transport before
 /// giving up for this launch. Readiness means the client started AND at
@@ -88,8 +88,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// [`WalletManager`]: key_wallet_manager::WalletManager
     pub async fn load_from_persistor(&self) -> Result<(), PlatformWalletError> {
-        let persister = Arc::clone(&self.persister);
-        let start_state = match run_blocking_load(move || persister.load()).await {
+        let start_state = match self.load_persisted_state().await {
             Ok(state) => state,
             Err(e) => {
                 // Debug, not Display: it carries the real cause (e.g. a
@@ -463,8 +462,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     continue 'load;
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
-                    let persister = Arc::clone(&self.persister);
-                    let current = match run_blocking_load(move || persister.load()).await {
+                    let current = match self.load_persisted_state().await {
                         Ok(mut state) => state.wallets.remove(&expected_wallet_id),
                         Err(e) => {
                             load_error = Some(PlatformWalletError::from_load_failure(e));
@@ -599,6 +597,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 Arc::clone(&self.sync_fault),
                 Arc::clone(&self.durable_cursors),
                 self.asset_lock_wait_cancel.child_token(),
+                self.blocking_persister_reads.clone(),
             );
 
             // Initialize the platform-address provider. If the snapshot

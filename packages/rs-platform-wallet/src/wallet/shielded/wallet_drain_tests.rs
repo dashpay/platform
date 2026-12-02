@@ -427,6 +427,7 @@ async fn signed_wallet_fixture_on(
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
         tokio_util::sync::CancellationToken::new(),
+        Default::default(),
     );
     manager
         .write()
@@ -482,6 +483,7 @@ async fn restart_wallet(
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
         tokio_util::sync::CancellationToken::new(),
+        Default::default(),
     );
     *wallet.shielded_keys.write().await = old.shielded_keys.read().await.clone();
     wallet

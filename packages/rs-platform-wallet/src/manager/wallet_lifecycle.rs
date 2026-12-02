@@ -459,9 +459,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // execute, while the identity is added afresh, with no reservation or
         // record of it. Each such identity is held as it is added, before it
         // can send or accept, in every build.
-        let load_persister: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
         let (mut persisted_platform_addresses, mut host_wallets, retained_markers) =
-            match super::run_blocking_load(move || load_persister.load()).await {
+            match self.load_persisted_state().await {
                 Ok(crate::changeset::ClientStartState {
                     platform_addresses,
                     wallets,
@@ -754,6 +753,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
             self.asset_lock_wait_cancel.child_token(),
+            self.blocking_persister_reads.clone(),
         );
 
         // Before any restore: what the store holds for these addresses is

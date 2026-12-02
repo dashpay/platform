@@ -86,6 +86,8 @@ pub enum WorkerStatus {
     /// A parked orphan was still alive after the reap grace — UAF-safe,
     /// non-clean.
     Detached,
+    /// Number of tasks still in flight when the shutdown report was taken.
+    InFlight(usize),
     /// No thread/task was running to join — never started, or already
     /// joined by a prior teardown.
     NotRunning,

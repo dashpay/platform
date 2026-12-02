@@ -50,6 +50,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::manager::BlockingPersisterReads;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
@@ -1144,11 +1145,12 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
         finality_cancel: CancellationToken,
+        reads: BlockingPersisterReads,
     ) -> Self {
         // Build the per-wallet persister handle once and share it with
         // the sub-wallets that need to queue their own changesets
         // (currently just `AssetLockManager` — see Item 8 sub-step 1a).
-        let wallet_persister = WalletPersister::new(wallet_id, persister);
+        let wallet_persister = WalletPersister::with_blocking_reads(wallet_id, persister, reads);
 
         let core = CoreWallet::new(
             Arc::clone(&sdk),
