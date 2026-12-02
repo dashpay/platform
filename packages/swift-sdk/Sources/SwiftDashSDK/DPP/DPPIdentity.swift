@@ -8,6 +8,10 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     case ecdsaHash160 = 2
     case bip13ScriptHash = 3
     case eddsa25519Hash160 = 4
+    /// Post-quantum ML-DSA-65 (FIPS 204). The full 1,952-byte public key is
+    /// stored; the private key is the 32-byte seed the key pair expands from.
+    /// The wallet cannot derive or sign with this type yet.
+    case mlDsa65 = 5
 
     public var name: String {
         switch self {
@@ -16,6 +20,7 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
         case .ecdsaHash160: return "ECDSA Hash160"
         case .bip13ScriptHash: return "BIP13 Script Hash"
         case .eddsa25519Hash160: return "EdDSA 25519 Hash160"
+        case .mlDsa65: return "ML-DSA-65"
         }
     }
 
