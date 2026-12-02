@@ -211,6 +211,9 @@ pub enum IdentityCreationKeysError {
     /// It signs the identity-creation transition.
     #[error("key id 0 must be an AUTHENTICATION key at MASTER security level that can sign state transitions")]
     KeyZeroNotMasterAuthentication,
+    /// Only CRITICAL and HIGH may be omitted by request.
+    #[error("the AUTHENTICATION key requirement at {0} cannot be waived")]
+    CannotWaiveAuthenticationLevel(SecurityLevel),
     /// The key set has no AUTHENTICATION key that can sign at this security level.
     #[error("a new identity must have an AUTHENTICATION key at {security_level:?} security level that can sign state transitions")]
     MissingAuthenticationKey {
@@ -257,21 +260,25 @@ fn join_consensus_errors(errors: &[ConsensusError]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentityCreationKeys {
     keys: BTreeMap<KeyID, IdentityPublicKey>,
+    policy: IdentityCreationKeyPolicy,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+struct IdentityCreationKeyPolicy(Vec<SecurityLevel>);
+
 impl IdentityCreationKeys {
-    /// Validate `keys` for a new identity: non-empty, each key under its own
-    /// id, no key disabled or expired as of the local clock, key id 0
-    /// AUTHENTICATION/MASTER, and an AUTHENTICATION key at each of MASTER,
-    /// CRITICAL and HIGH, each with a type that can sign state transitions.
-    /// Security levels are minimums
-    /// for signing, but one key AT each level is required here. Then runs
-    /// `rs-dpp`'s structure validation for identity creation at `platform_version`,
-    /// which leaves secp256k1 key data to the proof of possession made when signing.
-    pub(crate) fn new_identity(
+    fn validate(
         keys: BTreeMap<KeyID, IdentityPublicKey>,
+        policy: IdentityCreationKeyPolicy,
         platform_version: &PlatformVersion,
     ) -> Result<Self, IdentityCreationKeysError> {
+        for &level in &policy.0 {
+            if !matches!(level, SecurityLevel::CRITICAL | SecurityLevel::HIGH) {
+                return Err(IdentityCreationKeysError::CannotWaiveAuthenticationLevel(
+                    level,
+                ));
+            }
+        }
         if keys.is_empty() {
             return Err(IdentityCreationKeysError::Empty);
         }
@@ -301,7 +308,7 @@ impl IdentityCreationKeys {
                     && key.security_level() == security_level
                     && key.key_type().can_sign_state_transitions()
             });
-            if !present {
+            if !present && !policy.0.contains(&security_level) {
                 return Err(IdentityCreationKeysError::MissingAuthenticationKey { security_level });
             }
         }
@@ -327,7 +334,7 @@ impl IdentityCreationKeys {
                 errors: validation.errors,
             });
         }
-        Ok(Self { keys })
+        Ok(Self { keys, policy })
     }
 
     /// Revalidate at a stable version shared by preflight and submission.
@@ -336,7 +343,7 @@ impl IdentityCreationKeys {
         sdk: &dash_sdk::Sdk,
     ) -> Result<(dash_sdk::Sdk, Self), IdentityCreationKeysError> {
         let operation = sdk.clone_with_pinned_version();
-        let keys = Self::new_identity(self.keys, operation.version())?;
+        let keys = Self::validate(self.keys, self.policy, operation.version())?;
         Ok((operation, keys))
     }
 
@@ -471,14 +478,24 @@ impl IdentityWallet {
         &self,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
     ) -> Result<IdentityCreationKeys, PlatformWalletError> {
-        match IdentityCreationKeys::new_identity(keys.clone(), self.sdk.version()) {
+        self.prepare_creation_keys(keys, &[]).await
+    }
+
+    pub(super) async fn prepare_creation_keys(
+        &self,
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        allow_missing_levels: &[SecurityLevel],
+    ) -> Result<IdentityCreationKeys, PlatformWalletError> {
+        let policy = IdentityCreationKeyPolicy(allow_missing_levels.to_vec());
+        match IdentityCreationKeys::validate(keys.clone(), policy.clone(), self.sdk.version()) {
             Err(IdentityCreationKeysError::InactiveKeyFormat {
                 protocol_version,
                 active_range,
             }) if protocol_version < *active_range.start() => {
                 self.sdk.refresh_protocol_version().await?;
-                Ok(IdentityCreationKeys::new_identity(
+                Ok(IdentityCreationKeys::validate(
                     keys,
+                    policy,
                     self.sdk.version(),
                 )?)
             }
@@ -532,6 +549,16 @@ impl IdentityWallet {
             _ => None,
         };
         apply_identity_create_floor(funding, required_duffs, existing_lock_amount_duffs)
+    }
+}
+
+#[cfg(test)]
+impl IdentityCreationKeys {
+    pub(crate) fn new_identity(
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, IdentityCreationKeysError> {
+        Self::validate(keys, IdentityCreationKeyPolicy::default(), platform_version)
     }
 }
 
@@ -905,7 +932,14 @@ mod tests {
                     key(id, key_type, Purpose::AUTHENTICATION, level),
                 );
                 // Exercise write-path revalidation even if construction was bypassed.
-                assert_stale_keys_refused_at_write(&wallet, IdentityCreationKeys { keys }).await;
+                assert_stale_keys_refused_at_write(
+                    &wallet,
+                    IdentityCreationKeys {
+                        keys,
+                        policy: IdentityCreationKeyPolicy::default(),
+                    },
+                )
+                .await;
             }
         }
     }
@@ -1198,6 +1232,7 @@ mod tests {
         // A key set can expire after it has passed the factory pre-flight.
         let keys = IdentityCreationKeys {
             keys: keys_with_expiring_high_key(Some(0)),
+            policy: IdentityCreationKeyPolicy::default(),
         };
         let error = wallet
             .identity()
@@ -1892,6 +1927,189 @@ mod tests {
             )
             .await
             .expect_err("below the minimum for its keys")
+    }
+
+    async fn refused_custom_registration(
+        wallet: &PlatformWallet,
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        allow_missing_levels: &[SecurityLevel],
+    ) -> PlatformWalletError {
+        wallet
+            .identity()
+            .register_identity_with_funding_and_custom_keys(
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs: 1,
+                    account_index: 0,
+                },
+                0,
+                keys,
+                allow_missing_levels,
+                &UnreachableSigner,
+                &UnreachableSigner,
+                None,
+            )
+            .await
+            .expect_err("the test must stop before building a lock")
+    }
+
+    #[tokio::test]
+    async fn should_waive_only_the_listed_custom_authentication_levels() {
+        use SecurityLevel::{CRITICAL, HIGH};
+
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+        keys.remove(&2);
+        for (missing_ids, allowed) in [(&[][..], &[HIGH][..]), (&[1][..], &[HIGH, CRITICAL][..])] {
+            let mut keys = keys.clone();
+            for id in missing_ids {
+                keys.remove(id);
+            }
+            let error = refused_custom_registration(&wallet, keys, allowed).await;
+            assert!(
+                matches!(
+                    error,
+                    PlatformWalletError::AssetLockInsufficientFunds { available: 1, .. }
+                ),
+                "{error:?}"
+            );
+        }
+
+        keys.remove(&1);
+        let error = refused_custom_registration(&wallet, keys, &[HIGH]).await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::MissingAuthenticationKey {
+                        security_level: CRITICAL
+                    }
+                )
+            ),
+            "{error:?}"
+        );
+        assert!(wallet.asset_locks().list_tracked_locks().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_master_waiver_for_custom_registration() {
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        let keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+        let error = refused_custom_registration(&wallet, keys, &[SecurityLevel::MASTER]).await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::CannotWaiveAuthenticationLevel(
+                        SecurityLevel::MASTER
+                    )
+                )
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_keep_other_creation_checks_for_custom_registration() {
+        use SecurityLevel::{CRITICAL, HIGH, MASTER};
+
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+        keys.remove(&2);
+
+        let bad_zero = with_key(
+            keys.clone(),
+            key(
+                0,
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                CRITICAL,
+            ),
+        );
+        let error = refused_custom_registration(&wallet, bad_zero, &[HIGH]).await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::KeyZeroNotMasterAuthentication
+                )
+            ),
+            "{error:?}"
+        );
+
+        let mut disabled = keys.clone();
+        disabled
+            .get_mut(&1)
+            .expect("critical key")
+            .set_disabled_at(1);
+        let error = refused_custom_registration(&wallet, disabled, &[HIGH, CRITICAL]).await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::DisabledKey {
+                    key_id: 1
+                })
+            ),
+            "{error:?}"
+        );
+
+        let error =
+            refused_custom_registration(&wallet, keys_with_expiring_high_key(Some(0)), &[HIGH])
+                .await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
+                    key_id: 2
+                })
+            ),
+            "{error:?}"
+        );
+
+        let two_masters = with_key(
+            keys,
+            key(4, KeyType::ECDSA_SECP256K1, Purpose::AUTHENTICATION, MASTER),
+        );
+        let error = refused_custom_registration(&wallet, two_masters, &[HIGH]).await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::StructureRefused { .. }
+                )
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_keep_key_format_activation_for_custom_registration() {
+        let version = PlatformVersion::get(13).expect("protocol version 13");
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(version)
+            .build()
+            .expect("mock SDK");
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with_sdk(Arc::new(sdk), Arc::new(NoopTestPersister)).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+
+        let mut keys = keys_with_expiring_high_key(None);
+        keys.remove(&1);
+        let error = refused_custom_registration(&wallet, keys, &[SecurityLevel::CRITICAL]).await;
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::InactiveKeyFormat {
+                        protocol_version: 13,
+                        ..
+                    }
+                )
+            ),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

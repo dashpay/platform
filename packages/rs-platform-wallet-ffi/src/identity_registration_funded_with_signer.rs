@@ -15,7 +15,10 @@
 //!   crosses the FFI boundary as raw bytes — see
 //!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`].
 
+use std::slice;
+
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
 use platform_wallet::AssetLockFunding;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
@@ -77,8 +80,10 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
     catch_funding_panic("funded identity registration", || {
         platform_wallet_register_identity_with_funding_signer_inner(
             wallet_handle,
-            amount_duffs,
-            account_index,
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs,
+                account_index,
+            },
             identity_index,
             identity_pubkeys,
             identity_pubkeys_count,
@@ -86,6 +91,76 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
             core_signer_handle,
             out_identity_id,
             out_identity_handle,
+            Vec::new(),
+        )
+    })
+}
+
+/// Register caller-built keys. A non-null `out_point` selects a tracked lock
+/// instead of wallet balance, ignoring `amount_duffs` and `account_index`.
+///
+/// # Safety
+/// See [`platform_wallet_register_identity_with_funding_signer`]. A non-null `out_point`
+/// must be readable. The level array holds `allow_missing_levels_count` DPP
+/// security-level bytes and may be null when the count is zero.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_custom_keys_signer(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    account_index: u32,
+    out_point: *const OutPointFFI,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    allow_missing_levels: *const u8,
+    allow_missing_levels_count: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    catch_funding_panic("custom-key funded identity registration", || {
+        if allow_missing_levels_count > SecurityLevel::full_range().len() {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                "allow_missing_levels_count exceeds the number of security levels",
+            );
+        }
+        let bytes = if allow_missing_levels_count == 0 {
+            &[]
+        } else {
+            check_ptr!(allow_missing_levels);
+            slice::from_raw_parts(allow_missing_levels, allow_missing_levels_count)
+        };
+        let levels = bytes
+            .iter()
+            .copied()
+            .map(SecurityLevel::try_from)
+            .collect::<Result<_, _>>();
+        let levels =
+            unwrap_result_or_return!(levels.map_err(|error| PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("allow_missing_levels: {error}"),
+            )));
+        let funding = match out_point.as_ref() {
+            Some(out_point) => existing_asset_lock_funding(out_point.into(), false),
+            None => AssetLockFunding::FromWalletBalance {
+                amount_duffs,
+                account_index,
+            },
+        };
+        platform_wallet_register_identity_with_funding_signer_inner(
+            wallet_handle,
+            funding,
+            identity_index,
+            identity_pubkeys,
+            identity_pubkeys_count,
+            signer_handle,
+            core_signer_handle,
+            out_identity_id,
+            out_identity_handle,
+            levels,
         )
     })
 }
@@ -100,8 +175,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 #[allow(clippy::too_many_arguments)]
 unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     wallet_handle: Handle,
-    amount_duffs: u64,
-    account_index: u32,
+    funding: AssetLockFunding,
     identity_index: u32,
     identity_pubkeys: *const IdentityPubkeyFFI,
     identity_pubkeys_count: usize,
@@ -109,6 +183,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
+    allow_missing_levels: Vec<SecurityLevel>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -122,18 +197,10 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
         );
     }
 
-    let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
-        Ok(m) => m,
-        Err(e) => return e,
-    };
-    // The creation pre-flight runs before either signer is touched.
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        block_on_worker(async move { identity_wallet.identity_creation_keys(keys_map).await })
-    });
-    let result = unwrap_option_or_return!(option);
-    let keys = unwrap_result_or_return!(result);
-
+    let keys_map = unwrap_result_or_return!(decode_identity_pubkeys(
+        identity_pubkeys,
+        identity_pubkeys_count
+    ));
     // Round-trip both handles through `usize` so the spawned future's
     // capture is `Send + 'static` — same pattern used by the existing
     // address-signer FFI (raw pointers are `!Send`, `usize` isn't).
@@ -160,13 +227,11 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
                 )
             };
             identity_wallet
-                .register_identity_with_funding(
-                    AssetLockFunding::FromWalletBalance {
-                        amount_duffs,
-                        account_index,
-                    },
+                .register_identity_with_funding_and_custom_keys(
+                    funding,
                     identity_index,
-                    keys,
+                    keys_map,
+                    &allow_missing_levels,
                     identity_signer,
                     &asset_lock_signer,
                     None,
@@ -570,6 +635,7 @@ mod creation_keys_wiring_tests {
     use super::*;
     use std::ffi::CStr;
     use std::ptr::{self, NonNull};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use dpp::ProtocolError;
     use platform_wallet::{
@@ -635,7 +701,9 @@ mod creation_keys_wiring_tests {
     fn should_refuse_a_wallet_funded_registration_without_a_high_key_before_signing() {
         let (_manager, wallet) = live_wallet_handle();
         let rows = rows_without(2);
-        let (signer, core_signer) = dangling_signers();
+        let resolver_calls = AtomicUsize::new(0);
+        let signers = test_signers(&resolver_calls);
+        let (signer, core_signer) = (signers.identity, signers.core);
         let mut out_id = [0u8; 32];
         let mut out_handle: Handle = 0;
         let (code, message) = take(unsafe {
@@ -654,6 +722,142 @@ mod creation_keys_wiring_tests {
         });
         assert_eq!(code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
         assert!(message.contains("HIGH"), "unexpected message: {message}");
+    }
+
+    struct TestSigners<'a> {
+        identity: *mut SignerHandle,
+        core: *mut MnemonicResolverHandle,
+        _resolver_calls: &'a AtomicUsize,
+    }
+
+    impl Drop for TestSigners<'_> {
+        fn drop(&mut self) {
+            use rs_sdk_ffi::{dash_sdk_mnemonic_resolver_destroy, dash_sdk_signer_destroy};
+            unsafe {
+                dash_sdk_mnemonic_resolver_destroy(self.core);
+                dash_sdk_signer_destroy(self.identity);
+            }
+        }
+    }
+
+    fn test_signers(resolver_calls: &AtomicUsize) -> TestSigners<'_> {
+        use rs_sdk_ffi::{
+            dash_sdk_mnemonic_resolver_create, dash_sdk_signer_create_from_private_key, FFINetwork,
+        };
+        use std::ffi::{c_char, c_void};
+
+        unsafe extern "C" fn resolve(
+            ctx: *const c_void,
+            _wallet_id: *const u8,
+            _out: *mut c_char,
+            _capacity: usize,
+            _len: *mut usize,
+        ) -> i32 {
+            (*ctx.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+            -1
+        }
+        unsafe extern "C" fn destroy(_ctx: *mut c_void) {}
+
+        let signer = unsafe {
+            dash_sdk_signer_create_from_private_key([7u8; 32].as_ptr(), 32, FFINetwork::Testnet)
+        };
+        assert!(signer.error.is_null());
+        let signer = signer.data.cast::<SignerHandle>();
+        let core_signer = unsafe {
+            dash_sdk_mnemonic_resolver_create(
+                ptr::from_ref(resolver_calls).cast_mut().cast(),
+                resolve,
+                destroy,
+            )
+        };
+        TestSigners {
+            identity: signer,
+            core: core_signer,
+            _resolver_calls: resolver_calls,
+        }
+    }
+
+    #[test]
+    fn should_check_custom_security_levels_before_building_an_asset_lock() {
+        let (_manager, wallet) = live_wallet_handle();
+        let other_key = [0x03; 33];
+        let mut rows = rows_without(2);
+        rows.retain(|row| row.key_id != 3);
+        rows[1].pubkey_bytes = other_key.as_ptr();
+
+        let resolver_calls = AtomicUsize::new(0);
+        let signers = test_signers(&resolver_calls);
+        let (signer, core_signer) = (signers.identity, signers.core);
+        let invoke = |out_point: *const OutPointFFI, levels: *const u8, len: usize| {
+            let mut out_id = [0xAA; 32];
+            let mut out_handle: Handle = 0;
+            let result = take(unsafe {
+                platform_wallet_register_identity_with_custom_keys_signer(
+                    wallet,
+                    1,
+                    0,
+                    out_point,
+                    0,
+                    rows.as_ptr(),
+                    rows.len(),
+                    levels,
+                    len,
+                    signer,
+                    core_signer,
+                    &mut out_id,
+                    &mut out_handle,
+                )
+            });
+            assert_eq!(out_id, [0xAA; 32]);
+            assert_eq!(out_handle, 0);
+            result
+        };
+
+        let high = [SecurityLevel::HIGH as u8];
+        let allow_high = invoke(ptr::null(), high.as_ptr(), high.len());
+        let allow_none = invoke(ptr::null(), ptr::null(), 0);
+        let null = invoke(ptr::null(), ptr::null(), 1);
+        let invalid = invoke(ptr::null(), [u8::MAX].as_ptr(), 1);
+        let oversized = invoke(ptr::null(), high.as_ptr(), usize::MAX);
+        let master = invoke(ptr::null(), [SecurityLevel::MASTER as u8].as_ptr(), 1);
+        let out_point = OutPointFFI {
+            txid: [7; 32],
+            vout: 0,
+        };
+        let resume = invoke(&out_point, high.as_ptr(), high.len());
+        assert_eq!(
+            resume.0,
+            PlatformWalletFFIResultCode::ErrorAssetLockNotTracked,
+            "{resume:?}"
+        );
+        assert_eq!(
+            allow_high.0,
+            PlatformWalletFFIResultCode::ErrorAssetLockInsufficientFunds,
+            "{allow_high:?}"
+        );
+        assert!(allow_high.1.contains("available 1 duffs"), "{allow_high:?}");
+        assert_eq!(
+            allow_none.0,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert!(allow_none.1.contains("HIGH"), "{allow_none:?}");
+        assert_eq!(null.0, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(
+            invalid.0,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert!(invalid.1.contains("allow_missing_levels"), "{invalid:?}");
+        assert_eq!(
+            oversized.0,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert!(
+            oversized.1.contains("allow_missing_levels_count"),
+            "{oversized:?}"
+        );
+        assert_eq!(master.0, PlatformWalletFFIResultCode::ErrorInvalidParameter);
+        assert!(master.1.contains("MASTER"), "{master:?}");
+        assert_eq!(resolver_calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -691,7 +895,9 @@ mod creation_keys_wiring_tests {
     fn should_refuse_a_wallet_funded_registration_platform_would_refuse_before_any_funding() {
         let (_manager, wallet) = live_wallet_handle();
         let rows = rows_with_two_master_keys();
-        let (signer, core_signer) = dangling_signers();
+        let resolver_calls = AtomicUsize::new(0);
+        let signers = test_signers(&resolver_calls);
+        let (signer, core_signer) = (signers.identity, signers.core);
         let mut out_id = [0u8; 32];
         let mut out_handle: Handle = 0;
         assert_refused_for_two_master_keys(unsafe {
@@ -739,7 +945,9 @@ mod creation_keys_wiring_tests {
     #[test]
     fn should_report_an_unknown_wallet_handle_before_the_key_set() {
         let rows = rows_with_two_master_keys();
-        let (signer, core_signer) = dangling_signers();
+        let resolver_calls = AtomicUsize::new(0);
+        let signers = test_signers(&resolver_calls);
+        let (signer, core_signer) = (signers.identity, signers.core);
         let mut out_id = [0u8; 32];
         let mut out_handle: Handle = 0;
         let (code, _) = take(unsafe {

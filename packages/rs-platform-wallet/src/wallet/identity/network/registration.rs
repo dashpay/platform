@@ -56,13 +56,16 @@
 //! [`consume_asset_lock`](crate::wallet::asset_lock::manager::AssetLockManager::consume_asset_lock)
 //! — once Platform finally accepts the submission.
 
+use std::collections::BTreeMap;
+
 use dashcore::OutPoint;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{IdentityPublicKey, KeyID, SecurityLevel};
 use dpp::prelude::Identifier;
+use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use dash_sdk::platform::transition::put_identity::PutIdentity;
@@ -84,9 +87,29 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 impl IdentityWallet {
+    /// Register caller-built keys with explicit CRITICAL or HIGH omissions.
+    /// The allowance stays with the keys through operation-time validation.
+    #[expect(clippy::too_many_arguments, reason = "explicit key allowance")]
+    pub async fn register_identity_with_funding_and_custom_keys(
+        &self,
+        funding: AssetLockFunding,
+        index: u32,
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        allow_missing_levels: &[SecurityLevel],
+        signer: &impl Signer<IdentityPublicKey>,
+        core_signer: &(impl ExtendedPubKeySigner + Send + Sync),
+        settings: Option<PutSettings>,
+    ) -> Result<Identity, PlatformWalletError> {
+        let keys = self
+            .prepare_creation_keys(keys, allow_missing_levels)
+            .await?;
+        self.register_identity_with_funding(funding, index, keys, signer, core_signer, settings)
+            .await
+    }
+
     /// Register a new asset-lock-funded identity on Platform.
     ///
-    /// Single entry point for every register-with-asset-lock case:
+    /// Uses the default wallet key requirements for asset-lock funding:
     ///
     /// 1. Pre-flight — `keys` passed [`Self::identity_creation_keys`]
     ///    (an AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, with
