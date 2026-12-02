@@ -76,12 +76,17 @@ fn refused_below_the_actor(contract: serde_json::Value, fragment: &str) {
 /// A permanent `member` type, and a `post` whose `memberId` refers to a member under
 /// `where_value`.
 fn member_contract(where_value: serde_json::Value) -> serde_json::Value {
-    let mut member_id = identifier(0);
-    member_id["refersTo"] = json!({
+    member_contract_referring(json!({
         "type": "permanentDocument",
         "documentType": "member",
         "where": where_value
-    });
+    }))
+}
+
+/// A permanent `member` type, and a `post` whose `memberId` carries `refers_to`.
+fn member_contract_referring(refers_to: serde_json::Value) -> serde_json::Value {
+    let mut member_id = identifier(0);
+    member_id["refersTo"] = refers_to;
     json!({
         "$formatVersion": "1",
         "id": Identifier::from(CONTRACT_ID).to_string(Encoding::Base58),
@@ -283,4 +288,66 @@ fn should_exempt_the_actor_gate_beside_a_find_by_function_on_a_mutable_type() {
     };
     registered_with_the_actor(with_gate("$ownerId")).expect("the shipped spelling registers");
     registered_with_the_actor(with_gate(ACTOR_ID)).expect("the actor's spelling registers alike");
+}
+
+/// Inside an expression each operand keeps the writer as written: one gated on `$ownerId` holds
+/// the writer's slot, one gated on `$actorId` the actor's, at whatever depth it sits.
+#[test]
+fn should_read_the_actor_in_the_operand_that_names_it() {
+    let member = |where_value: serde_json::Value| json!({ "type": "permanentDocument", "documentType": "member", "where": where_value });
+    let contract = registered_with_the_actor(member_contract_referring(json!({
+        "anyOf": [
+            member(json!({ "identityId": "$ownerId" })),
+            {
+                "allOf": [
+                    member(json!({ "invitedBy": ACTOR_ID })),
+                    member(json!({ "delegates": { "contains": ACTOR_ID } }))
+                ]
+            }
+        ]
+    })))
+    .expect("expected the expression to register");
+    let post = contract.document_type_for_name("post").expect("the post");
+    let property = post
+        .flattened_properties()
+        .get("memberId")
+        .expect("memberId");
+    let DocumentPropertyType::IdentifierWithReference(target) = &property.property_type else {
+        panic!("a reference: {property:?}");
+    };
+    let leaves = target.leaves_with_paths();
+    let agreement = |at: &str| {
+        let (_, leaf) = leaves
+            .iter()
+            .find(|(path, _)| path == at)
+            .unwrap_or_else(|| panic!("a leaf at {at}: {leaves:?}"));
+        let declaration = leaf
+            .as_any_document_reference()
+            .expect("a document reference");
+        (
+            declaration.property_agreement.clone(),
+            declaration.where_conditions.clone(),
+        )
+    };
+    assert_eq!(
+        agreement("anyOf[0]").0,
+        BTreeMap::from([("$ownerId".to_string(), "identityId".to_string())])
+    );
+    assert_eq!(
+        agreement("anyOf[1].allOf[0]").0,
+        BTreeMap::from([(ACTOR_ID.to_string(), "invitedBy".to_string())])
+    );
+    assert_eq!(
+        agreement("anyOf[1].allOf[1]").1.get("delegates"),
+        Some(&WhereCondition::Contains(WhereContainsBound::Actor))
+    );
+}
+
+/// Two equalities naming the actor name the writer twice, refused in the author's spelling.
+#[test]
+fn should_refuse_a_where_naming_the_actor_in_two_equalities() {
+    refused_with_the_actor(
+        member_contract(json!({ "identityId": ACTOR_ID, "invitedBy": ACTOR_ID })),
+        "names the writer twice",
+    );
 }

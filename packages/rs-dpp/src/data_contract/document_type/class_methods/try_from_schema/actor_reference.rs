@@ -12,8 +12,8 @@
 //! of versions 0 and 1 are left as they are: they keep refusing `"$actorId"` as a system
 //! property no reference reads.
 //!
-//! A `where` naming the writer by both names as equalities names one identity twice, and is
-//! refused. `"$actorId"` as the operand of a `containsAll` or an ordering is refused as version
+//! A `where` naming the writer twice as equalities, by both names or as the actor twice, names
+//! one identity twice, and is refused. `"$actorId"` as the operand of a `containsAll` or an ordering is refused as version
 //! 1 refuses `"$ownerId"` there: the actor is one identifier, which no list holds all of and no
 //! ordering compares.
 
@@ -192,6 +192,13 @@ fn rewrite_leaf(entries: &mut [(Value, Value)]) -> Result<LeafActorReads, DataCo
         for (key, value) in where_entries.iter_mut() {
             let key = key.as_text().unwrap_or_default().to_string();
             if is_text(value, ACTOR_ID) {
+                if let Some(first) = &reads.where_equality {
+                    return Err(refused(format!(
+                        "refersTo where \"{first}\" and \"{key}\" both compare the found \
+                         document with \"{ACTOR_ID}\", which names the writer twice: compare the \
+                         writer once"
+                    )));
+                }
                 if names_the_owner_as_writer {
                     return Err(refused(format!(
                         "refersTo where \"{key}\" compares the found document with \
@@ -237,22 +244,34 @@ fn rewrite_leaf(entries: &mut [(Value, Value)]) -> Result<LeafActorReads, DataCo
 
 impl ActorReads {
     /// `target`, version 1's reading of the rewritten declaration, with the actor in every
-    /// place the declaration named it.
+    /// place the declaration named it. Every leaf the declaration named the actor in must be a
+    /// leaf of `target` at the same path: one left unvisited would keep the writer where the
+    /// author wrote the actor, so it is refused, as a place version 1 reads no writer is.
     pub(super) fn restore(
         &self,
         target: DocumentPropertyReferenceTarget,
     ) -> Result<DocumentPropertyReferenceTarget, DataContractError> {
-        self.restore_at(target, String::new())
+        let mut unvisited: BTreeSet<&str> = self.leaves.keys().map(String::as_str).collect();
+        let restored = self.restore_at(target, String::new(), &mut unvisited)?;
+        if unvisited.is_empty() {
+            Ok(restored)
+        } else {
+            Err(no_writer_read())
+        }
     }
 
-    fn restore_at(
-        &self,
+    fn restore_at<'a>(
+        &'a self,
         target: DocumentPropertyReferenceTarget,
         path: String,
+        unvisited: &mut BTreeSet<&'a str>,
     ) -> Result<DocumentPropertyReferenceTarget, DataContractError> {
         let Some((combinator, operands)) = target.combinator() else {
-            return match self.leaves.get(&path) {
-                Some(reads) => reads.restore(target),
+            return match self.leaves.get_key_value(&path) {
+                Some((recorded, reads)) => {
+                    unvisited.remove(recorded.as_str());
+                    reads.restore(target)
+                }
                 None => Ok(target),
             };
         };
@@ -263,7 +282,11 @@ impl ActorReads {
             .iter()
             .enumerate()
             .map(|(index, operand)| {
-                self.restore_at(operand.clone(), format!("{path}{separator}{name}[{index}]"))
+                self.restore_at(
+                    operand.clone(),
+                    format!("{path}{separator}{name}[{index}]"),
+                    unvisited,
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         let operands = ReferenceOperands::new(operands);
@@ -396,4 +419,40 @@ fn no_writer_read() -> DataContractError {
         "refersTo reads \"{ACTOR_ID}\" where the reference reads no writer: it names the \
          identity signing the transition only where \"{OWNER_ID}\" may name the writer"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_value::platform_value;
+
+    /// A leaf the declaration named the actor in, missing from the reading it is restored into,
+    /// is refused: the writer is never kept where the author wrote the actor.
+    #[test]
+    fn should_refuse_a_reading_missing_a_leaf_that_named_the_actor() {
+        let declaration = platform_value!({
+            "anyOf": [
+                { "type": "identity" },
+                {
+                    "type": "permanentDocument",
+                    "documentType": "member",
+                    "where": { "invitedBy": ACTOR_ID }
+                }
+            ]
+        });
+        let (_, reads) = actor_read_as_writer(&declaration)
+            .expect("the declaration rewrites")
+            .expect("it reads the actor");
+        // A reading with the expression's operands at other paths: here, one leaf
+        let reading = DocumentPropertyReferenceTarget::PermanentDocument {
+            contract_id: None,
+            document_type_name: "member".to_string(),
+            property_agreement: BTreeMap::from([(OWNER_ID.to_string(), "invitedBy".to_string())]),
+            where_conditions: BTreeMap::new(),
+        };
+        let refusal = reads
+            .restore(reading)
+            .expect_err("expected the unvisited leaf to be refused");
+        assert!(refusal.to_string().contains(ACTOR_ID), "{refusal}");
+    }
 }
