@@ -592,6 +592,48 @@ fn should_refuse_the_owner_as_the_writer_of_a_reference_on_a_permission_type() {
                     }
                 }),
             ),
+            // The writer as a param of a chooseFirst validWhen
+            {
+                let mut contract = dpns_like();
+                let creator = &mut contract["documentSchemas"]["domain"]["creatorRefersTo"];
+                creator["constraints"]["chooseFirst"]["validWhen"]["ownerNameHash"]["params"][0] =
+                    json!(writer);
+                contract
+            },
+            // In an operand of an expression, each found by the referring value
+            with_subject_reference(
+                json!({
+                    "anyOf": [
+                        {
+                            "type": "deletableDocument",
+                            "documentType": "profile",
+                            "findBy": { "identityId": "." },
+                            "where": { "$ownerId": writer }
+                        },
+                        {
+                            "type": "deletableDocument",
+                            "documentType": "profile",
+                            "findBy": { "identityId": "." },
+                            "where": { "delegates": { "contains": writer } }
+                        }
+                    ]
+                }),
+                false,
+            ),
+            // On the elements of a typed array
+            {
+                let mut contract = with_subject_reference(json!({ "type": "identity" }), false);
+                contract["documentSchemas"]["post"]["properties"]["subjectIds"] = json!({
+                    "type": "array",
+                    "items": {
+                        "type": "identifier",
+                        "refersTo": profile_by_id(json!({ "$ownerId": writer }))
+                    },
+                    "maxItems": 4,
+                    "position": 2
+                });
+                contract
+            },
         ]
     };
     for contract in with_writer("$ownerId") {
@@ -1033,29 +1075,35 @@ fn should_decide_closedness_per_leaf() {
 
 // ---- protocol versions --------------------------------------------------------------------------
 
-/// Parser generation 5 compiles the shared roles its rules name through the reference parse
-/// that reads the actor: every version selecting the generation, the mock version exercising
-/// document permissions included, selects `apply_property_reference` 2 or later, so a role
-/// never meets a table it can not be compiled under.
+/// Three places compile shared roles through the reference parse that reads the actor: parser
+/// generation 5, for the roles a type's rules name; the contract-wide permission checks
+/// (`validate_permissions`), for every declared role; and contract create's reference
+/// validation generation 1, for their leaves against state. Every version selecting any of
+/// them, the mock version exercising document permissions included, selects
+/// `apply_property_reference` 2 or later, so a role never meets a table it can not be compiled
+/// under.
 #[test]
 fn should_select_the_actor_reading_reference_parse_beside_parser_generation_5() {
+    let compiles_roles = |platform_version: &PlatformVersion| {
+        let document_types = &platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions;
+        document_types.class_method_versions.try_from_schema == 5
+            || document_types.schema.validate_permissions.is_some()
+            || platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .data_contract_reference_validation
+                == 1
+    };
     let selecting: Vec<&PlatformVersion> = PLATFORM_VERSIONS
         .iter()
         .chain([&TEST_PLATFORM_V5])
-        .filter(|platform_version| {
-            platform_version
-                .dpp
-                .contract_versions
-                .document_type_versions
-                .class_method_versions
-                .try_from_schema
-                == 5
-        })
+        .filter(|platform_version| compiles_roles(platform_version))
         .collect();
-    assert!(
-        !selecting.is_empty(),
-        "no version selects parser generation 5"
-    );
+    assert!(!selecting.is_empty(), "no version compiles roles");
     for platform_version in selecting {
         assert!(
             platform_version
