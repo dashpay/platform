@@ -380,6 +380,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)
         | E::IdentityNotFound(..)
+        | E::AmbiguousIdentityForKey(..)
         | E::IdentityBalanceUnavailable(..)
         | E::NoPrimaryIdentity
         | E::InvalidIdentityData(..)

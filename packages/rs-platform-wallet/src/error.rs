@@ -1852,6 +1852,7 @@ impl PlatformWalletError {
             | Self::WalletAlreadyExists(_)
             | Self::IdentityAlreadyExists(_)
             | Self::IdentityNotFound(_)
+            | Self::AmbiguousIdentityForKey(_)
             | Self::IdentityBalanceUnavailable(_)
             | Self::IdentityLookupFailed { .. }
             | Self::NoPrimaryIdentity
@@ -2243,6 +2244,7 @@ impl PlatformWalletError {
                 | Self::WalletAlreadyExists(_)
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
+                | Self::AmbiguousIdentityForKey(_)
                 | Self::NoPrimaryIdentity
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
@@ -3391,7 +3393,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3532,6 +3534,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::AmbiguousIdentityForKey(_) => 132,
         }
     }
 
@@ -3925,6 +3928,15 @@ mod payment_delivery_tests {
                     min: 2,
                     max: 3,
                 },
+                NotSent,
+            ),
+            (
+                E::AmbiguousIdentityForKey(AmbiguousIdentity {
+                    identity_index: 0,
+                    candidates: vec![id()],
+                    owned: Vec::new(),
+                    more_candidates: false,
+                }),
                 NotSent,
             ),
             (
