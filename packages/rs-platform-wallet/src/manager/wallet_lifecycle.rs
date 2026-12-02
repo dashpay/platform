@@ -492,7 +492,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         retained_markers,
                     )
                 }
-                Err(e) => {
+                Err(PlatformWalletError::PersisterLoad(e)) => {
                     tracing::error!(
                         wallet_id = %hex::encode(registration_wallet_id),
                         transient = e.is_transient(),
@@ -500,8 +500,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         "failed to load persisted wallet state; \
                          registration aborted before the wallet was registered"
                     );
-                    return Err(PlatformWalletError::from_load_failure(e));
+                    return Err(PlatformWalletError::PersisterLoad(e));
                 }
+                Err(e) => return Err(e),
             };
 
         // Insert into WalletManager. A duplicate (same network-scoped

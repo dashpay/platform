@@ -2084,6 +2084,9 @@ impl PlatformWalletFFIResult {
                     },
                 ..
             } => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+            PlatformWalletError::Sdk(dash_sdk::Error::Cancelled(_)) => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
             // Every other SDK and token operation failure: the arms above
             // take only the shapes with a code of their own.
             PlatformWalletError::Sdk(_) | PlatformWalletError::TokenOperationFailed { .. } => {

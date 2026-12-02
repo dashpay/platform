@@ -94,7 +94,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 // Debug, not Display: it carries the real cause (e.g. a
                 // bincode decode failure) rather than flattening the chain.
                 tracing::debug!(error = ?e, "persister load failed during rehydration");
-                return Err(PlatformWalletError::from_load_failure(e));
+                return Err(e);
             }
         };
         let ClientStartState {
@@ -465,7 +465,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     let current = match self.load_persisted_state().await {
                         Ok(mut state) => state.wallets.remove(&expected_wallet_id),
                         Err(e) => {
-                            load_error = Some(PlatformWalletError::from_load_failure(e));
+                            load_error = Some(e);
                             break 'load;
                         }
                     };

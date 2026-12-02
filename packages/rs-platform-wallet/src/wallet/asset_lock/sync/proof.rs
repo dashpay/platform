@@ -1483,11 +1483,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::panic::AssertUnwindSafe;
     use std::sync::{Arc, Mutex};
 
     use dashcore::blockdata::transaction::Transaction;
     use dashcore::ephemerealdata::instant_lock::InstantLock;
     use dashcore::TxIn;
+    use futures::FutureExt;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
@@ -1904,13 +1906,21 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "test finality storage panic")]
-    async fn should_propagate_a_panic_from_the_blocking_finality_read() {
+    async fn should_release_the_count_and_propagate_a_blocking_persister_read_panic() {
         let storage = Arc::new(FakeRecordStore::with_records([]));
         *storage.before_read.lock().unwrap() =
             Some(Box::new(|| panic!("test finality storage panic")));
         let persister = wallet_persister(storage);
-        let _ = read_finality_record(None, &persister, OutPoint::null()).await;
+        let tracker = persister.blocking_reads.lock().clone();
+        let panic = AssertUnwindSafe(read_finality_record(None, &persister, OutPoint::null()))
+            .catch_unwind()
+            .await
+            .expect_err("blocking read must propagate the panic");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"test finality storage panic")
+        );
+        assert!(tracker.is_empty());
     }
 
     #[tokio::test]
@@ -4102,6 +4112,39 @@ mod chain_lock_wait_tests {
             assert_eq!(row.status, status);
             assert_eq!(row.proof, Some(proof));
         }
+    }
+
+    #[tokio::test]
+    async fn should_keep_the_instant_proof_when_a_blocking_persister_read_is_refused() {
+        let ctx = ctx_with_persister(instant_send_context(), Network::Testnet, None, |_| {
+            let store = FakeRecordStore::with_records([]);
+            *store.before_read.lock().unwrap() =
+                Some(Box::new(|| panic!("refused read entered the persister")));
+            Arc::new(store)
+        })
+        .await;
+        ctx.wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&ctx.wallet_id)
+            .unwrap()
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .transactions_mut()
+            .remove(&ctx.out_point.txid)
+            .unwrap();
+        ctx.manager.persister.blocking_reads.lock().close();
+
+        assert_eq!(
+            ctx.manager
+                .validate_or_upgrade_proof(ctx.instant_proof.clone(), 0, &ctx.out_point)
+                .await
+                .unwrap(),
+            ctx.instant_proof
+        );
     }
 
     #[tokio::test]
