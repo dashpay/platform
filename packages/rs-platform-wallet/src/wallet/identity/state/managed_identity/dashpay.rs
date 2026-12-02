@@ -117,8 +117,9 @@ pub struct DashPayState {
     /// launch, for the signer-backed drain to rebuild from the stored incoming
     /// request: a channel broken under an earlier rule (a key disabled since
     /// the request was sent) recovers without a new request, and the drain
-    /// clears the flag only once the account registers. In memory only, so a
-    /// channel that stays broken costs one drain attempt per launch.
+    /// clears the flag only once the account registers. Only a channel whose
+    /// external account neither account map holds is queued. In memory only,
+    /// so a channel that stays broken costs one drain attempt per launch.
     pub(super) broken_channels_requeued: BTreeSet<Identifier>,
 
     /// Incremental-sync high-water marks (`$createdAt` ms of the newest

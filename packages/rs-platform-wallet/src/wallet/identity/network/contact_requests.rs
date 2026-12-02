@@ -4790,7 +4790,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///   permanent-fault marked broken but that a successful re-register (via
     ///   the drain or a user re-accept) proves is usable again — otherwise the
     ///   UI reports "broken" and blocks sending, since a broken channel is
-    ///   only queued again once per launch (F12).
+    ///   queued again at most once per launch, and only while its account is
+    ///   absent (F12).
     ///
     /// Idempotent (skips the persist when nothing changed). Takes its own
     /// write guard; the caller must hold no wallet-manager guard.
@@ -5576,8 +5577,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(RegisterExternalError::into_inner)?;
 
         // Stamp the rotation self-heal marker and clear any stale
-        // broken-channel flag (a user re-accept of a healed channel must stop
-        // reporting broken — the sweep never re-registers broken contacts).
+        // broken-channel flag (a user re-accept that builds the account must
+        // stop reporting broken — the sweep retries a broken contact only
+        // while its account is absent).
         // ONLY when the account was actually (re)built from this request's
         // payload: an `AlreadyExisted` no-op may have hit a row built from a
         // PRE-rotation xpub (the account key ignores `account_reference`), and

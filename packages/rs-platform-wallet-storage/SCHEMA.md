@@ -601,7 +601,8 @@ columns (`alias`, `note`, `is_hidden`, `accepted_accounts`,
 bincode-encoded `Vec<u32>`.
 `payment_channel_broken` is nullable and read as false when NULL; it is set
 when external-account registration permanently fails for a contact and
-cleared on a superseding rotation.
+cleared on a superseding rotation, or by a registration that builds the
+account from the current request.
 
 A request is stored one column per `ContactRequest` field, as
 `outgoing_<field>` and `incoming_<field>` (V024). All of a side's columns are
@@ -621,8 +622,9 @@ derives them and does not need them stored: `contact_account_label`,
 address decrypted from the incoming request's
 `encrypted_shielded_address`). A load restores all three as absent. A
 contact sweep that has the signer rebuilds the external account of a contact
-it is eligible to rebuild (not one whose payment channel is marked broken)
-and derives them again; the shielded address comes back only if the request
+it is eligible to rebuild (one whose payment channel is marked broken only
+while neither account map holds its account, at most once per launch) and
+derives them again; the shielded address comes back only if the request
 carries one the wallet accepts. Until then a reloaded contact reports no
 shielded address.
 
