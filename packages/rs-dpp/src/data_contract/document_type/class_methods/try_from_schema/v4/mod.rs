@@ -19,6 +19,9 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::DocumentPropertyType;
@@ -55,7 +58,7 @@ pub(super) fn try_from_schema_generation_4(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -69,7 +72,7 @@ pub(super) fn try_from_schema_generation_4(
         name,
         schema,
         schema_defs,
-        definition,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -151,7 +154,7 @@ impl DocumentType {
     }
 
     /// The generation-4 parse for a document type built from its typed definition: `schema` and
-    /// `schema_defs` are what `definition` and the contract's definitions write back, and each
+    /// `schema_defs` are what `definition` and the contract's `definitions` write back, and each
     /// stage that has a typed reader takes its keyword from `definition` instead.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_4(
@@ -160,6 +163,7 @@ impl DocumentType {
         contract_config_version: u16,
         name: &str,
         definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
         schema: Value,
         schema_defs: Option<&BTreeMap<String, Value>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
@@ -175,7 +179,10 @@ impl DocumentType {
             name,
             schema,
             schema_defs,
-            Some(definition),
+            Some(TypedSource {
+                definition,
+                definitions,
+            }),
             token_configurations,
             data_contact_config,
             full_validation,

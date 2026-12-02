@@ -26,6 +26,9 @@ use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, PermissionFields, PermissionRule, PermissionSubject,
@@ -58,9 +61,9 @@ use super::{aggregate_state_reads, property_equality_kind, validate_property_con
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
 ///
-/// `definition` is the typed definition `schema` and `schema_defs` were written back from, when
-/// the type is built from one: generation 4's stages with a typed reader take their keyword from
-/// it. `permissions` is read from `schema` either way.
+/// `typed` is the typed definition `schema` and `schema_defs` were written back from, with the
+/// contract's typed definitions, when the type is built from one: generation 4's stages with a
+/// typed reader take what they read from it. `permissions` is read from `schema` either way.
 ///
 /// This parser is reachable only from a protocol version whose tables select it; none does
 /// yet, only the mock version exercising document permissions (`TEST_PLATFORM_V5`).
@@ -72,7 +75,7 @@ fn try_from_schema_generation_5(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -86,7 +89,7 @@ fn try_from_schema_generation_5(
         name,
         schema,
         schema_defs,
-        definition,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -146,9 +149,9 @@ impl DocumentType {
     }
 
     /// The generation-5 parse for a document type built from its typed definition: `schema` and
-    /// `schema_defs` are what `definition` and the contract's definitions write back, generation
-    /// 4's stages with a typed reader take their keyword from `definition`, and `permissions` is
-    /// read from `schema`.
+    /// `schema_defs` are what `definition` and the contract's typed `definitions` write back,
+    /// generation 4's stages with a typed reader take what they read from those, and
+    /// `permissions` is read from `schema`.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_5(
         data_contract_id: Identifier,
@@ -156,6 +159,7 @@ impl DocumentType {
         contract_config_version: u16,
         name: &str,
         definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
         schema: Value,
         schema_defs: Option<&BTreeMap<String, Value>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
@@ -171,7 +175,10 @@ impl DocumentType {
             name,
             schema,
             schema_defs,
-            Some(definition),
+            Some(TypedSource {
+                definition,
+                definitions,
+            }),
             token_configurations,
             data_contact_config,
             full_validation,

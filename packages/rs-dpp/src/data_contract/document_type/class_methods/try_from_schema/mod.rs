@@ -2,9 +2,15 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
-use crate::data_contract::document_type::class_methods::apply_required_since::apply_required_since;
+use crate::data_contract::document_type::class_methods::apply_required_since::{
+    apply_declared_required_since, apply_required_since,
+};
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
+use crate::data_contract::document_type::definition::v0::property::{
+    EncryptedFor as DefinedEncryptedFor, Property as DefinedProperty,
+};
+use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
@@ -51,6 +57,7 @@ use platform_value::btreemap_extensions::BTreeValueMapHelper;
 use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
+use typed_properties::TypedProperty;
 
 mod actor_reference;
 mod common;
@@ -58,7 +65,7 @@ mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;
 mod typed_keywords;
-mod typed_properties;
+pub(in crate::data_contract::document_type::class_methods) mod typed_properties;
 mod v0;
 mod v1;
 mod v2;
@@ -208,6 +215,17 @@ impl DocumentType {
     }
 }
 
+/// A property `insert_values` has yet to visit: the path of the object that holds it, its name,
+/// its schema, the property of the definition the schema was written from (for a document type
+/// built from one), and the `$ref` targets resolved on the way to it.
+type PropertyToVisit<'schema, 'definition> = (
+    Option<String>,
+    String,
+    &'schema Value,
+    Option<TypedProperty<'definition>>,
+    Vec<*const Value>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn insert_values(
     document_properties: &mut IndexMap<String, DocumentProperty>,
@@ -216,16 +234,20 @@ fn insert_values(
     prefix: Option<String>,
     property_key: String,
     property_value: &Value,
+    typed: Option<TypedProperty<'_>>,
     root_schema: &Value,
     config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     // Each item carries the `$ref` targets resolved on its path from the root,
-    // so a cyclic `$ref` errors instead of expanding forever.
-    let mut to_visit: Vec<(Option<String>, String, &Value, Vec<*const Value>)> =
-        vec![(prefix, property_key, property_value, Vec::new())];
+    // so a cyclic `$ref` errors instead of expanding forever. For a document type built
+    // from its definition, it carries the property of the definition beside the schema
+    // written back for it; `None` for one parsed from a schema.
+    let mut to_visit: Vec<PropertyToVisit<'_, '_>> =
+        vec![(prefix, property_key, property_value, typed, Vec::new())];
 
-    while let Some((prefix, property_key, property_value, mut ref_path)) = to_visit.pop() {
+    while let Some((prefix, property_key, property_value, mut typed, mut ref_path)) = to_visit.pop()
+    {
         let is_top_level = prefix.is_none();
         let prefixed_property_key = match prefix {
             None => property_key,
@@ -238,23 +260,42 @@ fn insert_values(
             let referenced_sub_schema = resolve_uri(root_schema, schema_ref)?;
             enter_ref(&mut ref_path, schema_ref, referenced_sub_schema)?;
 
-            inner_properties = referenced_sub_schema.to_btree_ref_string_map()?
+            let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
+            typed = typed
+                .map(|typed| typed.referred(schema_ref))
+                .transpose()?
+                .flatten();
+            inner_properties = referenced_properties;
         }
 
         let is_required = known_required.contains(&prefixed_property_key);
         let is_transient = known_transient.contains(&prefixed_property_key);
-        let required_since = apply_required_since(
-            &inner_properties,
-            is_required,
-            is_top_level,
-            platform_version,
-        )?;
+        let required_since = match typed {
+            Some(typed) => apply_declared_required_since(
+                typed.required_since(),
+                is_required,
+                is_top_level,
+                platform_version,
+            )?,
+            None => apply_required_since(
+                &inner_properties,
+                is_required,
+                is_top_level,
+                platform_version,
+            )?,
+        };
 
         let options: DocumentPropertyTypeParsingOptions = config.into();
-        let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
-        {
+        let typed_array = match typed {
+            Some(typed) => typed.typed_array(&inner_properties, &options, platform_version)?,
+            None => parse_typed_array(&inner_properties, &options, platform_version)?,
+        };
+        let property_type = match typed_array {
             Some(typed_array) => typed_array,
-            None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+            None => match typed {
+                Some(typed) => typed.property_type(&options)?,
+                None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+            },
         };
 
         match property_type {
@@ -268,17 +309,23 @@ fn insert_values(
                                 "properties must be a map".to_string(),
                             ))?;
 
-                    for (object_property_key, object_property_value) in properties.iter() {
+                    for (member_index, (object_property_key, object_property_value)) in
+                        properties.iter().enumerate()
+                    {
                         let object_property_string = object_property_key
                             .as_text()
                             .ok_or(DataContractError::KeyWrongType(
                                 "property key must be a string".to_string(),
                             ))?
                             .to_string();
+                        let typed_member = typed
+                            .map(|typed| typed.member_at(member_index, &object_property_string))
+                            .transpose()?;
                         to_visit.push((
                             Some(prefixed_property_key.clone()),
                             object_property_string,
                             object_property_value,
+                            typed_member,
                             ref_path.clone(),
                         ));
                     }
@@ -287,14 +334,44 @@ fn insert_values(
             property_type => {
                 let property_type =
                     apply_property_reference(&inner_properties, property_type, platform_version)?;
-                let property_type =
-                    apply_max_bytes(&inner_properties, property_type, platform_version)?;
-                let distinct_from =
-                    apply_distinct_from(&inner_properties, &property_type, platform_version)?;
-                let encrypted_for =
-                    apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
-                let generated_from =
-                    apply_generated_from(&inner_properties, &property_type, platform_version)?;
+                let property_type = match typed {
+                    Some(typed) => apply_declared_max_bytes(
+                        |property_type| typed.max_bytes(property_type),
+                        property_type,
+                        platform_version,
+                    )?,
+                    None => apply_max_bytes(&inner_properties, property_type, platform_version)?,
+                };
+                let distinct_from = match typed {
+                    Some(typed) => apply_declared_distinct_from(
+                        |property_type| typed.distinct_from(property_type),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => {
+                        apply_distinct_from(&inner_properties, &property_type, platform_version)?
+                    }
+                };
+                let encrypted_for = match typed {
+                    Some(typed) => apply_defined_encrypted_for(
+                        typed.encrypted_for(),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => {
+                        apply_encrypted_for(&inner_properties, &property_type, platform_version)?
+                    }
+                };
+                let generated_from = match typed {
+                    Some(typed) => apply_defined_generated_from(
+                        typed.property(),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => {
+                        apply_generated_from(&inner_properties, &property_type, platform_version)?
+                    }
+                };
                 let revealed_reference =
                     apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
                 document_properties.insert(
@@ -352,6 +429,7 @@ fn insert_values_nested(
     is_top_level: bool,
     property_key: String,
     property_value: &Value,
+    mut typed: Option<TypedProperty<'_>>,
     root_schema: &Value,
     ref_path: &mut Vec<*const Value>,
     config: &DataContractConfig,
@@ -364,24 +442,44 @@ fn insert_values_nested(
         let referenced_sub_schema = resolve_uri(root_schema, schema_ref)?;
         enter_ref(ref_path, schema_ref, referenced_sub_schema)?;
 
-        inner_properties = referenced_sub_schema.to_btree_ref_string_map()?;
+        let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
+        typed = typed
+            .map(|typed| typed.referred(schema_ref))
+            .transpose()?
+            .flatten();
+        inner_properties = referenced_properties;
     }
 
     let is_required = known_required.contains(&property_key);
 
     let is_transient = known_transient.contains(&property_key);
 
-    let required_since = apply_required_since(
-        &inner_properties,
-        is_required,
-        is_top_level,
-        platform_version,
-    )?;
+    let required_since = match typed {
+        Some(typed) => apply_declared_required_since(
+            typed.required_since(),
+            is_required,
+            is_top_level,
+            platform_version,
+        )?,
+        None => apply_required_since(
+            &inner_properties,
+            is_required,
+            is_top_level,
+            platform_version,
+        )?,
+    };
 
     let options: DocumentPropertyTypeParsingOptions = config.into();
-    let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
+    let typed_array = match typed {
+        Some(typed) => typed.typed_array(&inner_properties, &options, platform_version)?,
+        None => parse_typed_array(&inner_properties, &options, platform_version)?,
+    };
+    let property_type = match typed_array {
         Some(typed_array) => typed_array,
-        None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+        None => match typed {
+            Some(typed) => typed.property_type(&options)?,
+            None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
+        },
     };
 
     let property_type = match property_type {
@@ -434,13 +532,18 @@ fn insert_values_nested(
                     })
                     .collect();
 
-                for (object_property_key, object_property_value) in properties.iter() {
+                for (member_index, (object_property_key, object_property_value)) in
+                    properties.iter().enumerate()
+                {
                     let object_property_string = object_property_key
                         .as_text()
                         .ok_or(DataContractError::KeyWrongType(
                             "property key must be a string".to_string(),
                         ))?
                         .to_string();
+                    let typed_member = typed
+                        .map(|typed| typed.member_at(member_index, &object_property_string))
+                        .transpose()?;
 
                     insert_values_nested(
                         &mut nested_properties,
@@ -449,6 +552,7 @@ fn insert_values_nested(
                         false,
                         object_property_string,
                         object_property_value,
+                        typed_member,
                         root_schema,
                         ref_path,
                         config,
@@ -465,10 +569,34 @@ fn insert_values_nested(
 
     let property_type =
         apply_property_reference(&inner_properties, property_type, platform_version)?;
-    let property_type = apply_max_bytes(&inner_properties, property_type, platform_version)?;
-    let distinct_from = apply_distinct_from(&inner_properties, &property_type, platform_version)?;
-    let encrypted_for = apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
-    let generated_from = apply_generated_from(&inner_properties, &property_type, platform_version)?;
+    let property_type = match typed {
+        Some(typed) => apply_declared_max_bytes(
+            |property_type| typed.max_bytes(property_type),
+            property_type,
+            platform_version,
+        )?,
+        None => apply_max_bytes(&inner_properties, property_type, platform_version)?,
+    };
+    let distinct_from = match typed {
+        Some(typed) => apply_declared_distinct_from(
+            |property_type| typed.distinct_from(property_type),
+            &property_type,
+            platform_version,
+        )?,
+        None => apply_distinct_from(&inner_properties, &property_type, platform_version)?,
+    };
+    let encrypted_for = match typed {
+        Some(typed) => {
+            apply_defined_encrypted_for(typed.encrypted_for(), &property_type, platform_version)?
+        }
+        None => apply_encrypted_for(&inner_properties, &property_type, platform_version)?,
+    };
+    let generated_from = match typed {
+        Some(typed) => {
+            apply_defined_generated_from(typed.property(), &property_type, platform_version)?
+        }
+        None => apply_generated_from(&inner_properties, &property_type, platform_version)?,
+    };
     let revealed_reference =
         apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
 
@@ -506,6 +634,20 @@ fn apply_distinct_from(
     property_type: &DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DistinctFrom>, DataContractError> {
+    apply_declared_distinct_from(
+        |property_type| written_distinct_from(inner_properties, property_type),
+        property_type,
+        platform_version,
+    )
+}
+
+/// [`apply_distinct_from`] on what the property declares, which `declared` reads once the
+/// protocol version is known to have the keyword: from a schema, or from a typed definition.
+pub(in crate::data_contract::document_type::class_methods) fn apply_declared_distinct_from<'d>(
+    declared: impl FnOnce(&DocumentPropertyType) -> Result<Option<DeclaredText<'d>>, DataContractError>,
+    property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<Option<DistinctFrom>, DataContractError> {
     match platform_version
         .dpp
         .contract_versions
@@ -514,60 +656,90 @@ fn apply_distinct_from(
         .apply_distinct_from
     {
         None => Ok(None),
-        Some(0) => apply_distinct_from_v0(inner_properties, property_type),
+        Some(0) => apply_distinct_from_v0(declared(property_type)?, property_type),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_distinct_from version {version} is not supported"
         ))),
     }
 }
 
-fn apply_distinct_from_v0(
-    inner_properties: &BTreeMap<String, &Value>,
+/// A keyword whose value is a name, as a property declares it: the value a schema writes,
+/// read as text only once the rules on where the keyword may stand are met, or the name a
+/// typed definition holds.
+pub(in crate::data_contract::document_type::class_methods) enum DeclaredText<'a> {
+    /// The value under the keyword in a schema.
+    Written(&'a Value),
+    /// The name a definition holds.
+    Typed(&'a str),
+}
+
+impl<'a> DeclaredText<'a> {
+    /// The name declared, `None` where a schema's value is not text.
+    fn text(&self) -> Option<&'a str> {
+        match self {
+            DeclaredText::Written(written) => written.as_text(),
+            DeclaredText::Typed(name) => Some(name),
+        }
+    }
+}
+
+/// The refusal of an element keyword declared on a typed array itself: the keyword binds every
+/// element, so it belongs on the items. `binds` finishes the refusal ("applies to every
+/// element").
+pub(in crate::data_contract::document_type::class_methods) fn keyword_on_a_typed_array(
+    keyword: &str,
+    binds: &str,
+) -> DataContractError {
+    DataContractError::InvalidContractStructure(format!(
+        "{keyword} on a typed array belongs on its items, where it {binds}"
+    ))
+}
+
+/// `distinctFrom` as a schema declares it: on the property, or, for a typed array, on its
+/// `items`.
+fn written_distinct_from<'a>(
+    inner_properties: &BTreeMap<String, &'a Value>,
     property_type: &DocumentPropertyType,
-) -> Result<Option<DistinctFrom>, DataContractError> {
+) -> Result<Option<DeclaredText<'a>>, DataContractError> {
     // A typed array carries the declaration on its `items`: every element must
     // differ from the named value, so the elements must be identifiers
-    if let DocumentPropertyType::TypedArray(typed_array) = property_type {
-        let Some(distinct_from_value) = typed_array_items_keyword(
+    let declared = if matches!(property_type, DocumentPropertyType::TypedArray(_)) {
+        typed_array_items_keyword(
             inner_properties,
             property_names::DISTINCT_FROM,
             "applies to every element",
         )?
-        else {
-            return Ok(None);
-        };
-        if !matches!(
-            *typed_array.item_type,
-            DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_)
-        ) {
-            return Err(DataContractError::InvalidContractStructure(
-                "distinctFrom is only allowed on identifier elements of a typed array".to_string(),
-            ));
-        }
-        let name = distinct_from_value.as_text().ok_or_else(|| {
-            DataContractError::InvalidContractStructure(
-                "distinctFrom must be a string naming $ownerId or a property of the same \
-                 document type"
-                    .to_string(),
-            )
-        })?;
-        return DistinctFrom::from_wire_name(name).map(Some);
-    }
+    } else {
+        inner_properties.get(property_names::DISTINCT_FROM).copied()
+    };
+    Ok(declared.map(DeclaredText::Written))
+}
 
-    let Some(distinct_from_value) = inner_properties.get(property_names::DISTINCT_FROM) else {
+fn apply_distinct_from_v0(
+    declared: Option<DeclaredText<'_>>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DistinctFrom>, DataContractError> {
+    let Some(declared) = declared else {
         return Ok(None);
     };
 
+    let (compared, allowed_on) = match property_type {
+        DocumentPropertyType::TypedArray(typed_array) => (
+            typed_array.item_type.as_ref(),
+            "identifier elements of a typed array",
+        ),
+        property_type => (property_type, "identifier properties"),
+    };
     if !matches!(
-        property_type,
+        compared,
         DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_)
     ) {
-        return Err(DataContractError::InvalidContractStructure(
-            "distinctFrom is only allowed on identifier properties".to_string(),
-        ));
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "distinctFrom is only allowed on {allowed_on}"
+        )));
     }
 
-    let name = distinct_from_value.as_text().ok_or_else(|| {
+    let name = declared.text().ok_or_else(|| {
         DataContractError::InvalidContractStructure(
             "distinctFrom must be a string naming $ownerId or a property of the same document \
              type"
@@ -669,9 +841,7 @@ fn typed_array_items_keyword<'a>(
     binds: &str,
 ) -> Result<Option<&'a Value>, DataContractError> {
     if inner_properties.contains_key(keyword) {
-        return Err(DataContractError::InvalidContractStructure(format!(
-            "{keyword} on a typed array belongs on its items, where it {binds}"
-        )));
+        return Err(keyword_on_a_typed_array(keyword, binds));
     }
     let Some(items) = inner_properties.get(property_names::ITEMS) else {
         return Ok(None);
@@ -694,6 +864,22 @@ fn apply_max_bytes(
     property_type: DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentPropertyType, DataContractError> {
+    apply_declared_max_bytes(
+        |property_type| written_max_bytes(inner_properties, property_type),
+        property_type,
+        platform_version,
+    )
+}
+
+/// [`apply_max_bytes`] on what the property declares, which `declared` reads once the protocol
+/// version is known to have the keyword: from a schema, or from a typed definition.
+pub(in crate::data_contract::document_type::class_methods) fn apply_declared_max_bytes<'d>(
+    declared: impl FnOnce(
+        &DocumentPropertyType,
+    ) -> Result<Option<DeclaredMaxBytes<'d>>, DataContractError>,
+    property_type: DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
     match platform_version
         .dpp
         .contract_versions
@@ -702,17 +888,41 @@ fn apply_max_bytes(
         .apply_max_bytes
     {
         None => Ok(property_type),
-        Some(0) => apply_max_bytes_v0(inner_properties, property_type),
+        Some(0) => {
+            let declared = declared(&property_type)?;
+            apply_max_bytes_v0(declared, property_type)
+        }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_max_bytes version {version} is not supported"
         ))),
     }
 }
 
-fn apply_max_bytes_v0(
-    inner_properties: &BTreeMap<String, &Value>,
-    mut property_type: DocumentPropertyType,
-) -> Result<DocumentPropertyType, DataContractError> {
+/// `maxBytes` as a property declares it: the value a schema writes, read as a number of bytes
+/// only once the rules on where the keyword may stand are met, or the number a typed
+/// definition holds.
+pub(in crate::data_contract::document_type::class_methods) enum DeclaredMaxBytes<'a> {
+    /// The value under `maxBytes` in a schema.
+    Written(&'a Value),
+    /// The number of bytes a definition holds.
+    Typed(u16),
+}
+
+impl DeclaredMaxBytes<'_> {
+    /// The number of bytes declared, `None` where a schema's value is no integer of 16 bits.
+    fn bytes(&self) -> Option<u16> {
+        match self {
+            DeclaredMaxBytes::Written(written) => written.to_integer::<u16>().ok(),
+            DeclaredMaxBytes::Typed(bytes) => Some(*bytes),
+        }
+    }
+}
+
+/// `maxBytes` as a schema declares it: on the property, or, for a typed array, on its `items`.
+fn written_max_bytes<'a>(
+    inner_properties: &BTreeMap<String, &'a Value>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DeclaredMaxBytes<'a>>, DataContractError> {
     let declared = if matches!(property_type, DocumentPropertyType::TypedArray(_)) {
         typed_array_items_keyword(
             inner_properties,
@@ -722,7 +932,14 @@ fn apply_max_bytes_v0(
     } else {
         inner_properties.get(property_names::MAX_BYTES).copied()
     };
-    let Some(max_bytes_value) = declared else {
+    Ok(declared.map(DeclaredMaxBytes::Written))
+}
+
+fn apply_max_bytes_v0(
+    declared: Option<DeclaredMaxBytes<'_>>,
+    mut property_type: DocumentPropertyType,
+) -> Result<DocumentPropertyType, DataContractError> {
+    let Some(declared) = declared else {
         return Ok(property_type);
     };
     let sizes = match &mut property_type {
@@ -741,17 +958,19 @@ fn apply_max_bytes_v0(
             ))
         }
     };
-    sizes.max_bytes = Some(parse_max_bytes(max_bytes_value, sizes.min_length)?);
+    sizes.max_bytes = Some(parse_max_bytes(&declared, sizes.min_length)?);
     Ok(property_type)
 }
 
 /// A `maxBytes` bound: 1 to 65535, and no lower than `minLength`, since a
 /// string of `minLength` characters is at least that many bytes and a bound
 /// below it would refuse every value.
-fn parse_max_bytes(value: &Value, min_length: Option<u16>) -> Result<u16, DataContractError> {
-    let max_bytes = value
-        .to_integer::<u16>()
-        .ok()
+fn parse_max_bytes(
+    declared: &DeclaredMaxBytes<'_>,
+    min_length: Option<u16>,
+) -> Result<u16, DataContractError> {
+    let max_bytes = declared
+        .bytes()
         .filter(|max_bytes| *max_bytes > 0)
         .ok_or_else(|| {
             DataContractError::InvalidContractStructure(
@@ -2903,6 +3122,29 @@ fn apply_encrypted_for(
     property_type: &DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<Option<EncryptedFor>, DataContractError> {
+    apply_encrypted_for_with(platform_version, || {
+        apply_encrypted_for_v0(inner_properties, property_type)
+    })
+}
+
+/// [`apply_encrypted_for`] for a property of a typed definition: `declared` is its
+/// `encryptedFor`, `None` where it declares none.
+pub(in crate::data_contract::document_type::class_methods) fn apply_defined_encrypted_for(
+    declared: Option<&DefinedEncryptedFor>,
+    property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<Option<EncryptedFor>, DataContractError> {
+    apply_encrypted_for_with(platform_version, || {
+        defined_encrypted_for_v0(declared, property_type)
+    })
+}
+
+/// What `v0` reads, where the protocol version has `encryptedFor` in generation 0: from a
+/// schema, or from a typed definition.
+fn apply_encrypted_for_with(
+    platform_version: &PlatformVersion,
+    v0: impl FnOnce() -> Result<Option<EncryptedFor>, DataContractError>,
+) -> Result<Option<EncryptedFor>, DataContractError> {
     match platform_version
         .dpp
         .contract_versions
@@ -2911,7 +3153,7 @@ fn apply_encrypted_for(
         .apply_encrypted_for
     {
         None => Ok(None),
-        Some(0) => apply_encrypted_for_v0(inner_properties, property_type),
+        Some(0) => v0(),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_encrypted_for version {version} is not supported"
         ))),
@@ -2926,20 +3168,7 @@ fn apply_encrypted_for_v0(
         return Ok(None);
     };
 
-    match property_type {
-        DocumentPropertyType::ByteArray(_) => {}
-        DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_) => {
-            return Err(DataContractError::InvalidContractStructure(
-                "encryptedFor is not allowed on identifier properties, only on byte arrays"
-                    .to_string(),
-            ));
-        }
-        _ => {
-            return Err(DataContractError::InvalidContractStructure(
-                "encryptedFor is only allowed on byte array properties".to_string(),
-            ));
-        }
-    }
+    encrypted_for_allowed_on(property_type)?;
 
     let encrypted_for_map = encrypted_for_value.to_btree_ref_string_map()?;
 
@@ -2969,14 +3198,99 @@ fn apply_encrypted_for_v0(
                 "encryptedFor {key} must be a property path (a string)"
             ))
         })?;
-        if path.is_empty() || path.len() > MAX_PROPERTY_PATH_LENGTH {
-            return Err(DataContractError::InvalidContractStructure(format!(
-                "encryptedFor {key} must be between 1 and {MAX_PROPERTY_PATH_LENGTH} characters"
-            )));
-        }
-        Ok(path)
+        encrypted_for_path(key, path)
     };
 
+    encrypted_for_of(path, || {
+        let scheme_value = encrypted_for_map
+            .get(property_names::SCHEME)
+            .ok_or_else(|| {
+                DataContractError::InvalidContractStructure(
+                    "encryptedFor must declare scheme".to_string(),
+                )
+            })?;
+        let scheme_name = scheme_value.as_text().ok_or_else(|| {
+            DataContractError::InvalidContractStructure(
+                "encryptedFor scheme must be a string".to_string(),
+            )
+        })?;
+        encryption_scheme_named(scheme_name)
+    })
+    .map(Some)
+}
+
+/// [`apply_encrypted_for_v0`] for what a typed definition declares: the same rules in the same
+/// order, on the paths and the scheme the definition holds.
+fn defined_encrypted_for_v0(
+    declared: Option<&DefinedEncryptedFor>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<EncryptedFor>, DataContractError> {
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+
+    encrypted_for_allowed_on(property_type)?;
+
+    let path = |key: &'static str| -> Result<&str, DataContractError> {
+        let path = match key {
+            property_names::RECIPIENT => &declared.recipient,
+            property_names::RECIPIENT_KEY => &declared.recipient_key,
+            _ => &declared.sender_key,
+        };
+        encrypted_for_path(key, path)
+    };
+
+    encrypted_for_of(path, || encryption_scheme_named(declared.scheme.name())).map(Some)
+}
+
+/// `encryptedFor` belongs on a byte array property.
+fn encrypted_for_allowed_on(property_type: &DocumentPropertyType) -> Result<(), DataContractError> {
+    match property_type {
+        DocumentPropertyType::ByteArray(_) => Ok(()),
+        DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_) => {
+            Err(DataContractError::InvalidContractStructure(
+                "encryptedFor is not allowed on identifier properties, only on byte arrays"
+                    .to_string(),
+            ))
+        }
+        _ => Err(DataContractError::InvalidContractStructure(
+            "encryptedFor is only allowed on byte array properties".to_string(),
+        )),
+    }
+}
+
+/// A property path of an `encryptedFor`, declared under `key`, refused when it is empty or
+/// longer than a path may be.
+fn encrypted_for_path<'a>(key: &str, path: &'a str) -> Result<&'a str, DataContractError> {
+    if path.is_empty() || path.len() > MAX_PROPERTY_PATH_LENGTH {
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "encryptedFor {key} must be between 1 and {MAX_PROPERTY_PATH_LENGTH} characters"
+        )));
+    }
+    Ok(path)
+}
+
+/// The encryption scheme `scheme_name` names.
+fn encryption_scheme_named(scheme_name: &str) -> Result<EncryptionScheme, DataContractError> {
+    EncryptionScheme::from_wire_name(scheme_name).ok_or_else(|| {
+        DataContractError::InvalidContractStructure(format!(
+            "encryptedFor scheme {scheme_name:?} is unknown, expected one of {}",
+            EncryptionScheme::ALL
+                .iter()
+                .map(|scheme| format!("{:?}", scheme.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    })
+}
+
+/// An `encryptedFor` from the path it declares under each key, which `path` reads, and its
+/// scheme, which `scheme` reads last: the recipient is the document's owner or an identifier
+/// property of the type, and the two keys are properties of the type.
+fn encrypted_for_of<'a>(
+    path: impl Fn(&'static str) -> Result<&'a str, DataContractError>,
+    scheme: impl FnOnce() -> Result<EncryptionScheme, DataContractError>,
+) -> Result<EncryptedFor, DataContractError> {
     let recipient = EncryptedForRecipient::from_path(path(property_names::RECIPIENT)?);
     if recipient
         .property_path()
@@ -3005,35 +3319,14 @@ fn apply_encrypted_for_v0(
     }
     let [recipient_key, sender_key] = key_paths;
 
-    let scheme_value = encrypted_for_map
-        .get(property_names::SCHEME)
-        .ok_or_else(|| {
-            DataContractError::InvalidContractStructure(
-                "encryptedFor must declare scheme".to_string(),
-            )
-        })?;
-    let scheme_name = scheme_value.as_text().ok_or_else(|| {
-        DataContractError::InvalidContractStructure(
-            "encryptedFor scheme must be a string".to_string(),
-        )
-    })?;
-    let scheme = EncryptionScheme::from_wire_name(scheme_name).ok_or_else(|| {
-        DataContractError::InvalidContractStructure(format!(
-            "encryptedFor scheme {scheme_name:?} is unknown, expected one of {}",
-            EncryptionScheme::ALL
-                .iter()
-                .map(|scheme| format!("{:?}", scheme.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    })?;
+    let scheme = scheme()?;
 
-    Ok(Some(EncryptedFor {
+    Ok(EncryptedFor {
         recipient,
         recipient_key,
         sender_key,
         scheme,
-    }))
+    })
 }
 
 /// Checks every `encryptedFor` declaration of a document type against the
@@ -3166,6 +3459,29 @@ fn apply_generated_from(
         Some(1) => apply_generated_from_v1(inner_properties, property_type),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_generated_from version {version} is not supported"
+        ))),
+    }
+}
+
+/// [`apply_generated_from`] for a property of a typed definition. A document type is built
+/// from a definition from protocol version 16, which selects generation 1 of the keyword: an
+/// earlier generation has no typed reader.
+pub(in crate::data_contract::document_type::class_methods) fn apply_defined_generated_from(
+    property: &DefinedProperty,
+    property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<Option<GeneratedFrom>, DataContractError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .apply_generated_from
+    {
+        None => Ok(None),
+        Some(1) => defined_generated_from_v1(property, property_type),
+        Some(version) => Err(DataContractError::Unsupported(format!(
+            "apply_generated_from version {version} has no reader of a typed definition"
         ))),
     }
 }
@@ -3347,12 +3663,121 @@ fn apply_generated_from_v1(
         }
     }
 
-    let generates_a_property =
-        |function: &SystemFunction| !matches!(function, SystemFunction::Hash(_));
     let function_name = generated_from_map
         .get(property_names::FUNCTION)
         .and_then(|value| value.as_text())
         .ok_or_else(shape_error)?;
+    generated_from_v1_of(
+        function_name,
+        property_type,
+        || admits_every_decimals(inner_properties),
+        || {
+            Ok(generated_from_map
+                .get(property_names::PARAMS)
+                .and_then(|value| value.as_array())
+                .ok_or_else(shape_error)?
+                .iter()
+                .map(|param| param.as_text()))
+        },
+        shape_error,
+    )
+    .map(Some)
+}
+
+/// [`apply_generated_from_v1`] for what a typed definition declares: the same rules in the same
+/// order, on the function and the parameters the definition holds.
+fn defined_generated_from_v1(
+    property: &DefinedProperty,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<GeneratedFrom>, DataContractError> {
+    if let DocumentPropertyType::TypedArray(_) = property_type {
+        if property.generated_from.is_some()
+            || property
+                .items
+                .as_ref()
+                .is_some_and(|items| items.0.generated_from.is_some())
+        {
+            return Err(DataContractError::InvalidContractStructure(
+                "generatedFrom is only allowed on string and integer properties, not on a typed \
+                 array or its items"
+                    .to_string(),
+            ));
+        }
+        return Ok(None);
+    }
+
+    let Some(declared) = &property.generated_from else {
+        return Ok(None);
+    };
+
+    let shape_error = || {
+        DataContractError::InvalidContractStructure(
+            "generatedFrom must be an object with a function (its name) and params (the paths \
+             of the properties of the same document type it reads)"
+                .to_string(),
+        )
+    };
+    generated_from_v1_of(
+        declared.function.name(),
+        property_type,
+        || defined_admits_every_decimals(property),
+        || Ok(declared.params.iter().map(|param| Some(param.as_str()))),
+        shape_error,
+    )
+    .map(Some)
+}
+
+/// [`admits_every_decimals`] for a property of a typed definition.
+fn defined_admits_every_decimals(property: &DefinedProperty) -> Result<bool, DataContractError> {
+    let bound = |declared: Option<DefinedNumber>, when_left_out: i128| match declared {
+        None => Ok(when_left_out),
+        Some(DefinedNumber::Unsigned(integer)) => Ok(i128::from(integer)),
+        Some(DefinedNumber::Signed(integer)) => Ok(i128::from(integer.get())),
+        Some(DefinedNumber::Float(number)) => Err(DataContractError::from(
+            platform_value::Error::StructureError(format!(
+                "value is not an integer, found {}",
+                Value::Float(number.get())
+            )),
+        )),
+    };
+    let minimum = bound(property.minimum, i128::MIN)?;
+    let maximum = bound(property.maximum, i128::MAX)?;
+    Ok(bounds_admit_every_decimals(
+        minimum,
+        maximum,
+        property.allowed_values.is_some()
+            || property.constant.is_some()
+            || property.exclusive_minimum.is_some()
+            || property.exclusive_maximum.is_some()
+            || property.multiple_of.is_some(),
+    ))
+}
+
+/// Whether an integer property bounded by `minimum` and `maximum` (the widest values where
+/// it declares none) admits every token's decimals, 0 to 255. `constrained` is whether it
+/// declares a keyword that can refuse some of them: `enum`, `const`, `exclusiveMinimum`,
+/// `exclusiveMaximum` or `multipleOf`.
+fn bounds_admit_every_decimals(minimum: i128, maximum: i128, constrained: bool) -> bool {
+    minimum <= 0 && maximum >= i128::from(u8::MAX) && !constrained
+}
+
+/// A `generatedFrom` from the name of its function: what kind of property the function
+/// generates, held against `property_type` (`admits_decimals` reads, only for a function that
+/// generates a token's decimals, whether an integer property admits every one of them), and
+/// its parameters, which `params` reads last, each the path it names or `None` where it is not
+/// text. They are counted before any of them is looked at.
+fn generated_from_v1_of<'a, Params>(
+    function_name: &str,
+    property_type: &DocumentPropertyType,
+    admits_decimals: impl FnOnce() -> Result<bool, DataContractError>,
+    params: impl FnOnce() -> Result<Params, DataContractError>,
+    shape_error: impl Fn() -> DataContractError,
+) -> Result<GeneratedFrom, DataContractError>
+where
+    Params: ExactSizeIterator<Item = Option<&'a str>>,
+{
+    let generates_a_property =
+        |function: &SystemFunction| !matches!(function, SystemFunction::Hash(_));
     let function = SystemFunction::from_wire_name(function_name).ok_or_else(|| {
         DataContractError::InvalidContractStructure(format!(
             "generatedFrom function {function_name:?} is unknown, expected one of {}",
@@ -3386,7 +3811,7 @@ fn apply_generated_from_v1(
                 | DocumentPropertyType::I16
                 | DocumentPropertyType::I32
                 | DocumentPropertyType::I64
-                | DocumentPropertyType::I128 => admits_every_decimals(inner_properties)?,
+                | DocumentPropertyType::I128 => admits_decimals()?,
                 _ => false,
             };
             if !admits_every_decimals {
@@ -3407,10 +3832,7 @@ fn apply_generated_from_v1(
         return Err(shape_error());
     };
 
-    let params = generated_from_map
-        .get(property_names::PARAMS)
-        .and_then(|value| value.as_array())
-        .ok_or_else(shape_error)?;
+    let params = params()?;
     if params.len() != parameter_count {
         return Err(DataContractError::InvalidContractStructure(format!(
             "generatedFrom function {function} takes {parameter_count} parameter(s), but params \
@@ -3419,9 +3841,8 @@ fn apply_generated_from_v1(
         )));
     }
     let params = params
-        .iter()
         .map(|param| {
-            let path = param.as_text().ok_or_else(|| {
+            let path = param.ok_or_else(|| {
                 DataContractError::InvalidContractStructure(
                     "generatedFrom params must be property paths (strings)".to_string(),
                 )
@@ -3442,7 +3863,7 @@ fn apply_generated_from_v1(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(Some(GeneratedFrom { function, params }))
+    Ok(GeneratedFrom { function, params })
 }
 
 /// Whether the property schema `map` admits every token's decimals, 0 to 255: its `minimum`
@@ -3458,9 +3879,10 @@ fn admits_every_decimals(map: &BTreeMap<String, &Value>) -> Result<bool, DataCon
     let maximum = map
         .get_optional_integer::<i128>(property_names::MAXIMUM)?
         .unwrap_or(i128::MAX);
-    Ok(minimum <= 0
-        && maximum >= i128::from(u8::MAX)
-        && [
+    Ok(bounds_admit_every_decimals(
+        minimum,
+        maximum,
+        [
             property_names::ENUM,
             property_names::CONST,
             property_names::EXCLUSIVE_MINIMUM,
@@ -3468,7 +3890,8 @@ fn admits_every_decimals(map: &BTreeMap<String, &Value>) -> Result<bool, DataCon
             property_names::MULTIPLE_OF,
         ]
         .iter()
-        .all(|keyword| !map.contains_key(*keyword)))
+        .any(|keyword| map.contains_key(*keyword)),
+    ))
 }
 
 /// Why a property generated by `function`, a token's decimals, is refused when one of the
