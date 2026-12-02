@@ -779,7 +779,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "token_update_config_and_refresh returned no JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             let json = String(cString: jsonPtr)
@@ -868,7 +868,7 @@ extension ManagedPlatformWallet {
             // the transition already went out.
             throw PlatformWalletError.deserialization(
                 "failed to parse token balances JSON: \(jsonString)",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
 

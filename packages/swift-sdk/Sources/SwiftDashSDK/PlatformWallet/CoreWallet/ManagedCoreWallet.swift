@@ -323,7 +323,7 @@ public class ManagedCoreWallet {
             guard let txid else {
                 throw PlatformWalletError.nullPointer(
                     "core_wallet_broadcast_signed_transaction returned a NULL txid pointer for \(result.code)",
-                    payment: result.paymentClass ?? .maybeSent
+                    payment: result.paymentClass ?? .handbackFailure
                 )
             }
             return try CoreTransactionBroadcastOutcome(
@@ -358,7 +358,7 @@ public class ManagedCoreWallet {
         guard let txid else {
             throw PlatformWalletError.nullPointer(
                 "core_wallet_broadcast_signed_transaction returned a NULL txid pointer for \(result.code)",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
         return txid
@@ -405,7 +405,7 @@ public class ManagedCoreWallet {
         guard let ptr = txidPtr else {
             throw PlatformWalletError.nullPointer(
                 "core_wallet_signed_payment_broadcast returned a NULL txid pointer",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
         defer { core_wallet_free_address(ptr) }

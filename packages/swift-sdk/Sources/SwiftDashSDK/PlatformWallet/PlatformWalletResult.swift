@@ -754,28 +754,36 @@ public struct PlatformPaymentClass: Equatable, Sendable {
         self.isRetryable = isRetryable
     }
 
-    /// The class a Swift-side guard passes when it throws without a result
-    /// after the payment may have left, so no second one is offered: only
-    /// after Rust returned success but handed back no output (a NULL
-    /// pointer or handle) or an output Swift cannot read, when the
-    /// operation's effect already happened.
-    /// It grants nothing (no retry, no resume). A refusal Swift raises
-    /// before Rust is asked carries no class at all (`payment: nil`): the
-    /// class and retry decision are Rust's.
+    /// A payment that may have been sent and offers no retry. Use it to
+    /// describe such a class; a guard in this SDK never assigns it itself:
+    /// see `handbackFailure`.
     public static let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+
+    /// The class of a paid call's output that Swift finds missing or
+    /// unreadable after Rust reported the call as succeeded (a NULL pointer
+    /// or handle, an output it cannot decode): the class Rust gives its own
+    /// failed handbacks, read from `platform_wallet_ffi_handback_failure`.
+    /// Swift never picks it. A refusal Swift raises before Rust is asked
+    /// carries no class at all (`payment: nil`).
+    public static var handbackFailure: PlatformPaymentClass? {
+        PlatformWalletResult(
+            platform_wallet_ffi_handback_failure(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN, nil)
+        ).paymentClass
+    }
 }
 
 extension PlatformWalletError {
     /// `read()` over the output of a paid call Rust reported as succeeded.
     /// The operation's effect already happened, so a `.deserialization`
-    /// refusal of that output carries `.maybeSent` instead of no class: read
+    /// refusal of that output carries Rust's handback class
+    /// (`PlatformPaymentClass.handbackFailure`) instead of no class: read
     /// without one, it would pass for a refusal before any payment and invite
     /// a second one. The output decoders throw only `.deserialization`.
     static func readingPaidOutput<T>(_ read: () throws -> T) throws -> T {
         do {
             return try read()
         } catch PlatformWalletError.deserialization(let message, payment: .none) {
-            throw PlatformWalletError.deserialization(message, payment: .maybeSent)
+            throw PlatformWalletError.deserialization(message, payment: .handbackFailure)
         }
     }
 }
