@@ -1,10 +1,13 @@
 //! The shared roles of a contract (`config.roles`), as a document type naming one reads it.
 //!
 //! A role is declared in the grammar a document type's `ownerRefersTo` takes, limited to what
-//! an identity can be found by: a `permanentDocument` or `deletableDocument` found by `findBy`
-//! through a unique index, a `permanentDocument` with `inList`, or the by-id form roles alone
-//! take (`findBy` exactly `{ "$id": p }`); or an `anyOf` or `allOf` of those. Any leaf may name
-//! another contract (`contractId`).
+//! an identity can be found by, and without its `type`: a leaf names only the document it finds
+//! (`documentType`, an optional `contractId`, `findBy`, `where`, `inList`). It is a document
+//! found by `findBy` through a unique index, the element of a list (`inList`), or found by the
+//! by-id form roles alone take (`findBy` exactly `{ "$id": p }`); or an `anyOf` or `allOf` of
+//! those. Which kind the found document is, permanent or deletable, is its type's own, read at
+//! registration ([`role_source_error`](super::contract::role_source_error)); a type whose
+//! documents leave state only through a moderator's recorded removal is none a role finds.
 //!
 //! **The actor.** In `findBy`, `"."` names the acting identity; in `where`, the value
 //! `"$actorId"` does: an equality keyed by `$ownerId`, `$creatorId` or an identifier property of
@@ -38,9 +41,8 @@ use super::super::{
 };
 use super::{is_frozen, may_be_absent};
 use crate::data_contract::document_type::permissions::{
-    find_by_function_refusal, RoleDocumentById, RoleDocumentKind, RoleLeaf, RoleOperands,
-    RoleTarget, ACTOR_ID, CONSUMES_OR_CONSTRAINS, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
-    NOT_A_ROLE_LEAF,
+    find_by_function_refusal, RoleDocumentById, RoleLeaf, RoleOperands, RoleTarget, ACTOR_ID,
+    CONSUMES_OR_CONSTRAINS, MAX_ROLE_EXPRESSION_DECODE_DEPTH, NOT_A_ROLE_LEAF,
 };
 use crate::data_contract::document_type::property::{
     is_transient, DocumentPropertyReferenceTarget, DocumentPropertyType, LookupKeySource,
@@ -67,8 +69,7 @@ fn refusal_message(error: DataContractError) -> String {
 const MAX_ROLE_NAME_LENGTH: usize = 64;
 
 /// The keys a by-id role leaf may declare.
-const BY_ID_KEYS: [&str; 5] = [
-    property_names::TYPE,
+const BY_ID_KEYS: [&str; 4] = [
     property_names::CONTRACT_ID,
     property_names::DOCUMENT_TYPE,
     property_names::FIND_BY,
@@ -279,6 +280,15 @@ fn read_role_leaf(
     path: &str,
 ) -> Result<RoleTarget, String> {
     let at = located(path);
+    if map.contains_key(property_names::TYPE) {
+        return Err(format!(
+            "{at} declares \"type\": a role leaf names only the document it finds \
+             (documentType, contractId, findBy, where, inList), and registration reads which kind \
+             it is from its type"
+        )
+        .trim_start()
+        .to_string());
+    }
     // A leaf holds no anyOf or allOf, so this reads the leaf alone
     dynamic_reference::refuse_dynamic_target(Some(value), "in a role").map_err(|error| {
         format!("{at} {}", refusal_message(error))
@@ -551,7 +561,26 @@ fn with_actor_as_writer(value: &Value) -> Value {
 /// version (version 0: a role leaf names no target the referring document picks, which the
 /// later version adds and [`read_role_leaf`] refuses first).
 fn read_lookup_leaf(value: &Value) -> Result<DocumentPropertyReferenceTarget, String> {
-    let inner_properties = BTreeMap::from([(property_names::REFERS_TO.to_string(), value)]);
+    // The shipped parser reads a leaf of a named kind, and a role's names none: it is read as
+    // the reference that promises nothing about its document leaving state, a
+    // `deletableDocument`, and one with `inList`, which only a `permanentDocument` takes, as
+    // that. Registration admits the found type by its own kind
+    let reference_type = if value
+        .to_btree_ref_string_map()
+        .is_ok_and(|map| map.contains_key(property_names::IN_LIST))
+    {
+        "permanentDocument"
+    } else {
+        "deletableDocument"
+    };
+    let mut value = value.clone();
+    if let Value::Map(entries) = &mut value {
+        entries.push((
+            Value::Text(property_names::TYPE.to_string()),
+            Value::Text(reference_type.to_string()),
+        ));
+    }
+    let inner_properties = BTreeMap::from([(property_names::REFERS_TO.to_string(), &value)]);
     let target =
         match apply_property_reference_v0(&inner_properties, DocumentPropertyType::Identifier)
             .map_err(refusal_message)?
@@ -609,30 +638,12 @@ fn read_by_id_leaf(value: &Value) -> Result<RoleDocumentById, String> {
         .map_err(|error| error.to_string())?;
     if let Some(key) = map.keys().find(|key| !BY_ID_KEYS.contains(&key.as_str())) {
         return Err(format!(
-            "finds a document by id and declares \"{key}\": a by-id leaf declares only type, \
+            "finds a document by id and declares \"{key}\": a by-id leaf declares only \
              contractId, documentType, findBy and where"
         ));
     }
-    let kind = match map
-        .get(property_names::TYPE)
-        .and_then(|reference_type| reference_type.as_text())
-    {
-        Some("permanentDocument") => RoleDocumentKind::Permanent,
-        Some("deletableDocument") => RoleDocumentKind::Deletable,
-        _ => {
-            return Err(
-                "finds a document by id, which only a permanentDocument or deletableDocument \
-                 leaf does"
-                    .to_string(),
-            )
-        }
-    };
-    let reference_type = map
-        .get(property_names::TYPE)
-        .and_then(|reference_type| reference_type.as_text())
-        .unwrap_or_default();
     let (contract_id, document_type_name) =
-        parse_document_reference_type(&map, reference_type).map_err(refusal_message)?;
+        parse_document_reference_type(&map, "a by-id role leaf").map_err(refusal_message)?;
     let id_property = map
         .get(property_names::FIND_BY)
         .and_then(|find_by| find_by.to_btree_ref_string_map().ok())
@@ -648,7 +659,6 @@ fn read_by_id_leaf(value: &Value) -> Result<RoleDocumentById, String> {
     let (property_agreement, where_conditions) =
         parse_where(&map, "a by-id role leaf").map_err(refusal_message)?;
     Ok(RoleDocumentById {
-        kind,
         contract_id,
         document_type_name,
         id_property,

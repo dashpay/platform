@@ -40,7 +40,6 @@ fn staff_type(creators: Value) -> Value {
 /// The staff leaf finding `document_type` by the issue's repository and the actor.
 fn staff_leaf(document_type: &str) -> Value {
     json!({
-        "type": "deletableDocument",
         "documentType": document_type,
         "findBy": { "repositoryId": "repositoryId", "identityId": "." }
     })
@@ -94,7 +93,6 @@ fn should_open_staff_not_bound_to_the_scope() {
 fn should_open_staff_appointed_through_another_key_of_the_source() {
     let mut contract = forge();
     contract["config"]["roles"]["otherOwner"] = versioned_role(json!({
-        "type": "permanentDocument",
         "documentType": "repository",
         "findBy": { "$id": "upstreamId" },
         "where": { "$ownerId": "$actorId" }
@@ -113,7 +111,6 @@ fn should_open_a_scope_owner_leaf_on_a_reusable_key_or_a_scope_that_may_go() {
     // By a unique name: a global leaf on a type anyone creates
     let mut by_name = forge();
     by_name["config"]["roles"]["repoOwner"] = versioned_role(json!({
-        "type": "permanentDocument",
         "documentType": "repository",
         "findBy": { "$ownerId": ".", "name": "repositoryName" }
     }));
@@ -141,15 +138,10 @@ fn should_open_a_scope_owner_leaf_on_a_reusable_key_or_a_scope_that_may_go() {
     by_name["documentSchemas"]["issue"]["immutable"] = json!(["repositoryId", "repositoryName"]);
     refused_in_staff_triage(&by_name, "repoOwner");
 
-    // A deletable scope, found as such
+    // A deletable scope: the leaf finds it as the kind its type is, and the role is open
     let mut deletable = forge();
     deletable["documentSchemas"]["repository"]["canBeDeleted"] = json!(true);
-    deletable["config"]["roles"]["repoOwner"]["type"] = json!("deletableDocument");
     refused_in_staff_triage(&deletable, "repoOwner");
-    // Found as permanent, it is refused outright
-    let mut mismatched = forge();
-    mismatched["documentSchemas"]["repository"]["canBeDeleted"] = json!(true);
-    refused(&mismatched, "is a permanentDocument, but \"repository\"");
 
     // A scope that changes hands
     let mut transferable = forge();
@@ -328,7 +320,6 @@ fn should_open_a_staff_seat_that_changes_hands() {
 fn should_open_an_any_of_across_scopes_or_with_an_open_leaf() {
     let mut contract = forge();
     contract["config"]["roles"]["orgOwner"] = versioned_role(json!({
-        "type": "permanentDocument",
         "documentType": "organisation",
         "findBy": { "$id": "orgId" },
         "where": { "$ownerId": "$actorId" }
@@ -337,7 +328,6 @@ fn should_open_an_any_of_across_scopes_or_with_an_open_leaf() {
         "anyOf": [
             staff_leaf("maintainer"),
             {
-                "type": "deletableDocument",
                 "documentType": "orgStaff",
                 "findBy": { "orgId": "orgId", "identityId": "." }
             }

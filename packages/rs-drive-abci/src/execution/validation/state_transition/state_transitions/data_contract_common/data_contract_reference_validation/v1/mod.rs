@@ -10,7 +10,7 @@ use dpp::data_contract::document_type::class_methods::{
     where_referenced_side_unread_error,
 };
 use dpp::data_contract::document_type::permissions::{
-    DocumentTypePermissionsGetters, RoleDocumentById, RoleDocumentKind, RoleLeaf, ACTOR_ID,
+    DocumentTypePermissionsGetters, RoleDocumentById, RoleLeaf, ACTOR_ID,
 };
 use dpp::data_contract::document_type::property_constraints::referenced_fields;
 use dpp::data_contract::document_type::{
@@ -643,25 +643,15 @@ fn fetch_contract_v1(
 }
 
 /// The by-id role leaf `by_id` as the `refersTo` by id it reads like: the document whose id the
-/// acted-on document holds, checked by [`validate_reference_target_declaration_v1`] as one.
+/// acted-on document holds, checked by [`validate_reference_target_declaration_v1`] as one. A
+/// role leaf names no kind, so it reads as a `deletableDocument` reference, as its lookups are
+/// held; the found type's own kind is judged by [`role_source_error`].
 fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarget {
-    let contract_id = by_id.contract_id;
-    let document_type_name = by_id.document_type_name.clone();
-    let property_agreement = by_id.property_agreement.clone();
-    let where_conditions = by_id.where_conditions.clone();
-    match by_id.kind {
-        RoleDocumentKind::Permanent => DocumentPropertyReferenceTarget::PermanentDocument {
-            contract_id,
-            document_type_name,
-            property_agreement,
-            where_conditions,
-        },
-        RoleDocumentKind::Deletable => DocumentPropertyReferenceTarget::DeletableDocument {
-            contract_id,
-            document_type_name,
-            property_agreement,
-            where_conditions,
-        },
+    DocumentPropertyReferenceTarget::DeletableDocument {
+        contract_id: by_id.contract_id,
+        document_type_name: by_id.document_type_name.clone(),
+        property_agreement: by_id.property_agreement.clone(),
+        where_conditions: by_id.where_conditions.clone(),
     }
 }
 
@@ -678,16 +668,16 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
 ///   exists, a `findBy` names a unique index of it, an `inList` list qualifies, its `where`
 ///   entries can hold on that side ([`role_where_referenced_side_error`], which the contract
 ///   parse applies to a leaf in the contract);
-/// * then by the rules of a role ([`role_source_error`]): the found type of the kind the leaf
-///   declares and neither indexOnly nor private, its `findBy` keys frozen once written, nothing
-///   read under a field its moderators change, the actor equal only to an identifier.
+/// * then by the rules of a role ([`role_source_error`]): the found type permanent or
+///   deletable by its own kind (a leaf names none) and neither indexOnly nor private, its
+///   `findBy` keys frozen once written, nothing read under a field its moderators change, the
+///   actor equal only to an identifier.
 ///
 /// The rest of a leaf in the contract was judged by the contract parse, and it is never fetched.
 /// Every check runs on a create (`is_create`). An update, which may add a type naming a role,
-/// runs the first again, with every type naming the role, a new one included, and for a leaf
-/// in another contract without its kind check: that type's properties, their kinds and its
-/// indexes are frozen and none can be removed, so these answers cannot change, but it may since
-/// have withdrawn deletion, which a role's lookup still answers. The rest is create-only, so a
+/// runs the first again, with every type naming the role, a new one included: that type's
+/// properties, their kinds and its indexes are frozen and none can be removed, so these
+/// answers cannot change. The rest is create-only, so a
 /// later change of the other contract never makes this one un-updatable.
 #[allow(clippy::too_many_arguments)]
 fn validate_role_leaves_v1(
@@ -726,7 +716,9 @@ fn validate_role_leaves_v1(
                 RoleLeaf::Lookup(target) => target.clone(),
                 RoleLeaf::ById(by_id) => by_id_as_reference(by_id),
             };
-            let check_kind = is_create || foreign_contract_id.is_none();
+            // A role leaf names no kind, so there is none to compare with the found type's:
+            // [`role_source_error`] admits the found type by its own kind instead
+            let check_kind = false;
             for naming_type in &naming_types {
                 let result = validate_reference_target_declaration_v1(
                     contract,

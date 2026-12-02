@@ -40,8 +40,7 @@ mod role;
 mod role_declaration;
 
 pub use role::{
-    RoleDocumentById, RoleDocumentKind, RoleLeaf, RoleOperands, RoleTarget,
-    MAX_ROLE_EXPRESSION_DECODE_DEPTH,
+    RoleDocumentById, RoleLeaf, RoleOperands, RoleTarget, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
 };
 pub(crate) use role_declaration::{
     find_by_function_refusal, CONSUMES_OR_CONSTRAINS, NOT_A_ROLE_LEAF,

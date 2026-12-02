@@ -70,7 +70,6 @@ mod tests {
     fn member_by_identity() -> Value {
         platform_value!({
             "$formatVersion": "0",
-            "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "." },
         })
@@ -125,7 +124,6 @@ mod tests {
         let written = |rank: Value| {
             platform_value!({
                 "$formatVersion": "0",
-                "type": "deletableDocument",
                 "documentType": "member",
                 "findBy": { "identityId": "." },
                 "where": { "rank": { "greaterThan": { "const": rank } } },
@@ -138,7 +136,6 @@ mod tests {
                 "where": { "rank": { "greaterThan": { "const": Value::I8(2) } } },
                 "findBy": { "identityId": "." },
                 "documentType": "member",
-                "type": "deletableDocument",
                 "$formatVersion": "0",
             }),
         )]);
@@ -159,7 +156,6 @@ mod tests {
             "member",
             platform_value!({
                 "$formatVersion": "0",
-                "type": "deletableDocument",
                 "documentType": "member",
                 "findBy": { "memberId": "." },
             }),

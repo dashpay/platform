@@ -464,7 +464,7 @@ async fn register_registry(owner: &Owner) -> Identifier {
 }
 
 fn profile_by_owner() -> Value {
-    json!({ "type": "deletableDocument", "documentType": "profile", "findBy": { "$ownerId": "." } })
+    json!({ "documentType": "profile", "findBy": { "$ownerId": "." } })
 }
 
 /// A role found in another contract is checked against that contract at the create: it
@@ -492,7 +492,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
             "a type the registry does not define",
             club_naming(
                 registry,
-                json!({ "type": "deletableDocument", "documentType": "ghost", "findBy": { "$ownerId": "." } }),
+                json!({ "documentType": "ghost", "findBy": { "$ownerId": "." } }),
             ),
             40121,
         ),
@@ -510,7 +510,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
             "a findBy no unique index answers",
             club_naming(
                 registry,
-                json!({ "type": "deletableDocument", "documentType": "profile", "findBy": { "name": "." } }),
+                json!({ "documentType": "profile", "findBy": { "name": "." } }),
             ),
             40137,
         ),
@@ -518,7 +518,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
             "a findBy key the found documents may change",
             club_naming(
                 registry,
-                json!({ "type": "deletableDocument", "documentType": "badge", "findBy": { "holderId": "." } }),
+                json!({ "documentType": "badge", "findBy": { "holderId": "." } }),
             ),
             40137,
         ),
@@ -528,7 +528,6 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
                 let mut contract = club_naming(
                     registry,
                     json!({
-                        "type": "permanentDocument",
                         "documentType": "roster",
                         "findBy": { "$id": "rosterId" },
                         "inList": "title"
@@ -565,14 +564,15 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
     }
 }
 
-/// Roles are frozen, so an update checks none of them again: a change of the other contract a
-/// create would now refuse does not block the update. The registry's card withdraws deletion,
-/// which turns it into a permanent type a `deletableDocument` leaf no longer fits.
+/// Roles are frozen, so an update checks none of them again. A role leaf names no kind, so the
+/// other contract withdrawing deletion of the type it finds changes nothing a role needs: a new
+/// create naming the type registers, its kind read from the type as state now holds it, and the
+/// club created before still updates.
 #[tokio::test]
 async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() {
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
     let registry = register_registry(&owner).await;
-    let card_by_owner = json!({ "type": "deletableDocument", "documentType": "card", "findBy": { "$ownerId": "." } });
+    let card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "." } });
     let club_with_card = club_naming(registry, card_by_owner.clone());
     let (state_transition, club_id) =
         create_transition_with_nonce(&owner, parsed(&club_with_card), 2).await;
@@ -594,25 +594,13 @@ async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() 
         "the registry withdrawing deletion of its cards",
     );
 
-    // A create naming the cards as deletable is now refused, for exactly that: the registry's
-    // card is no longer deletable, at the role leaf naming it
+    // A create naming the cards, now permanent, registers: the leaf names no kind
     let (state_transition, _) =
         create_transition_with_nonce(&owner, parsed(&club_with_card), 3).await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
-    match &outcome.block {
-        StateTransitionExecutionResult::PaidConsensusError {
-            error:
-                ConsensusError::StateError(StateError::ReferencedDocumentTypeNotDeletableError(error)),
-            ..
-        } => {
-            assert_eq!(error.contract_id(), &registry);
-            assert_eq!(error.document_type_name(), "card");
-            assert_eq!(error.path(), "config.roles.registered");
-        }
-        result => panic!(
-            "expected the card refused as no longer deletable at the role leaf, got {result:?}"
-        ),
-    }
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "a club naming the registry's cards, now permanent",
+    );
 
     // The club, created before, still updates
     let mut added_type = club_with_card;
@@ -658,29 +646,22 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
     for (nonce, (what, contract, code)) in (2u64..).zip([
         (
             "a type the registry does not define",
-            unnamed(
-                json!({ "type": "deletableDocument", "documentType": "ghost", "findBy": { "$ownerId": "." } }),
-            ),
+            unnamed(json!({ "documentType": "ghost", "findBy": { "$ownerId": "." } })),
             40121,
         ),
         (
             "a findBy no unique index answers",
-            unnamed(
-                json!({ "type": "deletableDocument", "documentType": "profile", "findBy": { "name": "." } }),
-            ),
+            unnamed(json!({ "documentType": "profile", "findBy": { "name": "." } })),
             40137,
         ),
         (
             "a findBy key the found documents may change",
-            unnamed(
-                json!({ "type": "deletableDocument", "documentType": "badge", "findBy": { "holderId": "." } }),
-            ),
+            unnamed(json!({ "documentType": "badge", "findBy": { "holderId": "." } })),
             40137,
         ),
         (
             "an inList of no list",
             unnamed(json!({
-                "type": "permanentDocument",
                 "documentType": "roster",
                 "findBy": { "$id": "rosterId" },
                 "inList": "title"
@@ -714,7 +695,6 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
 fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
     let mut contract = club();
     contract["config"]["roles"]["senior"] = versioned_role(json!({
-        "type": "deletableDocument",
         "documentType": "member",
         "findBy": { "identityId": "." },
         "where": where_entries
@@ -878,7 +858,7 @@ async fn should_bill_one_fetch_of_another_contract_role_leaves_name() {
         "one leaf"
     );
 
-    let mut card_by_owner = json!({ "type": "deletableDocument", "documentType": "card", "findBy": { "$ownerId": "." } });
+    let mut card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "." } });
     card_by_owner["contractId"] = json!(registry_text);
     let mut two_leaves = club_naming(registry, profile_by_owner());
     let profile = as_operand(two_leaves["config"]["roles"]["registered"].clone());
@@ -914,7 +894,6 @@ async fn should_check_a_by_id_role_leaf_naming_another_contract() {
         let mut contract = club_naming(
             registry,
             json!({
-                "type": "deletableDocument",
                 "documentType": "profile",
                 "findBy": { "$id": "profileId" },
                 "where": where_entries
@@ -1136,7 +1115,6 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_entry() {
         let mut contract = club_naming(
             registry,
             json!({
-                "type": "deletableDocument",
                 "documentType": "profile",
                 "findBy": { "$id": "profileId" },
                 "where": { "$creatorId": "$actorId" }
@@ -1380,4 +1358,68 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
         refused_referring(&outcome, "a refersTo"),
         r#"{ "notEqual": "$ownerId" }"#
     );
+}
+
+// ---- role leaves name a document, not its kind -------------------------------------------------
+
+/// A role leaf names no kind: a create naming a deletable type of another contract registers,
+/// the kind read from that type as state holds it.
+#[tokio::test]
+async fn should_register_a_role_without_type_finding_a_deletable_type_in_another_contract() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let registry = register_registry(&owner).await;
+    let leaf = profile_by_owner();
+    assert!(
+        leaf.get("type").is_none(),
+        "a role leaf names no kind: {leaf}"
+    );
+    let (state_transition, _) =
+        create_transition_with_nonce(&owner, parsed(&club_naming(registry, leaf)), 2).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "a role finding the registry's deletable profiles",
+    );
+}
+
+/// A type of another contract whose documents leave state only through a moderator's recorded
+/// removal is no type a role finds its members in: the create is refused, paid.
+#[tokio::test]
+async fn should_refuse_a_role_finding_a_moderated_only_type_in_another_contract() {
+    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let mut registry = membership_registry();
+    registry["config"] = json!({
+        "$formatVersion": "3",
+        "moderation": { "moderators": { "$type": "contractOwner" }, "banlist": true }
+    });
+    registry["documentSchemas"]["seal"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "moderatorAbilities": { "delete": true },
+        "indices": [{ "name": "byHolder", "properties": [{ "holderId": "asc" }], "unique": true }],
+        "properties": { "holderId": { "type": "identifier", "position": 0 } },
+        "required": ["holderId"],
+        "additionalProperties": false
+    });
+    let (state_transition, registry_id) =
+        create_transition_with_nonce(&owner, parsed(&registry), 1).await;
+    assert_executed(
+        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        "the registry with a moderated-only type",
+    );
+    let sealed = club_naming(
+        registry_id,
+        json!({ "documentType": "seal", "findBy": { "holderId": "." } }),
+    );
+    let (state_transition, _) = create_transition_with_nonce(&owner, parsed(&sealed), 2).await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    match &outcome.block {
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert!(
+            error.to_string().contains(
+                "whose documents leave state only through a moderator's recorded removal"
+            ),
+            "{error}"
+        ),
+        result => panic!("expected a paid refusal of the moderated-only type, got {result:?}"),
+    }
 }

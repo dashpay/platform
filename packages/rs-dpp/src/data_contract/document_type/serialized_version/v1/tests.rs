@@ -1,6 +1,6 @@
 use super::*;
 use crate::data_contract::document_type::permissions::{
-    RoleDocumentById, RoleDocumentKind, RoleOperands, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
+    RoleDocumentById, RoleOperands, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
 };
 use crate::data_contract::document_type::property::DocumentPropertyReferenceTarget;
 use crate::data_contract::document_type::property_constraints::{
@@ -44,7 +44,6 @@ fn sample_permissions() -> DocumentPermissions {
             RoleTarget::AnyOf(RoleOperands::new(vec![
                 RoleTarget::Lookup(DocumentPropertyReferenceTarget::Identity),
                 RoleTarget::ById(RoleDocumentById {
-                    kind: RoleDocumentKind::Permanent,
                     contract_id: None,
                     document_type_name: "project".to_string(),
                     id_property: "projectId".to_string(),

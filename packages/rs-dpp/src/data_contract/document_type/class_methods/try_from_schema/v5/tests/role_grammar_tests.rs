@@ -41,7 +41,6 @@ fn tasks_with_project_role(role: Value) -> Value {
 
 fn project_owner() -> Value {
     json!({
-        "type": "deletableDocument",
         "documentType": "project",
         "findBy": { "$id": "projectId" },
         "where": { "$ownerId": "$actorId" }
@@ -62,7 +61,6 @@ fn with_task_rule(mut contract: Value, rule: Value) -> Value {
 fn should_accept_a_role_leaf_naming_another_contract() {
     let mut contract = club();
     contract["config"]["roles"]["hasProfile"] = versioned_role(json!({
-        "type": "deletableDocument",
         "contractId": base58(3),
         "documentType": "profile",
         "findBy": { "$ownerId": "." }
@@ -73,14 +71,12 @@ fn should_accept_a_role_leaf_naming_another_contract() {
     // An inList and a by-id leaf, in a role no type names yet
     let mut contract = club();
     contract["config"]["roles"]["listed"] = versioned_role(json!({
-        "type": "permanentDocument",
         "contractId": base58(3),
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "inList": "members"
     }));
     contract["config"]["roles"]["rosterOwner"] = versioned_role(json!({
-        "type": "permanentDocument",
         "contractId": base58(3),
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
@@ -111,7 +107,6 @@ fn should_take_a_leaf_naming_the_contracts_own_id_as_one_within_it() {
 #[test]
 fn should_make_a_role_with_a_leaf_in_another_contract_open() {
     let foreign_admin = json!({
-        "type": "deletableDocument",
         "contractId": base58(3),
         "documentType": "admin",
         "findBy": { "identityId": "." }
@@ -134,7 +129,6 @@ fn should_admit_a_foreign_role_in_create_and_owner_checked_rules_only() {
     let with_profile_rule = |rule: Value| {
         let mut contract = club();
         contract["config"]["roles"]["hasProfile"] = versioned_role(json!({
-            "type": "deletableDocument",
             "contractId": base58(3),
             "documentType": "profile",
             "findBy": { "$ownerId": "." }
@@ -175,7 +169,6 @@ fn should_keep_a_writer_gate_on_a_source_only_the_contract_owner_creates_closed(
 fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
     let admin_with_where = |where_entries: Value| {
         let mut contract = club_with_admin_role(json!({
-            "type": "deletableDocument",
             "documentType": "admin",
             "findBy": { "identityId": "." },
             "where": where_entries
@@ -207,7 +200,6 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
     // leaves the role open, so a create rule names it
     let mut by_creator = club();
     by_creator["config"]["roles"]["badgeCreator"] = versioned_role(json!({
-        "type": "deletableDocument",
         "documentType": "badge",
         "findBy": { "holderId": "." },
         "where": { "$creatorId": "$actorId" }
@@ -508,7 +500,6 @@ fn should_refuse_a_role_reading_a_transient_property_of_the_acted_on_document() 
 fn should_hold_the_actor_to_identifiers_in_every_where_position() {
     let admin_with_where = |where_entries: Value| {
         let mut contract = club_with_admin_role(json!({
-            "type": "deletableDocument",
             "documentType": "admin",
             "findBy": { "identityId": "." },
             "where": where_entries
@@ -539,7 +530,6 @@ fn should_hold_the_actor_to_identifiers_in_every_where_position() {
     // An inList leaf, which finds the document holding the list
     let mut contract = club();
     contract["config"]["roles"]["listed"] = versioned_role(json!({
-        "type": "permanentDocument",
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "inList": "members",
@@ -660,7 +650,6 @@ fn should_hold_a_role_to_the_protocol_depth_limit_under_full_validation_only() {
 fn club_with_senior(where_entries: Value, named: bool) -> Value {
     let mut contract = club();
     contract["config"]["roles"]["senior"] = versioned_role(json!({
-        "type": "deletableDocument",
         "documentType": "member",
         "findBy": { "identityId": "." },
         "where": where_entries
@@ -701,7 +690,6 @@ fn should_refuse_a_role_where_its_source_cannot_hold_under_full_validation() {
 fn should_refuse_a_role_equating_an_array_of_floats() {
     let mut contract = club();
     contract["config"]["roles"]["weighted"] = versioned_role(json!({
-        "type": "deletableDocument",
         "documentType": "admin",
         "findBy": { "identityId": "." },
         "where": { "weights": "expectedWeights" }
@@ -1000,4 +988,115 @@ fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
             );
         }
     }
+}
+
+// ---- role leaves name a document, not its kind -------------------------------------------------
+
+/// A role leaf names only the document it finds: registration reads which kind the document is
+/// from the found type, as a `refersTo` check decides which kind a type is. The club's admins
+/// are a deletable type, the forge's repositories a permanent one; both register, and the leaf
+/// is held as the reference that promises nothing about its document leaving state.
+#[test]
+fn should_register_a_role_without_type_whatever_kind_its_type_is() {
+    use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
+    use crate::data_contract::config::v3::DataContractConfigGettersV3;
+    use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+    use crate::data_contract::document_type::permissions::RoleTarget;
+    use crate::data_contract::document_type::{
+        DocumentPropertyReferenceTarget, DocumentReferenceKind,
+    };
+
+    let mut deletable = club();
+    deletable["config"]["roles"]["admin"] = versioned_role(json!({
+        "documentType": "admin",
+        "findBy": { "identityId": "." }
+    }));
+    let contract = accepted(&deletable);
+    assert_eq!(
+        contract
+            .document_type_for_name("admin")
+            .expect("admin")
+            .document_reference_kind(),
+        DocumentReferenceKind::Deletable
+    );
+    let roles = contract.config().roles().expect("a config V3");
+    assert!(
+        matches!(
+            roles["admin"].target(),
+            RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup { .. })
+        ),
+        "{:?}",
+        roles["admin"]
+    );
+
+    let mut permanent = forge();
+    permanent["config"]["roles"]["repoOwner"] = versioned_role(json!({
+        "documentType": "repository",
+        "findBy": { "$id": "repositoryId" },
+        "where": { "$ownerId": "$actorId" }
+    }));
+    let contract = accepted(&permanent);
+    assert_eq!(
+        contract
+            .document_type_for_name("repository")
+            .expect("repository")
+            .document_reference_kind(),
+        DocumentReferenceKind::Permanent
+    );
+}
+
+/// A role leaf declaring `type` is refused as the role is read: the kind is the found type's.
+#[test]
+fn should_refuse_a_role_leaf_declaring_type() {
+    for reference_type in ["deletableDocument", "permanentDocument"] {
+        let mut contract = club();
+        contract["config"]["roles"]["admin"] = versioned_role(json!({
+            "type": reference_type,
+            "documentType": "admin",
+            "findBy": { "identityId": "." }
+        }));
+        refused(
+            &contract,
+            "config.roles role \"admin\" declares \"type\": a role leaf names only the document \
+             it finds",
+        );
+    }
+    // In an operand too
+    let mut contract = club();
+    contract["config"]["roles"]["admin"] = versioned_role(json!({
+        "anyOf": [
+            { "documentType": "admin", "findBy": { "identityId": "." } },
+            { "type": "deletableDocument", "documentType": "member", "findBy": { "identityId": "." } }
+        ]
+    }));
+    refused(
+        &contract,
+        "config.roles role \"admin\" at anyOf[1] declares \"type\"",
+    );
+}
+
+/// A type whose documents leave state only through a moderator's recorded removal is no type a
+/// role finds its members in, as before the kind was read from the type.
+#[test]
+fn should_refuse_a_role_finding_a_moderated_only_type() {
+    let mut contract = forum();
+    contract["documentSchemas"]["badge"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "moderatorAbilities": { "delete": true },
+        "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+        "properties": { "identityId": { "type": "identifier", "position": 0 } },
+        "required": ["identityId"],
+        "additionalProperties": false
+    });
+    contract["config"]["roles"]["badgeHolder"] = versioned_role(json!({
+        "documentType": "badge",
+        "findBy": { "identityId": "." }
+    }));
+    refused(
+        &contract,
+        "config.roles role \"badgeHolder\" finds \"badge\", whose documents leave state only \
+         through a moderator's recorded removal",
+    );
 }

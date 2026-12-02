@@ -4,8 +4,8 @@
 //! * **The roles.** At most `max_contract_roles`, each named by a letter and up to 63 letters,
 //!   digits, underscores or hyphens, declared in the role grammar and held to the limits of a
 //!   reference expression. Each leaf of a role in this contract finds a document type of the
-//!   contract of the kind it declares, through a unique index whose properties are frozen once
-//!   written, and reads nothing under a field the source type's moderators change: otherwise
+//!   contract that is permanent or deletable by its own kind (a leaf names none), through a
+//!   unique index whose properties are frozen once written, and reads nothing under a field the source type's moderators change: otherwise
 //!   moderators could grant or revoke the role on documents they do not own. A leaf naming
 //!   another contract is checked against that contract's stored state at registration, which
 //!   this module cannot read.
@@ -42,7 +42,7 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionSubject,
-    RoleDocumentKind, RoleLeaf, RoleTarget, ACTOR_ID, PERMISSIONS,
+    RoleLeaf, RoleTarget, ACTOR_ID, PERMISSIONS,
 };
 use crate::data_contract::document_type::property::{
     is_referenced_system_agreement_property, is_transient, typed_array_property,
@@ -594,7 +594,9 @@ pub fn where_referenced_side_unread_error(
 
 /// Why the leaf `leaf` of a role cannot find its members in `source`, the document type it
 /// names, `None` when it can: it reads nothing under a field the source's moderators change;
-/// the source is of the kind the leaf declares, and neither indexOnly nor private; an `inList`
+/// the source is neither indexOnly nor private, nor a type whose documents leave state only
+/// through a moderator's recorded removal (a leaf names no kind: the source's own decides it); an
+/// `inList`
 /// list qualifies; and the key a `findBy` finds members by is frozen once written. Shared by the
 /// leaves of this contract, judged here, and those of another, judged against that contract's
 /// stored state at registration.
@@ -619,34 +621,20 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
     if let Some(reason) = actor_comparison_error(leaf, source) {
         return Some(reason);
     }
-    let declared_kind = match leaf {
-        RoleLeaf::Lookup(target) => {
-            if let Some(list) = target.as_list_element_reference() {
-                return list
-                    .referenced_side_error(source)
-                    .map(|reason| format!("inList: {reason}"));
-            }
-            target
-                .as_any_document_reference()
-                .map(|declaration| declaration.kind)
+    if let RoleLeaf::Lookup(target) = leaf {
+        if let Some(list) = target.as_list_element_reference() {
+            return list
+                .referenced_side_error(source)
+                .map(|reason| format!("inList: {reason}"));
         }
-        RoleLeaf::ById(by_id) => Some(match by_id.kind {
-            RoleDocumentKind::Permanent => DocumentReferenceKind::Permanent,
-            RoleDocumentKind::Deletable => DocumentReferenceKind::Deletable,
-        }),
-    };
-    if let Some(declared_kind) = declared_kind {
-        if declared_kind != source.document_reference_kind() {
-            let declared = match declared_kind {
-                DocumentReferenceKind::Permanent => "permanentDocument",
-                DocumentReferenceKind::Moderated => "moderatedDocument",
-                DocumentReferenceKind::Deletable => "deletableDocument",
-            };
-            return Some(format!(
-                "is a {declared}, but \"{source_name}\" is not a type whose documents leave \
-                 state as such a reference's do"
-            ));
-        }
+    }
+    // A leaf names no kind: the found type's own, as a `refersTo` check reads it, decides it,
+    // and a role finds the documents of a permanent or a deletable type alone
+    if source.document_reference_kind() == DocumentReferenceKind::Moderated {
+        return Some(format!(
+            "finds \"{source_name}\", whose documents leave state only through a moderator's \
+             recorded removal: a role finds the documents of a permanent or deletable type"
+        ));
     }
     let RoleLeaf::Lookup(target) = leaf else {
         return None;
@@ -999,7 +987,7 @@ impl<'a> Classifier<'a> {
         let RoleLeaf::ById(by_id) = leaf else {
             return None;
         };
-        if !alone || by_id.kind != RoleDocumentKind::Permanent {
+        if !alone {
             return None;
         }
         let source = self.local_source(leaf)?;

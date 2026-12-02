@@ -3630,7 +3630,6 @@ mod tests {
                 "member".to_string(),
                 platform_value::from_value::<ContractRole>(platform_value::platform_value!({
                     "$formatVersion": "0",
-                    "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." }
                 }))

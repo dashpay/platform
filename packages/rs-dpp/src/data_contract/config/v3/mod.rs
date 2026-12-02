@@ -263,7 +263,6 @@ mod tests {
                 "member".to_string(),
                 platform_value::from_value::<ContractRole>(platform_value!({
                     "$formatVersion": "0",
-                    "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." },
                 }))
@@ -333,7 +332,6 @@ mod tests {
         let refusal = "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\"";
         let declaration = platform_value!({
             "$formatVersion": "0",
-            "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "$ownerId" },
         });

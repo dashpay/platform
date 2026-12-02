@@ -6,7 +6,6 @@
 //! ```json
 //! "member": {
 //!   "$formatVersion": "0",
-//!   "type": "deletableDocument",
 //!   "documentType": "member",
 //!   "findBy": { "identityId": "." }
 //! }
@@ -73,7 +72,7 @@ impl ContractRoleV0Getters for ContractRole {
 mod json_convertible_tests {
     use super::*;
     use crate::data_contract::document_type::permissions::{
-        RoleDocumentKind, RoleOperands, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
+        RoleOperands, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
     };
     use crate::data_contract::document_type::{
         DocumentPropertyReferenceTarget, LookupKeySource, WhereCondition, WhereLiteral,
@@ -99,7 +98,6 @@ mod json_convertible_tests {
             "$formatVersion": "0",
             "anyOf": [
                 {
-                    "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." },
                     "where": {
@@ -109,13 +107,11 @@ mod json_convertible_tests {
                     }
                 },
                 {
-                    "type": "deletableDocument",
                     "contractId": other_contract().to_string(Encoding::Base58),
                     "documentType": "profile",
                     "findBy": { "$ownerId": "." }
                 },
                 {
-                    "type": "permanentDocument",
                     "documentType": "project",
                     "findBy": { "$id": "projectId" },
                     "where": { "$ownerId": "$actorId" }
@@ -190,7 +186,6 @@ mod json_convertible_tests {
         let RoleTarget::ById(by_id) = project else {
             panic!("the third operand is found by id: {project:?}");
         };
-        assert_eq!(by_id.kind, RoleDocumentKind::Permanent);
         assert_eq!(by_id.contract_id, None);
         assert_eq!(by_id.document_type_name, "project");
         assert_eq!(by_id.id_property, "projectId");
@@ -225,7 +220,6 @@ mod json_convertible_tests {
                 "$formatVersion": "0",
                 "anyOf": [
                     {
-                        "type": "deletableDocument",
                         "documentType": "member",
                         "findBy": { "identityId": "." },
                         "where": {
@@ -235,13 +229,11 @@ mod json_convertible_tests {
                         }
                     },
                     {
-                        "type": "deletableDocument",
                         "contractId": other_contract(),
                         "documentType": "profile",
                         "findBy": { "$ownerId": "." }
                     },
                     {
-                        "type": "permanentDocument",
                         "documentType": "project",
                         "findBy": { "$id": "projectId" },
                         "where": { "$ownerId": "$actorId" }
@@ -261,7 +253,6 @@ mod json_convertible_tests {
             "$formatVersion": "0",
             "allOf": [
                 {
-                    "type": "permanentDocument",
                     "contractId": other_contract().to_string(Encoding::Base58),
                     "documentType": "roster",
                     "findBy": { "$id": "rosterId" },
@@ -269,7 +260,6 @@ mod json_convertible_tests {
                     "where": { "open": { "const": true } }
                 },
                 {
-                    "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." }
                 }
@@ -326,7 +316,6 @@ mod json_convertible_tests {
                 "$formatVersion": "0",
                 "allOf": [
                     {
-                        "type": "permanentDocument",
                         "contractId": other_contract(),
                         "documentType": "roster",
                         "findBy": { "$id": "rosterId" },
@@ -334,7 +323,6 @@ mod json_convertible_tests {
                         "where": { "open": { "const": true } }
                     },
                     {
-                        "type": "deletableDocument",
                         "documentType": "member",
                         "findBy": { "identityId": "." }
                     }
@@ -378,7 +366,6 @@ mod json_convertible_tests {
     fn should_encode_a_role_as_pinned() {
         let role = ContractRole::from_json(json!({
             "$formatVersion": "0",
-            "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "." }
         }))
@@ -409,7 +396,6 @@ mod json_convertible_tests {
                 },
                 "findBy": { "identityId": "." },
                 "documentType": "member",
-                "type": "deletableDocument",
                 "$formatVersion": "0"
             })
         };
@@ -448,7 +434,6 @@ mod json_convertible_tests {
     fn member_bounded(rank: Value, tiers: Vec<Value>) -> Value {
         platform_value!({
             "$formatVersion": "0",
-            "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "." },
             "where": {
@@ -507,7 +492,6 @@ mod json_convertible_tests {
         }
         let json = json!({
             "$formatVersion": "0",
-            "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "." },
             "where": { "rank": { "greaterThan": { "const": 18_446_744_073_709_551_616.0 } } }
@@ -524,7 +508,7 @@ mod json_convertible_tests {
     /// A role written in JSON text whose `rank` is bounded by `constant`, spelled as written.
     fn rank_bounded_text(constant: &str) -> String {
         format!(
-            r#"{{"$formatVersion":"0","type":"deletableDocument","documentType":"member","findBy":{{"identityId":"."}},"where":{{"rank":{{"greaterThan":{{"const":{constant}}}}},"tier":{{"in":[1,2]}}}}}}"#
+            r#"{{"$formatVersion":"0","documentType":"member","findBy":{{"identityId":"."}},"where":{{"rank":{{"greaterThan":{{"const":{constant}}}}},"tier":{{"in":[1,2]}}}}}}"#
         )
     }
 

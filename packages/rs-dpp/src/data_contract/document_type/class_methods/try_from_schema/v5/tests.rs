@@ -440,12 +440,20 @@ fn should_accept_the_dpns_commitment_beside_permissions() {
     assert!(domain.permissions().is_some());
 }
 
+/// The `refersTo` finding the profile whose `identityId` is the referring value: a role leaf's
+/// lookup, with the `type` a reference declares.
+fn profile_reference() -> Value {
+    let mut reference = find_by_identity("profile");
+    reference["type"] = json!("deletableDocument");
+    reference
+}
+
 #[test]
 fn should_refuse_a_membership_form_writer_reference_beside_permissions() {
     // The writer holds a document: membership, whatever it finds
     for (keyword, reference) in [
         ("ownerRefersTo", json!({ "type": "identity" })),
-        ("ownerRefersTo", find_by_identity("profile")),
+        ("ownerRefersTo", profile_reference()),
         (
             "ownerRefersTo",
             json!({
@@ -460,7 +468,7 @@ fn should_refuse_a_membership_form_writer_reference_beside_permissions() {
             json!({
                 "anyOf": [
                     { "type": "identity" },
-                    find_by_identity("profile")
+                    profile_reference()
                 ]
             }),
         ),
@@ -607,11 +615,11 @@ fn should_refuse_a_role_outside_the_role_grammar() {
     // An identity target holds of everyone
     refused(
         &club_with_member_role(json!({ "type": "identity" })),
-        "is not one a role takes",
+        "declares \"type\"",
     );
     // A document found by id with no actor, outside the by-id form
     refused(
-        &club_with_member_role(json!({ "type": "deletableDocument", "documentType": "member" })),
+        &club_with_member_role(json!({ "documentType": "member" })),
         "is not one a role takes",
     );
     // A role consumes nothing it finds
@@ -769,7 +777,6 @@ fn should_hold_an_open_role_to_the_owner_check_outside_create() {
 fn should_take_the_transfer_and_purchase_rows_of_the_owner_check() {
     let mut contract = dpns_like();
     contract["config"]["roles"]["hasPreorder"] = versioned_role(json!({
-        "type": "deletableDocument",
         "documentType": "preorder",
         "findBy": { "$ownerId": ".", "nameHash": "nameHash" }
     }));
@@ -898,7 +905,6 @@ fn should_decide_closedness_per_leaf() {
         "listed": { "roles": "@listed", "actions": ["delete"] }
     });
     contract["config"]["roles"]["listed"] = versioned_role(json!({
-        "type": "permanentDocument",
         "documentType": "roster",
         "findBy": { "$id": "rosterId" },
         "inList": "members"
@@ -1042,7 +1048,7 @@ fn should_take_a_commitment_only_of_a_type_whose_documents_never_change_hands() 
 #[test]
 fn should_refuse_an_expression_mixing_the_forms() {
     for combinator in ["anyOf", "allOf"] {
-        let reference = json!({ combinator: [tag_commitment(), find_by_identity("profile")] });
+        let reference = json!({ combinator: [tag_commitment(), profile_reference()] });
         refused(
             &with_owner_reference("ownerRefersTo", reference),
             "membership form",
@@ -1184,7 +1190,6 @@ fn should_hold_every_declared_role_to_the_limits_of_a_reference_expression() {
     let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
     let leaf = |seed: u16| {
         json!({
-            "type": "deletableDocument",
             "documentType": "admin",
             "findBy": { "identityId": "." },
             "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
@@ -1374,7 +1379,6 @@ fn should_trust_the_owner_of_a_source_only_the_contract_owner_creates() {
     let with_badge_creator = |creator: Value| {
         let mut contract = club();
         contract["config"]["roles"]["champion"] = versioned_role(json!({
-            "type": "deletableDocument",
             "documentType": "badge",
             "findBy": { "identityId": "." },
             "where": { "level": { "const": "gold" } }

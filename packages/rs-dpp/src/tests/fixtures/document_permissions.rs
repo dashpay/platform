@@ -66,8 +66,9 @@ pub fn membership_type(extra_properties: Value, permissions: Value) -> Value {
     })
 }
 
+/// A role leaf finding the member of `document_type` whose `identityId` is the acting identity.
 pub fn find_by_identity(document_type: &str) -> Value {
-    json!({ "type": "deletableDocument", "documentType": document_type, "findBy": { "identityId": "." } })
+    json!({ "documentType": document_type, "findBy": { "identityId": "." } })
 }
 
 /// The community forum: closed member and tag editor roles, a moderated post type, and a
@@ -78,7 +79,6 @@ pub fn forum() -> Value {
             "member": versioned_role(find_by_identity("members")),
             "tagEditor": {
                 "$formatVersion": "0",
-                "type": "deletableDocument",
                 "documentType": "members",
                 "findBy": { "identityId": "." },
                 "where": { "tagEditor": { "const": true } }
@@ -197,7 +197,6 @@ pub fn tasks() -> Value {
         json!({
             "teamMember": {
                 "$formatVersion": "0",
-                "type": "deletableDocument",
                 "documentType": "membership",
                 "findBy": { "teamId": "teamId", "memberId": "." }
             }
@@ -316,14 +315,12 @@ pub fn forge() -> Value {
         json!({
             "repoOwner": {
                 "$formatVersion": "0",
-                "type": "permanentDocument",
                 "documentType": "repository",
                 "findBy": { "$id": "repositoryId" },
                 "where": { "$ownerId": "$actorId" }
             },
             "maintainer": {
                 "$formatVersion": "0",
-                "type": "deletableDocument",
                 "documentType": "maintainer",
                 "findBy": { "repositoryId": "repositoryId", "identityId": "." }
             }

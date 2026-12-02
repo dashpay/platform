@@ -11,7 +11,6 @@ use crate::consensus::codes::ErrorWithCode;
 fn layered_contract() -> Value {
     let leaf = |source: &str, seed: u16| {
         json!({
-            "type": "deletableDocument",
             "documentType": source,
             "findBy": { "identityId": "." },
             "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
@@ -133,7 +132,6 @@ fn should_classify_the_layered_contract_within_the_step_bound() {
 fn panel_named_by(types: usize) -> Value {
     let leaf = |seed: u16| {
         json!({
-            "type": "deletableDocument",
             "documentType": "membership",
             "findBy": { "teamId": "teamId", "memberId": "." },
             "where": { "memberId": { "notEqual": { "const": base58_of(seed) } } }

@@ -2,13 +2,13 @@
 //! grammar a contract writes `config.roles` in.
 //!
 //! Serializing writes the declaration the role reads back as ([`RoleTarget::to_declaration`]):
-//! `"$actorId"` where the role keeps the writer's slot, the `$id` pair of an `inList` as its
-//! `findBy`, integers in the narrowest type holding them. Deserializing reads a declaration in
+//! no `type`, `"$actorId"` where the role keeps the writer's slot, the `$id` pair of an `inList`
+//! as its `findBy`, integers in the narrowest type holding them. Deserializing reads a declaration in
 //! the role grammar without the protocol version ([`read_role_declaration`]), refusing only
 //! what has no place in it. What a protocol version limits, and what a role may read of the
 //! contract's document types, is judged at registration.
 
-use super::{RoleDocumentById, RoleDocumentKind, RoleTarget, ACTOR_ID};
+use super::{RoleDocumentById, RoleTarget, ACTOR_ID};
 use crate::data_contract::document_type::class_methods::read_role_declaration;
 use crate::data_contract::document_type::property::reference_where::WHERE_CONST;
 use crate::data_contract::document_type::property::{
@@ -23,9 +23,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 /// Why a leaf is not one a role takes.
-pub(crate) const NOT_A_ROLE_LEAF: &str = "is not one a role takes: a permanentDocument or \
-     deletableDocument found by findBy, a permanentDocument with inList, or a document found by \
-     id with findBy { \"$id\": property }";
+pub(crate) const NOT_A_ROLE_LEAF: &str = "is not one a role takes: a document found by findBy, \
+     the element of a list (inList), or a document found by id with findBy { \"$id\": property }";
 
 /// Why a role's lookup may not consume or constrain what it finds.
 pub(crate) const CONSUMES_OR_CONSTRAINS: &str =
@@ -87,35 +86,25 @@ impl RoleTarget {
 /// The declaration of a leaf of the grammar `ownerRefersTo` takes.
 fn lookup_declaration(target: &DocumentPropertyReferenceTarget) -> Result<Value, String> {
     match target {
-        DocumentPropertyReferenceTarget::PermanentDocumentLookup {
+        DocumentPropertyReferenceTarget::DeletableDocumentLookup {
             contract_id,
             document_type_name,
             property_agreement,
             where_conditions,
             lookup,
-        }
-        | DocumentPropertyReferenceTarget::DeletableDocumentLookup {
-            contract_id,
+        } => Ok(leaf_declaration(
+            *contract_id,
             document_type_name,
-            property_agreement,
-            where_conditions,
-            lookup,
-        } => {
-            let kind = match target {
-                DocumentPropertyReferenceTarget::PermanentDocumentLookup { .. } => {
-                    RoleDocumentKind::Permanent
-                }
-                _ => RoleDocumentKind::Deletable,
-            };
-            Ok(leaf_declaration(
-                kind,
-                *contract_id,
-                document_type_name,
-                find_by_declaration(lookup)?,
-                None,
-                where_declaration(property_agreement.iter(), where_conditions)?,
-            ))
-        }
+            find_by_declaration(lookup)?,
+            None,
+            where_declaration(property_agreement.iter(), where_conditions)?,
+        )),
+        // A role's lookup names no kind and is held as a deletable one
+        DocumentPropertyReferenceTarget::PermanentDocumentLookup { .. } => Err(
+            "holds a permanentDocument lookup, which no declaration writes: a role leaf names no \
+             kind, and its lookup is held as a deletableDocument one"
+                .to_string(),
+        ),
         DocumentPropertyReferenceTarget::ListElement(list) => {
             let id_property = list.document_id_property().ok_or_else(|| {
                 "holds an inList without the property naming its document's id, which only \
@@ -133,7 +122,6 @@ fn lookup_declaration(target: &DocumentPropertyReferenceTarget) -> Result<Value,
                     !(referring.as_str() == id_property && referenced.as_str() == ID)
                 });
             Ok(leaf_declaration(
-                RoleDocumentKind::Permanent,
                 list.contract_id,
                 &list.document_type_name,
                 find_by,
@@ -152,7 +140,6 @@ fn by_id_declaration(leaf: &RoleDocumentById) -> Result<Value, String> {
         Value::Text(leaf.id_property.clone()),
     )]);
     Ok(leaf_declaration(
-        leaf.kind,
         leaf.contract_id,
         &leaf.document_type_name,
         find_by,
@@ -161,23 +148,16 @@ fn by_id_declaration(leaf: &RoleDocumentById) -> Result<Value, String> {
     ))
 }
 
-/// A leaf's declaration, its keys in the order the grammar's documentation writes them.
+/// A leaf's declaration, its keys in the order the grammar's documentation writes them, with no
+/// `type`: the kind is the found type's.
 fn leaf_declaration(
-    kind: RoleDocumentKind,
     contract_id: Option<Identifier>,
     document_type_name: &str,
     find_by: Value,
     in_list: Option<&str>,
     where_entries: Option<Value>,
 ) -> Value {
-    let reference_type = match kind {
-        RoleDocumentKind::Permanent => "permanentDocument",
-        RoleDocumentKind::Deletable => "deletableDocument",
-    };
-    let mut entries = vec![(
-        Value::Text(property_names::TYPE.to_string()),
-        Value::Text(reference_type.to_string()),
-    )];
+    let mut entries = Vec::new();
     if let Some(contract_id) = contract_id {
         entries.push((
             Value::Text(property_names::CONTRACT_ID.to_string()),
@@ -375,7 +355,6 @@ mod tests {
         platform_value!({
             "anyOf": [
                 {
-                    "type": "deletableDocument",
                     "documentType": "member",
                     "findBy": { "identityId": "." },
                     "where": {
@@ -384,14 +363,12 @@ mod tests {
                     }
                 },
                 {
-                    "type": "permanentDocument",
                     "contractId": contract_id(),
                     "documentType": "roster",
                     "findBy": { "$id": "rosterId" },
                     "inList": "members"
                 },
                 {
-                    "type": "deletableDocument",
                     "documentType": "project",
                     "findBy": { "$id": "projectId" },
                     "where": {
@@ -440,7 +417,6 @@ mod tests {
     fn should_read_only_the_integers_json_writes() {
         let bounded = |constant: Value, tiers: Vec<Value>| {
             platform_value!({
-                "type": "deletableDocument",
                 "documentType": "member",
                 "findBy": { "identityId": "." },
                 "where": {
@@ -494,7 +470,6 @@ mod tests {
         change: impl FnOnce(&mut DocumentReferenceLookup, &mut BTreeMap<String, WhereCondition>),
     ) -> RoleTarget {
         let mut role = read_role_declaration(&platform_value!({
-            "type": "deletableDocument",
             "documentType": "member",
             "findBy": { "identityId": "." },
             "where": { "teamId": "teamId" }
@@ -537,6 +512,23 @@ mod tests {
             member_changed(|_, _| {}),
             RoleTarget::Lookup(DocumentPropertyReferenceTarget::Identity),
         ]));
+        // A lookup of a named kind, which a role leaf never declares
+        let permanent_lookup = match member_changed(|_, _| {}) {
+            RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+                contract_id,
+                document_type_name,
+                property_agreement,
+                where_conditions,
+                lookup,
+            }) => RoleTarget::Lookup(DocumentPropertyReferenceTarget::PermanentDocumentLookup {
+                contract_id,
+                document_type_name,
+                property_agreement,
+                where_conditions,
+                lookup,
+            }),
+            role => panic!("the member is a deletable lookup: {role:?}"),
+        };
         for (role, refusal) in [
             (consuming, CONSUMES_OR_CONSTRAINS.to_string()),
             (
@@ -548,6 +540,10 @@ mod tests {
                 "holds an inList without the property naming its document's id".to_string(),
             ),
             (identity_operand, format!("at allOf[1] {NOT_A_ROLE_LEAF}")),
+            (
+                permanent_lookup,
+                "holds a permanentDocument lookup, which no declaration writes".to_string(),
+            ),
         ] {
             let written = role.to_declaration();
             assert!(

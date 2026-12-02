@@ -29,14 +29,17 @@ use std::collections::BTreeMap;
 /// read back from state, whatever a limit becomes.
 pub const MAX_ROLE_EXPRESSION_DECODE_DEPTH: usize = 16;
 
-/// A shared role, or one operand of a role's `anyOf` or `allOf`.
+/// A shared role, or one operand of a role's `anyOf` or `allOf`. A leaf holds no kind of its
+/// own: a lookup is held as a `deletableDocument` one, the reference that promises nothing about
+/// its document leaving state, and a list element as the `permanentDocument` one the grammar
+/// requires; which kind the found document is, is its type's, read at registration.
 // Consensus-encoded in the compiled document type form 1: variants are appended, never inserted.
 // @append_only
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
 pub enum RoleTarget {
-    /// A leaf in the grammar `ownerRefersTo` takes: a `permanentDocument` or
-    /// `deletableDocument` found by `findBy`, or a `permanentDocument` with `inList`. Never an
-    /// expression: a role's expressions are [`RoleTarget::AnyOf`] and [`RoleTarget::AllOf`].
+    /// A leaf in the grammar `ownerRefersTo` takes: a document found by `findBy`, held as a
+    /// `deletableDocument` lookup, or the element of a list (`inList`). Never an expression: a
+    /// role's expressions are [`RoleTarget::AnyOf`] and [`RoleTarget::AllOf`].
     Lookup(DocumentPropertyReferenceTarget),
     /// `anyOf`: the actor holds at least one operand.
     AnyOf(RoleOperands),
@@ -46,17 +49,6 @@ pub enum RoleTarget {
     ById(RoleDocumentById),
 }
 
-/// The kind of document a by-id role leaf finds.
-// Consensus-encoded in the compiled document type form 1: variants are appended, never inserted.
-// @append_only
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub enum RoleDocumentKind {
-    /// `permanentDocument`: its documents never leave state.
-    Permanent,
-    /// `deletableDocument`: its documents may leave state.
-    Deletable,
-}
-
 /// A by-id role leaf: `findBy` exactly `{ "$id": "<id_property>" }`, with no `"."` and no
 /// `inList`. Its `where` names the actor by exactly one equality valued `"$actorId"`, kept in
 /// `property_agreement` under `"$ownerId"` (see the module documentation).
@@ -64,8 +56,6 @@ pub enum RoleDocumentKind {
 // @append_only
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
 pub struct RoleDocumentById {
-    /// What the found type must promise about its documents leaving state.
-    pub kind: RoleDocumentKind,
     /// The contract the found type lives in; `None` means the declaring contract.
     pub contract_id: Option<Identifier>,
     /// The found document type.
