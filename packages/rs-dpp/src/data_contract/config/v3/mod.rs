@@ -112,9 +112,8 @@ pub(in crate::data_contract) fn refuse_unread_roles(
         _ => return Ok(()),
     };
     if format_version < 3 {
-        return Err(ProtocolError::NotSupported(format!(
-            "contract roles are not supported in config version {format_version}: config \
-             version 3 declares them"
+        return Err(ProtocolError::NotSupported(roles_not_supported(
+            format_version,
         )));
     }
     let Value::Map(roles) = roles else {
@@ -127,6 +126,15 @@ pub(in crate::data_contract) fn refuse_unread_roles(
         read_role(name, declaration.clone()).map_err(unread_role_error)?;
     }
     Ok(())
+}
+
+/// Why a config of format `format_version`, below 3, declaring roles is refused: it has no place
+/// for them, and reading it would drop them in silence.
+pub(in crate::data_contract) fn roles_not_supported(format_version: u16) -> String {
+    format!(
+        "contract roles are not supported in config version {format_version}: config version 3 \
+         declares them"
+    )
 }
 
 /// [`refuse_unread_roles`] for a config tagged with its format version, as a contract writes
@@ -343,6 +351,93 @@ mod tests {
             DataContractConfigV3::get_contract_configuration_properties_v3(&contract)
                 .map(DataContractConfig::V3),
         );
+    }
+
+    /// A config below version 3 has no place for roles. Every way a config is read refuses one
+    /// sent with a non-null `roles` key, as the contract's value readers do, rather than reading
+    /// the config without its roles: alone from JSON or a platform value, and inside a contract's
+    /// serialization format from either. `roles: null` declares none; a config V3 keeps them.
+    #[cfg(all(feature = "json-conversion", feature = "value-conversion"))]
+    #[test]
+    fn should_refuse_roles_below_config_version_3_on_every_read() {
+        use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+        use crate::serialization::{JsonConvertible, ValueConvertible};
+        use crate::tests::fixtures::document_permissions::{
+            contract_json, find_by_identity, versioned_role,
+        };
+        use serde_json::json;
+
+        let roles = json!({ "member": versioned_role(find_by_identity("member")) });
+        let config = |format_version: &str, roles: serde_json::Value| json!({ "$formatVersion": format_version, "roles": roles });
+        let contract = |config: serde_json::Value| {
+            let mut contract = contract_json(
+                json!({}),
+                serde_json::Value::Null,
+                json!({
+                    "member": {
+                        "type": "object",
+                        "properties": { "identityId": { "type": "identifier", "position": 0 } },
+                        "additionalProperties": false
+                    }
+                }),
+            );
+            contract["config"] = config;
+            contract
+        };
+        // Every read, refusing a roles key below version 3 when `roles` is given
+        let reads = |config: serde_json::Value| -> Vec<(&str, Result<(), String>)> {
+            let value = platform_value::to_value(&config).expect("the JSON converts");
+            let contract = contract(config.clone());
+            let contract_value = platform_value::to_value(&contract).expect("the JSON converts");
+            vec![
+                (
+                    "from_json",
+                    DataContractConfig::from_json(config)
+                        .map(drop)
+                        .map_err(|error| error.to_string()),
+                ),
+                (
+                    "from_object",
+                    DataContractConfig::from_object(value)
+                        .map(drop)
+                        .map_err(|error| error.to_string()),
+                ),
+                (
+                    "the contract format from JSON",
+                    serde_json::from_value::<DataContractInSerializationFormat>(contract)
+                        .map(drop)
+                        .map_err(|error| error.to_string()),
+                ),
+                (
+                    "the contract format from a value",
+                    platform_value::from_value::<DataContractInSerializationFormat>(contract_value)
+                        .map(drop)
+                        .map_err(|error| error.to_string()),
+                ),
+            ]
+        };
+        for format_version in ["0", "1", "2"] {
+            for (read, result) in reads(config(format_version, roles.clone())) {
+                let refusal = result.expect_err(&format!(
+                    "config {format_version}, {read}: expected the roles to be refused"
+                ));
+                assert!(
+                    refusal.contains(&format!(
+                        "contract roles are not supported in config version {format_version}"
+                    )),
+                    "config {format_version}, {read}: {refusal}"
+                );
+            }
+            // `roles: null` declares none, and the config reads
+            for (read, result) in reads(config(format_version, serde_json::Value::Null)) {
+                result.unwrap_or_else(|error| {
+                    panic!("config {format_version}, {read}: expected it to read: {error}")
+                });
+            }
+        }
+        for (read, result) in reads(config("3", roles)) {
+            result.unwrap_or_else(|error| panic!("config 3, {read}: expected it to read: {error}"));
+        }
     }
 
     /// Declaring moderation keeps a V3 config V3, its roles included.

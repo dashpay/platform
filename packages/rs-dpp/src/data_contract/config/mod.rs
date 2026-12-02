@@ -29,12 +29,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use v0::{DataContractConfigGettersV0, DataContractConfigSettersV0, DataContractConfigV0};
 
+/// A contract's config, by format version. Every serde read of one goes through
+/// [`DataContractConfigWire`], which refuses a non-null `roles` key below format 3, as the
+/// contract's value readers do, rather than reading the config without its roles.
 #[cfg_attr(feature = "json-conversion", derive(JsonConvertible))]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 #[derive(
     Serialize, Deserialize, Encode, Decode, Debug, Clone, PartialEq, Eq, From, DecodeUntrusted,
 )]
-#[serde(tag = "$formatVersion")]
+#[serde(tag = "$formatVersion", try_from = "DataContractConfigWire")]
 pub enum DataContractConfig {
     #[serde(rename = "0")]
     V0(DataContractConfigV0),
@@ -46,6 +49,48 @@ pub enum DataContractConfig {
     /// V2 plus the contract's shared roles, which document permissions name.
     #[serde(rename = "3")]
     V3(DataContractConfigV3),
+}
+
+/// A config as serde reads it: below format 3 the config and whether its form named a non-null
+/// `roles` key, which a config of that format has no place for.
+#[derive(Deserialize)]
+#[serde(tag = "$formatVersion")]
+enum DataContractConfigWire {
+    #[serde(rename = "0")]
+    V0(WithoutRoles<DataContractConfigV0>),
+    #[serde(rename = "1")]
+    V1(WithoutRoles<DataContractConfigV1>),
+    #[serde(rename = "2")]
+    V2(WithoutRoles<DataContractConfigV2>),
+    #[serde(rename = "3")]
+    V3(DataContractConfigV3),
+}
+
+/// A config of a format below 3, read with the `roles` key its format does not have, which the
+/// config's own reader would pass over.
+#[derive(Deserialize)]
+struct WithoutRoles<T> {
+    #[serde(flatten)]
+    config: T,
+    #[serde(default, rename = "roles")]
+    roles: Option<serde::de::IgnoredAny>,
+}
+
+impl TryFrom<DataContractConfigWire> for DataContractConfig {
+    type Error = String;
+
+    fn try_from(wire: DataContractConfigWire) -> Result<Self, Self::Error> {
+        let (format_version, roles, config) = match wire {
+            DataContractConfigWire::V0(read) => (0, read.roles, read.config.into()),
+            DataContractConfigWire::V1(read) => (1, read.roles, read.config.into()),
+            DataContractConfigWire::V2(read) => (2, read.roles, read.config.into()),
+            DataContractConfigWire::V3(config) => return Ok(config.into()),
+        };
+        match roles {
+            Some(_) => Err(v3::roles_not_supported(format_version)),
+            None => Ok(config),
+        }
+    }
 }
 
 impl DataContractConfig {
