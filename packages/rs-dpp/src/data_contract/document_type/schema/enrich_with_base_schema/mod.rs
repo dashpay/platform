@@ -1,5 +1,5 @@
 mod v0;
-mod v1;
+pub(in crate::data_contract::document_type) mod v1;
 
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;

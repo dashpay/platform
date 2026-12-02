@@ -2538,8 +2538,16 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
                     "{origin}: refused from its definition, where the schema it writes back to \
                      builds: {from_definition}"
                 )),
+                // The schema check refuses a definition with an error of its own, and says
+                // where by the definition's keywords: there the two agree on the verdict
+                WrittenSchema::Refused(from_written)
+                    if refused_by_the_schema_check(&from_written)
+                        && refused_as_a_definition(&from_definition) =>
+                {
+                    None
+                }
                 WrittenSchema::Refused(from_written) => {
-                    (from_written != from_definition.to_string()).then(|| {
+                    (from_written.to_string() != from_definition.to_string()).then(|| {
                         format!(
                             "{origin}: refused from its definition with another refusal than from \
                          the schema it writes back to: {from_definition}, where the schema is \
@@ -2571,7 +2579,28 @@ enum WrittenSchema {
     /// The schema builds a document type.
     Builds,
     /// The schema is refused, with this refusal.
-    Refused(String),
+    Refused(Box<ProtocolError>),
+}
+
+/// Whether `refusal` is the schema check's, of a schema.
+fn refused_by_the_schema_check(refusal: &ProtocolError) -> bool {
+    matches!(
+        refusal,
+        ProtocolError::ConsensusError(error)
+            if matches!(**error, ConsensusError::BasicError(BasicError::JsonSchemaError(_)))
+    )
+}
+
+/// Whether `refusal` is the schema check's, of a definition.
+fn refused_as_a_definition(refusal: &ProtocolError) -> bool {
+    matches!(
+        refusal,
+        ProtocolError::ConsensusError(error)
+            if matches!(
+                **error,
+                ConsensusError::BasicError(BasicError::InvalidDocumentTypeDefinitionError(_))
+            )
+    )
 }
 
 /// What becomes of the schema `definition` writes back to, with the `$defs` `definitions`
@@ -2606,7 +2635,7 @@ fn verdict_on_the_written_schema(
         platform_version,
     ) {
         Ok(_) => WrittenSchema::Builds,
-        Err(error) => WrittenSchema::Refused(error.to_string()),
+        Err(error) => WrittenSchema::Refused(Box::new(error)),
     }
 }
 
