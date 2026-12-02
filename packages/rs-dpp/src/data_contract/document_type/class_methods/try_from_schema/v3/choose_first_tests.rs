@@ -98,7 +98,7 @@ fn domain_schema() -> serde_json::Value {
 }
 
 /// A function over `params`.
-fn function(params: serde_json::Value) -> serde_json::Value {
+pub(super) fn function(params: serde_json::Value) -> serde_json::Value {
     json!({ "function": "sys.hash.sha256d", "params": params })
 }
 
@@ -114,7 +114,7 @@ fn owner_name_function() -> serde_json::Value {
 }
 
 /// The `findBy` function: the name alone, which every commitment to it holds.
-fn name_function() -> serde_json::Value {
+pub(super) fn name_function() -> serde_json::Value {
     function(json!([
         "normalizedLabel",
         { "const": "." },
@@ -175,7 +175,7 @@ fn contract_with(
     contract_changed(creator_refers_to, |_| {}, preorder_change)
 }
 
-fn contract_revealing(creator_refers_to: serde_json::Value) -> serde_json::Value {
+pub(super) fn contract_revealing(creator_refers_to: serde_json::Value) -> serde_json::Value {
     contract_with(creator_refers_to, |_| {})
 }
 
@@ -187,7 +187,7 @@ fn reveal_with(change: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value
 }
 
 /// The lookup of the domain's `creatorRefersTo`.
-fn creator_lookup(contract: &DataContract) -> DocumentReferenceLookup {
+pub(super) fn creator_lookup(contract: &DataContract) -> DocumentReferenceLookup {
     let domain = contract
         .document_type_for_name("domain")
         .expect("the domain document type");

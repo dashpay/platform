@@ -27,6 +27,8 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// - `parse_permission_condition` and `validate_permissions` 0: the `when` of a rule, and the
 ///   registration checks of the rules and the roles;
 /// - `validate_schema_compatibility` 3: an update's schema diff freezes `permissions`;
+/// - `apply_property_reference` 2: a reference reads `$actorId`, the identity that signs the
+///   transition, wherever it reads the writer, and shared roles name the actor so;
 /// - `config` at most and by default 3: config V3 carries the shared roles;
 /// - `contract_storage_document_type_version` 1: a compiled document type stores its parsed
 ///   permissions;
@@ -57,6 +59,7 @@ pub const TEST_PLATFORM_V5: PlatformVersion = PlatformVersion {
                 },
                 schema: DocumentTypeSchemaVersions {
                     check_document_type_schema: 2,
+                    apply_property_reference: Some(2),
                     parse_permission_condition: Some(0),
                     validate_permissions: Some(0),
                     validate_schema_compatibility: 3,
@@ -190,6 +193,7 @@ mod tests {
         let types = &mut contract_versions.document_type_versions;
         types.class_method_versions.try_from_schema = 5;
         types.schema.check_document_type_schema = 2;
+        types.schema.apply_property_reference = Some(2);
         types.schema.parse_permission_condition = Some(0);
         types.schema.validate_permissions = Some(0);
         types.schema.validate_schema_compatibility = 3;

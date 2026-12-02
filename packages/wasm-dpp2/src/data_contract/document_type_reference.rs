@@ -680,6 +680,7 @@ fn find_by_function_to_js(key: &LookupHashKey, path: &str) -> WasmDppResult<JsVa
                 object.into()
             }
             LookupKeyParam::Writer => JsValue::from_str("$ownerId"),
+            LookupKeyParam::Actor => JsValue::from_str("$actorId"),
         };
         params.push(&param_value);
     }
@@ -799,13 +800,14 @@ fn where_constant_to_js(literal: &WhereLiteral, path: &str) -> WasmDppResult<JsV
     Ok(constant.into())
 }
 
-/// The bound of a `notEqual` as the schema writes it: a path, `'$ownerId'` or
+/// The bound of a `notEqual` as the schema writes it: a path, `'$ownerId'`, `'$actorId'` or
 /// `{ const }`.
 fn not_equal_bound_to_js(bound: &WhereNotEqualBound, path: &str) -> WasmDppResult<JsValue> {
     Ok(match bound {
         WhereNotEqualBound::Property(property) => JsValue::from_str(property),
         WhereNotEqualBound::Writer => JsValue::from_str(OWNER_ID),
         WhereNotEqualBound::Constant(literal) => where_constant_to_js(literal, path)?,
+        WhereNotEqualBound::Actor => JsValue::from_str("$actorId"),
     })
 }
 
@@ -837,6 +839,7 @@ fn where_condition_to_js(condition: &WhereCondition, path: &str) -> WasmDppResul
         WhereCondition::Contains(WhereContainsBound::Property(property))
         | WhereCondition::ContainsAll(property) => JsValue::from_str(property),
         WhereCondition::Contains(WhereContainsBound::Writer) => JsValue::from_str(OWNER_ID),
+        WhereCondition::Contains(WhereContainsBound::Actor) => JsValue::from_str("$actorId"),
     };
     let object = Object::new();
     set_field(&object, condition.wire_name(), &value, path)?;

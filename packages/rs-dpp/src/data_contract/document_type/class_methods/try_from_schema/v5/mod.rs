@@ -32,7 +32,7 @@ use crate::data_contract::document_type::permissions::{
     ACTOR_ID, ALL_FIELDS, PERMISSIONS, RULE_ACTIONS, RULE_FIELDS, RULE_ROLES, RULE_WHEN,
 };
 use crate::data_contract::document_type::property::{
-    DocumentPropertyReferenceTarget, LookupKeySource,
+    names_the_writer, DocumentPropertyReferenceTarget, LookupKeySource,
 };
 use crate::data_contract::document_type::property_constraints::{
     is_rule_name, parse_permission_condition, stored_version_path, ConstraintComparison,
@@ -825,11 +825,16 @@ fn membership_leaf(
                     let reads_document = lookup
                         .hash_key()
                         .is_some_and(|(_, key)| key.properties_read().next().is_some());
-                    let writers_own = lookup.keys.get(OWNER_ID) == Some(&LookupKeySource::OwnerId)
+                    let writers_own = lookup
+                        .keys
+                        .get(OWNER_ID)
+                        .is_some_and(LookupKeySource::is_writer)
                         || declaration
                             .property_agreement
-                            .get(OWNER_ID)
-                            .is_some_and(|referenced| referenced == OWNER_ID);
+                            .iter()
+                            .any(|(referring, referenced)| {
+                                names_the_writer(referring) && referenced == OWNER_ID
+                            });
                     if !reads_document {
                         Some(
                             "its findBy holds no function reading a property of the referring \

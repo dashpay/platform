@@ -44,6 +44,7 @@
 
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::methods::{read_data_at_path, RepeatedKey};
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::generated_from::{HashFunction, SystemFunction};
 use crate::data_contract::document_type::property::reference_lookup::{
     clearable_once_its_document_is_deleted, schema_property_is_fixed_once_written,
@@ -100,6 +101,9 @@ pub enum LookupKeyParam {
     /// `"$ownerId"`: the writer's id, its 32 bytes. A commitment hashing it can be
     /// revealed only by the identity it was made for, whoever stores a copy of it.
     Writer,
+    /// `"$actorId"`: the id of the identity that signs the transition, its 32 bytes.
+    /// Produced only by `apply_property_reference` 2.
+    Actor,
 }
 
 impl Serialize for LookupKeyParam {
@@ -113,7 +117,16 @@ impl Serialize for LookupKeyParam {
                 map.end()
             }
             LookupKeyParam::Writer => serializer.serialize_str(OWNER_ID),
+            LookupKeyParam::Actor => serializer.serialize_str(ACTOR_ID),
         }
+    }
+}
+
+impl LookupKeyParam {
+    /// Whether the param is the writer's id: `"$ownerId"`, or `"$actorId"`, the identity that
+    /// signs the transition, which only `apply_property_reference` 2 reads.
+    pub fn is_writer(&self) -> bool {
+        matches!(self, LookupKeyParam::Writer | LookupKeyParam::Actor)
     }
 }
 
@@ -328,7 +341,10 @@ impl LookupHashKey {
                     })?;
                     Cow::Owned(reference_id.to_buffer().to_vec())
                 }
-                LookupKeyParam::Writer => Cow::Owned(writer_id.to_buffer().to_vec()),
+                // The actor is the writer of the shipped grammar, spelled `$actorId`
+                LookupKeyParam::Writer | LookupKeyParam::Actor => {
+                    Cow::Owned(writer_id.to_buffer().to_vec())
+                }
                 LookupKeyParam::Property(path) => {
                     value_bytes(path, read_param(document_data, path)?)?
                 }
@@ -421,7 +437,7 @@ impl LookupHashKey {
         let mut offset = 0;
         // `parts` holds one entry per param, in order
         for (param, part) in self.params.iter().zip(&parts) {
-            if matches!(param, LookupKeyParam::Writer) {
+            if param.is_writer() {
                 writer_offsets.push(offset);
             }
             offset += part.len();
@@ -518,6 +534,7 @@ fn param_name(param: &LookupKeyParam) -> &str {
         LookupKeyParam::Property(path) => path,
         LookupKeyParam::Const(text) => text,
         LookupKeyParam::Writer => OWNER_ID,
+        LookupKeyParam::Actor => ACTOR_ID,
     }
 }
 
@@ -528,9 +545,10 @@ fn param_name(param: &LookupKeyParam) -> &str {
 /// no property is judged by [`LookupHashKey::referring_side_error`].
 fn is_variable_length(param: &LookupKeyParam, declaring: DocumentTypeRef) -> bool {
     let property_type = match param {
-        LookupKeyParam::Const(_) | LookupKeyParam::ReferenceValue | LookupKeyParam::Writer => {
-            return false
-        }
+        LookupKeyParam::Const(_)
+        | LookupKeyParam::ReferenceValue
+        | LookupKeyParam::Writer
+        | LookupKeyParam::Actor => return false,
         LookupKeyParam::Property(path) => match declaring.flattened_properties().get(path) {
             Some(property) => &property.property_type,
             None => return false,

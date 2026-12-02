@@ -1201,7 +1201,8 @@ fn validate_reference_target_declaration_v0(
             WhereCondition::Constant(_)
             | WhereCondition::In(_)
             | WhereCondition::NotEqual(WhereNotEqualBound::Constant(_)) => {}
-            WhereCondition::NotEqual(WhereNotEqualBound::Writer) => {
+            // No version selecting this generation reads the actor, which is the writer
+            WhereCondition::NotEqual(WhereNotEqualBound::Writer | WhereNotEqualBound::Actor) => {
                 if literal_kind != WhereLiteralKind::Identifier {
                     return Ok(invalid(
                         "$ownerId, the writer, is an identifier, so the referenced side must be \

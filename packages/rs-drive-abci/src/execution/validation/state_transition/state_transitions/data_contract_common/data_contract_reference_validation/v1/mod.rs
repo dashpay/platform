@@ -14,12 +14,12 @@ use dpp::data_contract::document_type::permissions::{
 };
 use dpp::data_contract::document_type::property_constraints::referenced_fields;
 use dpp::data_contract::document_type::{
-    is_path_listed, is_referenced_system_agreement_property,
-    is_referring_system_agreement_property, is_transient, typed_array_property, DocumentProperty,
-    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
-    DocumentReferenceKind, DocumentTypeRef, KeyReferenceIdentityProperty, PreallocatedKeySource,
-    PropertyReference, ReferenceHolder, WhereCondition, WhereContainsBound, WhereLiteralKind,
-    WhereNotEqualBound, WhereOrderingBound, MAX_INDEX_SIZE,
+    is_path_listed, is_referenced_system_agreement_property, is_transient, names_the_writer,
+    typed_array_property, DocumentProperty, DocumentPropertyReferenceTarget, DocumentPropertyType,
+    DocumentReferenceDeclaration, DocumentReferenceKind, DocumentTypeRef,
+    KeyReferenceIdentityProperty, PreallocatedKeySource, PropertyReference, ReferenceHolder,
+    WhereCondition, WhereContainsBound, WhereLiteralKind, WhereNotEqualBound, WhereOrderingBound,
+    MAX_INDEX_SIZE,
 };
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::{DataContract, INITIAL_DATA_CONTRACT_VERSION};
@@ -273,11 +273,11 @@ fn list_condition_error(
         return Some(reason);
     }
     let referring_property = match condition {
-        WhereCondition::Contains(WhereContainsBound::Writer) => {
+        WhereCondition::Contains(WhereContainsBound::Writer | WhereContainsBound::Actor) => {
             return (WhereLiteralKind::of(&referenced.item_type)
                 != Some(WhereLiteralKind::Identifier))
             .then_some(
-                "$ownerId, the writer, is an identifier, so the referenced typed array must hold \
+                "the writer is an identifier, so the referenced typed array must hold \
                  identifiers",
             );
         }
@@ -1217,7 +1217,7 @@ fn validate_reference_target_declaration_v1(
         }
         let declaring_document_type = document_type;
         let referring_type = if referring_property.starts_with('$') {
-            if !is_referring_system_agreement_property(referring_property) {
+            if !names_the_writer(referring_property) {
                 return Ok(invalid(
                     "the referring side must be a schema property of the declaring \
                      document type or its $ownerId",
@@ -1437,12 +1437,13 @@ fn validate_reference_target_declaration_v1(
             WhereCondition::Constant(_)
             | WhereCondition::In(_)
             | WhereCondition::NotEqual(WhereNotEqualBound::Constant(_)) => {}
-            WhereCondition::NotEqual(WhereNotEqualBound::Writer) => {
+            WhereCondition::NotEqual(
+                bound @ (WhereNotEqualBound::Writer | WhereNotEqualBound::Actor),
+            ) => {
                 if literal_kind != WhereLiteralKind::Identifier {
-                    return Ok(invalid(
-                        "$ownerId, the writer, is an identifier, so the referenced side must be \
-                         one",
-                    ));
+                    return Ok(invalid(&format!(
+                        "{bound}, the writer, is an identifier, so the referenced side must be one"
+                    )));
                 }
             }
             WhereCondition::NotEqual(WhereNotEqualBound::Property(referring_property)) => {

@@ -186,7 +186,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits.
+    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
+    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
+    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the

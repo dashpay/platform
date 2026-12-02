@@ -2368,6 +2368,8 @@ impl DocumentType {
 }
 
 #[cfg(all(test, feature = "validation"))]
+mod actor_reference_tests;
+#[cfg(all(test, feature = "validation"))]
 mod array_element_aggregate_tests;
 #[cfg(all(test, feature = "validation"))]
 mod byte_array_aggregate_key_tests;

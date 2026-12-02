@@ -18,6 +18,7 @@ use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
 use crate::data_contract::DataContract;
 use crate::document::property_names::{CREATOR_ID, ID, OWNER_ID};
@@ -1337,7 +1338,7 @@ impl<'a> DocumentReferenceDeclaration<'a> {
     pub fn where_is_rechecked_on_every_replace(&self) -> bool {
         self.property_agreement
             .keys()
-            .any(|referring_property| is_referring_system_agreement_property(referring_property))
+            .any(|referring_property| names_the_writer(referring_property))
             || self
                 .where_conditions
                 .values()
@@ -1773,6 +1774,14 @@ pub(crate) fn top_level_property(path: &str) -> &str {
 /// Whether `name` is one of [`REFERRING_SYSTEM_AGREEMENT_PROPERTIES`].
 pub fn is_referring_system_agreement_property(name: &str) -> bool {
     REFERRING_SYSTEM_AGREEMENT_PROPERTIES.contains(&name)
+}
+
+/// Whether `name`, the referring side of a `where` equality, is the writer: `$ownerId`
+/// ([`is_referring_system_agreement_property`]), or `$actorId`, the identity that signs the
+/// transition, which only `apply_property_reference` 2 reads there. Such a pair is a write
+/// gate.
+pub fn names_the_writer(name: &str) -> bool {
+    is_referring_system_agreement_property(name) || name == ACTOR_ID
 }
 
 /// The property at the dotted `path` of `properties`, an object or a member of

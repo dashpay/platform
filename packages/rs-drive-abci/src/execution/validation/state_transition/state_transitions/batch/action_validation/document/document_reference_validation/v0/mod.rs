@@ -2176,7 +2176,10 @@ fn where_bound_value<'a>(
         WhereBoundRead::Property(path) => {
             document_data.get_optional_at_path(path)?.map(Cow::Borrowed)
         }
-        WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // No version selecting this generation reads the actor, which is the writer
+        WhereBoundRead::Writer | WhereBoundRead::Actor => {
+            Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
+        }
         WhereBoundRead::System(property) => referring_system
             .value(property)
             .map(|value| Cow::Owned(Value::I128(value))),

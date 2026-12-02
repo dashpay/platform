@@ -260,8 +260,10 @@ fn condition_declaration(condition: &WhereCondition) -> Value {
             bound: WhereOrderingBound::Property(path),
             ..
         } => Value::Text(path.clone()),
-        WhereCondition::NotEqual(WhereNotEqualBound::Writer)
-        | WhereCondition::Contains(WhereContainsBound::Writer) => Value::Text(ACTOR_ID.to_string()),
+        WhereCondition::NotEqual(WhereNotEqualBound::Writer | WhereNotEqualBound::Actor)
+        | WhereCondition::Contains(WhereContainsBound::Writer | WhereContainsBound::Actor) => {
+            Value::Text(ACTOR_ID.to_string())
+        }
         WhereCondition::NotEqual(WhereNotEqualBound::Constant(literal)) => constant(literal),
         WhereCondition::In(literals) => {
             Value::Array(literals.iter().map(literal_declaration).collect())

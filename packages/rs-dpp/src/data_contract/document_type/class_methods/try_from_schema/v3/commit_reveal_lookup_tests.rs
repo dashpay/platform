@@ -65,7 +65,7 @@ fn reveal_with(
 /// The `refersTo` of a DPNS-shaped `domain`'s `preorderSalt`, with
 /// `declaration_extra` (its `minimumAgeBlocks` and `consume`) merged into the
 /// declaration and `where_extra` as its `where`.
-fn salt_reveal(
+pub(super) fn salt_reveal(
     declaration_extra: serde_json::Value,
     where_extra: serde_json::Value,
 ) -> serde_json::Value {
@@ -155,7 +155,7 @@ fn dpns_contract_with(
     })
 }
 
-fn dpns_contract(salt_refers_to: serde_json::Value) -> serde_json::Value {
+pub(super) fn dpns_contract(salt_refers_to: serde_json::Value) -> serde_json::Value {
     dpns_contract_with(salt_refers_to, json!({}), json!({}))
 }
 
@@ -201,7 +201,7 @@ fn domain_references(contract: &DataContract) -> Vec<(String, PropertyReference<
         .collect()
 }
 
-fn salt_reference(contract: &DataContract) -> DocumentPropertyReferenceTarget {
+pub(super) fn salt_reference(contract: &DataContract) -> DocumentPropertyReferenceTarget {
     match domain_references(contract).as_slice() {
         [(path, PropertyReference::Revealed(target))] if path == "preorderSalt" => {
             (*target).clone()

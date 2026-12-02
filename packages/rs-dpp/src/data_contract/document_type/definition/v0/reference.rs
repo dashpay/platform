@@ -88,8 +88,9 @@ shapes! {
     /// Where the value of a `findBy` property comes from.
     "a property or a function"
     pub enum LookupSource {
-        /// A property of the referring document, `.` for the referring value itself, or
-        /// `$ownerId`.
+        /// A property of the referring document, `.` for the referring value itself,
+        /// `$ownerId`, or `$actorId`, the identity that signs the transition, where the
+        /// protocol version reads it.
         str => Property(String),
         /// A function of them.
         map => Function(LookupFunction),
@@ -102,8 +103,8 @@ keywords! {
         always {
             /// The function.
             "function" => function: LookupFunctionName,
-            /// What it reads: properties of the referring document, `.`, `$ownerId`, or
-            /// literals.
+            /// What it reads: properties of the referring document, `.`, `$ownerId`,
+            /// `$actorId` where the protocol version reads it, or literals.
             "params" => params: Vec<NameOrConstant<String>>,
         }
     }
@@ -121,7 +122,8 @@ shapes! {
     /// A condition on a property of the document referred to.
     "a property or a comparison"
     pub enum WhereCondition {
-        /// It equals a property of the referring document, or `$ownerId`.
+        /// It equals a property of the referring document, `$ownerId`, or `$actorId` where
+        /// the protocol version reads it.
         str => Property(String),
         /// A comparison, written as an object of one key.
         map => Comparison(WhereComparison),

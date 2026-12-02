@@ -13,7 +13,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
-    is_path_listed, is_referring_system_agreement_property, DocumentPropertyReferenceTarget,
+    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget,
     DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentTypeRef,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
@@ -1558,16 +1558,17 @@ fn validate_reference_target_v1(
                     // being written, or the writer's own `$ownerId`, which
                     // lives on the transition rather than in its data: that
                     // pair is a write gate, and the writer is `owner_id`.
-                    let referring_value: Option<Cow<Value>> = if referring_property == OWNER_ID {
-                        Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
-                    } else {
-                        let Ok(referring_value) =
-                            document_data.get_optional_at_path(referring_property)
-                        else {
-                            return Ok(mismatch());
+                    let referring_value: Option<Cow<Value>> =
+                        if names_the_writer(referring_property) {
+                            Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
+                        } else {
+                            let Ok(referring_value) =
+                                document_data.get_optional_at_path(referring_property)
+                            else {
+                                return Ok(mismatch());
+                            };
+                            referring_value.map(Cow::Borrowed)
                         };
-                        referring_value.map(Cow::Borrowed)
-                    };
                     // The referenced side may name one of the system
                     // identifiers a document carries outside its data:
                     // `$ownerId`, which follows the document through
@@ -2260,7 +2261,11 @@ fn where_bound_value<'a>(
         WhereBoundRead::Property(path) => {
             document_data.get_optional_at_path(path)?.map(Cow::Borrowed)
         }
-        WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // One writer is given, which the actor reads too: no generation reading the actor
+        // apart from the writer is selected yet
+        WhereBoundRead::Writer | WhereBoundRead::Actor => {
+            Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
+        }
         WhereBoundRead::System(property) => referring_system
             .value(property)
             .map(|value| Cow::Owned(Value::I128(value))),
@@ -2376,7 +2381,7 @@ fn validate_pairs_against_removal(
     let checks_every_entry = rule_reads.is_some();
     for (referring_property, referenced_property) in property_agreement {
         let rechecked = checks_every_entry
-            || is_referring_system_agreement_property(referring_property)
+            || names_the_writer(referring_property)
             || is_changed_field(changed_fields, referring_property);
         if !rechecked {
             continue;

@@ -33,6 +33,7 @@
 //! of the referring document. A list the document leaves out is the empty one.
 
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::{
     is_referenced_system_agreement_property, DocumentPropertyType,
 };
@@ -235,6 +236,9 @@ pub enum WhereNotEqualBound {
     Writer,
     /// `{ "const": ... }`: a literal.
     Constant(WhereLiteral),
+    /// `"$actorId"`: the identity that signs the transition. Produced only by
+    /// `apply_property_reference` 2.
+    Actor,
 }
 
 impl fmt::Display for WhereNotEqualBound {
@@ -243,6 +247,7 @@ impl fmt::Display for WhereNotEqualBound {
             WhereNotEqualBound::Property(path) => write!(f, "\"{path}\""),
             WhereNotEqualBound::Writer => write!(f, "\"{OWNER_ID}\""),
             WhereNotEqualBound::Constant(literal) => write!(f, "{{ \"const\": {literal} }}"),
+            WhereNotEqualBound::Actor => write!(f, "\"{ACTOR_ID}\""),
         }
     }
 }
@@ -284,6 +289,9 @@ pub enum WhereContainsBound {
     Property(String),
     /// `"$ownerId"`: the writer, among identifier elements.
     Writer,
+    /// `"$actorId"`: the identity that signs the transition, among identifier
+    /// elements. Produced only by `apply_property_reference` 2.
+    Actor,
 }
 
 impl fmt::Display for WhereContainsBound {
@@ -291,6 +299,7 @@ impl fmt::Display for WhereContainsBound {
         match self {
             WhereContainsBound::Property(path) => write!(f, "\"{path}\""),
             WhereContainsBound::Writer => write!(f, "\"{OWNER_ID}\""),
+            WhereContainsBound::Actor => write!(f, "\"{ACTOR_ID}\""),
         }
     }
 }
@@ -306,6 +315,8 @@ pub enum WhereBoundRead<'a> {
     Writer,
     /// A time or height the referring document records, an integer.
     System(SystemProperty),
+    /// The identity that signs the transition, an identifier.
+    Actor,
 }
 
 impl WhereBoundRead<'_> {
@@ -316,7 +327,7 @@ impl WhereBoundRead<'_> {
     /// every replace, as a writer gate is.
     pub fn changes_without_a_write(self) -> bool {
         match self {
-            WhereBoundRead::Writer => true,
+            WhereBoundRead::Writer | WhereBoundRead::Actor => true,
             WhereBoundRead::System(property) => !matches!(
                 property,
                 SystemProperty::CreatedAt
@@ -448,6 +459,8 @@ impl WhereCondition {
             | WhereCondition::ContainsAll(path) => Some(WhereBoundRead::Property(path)),
             WhereCondition::NotEqual(WhereNotEqualBound::Writer)
             | WhereCondition::Contains(WhereContainsBound::Writer) => Some(WhereBoundRead::Writer),
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor)
+            | WhereCondition::Contains(WhereContainsBound::Actor) => Some(WhereBoundRead::Actor),
             WhereCondition::Ordering {
                 bound: WhereOrderingBound::System(property),
                 ..
@@ -537,7 +550,9 @@ impl WhereCondition {
             }
             // The negation of an equality entry: both absent agree
             WhereCondition::NotEqual(
-                WhereNotEqualBound::Property(_) | WhereNotEqualBound::Writer,
+                WhereNotEqualBound::Property(_)
+                | WhereNotEqualBound::Writer
+                | WhereNotEqualBound::Actor,
             ) => !match (referenced, bound) {
                 (Some(referenced), Some(bound)) => referenced.same_scalar_data(bound),
                 (None, None) => true,
