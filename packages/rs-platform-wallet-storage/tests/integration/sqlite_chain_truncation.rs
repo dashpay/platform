@@ -312,7 +312,7 @@ impl Chain {
             .standard_bip44_accounts
             .get_mut(&0)
             .unwrap()
-            .next_receive_address(Some(&xpub), true)
+            .next_receive_address(Some(&xpub))
             .unwrap();
         let funding = transaction(
             &[OutPoint::new(Txid::from_byte_array([13; 32]), 0)],

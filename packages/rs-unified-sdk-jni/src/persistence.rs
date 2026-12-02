@@ -6062,6 +6062,8 @@ mod tests {
                 header: false,
                 backfill: false,
                 private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
             });
             assert_eq!(
                 extension
@@ -6149,6 +6151,7 @@ mod tests {
     fn should_wire_the_operation_id_slots_only_for_a_bridge_that_stores_and_loads_them() {
         for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header: false,
                 backfill: false,
@@ -6197,6 +6200,7 @@ mod tests {
     fn should_wire_the_shielded_recipient_slots_only_for_a_bridge_that_stores_and_loads_them() {
         for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header: false,
                 backfill: false,
