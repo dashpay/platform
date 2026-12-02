@@ -591,13 +591,16 @@ fn parse_generation_3(
     // function's own gate, `parse_private_document`, is `None` there, so it reads nothing and
     // answers `false`.
     let declares_private_document =
-        common::declares_private_document(&schema, name, platform_version)?;
+        common::declares_private_document(&schema, definition, name, platform_version)?;
 
     // Read the doctype-level keywords before the core parser consumes
     // `schema`. Each is read wherever it appears, and its shape is enforced on
     // both paths: see "Doctype-level keywords on contracts that predate them"
     // above.
-    let aggregates = common::parse_doctype_aggregate_keywords(&schema, name)?;
+    let aggregates = match definition {
+        Some(definition) => typed_keywords::aggregates(definition, name)?,
+        None => common::parse_doctype_aggregate_keywords(&schema, name)?,
+    };
     let index_only = match definition {
         Some(definition) => typed_keywords::index_only(definition),
         None => common::parse_index_only_keyword(&schema)?,
@@ -608,13 +611,22 @@ fn parse_generation_3(
             common::parse_property_name_list_keyword(&schema, name, property_names::ENTRY_PAYLOAD)?
         }
     };
-    let action_fees = DocumentActionFees::try_from_document_schema(&schema, name)?;
-    let moderator_abilities = common::parse_moderator_abilities_keyword(&schema, name)?;
+    let action_fees = match definition {
+        Some(definition) => typed_keywords::action_fees(definition, name)?,
+        None => DocumentActionFees::try_from_document_schema(&schema, name)?,
+    };
+    let moderator_abilities = match definition {
+        Some(definition) => typed_keywords::moderator_abilities(definition, name)?,
+        None => common::parse_moderator_abilities_keyword(&schema, name)?,
+    };
     let documents_ttl = match definition {
         Some(definition) => typed_keywords::ttl(definition),
         None => common::parse_seconds_keyword(&schema, property_names::TTL)?,
     };
-    let immutable = common::parse_immutable_keyword(&schema, name)?;
+    let immutable = match definition {
+        Some(definition) => typed_keywords::immutable(definition, &schema, name)?,
+        None => common::parse_immutable_keyword(&schema, name)?,
+    };
     let deleted_only_when_consumed = match definition {
         Some(definition) => typed_keywords::deleted_only_when_consumed(definition),
         None => common::parse_can_be_deleted_only_when_consumed_keyword(&schema),
@@ -627,6 +639,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
+        definition,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -649,7 +662,10 @@ fn parse_generation_3(
     // under full validation the native schema check there reports a malformed declaration,
     // and the flags, properties and references this reads are parsed
     let private_document = if declares_private_document {
-        common::parse_private_document_keyword(&v2.schema, name)?
+        match definition {
+            Some(definition) => typed_keywords::private_document(definition, name)?,
+            None => common::parse_private_document_keyword(&v2.schema, name)?,
+        }
     } else {
         None
     };
