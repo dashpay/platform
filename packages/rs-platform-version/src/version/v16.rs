@@ -162,7 +162,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 ///
-/// 6. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+/// 7. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
 ///    history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
 ///    types. A chain born at this version stores it at genesis, and `transition_to_version_16`
 ///    applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
@@ -181,6 +181,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 6)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 7)
     ..PLATFORM_V15
 };
