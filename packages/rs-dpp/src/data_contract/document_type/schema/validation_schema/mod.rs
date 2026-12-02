@@ -58,6 +58,9 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property::EncryptedFor;
 use crate::data_contract::document_type::property_names::{
     ITEMS, POSITION, PROPERTIES, REF, REQUIRED,
@@ -372,6 +375,42 @@ impl ValidationSchema {
             }),
         }
     }
+
+    /// Builds the validation schema of a document type from its typed definition, with the
+    /// contract's typed `definitions`: the one [`Self::try_from_root`] builds from the schema
+    /// the definition writes back to, with the contract's `$defs` and the base schema of
+    /// `platform_version` added, or the same refusal. It reads the typed fields and writes no
+    /// schema. A refusal is a [`ProtocolError::DataContractError`].
+    ///
+    /// This is generation 0 of the builder ([`Self::try_from_definition_v0`]), with no version
+    /// check: consensus builds through [`Self::build_from_definition`]. `platform_version`
+    /// selects only the base schema, which drops the system times and heights from
+    /// `required`.
+    pub(crate) fn try_from_definition(
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::try_from_definition_v0(definition, definitions, platform_version)
+    }
+
+    /// The validation schema of a typed definition, built by the generation of the builder
+    /// `platform_version` selects (`validation_schema`), as [`Self::build`] builds one of a
+    /// schema.
+    pub(crate) fn build_from_definition(
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match builder_generation(platform_version)? {
+            0 => Self::try_from_definition_v0(definition, definitions, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "ValidationSchema::build_from_definition".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
 }
 
 impl DataContract {
@@ -503,6 +542,21 @@ impl DocumentSchemaValidator {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let schema = ValidationSchema::build(root, platform_version)?;
+        Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
+    }
+
+    /// The native validator of a document type's typed definition, with the contract's typed
+    /// `definitions`: the one [`Self::try_from_root`] builds of the schema the definition
+    /// writes back to, built by the builder `platform_version` selects
+    /// ([`ValidationSchema::build_from_definition`]). Refuses a protocol version that selects
+    /// none.
+    pub(crate) fn try_from_definition(
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let schema =
+            ValidationSchema::build_from_definition(definition, definitions, platform_version)?;
         Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
     }
 }

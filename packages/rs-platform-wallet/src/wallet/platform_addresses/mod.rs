@@ -52,6 +52,7 @@ pub use provider::{
 };
 #[cfg(feature = "shielded")]
 pub(crate) use wallet::merge_platform_payment_candidate_addresses;
+pub(crate) use wallet::platform_payment_account_candidate_addresses;
 pub use wallet::PlatformAddressWallet;
 pub use withdrawal::WithdrawalPlan;
 
