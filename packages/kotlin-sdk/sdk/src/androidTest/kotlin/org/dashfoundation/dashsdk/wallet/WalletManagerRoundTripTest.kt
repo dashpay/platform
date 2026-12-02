@@ -9,6 +9,8 @@ import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
+import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
+import org.dashfoundation.dashsdk.ffi.ShieldedSyncTestHook
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
@@ -329,6 +331,29 @@ class WalletManagerRoundTripTest {
         } finally {
             storeDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun shieldedSyncOutcomeDeliversTreeInconsistencyCode() {
+        var receivedCode = 0
+        val bridge = object : NativeWalletEventBridge() {
+            override fun onShieldedSyncCompleted(
+                walletId: ByteArray,
+                success: Boolean,
+                skipped: Boolean,
+                cooldownSkip: Boolean,
+                newNotes: Int,
+                totalScanned: Long,
+                newlySpent: Int,
+                balance: Long,
+                errorMessage: String?,
+                errorCode: Int,
+            ) {
+                receivedCode = errorCode
+            }
+        }
+        ShieldedSyncTestHook.deliverTreeInconsistency(bridge)
+        assertEquals(67, receivedCode)
     }
 
     /**

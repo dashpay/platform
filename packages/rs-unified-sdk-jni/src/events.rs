@@ -26,9 +26,13 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+#[cfg(feature = "test-hooks")]
+use crate::support::guard;
 use crate::support::JVM;
 use jni::objects::{GlobalRef, JByteArray, JObject, JValue};
 use jni::JNIEnv;
+#[cfg(feature = "test-hooks")]
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::event_handler::{
     DpnsSyncWalletResultFFI, EventHandlerCallbacks, EventHandlerCallbacksExtension,
 };
@@ -259,6 +263,29 @@ unsafe extern "C" fn tramp_dpns_marketplace_sync_completed(
 }
 
 // ── on_shielded_sync_outcomes ─────────────────────────────────────────
+
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedSyncTestHook_nativeDeliverTreeInconsistency(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    bridge: JObject,
+) {
+    guard(&mut env, (), |env| {
+        let Ok(bridge) = env.new_global_ref(bridge) else {
+            return;
+        };
+        let mut context = KotlinEventCtx::new(bridge);
+        let outcome = ShieldedSyncWalletOutcomeFFI {
+            result: Default::default(),
+            error_code: PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent,
+        };
+        if let Some(callback) = build_event_extension().on_shielded_sync_outcomes_fn {
+            // Both the context and the single result live through the synchronous callback.
+            unsafe { callback(std::ptr::from_mut(&mut context).cast(), &outcome, 1, 1) };
+        }
+    });
+}
 
 unsafe extern "C" fn tramp_shielded_sync_outcomes(
     context: *mut c_void,
