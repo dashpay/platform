@@ -4,6 +4,18 @@ pub mod v3;
 pub mod v4;
 pub mod v5;
 
+/// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
+/// fraction, and how long the gated feature is paused when it fires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmergencySwitchPauseTier {
+    /// The numerator of the share of the evonodes that fires the tier.
+    pub share_numerator: u32,
+    /// The denominator of the share of the evonodes that fires the tier.
+    pub share_denominator: u32,
+    /// How long the feature is paused when the tier fires, in milliseconds of block time.
+    pub pause_duration_ms: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
     /// Maximum retained revisions removed by one erase, read by
@@ -382,6 +394,20 @@ pub struct SystemLimits {
     /// list total a share minimum is measured against. Read by masternode vote
     /// `transform_into_action` v1 and `check_for_ended_vote_polls` v1 (protocol version 15).
     pub yes_no_vote_poll_evonode_vote_strength: u8,
+    /// The shares of the evonodes that pause the feature an emergency switch gates, in rising
+    /// order, each with how long it pauses. A tier fires once per switch: the first block in
+    /// which the flipped share reaches it. Read by `EmergencySwitchStatus::advance` 0 (protocol
+    /// version 16); no switch exists before that, so nothing reads it there.
+    pub emergency_switch_pause_tiers: [EmergencySwitchPauseTier; 3],
+    /// The share of the evonodes that turns the feature an emergency switch gates off for good,
+    /// as a fraction. Read by `EmergencySwitchStatus::advance` 0 (protocol version 16).
+    pub emergency_switch_off_share_numerator: u32,
+    /// The denominator of the share that turns a gated feature off.
+    pub emergency_switch_off_share_denominator: u32,
+    /// How many times an evonode may change its flip of one emergency switch, its first flip
+    /// included: the votes are free, so this bounds them. Read by masternode vote
+    /// `transform_into_action` 2 (protocol version 16).
+    pub max_emergency_switch_flip_changes_per_evonode: u16,
     /// Maximum number of warnings one identity may carry on a contract's warning list at a
     /// time: a warn that would exceed it is refused until the warnings are cleared. Read by
     /// the `ContractUserModeration` state validation v0 (protocol version 14) and never
@@ -751,6 +777,45 @@ mod tests {
                 .max_document_value_depth,
             Some(256)
         );
+    }
+
+    /// An emergency switch's pause tiers fire in the order of the table, each spending the ones
+    /// before it (`EmergencySwitchStatus::advance` 0 stops at the first tier the share has not
+    /// reached), so their shares must rise, and the off share must be above all of them: a tier
+    /// out of order would never fire, and an off share below a tier would make that tier dead.
+    #[test]
+    fn should_keep_the_emergency_switch_shares_rising_up_to_the_off_share() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let mut shares: Vec<(u64, u64)> = limits
+                .emergency_switch_pause_tiers
+                .iter()
+                .map(|tier| (tier.share_numerator as u64, tier.share_denominator as u64))
+                .collect();
+            shares.push((
+                limits.emergency_switch_off_share_numerator as u64,
+                limits.emergency_switch_off_share_denominator as u64,
+            ));
+            for (numerator, denominator) in &shares {
+                assert!(*denominator > 0 && numerator <= denominator);
+                assert!(
+                    *numerator > 0,
+                    "a share of zero would fire with no flip at all"
+                );
+            }
+            for pair in shares.windows(2) {
+                let ((lower_n, lower_d), (higher_n, higher_d)) = (pair[0], pair[1]);
+                assert!(
+                    lower_n * higher_d < higher_n * lower_d,
+                    "protocol version {}: the emergency switch share {}/{} does not rise to {}/{}",
+                    platform_version.protocol_version,
+                    lower_n,
+                    lower_d,
+                    higher_n,
+                    higher_d
+                );
+            }
+        }
     }
 
     /// The Core-anchored withdrawal limit never drops below its floor, and pooling stops at the

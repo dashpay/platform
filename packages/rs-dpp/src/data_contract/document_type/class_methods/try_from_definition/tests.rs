@@ -1,0 +1,179 @@
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::definition::v0::nested::Nested;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::OrderedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinition;
+use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::DocumentType;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use platform_value::{platform_value, Identifier, Value};
+use std::collections::BTreeMap;
+
+fn note_schema(payload: Value) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "text": { "type": "string", "maxLength": 50, "position": 0 },
+            "payload": payload,
+        },
+        "additionalProperties": false,
+    })
+}
+
+fn from_schema(
+    schema: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentType, ProtocolError> {
+    let config =
+        DataContractConfig::default_for_version(platform_version).expect("expected a config");
+    DocumentType::try_from_schema(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "note",
+        schema.clone(),
+        None,
+        &BTreeMap::new(),
+        &config,
+        true,
+        &mut vec![],
+        platform_version,
+    )
+}
+
+fn from_definition(
+    definition: &DocumentTypeDefinition,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentType, ProtocolError> {
+    let config =
+        DataContractConfig::default_for_version(platform_version).expect("expected a config");
+    DocumentType::try_from_definition(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "note",
+        definition,
+        None,
+        &BTreeMap::new(),
+        &config,
+        true,
+        &mut vec![],
+        platform_version,
+    )
+}
+
+fn compiled(document_type: &DocumentType) -> DocumentTypeInSerializationFormat {
+    DocumentTypeInSerializationFormat::try_from_document_type(
+        document_type.as_ref(),
+        None,
+        PlatformVersion::latest(),
+    )
+    .expect("expected the document type to compile")
+}
+
+/// A document type is built from a definition from protocol version 16 on. At 15 the same
+/// definition is not supported, while its schema registers as before.
+#[test]
+fn should_build_from_a_definition_from_protocol_version_16_only() {
+    let latest = PlatformVersion::latest();
+    let schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, latest).expect("reads");
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    from_schema(&schema, version_15).expect("expected the schema to register at 15");
+    let error = from_definition(&definition, version_15)
+        .expect_err("expected no definition to build at 15");
+    assert!(
+        matches!(error, ProtocolError::NotSupported(_)),
+        "expected a refusal as not supported, got {error}"
+    );
+
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    assert_eq!(
+        compiled(&from_definition(&definition, version_16).expect("builds at 16")),
+        compiled(&from_schema(&schema, version_16).expect("registers at 16")),
+    );
+    from_definition(&definition, latest).expect("expected the definition to build at the latest");
+}
+
+/// A definition is held to what registration holds the schema it writes back to, which holds
+/// byte arrays written out: a `bytes` shorthand longer than a field may hold is refused where
+/// it is read as a shorthand, and the byte array it stands for registers from a schema and
+/// from a definition alike.
+#[test]
+fn should_hold_a_definition_to_the_rules_of_the_schema_it_writes_back() {
+    let platform_version = PlatformVersion::latest();
+    let too_long = u64::from(platform_version.system_limits.max_field_value_size) + 1;
+
+    let shorthand =
+        note_schema(platform_value!({ "type": "bytes", "size": too_long, "position": 1 }));
+    from_schema(&shorthand, platform_version)
+        .expect_err("expected registration to refuse the shorthand's size");
+
+    let written_out = note_schema(platform_value!({
+        "type": "array",
+        "byteArray": true,
+        "minItems": too_long,
+        "maxItems": too_long,
+        "position": 1,
+    }));
+    let registered = from_schema(&written_out, platform_version)
+        .expect("expected the byte array written out to register");
+
+    // The shorthand reads as the definition of the byte array written out
+    let definition = DocumentTypeDefinition::try_from_schema(&shorthand, platform_version)
+        .expect("expected the shorthand to read");
+    assert_eq!(
+        definition,
+        DocumentTypeDefinition::try_from_schema(&written_out, platform_version).expect("reads")
+    );
+    assert_eq!(
+        compiled(&from_definition(&definition, platform_version).expect("builds")),
+        compiled(&registered),
+    );
+}
+
+/// A definition whose schema nests deeper than a schema registers is refused as registration
+/// refuses a contract: with a consensus error. No schema reads as such a definition, so it is
+/// built in place: 127 objects one inside another write a schema 257 values deep, past the 256
+/// a schema registers.
+#[test]
+fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contract() {
+    let refusal = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let platform_version = PlatformVersion::latest();
+            let mut property: Property =
+                serde_json::from_value(serde_json::json!({ "type": "string" }))
+                    .expect("expected the leaf to read");
+            for _ in 0..127 {
+                let mut object: Property =
+                    serde_json::from_value(serde_json::json!({ "type": "object" }))
+                        .expect("expected the object to read");
+                object.properties = Some(
+                    OrderedMap::try_from_entries(vec![("a".to_string(), Nested(property))])
+                        .expect("one name"),
+                );
+                property = object;
+            }
+            let schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+            let DocumentTypeDefinition::V0(mut definition) =
+                DocumentTypeDefinition::try_from_schema(&schema, platform_version).expect("reads");
+            definition.properties =
+                OrderedMap::try_from_entries(vec![("a".to_string(), property)]).expect("one name");
+            let definition = DocumentTypeDefinition::V0(definition);
+            definition
+                .to_schema(platform_version)
+                .expect_err("expected the definition not to write as a schema");
+            from_definition(&definition, platform_version)
+                .expect_err("expected the definition to be refused")
+        })
+        .expect("expected a thread")
+        .join()
+        .expect("expected the thread to finish");
+    assert!(
+        matches!(refusal, ProtocolError::ConsensusError(_)),
+        "expected a consensus error, got {refusal}"
+    );
+}
