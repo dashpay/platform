@@ -693,8 +693,9 @@ fn validate_role_leaves_v1(
         return Ok(SimpleConsensusValidationResult::new());
     };
     for (role, declaration) in declared {
-        // The contract parse compiled every role it admitted, so one that does not compile
-        // here is an inconsistency of this node, never a refusal of the contract
+        // This runs in the block only, on a contract parsed with full validation, whose
+        // contract-wide permission checks compiled every declared role, named or not: one that
+        // does not compile here is an inconsistency of this node, never a refusal
         let target = compile_role(declaration.declaration(), platform_version)
             .map_err(Error::Protocol)?
             .map_err(|_| {
