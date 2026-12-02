@@ -19,12 +19,15 @@ use crate::sqlite::backup::{self, BackupKind};
 use crate::sqlite::buffer::{Buffer, PendingWrites};
 use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchronous};
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
-use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
+use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadDegradation, LoadSite, SiteCoords};
 use crate::sqlite::rehydrate::{
     apply_persisted_core_state, build_wallet, restore_provider_platform_node_pool,
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
+use crate::sqlite::schema::{
+    accounts::DASHPAY_EXTERNAL_LABEL, core_pool::UnverifiedContactAddresses,
+};
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -1626,11 +1629,12 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// and counted on [`last_load_degradation`](Self::last_load_degradation)
     /// instead, and the persister is read-only for the rest of its life.
     ///
-    /// Four sites degrade in **both** policies: `OrphanedUtxoOwner` for
+    /// Sites that degrade in **both** policies include `OrphanedUtxoOwner` for
     /// unavailable owners, `UnresolvedUtxoAddress` for addresses unresolved
     /// against funding accounts, `PoolRowBeyondDerivationBudget` for pool
     /// rows above the bounded derivation range, and `UnrestoredPoolReservation`
-    /// for reservations no restored pool took back. Used or reserved
+    /// for reservations no restored pool took back. External contact rows and coins
+    /// outside the current key are reported and left on disk. Used or reserved
     /// one-time funding keys that cannot be restored instead fail the wallet
     /// (abort under Strict, drop the wallet under Recovery), preventing reuse.
     ///
@@ -1891,7 +1895,7 @@ fn load_wallet_snapshot(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (core_state, utxo_accounts) =
+    let (mut core_state, utxo_accounts) =
         schema::core_state::load_state(conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -1918,19 +1922,24 @@ fn load_wallet_snapshot(
     // resolved-but-disagreeing owners for one script means the store
     // cannot say which account may re-issue the address, so the
     // policy decides: strict aborts, recovery keeps the pool owner.
-    let used_core_addresses = {
+    // Decode before restoring pools so malformed used scripts keep their original error.
+    // Merge after restore, when the excluded external contact addresses are known.
+    let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
+    let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
+    let merge_used = |excluded: &UnverifiedContactAddresses| {
         let mut union: std::collections::HashMap<
             dashcore::Address,
             Option<schema::core_pool::OwningAccount>,
         > = std::collections::HashMap::new();
-        let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
         for (addr, owner) in pool {
-            union.entry(addr).or_insert(Some(owner));
+            if owner.account_type != DASHPAY_EXTERNAL_LABEL || !excluded.contains_key(&addr) {
+                union.entry(addr).or_insert(Some(owner));
+            }
         }
-        let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
         for (addr, owner) in utxo {
+            if excluded.contains_key(&addr) {
+                continue;
+            }
             match union.entry(addr) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
                     if let (Some(pool_owner), Some(utxo_owner)) = (existing.get(), &owner) {
@@ -1956,7 +1965,7 @@ fn load_wallet_snapshot(
                 }
             }
         }
-        union
+        Ok::<_, PersistenceError>(union)
     };
 
     // Reconstruct a populated `ManagedWalletInfo` from typed rows:
@@ -2016,8 +2025,31 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)
-        .map_err(PersistenceError::from)?;
+    let excluded =
+        schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
+    let used_core_addresses = merge_used(&excluded)?;
+    // Exclude these coins before discovery, direct placement and the fallback account.
+    let mut withheld = BTreeMap::new();
+    core_state.new_utxos.retain(|coin| {
+        if let Some(account) = excluded.get(&coin.address) {
+            *withheld.entry(*account).or_default() += 1;
+            return false;
+        }
+        true
+    });
+    for (account, affected) in withheld {
+        ctx.note_degraded(
+            LoadSite::UnverifiedContactUtxo,
+            SiteCoords {
+                wallet_id: Some(wallet_id),
+                account_type: &account,
+                contact: contact_log_id(&wallet_id, &account),
+                affected,
+                detail: None,
+            },
+            "unspent outputs match excluded external contact rows",
+        );
+    }
     // Provider key-material accounts hold no funds, so only the ECDSA
     // half feeds the UTXO/balance projection here.
     apply_persisted_core_state(

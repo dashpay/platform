@@ -429,6 +429,19 @@ skips the affected wallet. A release writes to the class-zero primary key,
 so restoring a reservation from another class in memory would leave the
 original claim on disk.
 
+For an external DashPay payment account, both policies compare each stored
+address with the child at its index under the contact's current extended
+public key. A mismatch leaves the row on disk. The wallet issues addresses
+from the current key and excludes coins on the mismatched address from all
+accounts. Load diagnostics count the excluded rows and unspent outputs per
+contact using a wallet-scoped contact tag.
+
+**Known limitation.** A later pool snapshot can overwrite an old address at
+the same index. Coins on old addresses remain unavailable for spending from
+the wallet until contact-account lifecycle support restores them. The
+rotation writer in [#6264](https://github.com/dashpay/platform/pull/6264)
+addresses the overwrite.
+
 ### `core_utxos`
 
 One row per UTXO, spent or unspent. Owning-account identity is derived from

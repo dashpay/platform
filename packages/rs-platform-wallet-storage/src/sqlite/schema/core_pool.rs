@@ -11,6 +11,7 @@
 //! from the `account_address_pools` changeset snapshots; the UTXO writer reads
 //! it back to attribute an outpoint to its owning account.
 
+use key_wallet::account::{derivation::AccountDerivation, AccountType};
 use rusqlite::{params, Connection, Transaction};
 
 use platform_wallet::changeset::AccountAddressPoolEntry;
@@ -606,6 +607,9 @@ fn refuse_pool_row(
     WalletStorageError::blob_decode(reason)
 }
 
+pub(crate) type UnverifiedContactAddresses =
+    std::collections::HashMap<dashcore::Address, AccountType>;
+
 /// Restore every persisted Core pool, including handed-out and pre-derived keys.
 ///
 /// A restored entry is an address the wallet goes on to hand out, so a row is
@@ -642,12 +646,13 @@ pub(crate) fn restore_pools(
     wallet: &key_wallet::wallet::Wallet,
     wallet_info: &mut key_wallet::wallet::ManagedWalletInfo,
     ctx: &LoadCtx,
-) -> Result<(), WalletStorageError> {
+) -> Result<UnverifiedContactAddresses, WalletStorageError> {
+    let mut unverified = UnverifiedContactAddresses::new();
     let accounts = wallet_info.accounts.all_accounts_mut();
     // No account, no pool: there is nothing to restore into, and nothing a
     // stored reservation could be handed out from, so the store is not asked.
     if accounts.is_empty() {
-        return Ok(());
+        return Ok(unverified);
     }
     // Prepared once, and cached like every repeated-shape statement in this
     // module: every account and pool below binds the same three shapes.
@@ -669,6 +674,7 @@ pub(crate) fn restore_pools(
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
            AND pool_type = ?7 ORDER BY address_index",
     )?;
+    let mut excluded_reservations = 0;
     let mut restored_reservations: i64 = 0;
     // Coordinates of every one-time funding pool restored below.
     let mut one_time_pools = std::collections::HashSet::new();
@@ -677,6 +683,10 @@ pub(crate) fn restore_pools(
         let label = accounts::account_type_db_label(&account_type);
         let one_time = ONE_TIME_FUNDING_LABELS.contains(&label);
         let (user, friend) = accounts::account_dashpay_ids(&account_type);
+        let external = wallet
+            .accounts
+            .account_of_type(account_type)
+            .filter(|_| label == accounts::DASHPAY_EXTERNAL_LABEL);
         let key_source = wallet.key_source_for_account(account_type);
         let key_source = key_source.can_derive().then_some(&key_source);
         let contact = contact_log_id(wallet_id, &account_type);
@@ -744,6 +754,7 @@ pub(crate) fn restore_pools(
                     u32::try_from(stored).unwrap_or(u32::MAX),
                 )?;
             }
+            let mut unverified_rows = 0;
             let mut beyond_budget = 0usize;
             let mut rows = stored_rows.query(pool_rows)?;
             while let Some(row) = rows.next()? {
@@ -864,6 +875,21 @@ pub(crate) fn restore_pools(
                 })?;
                 let mut path = pool.base_path().clone();
                 path.push(child);
+                if let Some(external) = external {
+                    // A sparse row still needs a single child check before its coins can be routed.
+                    let derived = match pool.address_at_index(index) {
+                        Some(current) => current,
+                        None => external
+                            .derive_address_at(pool_type, index, None)
+                            .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?,
+                    };
+                    if derived != address && pool.address_index(&address).is_none() {
+                        unverified.insert(address, account_type);
+                        unverified_rows += 1;
+                        excluded_reservations += i64::from(!used && reserved.is_some());
+                        continue;
+                    }
+                }
                 if !pool.addresses().contains_key(&index)
                     && pool_type != AddressPoolType::AbsentHardened
                 {
@@ -945,6 +971,19 @@ pub(crate) fn restore_pools(
                 pool.insert(info)
                     .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
                 restored_reservations += i64::from(stored_reservation);
+            }
+            if unverified_rows > 0 {
+                ctx.note_degraded(
+                    LoadSite::UnverifiedContactPoolRow,
+                    SiteCoords {
+                        wallet_id: Some(*wallet_id),
+                        account_type: &account_type,
+                        contact: contact.clone(),
+                        affected: unverified_rows,
+                        detail: Some(&pool_type),
+                    },
+                    "stored address differs from the current external contact key at its index",
+                );
             }
             if beyond_budget > 0 {
                 ctx.note_degraded(
@@ -1030,7 +1069,8 @@ pub(crate) fn restore_pools(
              WHERE wallet_id = ?1 AND used = 0 AND reserved_at IS NOT NULL",
         )?
         .query_row(params![wallet_id.as_slice()], |row| row.get(0))?;
-    let unrestored = stored_reservations.saturating_sub(restored_reservations);
+    let unrestored =
+        stored_reservations.saturating_sub(restored_reservations + excluded_reservations);
     if unrestored > 0 {
         ctx.note_degraded(
             LoadSite::UnrestoredPoolReservation,
@@ -1045,7 +1085,7 @@ pub(crate) fn restore_pools(
              so those addresses can be handed out again",
         );
     }
-    Ok(())
+    Ok(unverified)
 }
 
 #[cfg(test)]
