@@ -80,6 +80,7 @@ use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
+use super::creation_keys::validate_asset_lock_create_size;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -112,7 +113,7 @@ impl IdentityWallet {
     ///
     /// 1. Pre-flight — `keys` passed [`Self::identity_creation_keys`]
     ///    (an AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, with
-    ///    key id 0 the MASTER key that signs the IdentityCreate transition,
+    ///    key id 0 the MASTER key,
     ///    and Platform's structure validation).
     ///    Build `keys` from [`IdentityCreationKeyLayout`] unless the caller
     ///    owns its layout. The lock must pay for `keys`
@@ -122,6 +123,7 @@ impl IdentityWallet {
     ///    [`PlatformWalletError::AssetLockInsufficientFunds`] before
     ///    anything is built, waited on or signed, and a drain floor is
     ///    raised to it.
+    ///    The asset-lock key signs the transition, which must fit with a ChainLock proof.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Submit via
@@ -170,6 +172,10 @@ impl IdentityWallet {
     {
         // Step 1: validate at one operation version before funding can spend.
         let (sdk, keys) = keys.validate_for_operation(&self.sdk)?;
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        validate_asset_lock_create_size(&keys, user_fee_increase, sdk.version())?;
         let funding = self
             .enforce_identity_create_floor(funding, &keys, sdk.version())
             .await?;

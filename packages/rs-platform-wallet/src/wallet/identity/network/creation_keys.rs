@@ -5,14 +5,10 @@
 //! SDKs) register a new identity with. Hosts derive one key per slot and
 //! stamp the slot's role on it; they never decide the layout themselves.
 //!
-//! [`IdentityCreationKeys`] is the write-path pre-flight. Every
-//! identity-creating entry point of this crate takes it instead of a raw
-//! key map, so a key set without an AUTHENTICATION key that can sign at each
-//! of MASTER, CRITICAL and HIGH, or with a disabled or expired key, is refused
-//! before anything is signed or broadcast. Consensus does not enforce the level
-//! rule, so this client check does not duplicate a `rs-dpp` validation.
-//! The structure rules consensus does enforce are `rs-dpp`'s, which the
-//! pre-flight calls.
+//! [`IdentityCreationKeys`] applies DPP's structure rules and rejects disabled or expired keys.
+//! The wallet requires signing-capable AUTHENTICATION keys at MASTER, CRITICAL and HIGH.
+//! Callers of [`IdentityWallet::register_identity_with_funding_and_custom_keys`] can supply
+//! a raw map and explicitly omit CRITICAL or HIGH, or both.
 //!
 //! Every asset-lock funded registration must also be able to pay for its
 //! keys: `register_identity_with_funding` refuses a lock it would build, or
@@ -33,16 +29,22 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
+use dpp::prelude::{AssetLockProof, UserFeeIncrease};
+use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::{
-    active_version_range_for_keys_in_creation, StateTransitionEstimatedFeeValidation,
+    active_version_range_for_keys_in_creation, validate_state_transition_size, StateTransition,
+    StateTransitionEstimatedFeeValidation,
 };
+use dpp::util::ml_dsa_65;
 use dpp::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS};
 use dpp::ProtocolError;
 
@@ -144,7 +146,7 @@ impl IdentityCreationKeyLayout {
             contract_bounds,
         };
         let mut slots = vec![
-            // Signs IdentityCreate / IdentityUpdate.
+            // Authorizes identity updates.
             slot(0, Purpose::AUTHENTICATION, SecurityLevel::MASTER, None),
             // Signs token transitions, which require CRITICAL.
             slot(1, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL, None),
@@ -208,7 +210,8 @@ pub enum IdentityCreationKeysError {
         key_id: KeyID,
     },
     /// Key id 0 is missing or cannot sign as AUTHENTICATION at MASTER level.
-    /// It signs the identity-creation transition.
+    /// Funded registration uses the asset-lock key for the outer signature.
+    /// Identity keys of unique types sign their own proofs of possession.
     #[error("key id 0 must be an AUTHENTICATION key at MASTER security level that can sign state transitions")]
     KeyZeroNotMasterAuthentication,
     /// Only CRITICAL and HIGH may be omitted by request.
@@ -386,6 +389,48 @@ fn asset_lock_create_min_duffs(
     .map(ceil_credits_to_duffs)
 }
 
+/// Measure the signed transition with the shortest asset-lock proof, so an
+/// oversized InstantSend proof can still use the ChainLock fallback.
+pub(super) fn validate_asset_lock_create_size(
+    keys: &IdentityCreationKeys,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> Result<(), IdentityCreationKeysError> {
+    const RECOVERABLE_ECDSA_SIGNATURE_SIZE: usize = 65;
+    let public_keys = keys
+        .keys()
+        .values()
+        .map(|key| {
+            let signature_size = match key.key_type() {
+                KeyType::ECDSA_SECP256K1 => RECOVERABLE_ECDSA_SIGNATURE_SIZE,
+                KeyType::BLS12_381 => 96,
+                KeyType::ML_DSA_65 => ml_dsa_65::SIGNATURE_SIZE,
+                KeyType::ECDSA_HASH160
+                | KeyType::BIP13_SCRIPT_HASH
+                | KeyType::EDDSA_25519_HASH160 => 0,
+            };
+            let mut key = IdentityPublicKeyInCreation::from(key);
+            key.set_signature(BinaryData::new(vec![0; signature_size]));
+            key
+        })
+        .collect();
+    let transition = StateTransition::from(IdentityCreateTransitionV0 {
+        public_keys,
+        asset_lock_proof: AssetLockProof::Chain(ChainAssetLockProof::new(0, [0; 36])),
+        user_fee_increase,
+        signature: BinaryData::new(vec![0; RECOVERABLE_ECDSA_SIGNATURE_SIZE]),
+        ..Default::default()
+    });
+    let bytes = transition
+        .serialize_to_bytes()
+        .map_err(|error| IdentityCreationKeysError::ValidationUnavailable(Box::new(error)))?;
+    validate_state_transition_size(bytes.len() as u64, platform_version).map_err(|error| {
+        IdentityCreationKeysError::StructureRefused {
+            errors: vec![error.into()],
+        }
+    })
+}
+
 /// The minimum asset-lock value (duffs) registering `layout` needs.
 fn layout_min_funding_duffs(
     layout: IdentityCreationKeyLayout,
@@ -428,7 +473,7 @@ fn layout_from_addresses_min_fees(
 /// - [`AssetLockFunding::DrainAccountBalance`] has its floor raised to it;
 /// - [`AssetLockFunding::FromExistingAssetLock`] is refused when
 ///   `existing_lock_amount_duffs` (the tracked lock's persisted amount) is
-///   below it. An untracked lock (`None`) is left to the funding resolver.
+///   below it. A missing amount gives `AssetLockNotTracked`.
 ///
 /// [`AssetLockFunding::DrainWalletBalance`] is refused for registration by
 /// the funding resolver.
@@ -456,10 +501,15 @@ fn apply_identity_create_floor(
                 minimum_lock_duffs.map_or(required_duffs, |floor| floor.max(required_duffs)),
             ),
         }),
-        AssetLockFunding::FromExistingAssetLock { .. } => match existing_lock_amount_duffs {
-            Some(amount_duffs) if amount_duffs < required_duffs => Err(insufficient(amount_duffs)),
-            _ => Ok(funding),
-        },
+        AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+            match existing_lock_amount_duffs {
+                None => Err(PlatformWalletError::AssetLockNotTracked(out_point)),
+                Some(amount_duffs) if amount_duffs < required_duffs => {
+                    Err(insufficient(amount_duffs))
+                }
+                Some(_) => Ok(funding),
+            }
+        }
         funding => Ok(funding),
     }
 }
@@ -1791,15 +1841,20 @@ mod tests {
                     if available == required - 1 && r == required
             ));
             assert!(matches!(
-                apply_identity_create_floor(existing.clone(), required, Some(required)),
-                Ok(AssetLockFunding::FromExistingAssetLock { .. })
-            ));
-            // An untracked lock is left to the funding resolver.
-            assert!(matches!(
-                apply_identity_create_floor(existing, required, None),
+                apply_identity_create_floor(existing, required, Some(required)),
                 Ok(AssetLockFunding::FromExistingAssetLock { .. })
             ));
         }
+    }
+
+    #[test]
+    fn should_refuse_resume_when_the_lock_amount_is_not_yet_tracked() {
+        let out_point = OutPoint::default();
+        let result = apply_identity_create_floor(resume_of(out_point), 1_000, None);
+        assert!(
+            matches!(result, Err(PlatformWalletError::AssetLockNotTracked(missing)) if missing == out_point),
+            "a lock restored after the amount lookup must not bypass the floor: {result:?}"
+        );
     }
 
     /// Signer that must never be reached: the funding floor fires before
@@ -1953,6 +2008,61 @@ mod tests {
             )
             .await
             .expect_err("the test must stop before building a lock")
+    }
+
+    #[tokio::test]
+    async fn should_refuse_oversized_identity_create_before_funding() {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("sdk");
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_with_sdk(Arc::new(sdk), Arc::new(NoopTestPersister)).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("test wallet");
+        let mut keys = keys_from_layout(IdentityCreationKeyLayout::NewIdentity);
+        let mut transfer_key = keys[&3].clone();
+        transfer_key.set_data(
+            KeyType::ECDSA_SECP256K1
+                .public_key_data_from_private_key_data(&[4; 32], dashcore::Network::Testnet)
+                .expect("valid transfer key")
+                .into(),
+        );
+        for (id, public_key) in &mut keys {
+            let key_type = KeyType::ML_DSA_65;
+            public_key.set_key_type(key_type);
+            public_key.set_data(
+                key_type
+                    .public_key_data_from_private_key_data(
+                        &[*id as u8 + 1; 32],
+                        dashcore::Network::Testnet,
+                    )
+                    .expect("valid signing key")
+                    .into(),
+            );
+        }
+
+        let sdk_version_limit = PlatformVersion::latest()
+            .system_limits
+            .max_state_transition_size;
+        let error = refused_custom_registration(&wallet, keys.clone(), &[]).await;
+        assert!(
+            matches!(
+                &error,
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::StructureRefused { errors }
+                ) if matches!(errors.as_slice(), [ConsensusError::BasicError(
+                    BasicError::StateTransitionMaxSizeExceededError(size)
+                )] if size.max_size_bytes() == sdk_version_limit
+                    && size.actual_size_bytes() > sdk_version_limit)
+            ),
+            "size must be refused before the funding floor: {error:?}"
+        );
+
+        keys.insert(3, transfer_key);
+        assert!(matches!(
+            refused_custom_registration(&wallet, keys, &[]).await,
+            PlatformWalletError::AssetLockInsufficientFunds { .. }
+        ));
     }
 
     #[tokio::test]
