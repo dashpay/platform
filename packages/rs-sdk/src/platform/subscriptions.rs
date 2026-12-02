@@ -1062,8 +1062,11 @@ impl Source {
     /// stream will come, and the app must catch up from a proved read.
     ///
     /// Whether the node refused this place for the first time decides whether the source looks
-    /// for a node of its own next, or shares the next node another source reads from.
+    /// for a node of its own next, or shares the next node another source reads from. Either
+    /// way the node ends a run of opens on taken nodes, whether it refused the open itself or
+    /// a stream it had opened: the opens after it count from 0.
     fn gives_up_on_the_nodes(&mut self, node: Option<&Address>) -> bool {
+        self.shared_node_opens = 0;
         self.refused_by_a_new_node = match node {
             Some(node) if self.refused_here.contains(node) => false,
             Some(node) => {
@@ -1484,8 +1487,11 @@ mod tests {
         (source, recorded)
     }
 
+    /// The metadata key naming, in a refused open, the port of the node that refused it.
+    const REFUSING_PORT: &str = "test-refusing-port";
+
     /// Opens that yield `opens` in turn, whichever source asks, then are refused, recording
-    /// the height each asks for.
+    /// the height each asks for. A refusal is the node at [`REFUSING_PORT`]'s, or [`node`]'s.
     fn opener(delay: Duration, opens: Vec<Open>, recorded: Opens) -> Opener {
         let opens = Mutex::new(VecDeque::from(opens));
         Arc::new(move |request: SubscribeToStateTransitionsRequest| {
@@ -1498,11 +1504,18 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .unwrap_or_else(|| Err(Status::invalid_argument("no more streams")))
-                .map_err(|status| ExecutionError {
-                    possibly_accepted: false,
-                    inner: DapiClientError::Transport(TransportError::Grpc(status)),
-                    retries: 0,
-                    address: Some(node()),
+                .map_err(|status| {
+                    let refusing = status
+                        .metadata()
+                        .get(REFUSING_PORT)
+                        .and_then(|port| port.to_str().ok()?.parse().ok())
+                        .map_or_else(node, node_at);
+                    ExecutionError {
+                        possibly_accepted: false,
+                        inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                        retries: 0,
+                        address: Some(refusing),
+                    }
                 });
             Box::pin(async move {
                 if !delay.is_zero() {
@@ -2415,6 +2428,14 @@ mod tests {
         Ok((refusal, node_at(port)))
     }
 
+    /// The node at `port` refusing the open itself, as a node whose replay window moved past
+    /// the place to resume from does.
+    fn refused_at_open_by(port: u16) -> Open {
+        let mut refusal = Status::out_of_range("behind the replay window");
+        refusal.metadata_mut().insert(REFUSING_PORT, port.into());
+        Err(refusal)
+    }
+
     /// A stream on the node at `port` that opens and then lacks the block at 42.
     fn lacking_at(port: u16) -> Open {
         let stream = ending(vec![
@@ -2428,24 +2449,28 @@ mod tests {
     /// source drops an open on the node another source reads from, and shares that node once
     /// one more refusal would end the subscription: it serves the place, and the nodes the
     /// source turns to next may refuse it too. Here every other node refuses, as a rotation of
-    /// up-to-date nodes does a place a lagging node still holds.
+    /// up-to-date nodes does a place a lagging node still holds, on a stream it opened or at
+    /// the open itself: either refusal starts the count of opens on taken nodes again.
     #[tokio::test(start_paused = true)]
     async fn should_share_a_node_that_serves_what_other_nodes_refuse() {
-        let refusing = (2..).take(MAX_NODES_PASSED_OVER_IN_A_ROW as usize - 1);
-        let mut opens = vec![busy()];
-        for port in refusing.clone() {
-            opens.extend([refused_by(port), taken()]);
+        let refusals: [fn(u16) -> Open; 2] = [refused_by, refused_at_open_by];
+        for refusal in refusals {
+            let refusing = (2..).take(MAX_NODES_PASSED_OVER_IN_A_ROW as usize - 1);
+            let mut opens = vec![busy()];
+            for port in refusing.clone() {
+                opens.extend([refusal(port), taken()]);
+            }
+            let opens_in_all = opens.len();
+            let (mut subscription, opened) = merged_with(2, 42, opens);
+            assert_eq!(
+                events(&mut subscription, 2).await,
+                ["checkpoint 41", "checkpoint 45"]
+            );
+            // Every open on node 1 after a refusal is dropped but the one after the 7th.
+            assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
+            assert_eq!(opens_in_all, 1 + 2 * refusing.count());
+            assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
         }
-        let opens_in_all = opens.len();
-        let (mut subscription, opened) = merged_with(2, 42, opens);
-        assert_eq!(
-            events(&mut subscription, 2).await,
-            ["checkpoint 41", "checkpoint 45"]
-        );
-        // Every open on node 1 after a refusal is dropped but the one after the 7th.
-        assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
-        assert_eq!(opens_in_all, 1 + 2 * refusing.count());
-        assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
     }
 
     /// A node refusing the place to resume from for the first time has the source look for a
