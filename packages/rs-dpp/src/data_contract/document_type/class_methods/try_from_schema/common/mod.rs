@@ -95,6 +95,8 @@ use super::native_schema;
 use super::typed_keywords;
 use super::typed_properties;
 use super::typed_properties::TypedSource;
+#[cfg(feature = "validation")]
+use super::typed_schema_check;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -873,6 +875,16 @@ fn check_document_type_schema(
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
+    // A definition is checked as one, with the rules this check makes of the schema it writes
+    // back to
+    if let Some(definition) = ctx.definition {
+        return typed_schema_check::check_document_type_definition(
+            ctx.name,
+            definition,
+            ctx.definitions,
+            ctx.platform_version,
+        );
+    }
     match ctx
         .platform_version
         .dpp
@@ -902,11 +914,13 @@ fn check_document_type_schema(
 /// the contract's expanded `$defs`, must have a typed validation schema, which its documents
 /// are checked against natively. Version 0 requires nothing. Run last, so that a schema the
 /// parser refuses is refused with the parser's error. Returns the native validator version 1
-/// built, for the type to keep.
+/// built, for the type to keep. A type built from its typed definition, `typed`, has its
+/// validator built from the definition; `typed` is `None` for every type built from its schema.
 #[cfg(feature = "validation")]
 pub(super) fn require_validation_schema(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentSchemaValidator>, ProtocolError> {
     match platform_version
@@ -917,9 +931,16 @@ pub(super) fn require_validation_schema(
         .check_document_type_schema
     {
         0 => Ok(None),
-        1 => {
-            native_schema::check_validation_schema(schema, schema_defs, platform_version).map(Some)
-        }
+        1 => match typed {
+            Some(typed) => native_schema::check_definition_validation_schema(
+                typed.definition,
+                typed.definitions,
+                platform_version,
+            )
+            .map(Some),
+            None => native_schema::check_validation_schema(schema, schema_defs, platform_version)
+                .map(Some),
+        },
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
             known_versions: vec![0, 1],

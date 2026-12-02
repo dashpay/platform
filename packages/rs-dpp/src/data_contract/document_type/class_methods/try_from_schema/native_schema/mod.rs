@@ -37,6 +37,9 @@ use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::schema::validation_schema::{
     equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
 };
@@ -61,6 +64,11 @@ mod tests;
 #[cfg(test)]
 pub(in crate::data_contract) use document_type::ROOT_KEYS as DOCUMENT_SCHEMA_ROOT_KEYS;
 
+// What the check of a typed definition shares with this one
+pub(super) use document_type::SYSTEM_PROPERTIES;
+pub(super) use properties::{ARRAY_ITEM_KEYS, IDENTIFIER_MEDIA_TYPE, PATTERN_SIZE_LIMIT};
+pub(super) use references::REFERRING_DOCUMENT_PREFIX;
+
 /// The meta-schema's pattern of a name: 1 to 64 ASCII letters, digits and underscores.
 const WORD_PATTERN: &str = "^[a-zA-Z0-9_]{1,64}$";
 
@@ -78,7 +86,7 @@ const OWNER_ID_OR_PATH_PATTERN: &str =
 const REFERENCED_PROPERTY_PATTERN: &str = "^(\\$id|\\$ownerId|\\$creatorId|\\$(created|updated|transferred)At(BlockHeight|CoreBlockHeight)?|[a-zA-Z0-9_]{1,64}(\\.[a-zA-Z0-9_]{1,64})*)$";
 
 /// The system timestamps a rule or a `where` bound may read.
-const TIMESTAMP_PROPERTIES: [&str; 9] = [
+pub(super) const TIMESTAMP_PROPERTIES: [&str; 9] = [
     "$createdAt",
     "$updatedAt",
     "$transferredAt",
@@ -256,16 +264,42 @@ pub(super) fn check_validation_schema(
         schema_defs.map(|defs| Value::from(defs.clone())),
         platform_version,
     )?;
+    // Document validation refuses the documents of a type whose validator does not build, a
+    // cycle of references that consumes nothing included: registration refuses the type
+    with_compiled_patterns(DocumentSchemaValidator::try_from_root(
+        &root,
+        platform_version,
+    ))
+}
+
+/// [`check_validation_schema`] for a document type registered from its typed `definition`,
+/// with the contract's typed `definitions` (protocol version 16): the native validator is
+/// built from the definition, the one built of the schema it writes back to, and its
+/// patterns compiled alike.
+pub(super) fn check_definition_validation_schema(
+    definition: &DocumentTypeDefinitionV0,
+    definitions: Option<&SortedMap<Property>>,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentSchemaValidator, ProtocolError> {
+    with_compiled_patterns(DocumentSchemaValidator::try_from_definition(
+        definition,
+        definitions,
+        platform_version,
+    ))
+}
+
+/// `built`, the native validator of a document type, with every pattern it holds compiled,
+/// each refusal of the type a consensus error.
+fn with_compiled_patterns(
+    built: Result<DocumentSchemaValidator, ProtocolError>,
+) -> Result<DocumentSchemaValidator, ProtocolError> {
     let refusal = |error| match error {
         ProtocolError::DataContractError(refusal) => {
             consensus_or_protocol_data_contract_error(refusal)
         }
         error => error,
     };
-    // Document validation refuses the documents of a type whose validator does not build, a
-    // cycle of references that consumes nothing included: registration refuses the type
-    let validator =
-        DocumentSchemaValidator::try_from_root(&root, platform_version).map_err(refusal)?;
+    let validator = built.map_err(refusal)?;
     // The validator compiles a pattern the first time a value reaches it, and refuses a value
     // reaching one that does not compile: registration refuses the type instead. The schema
     // checks above compiled the patterns they read; this reaches the rest, one only a `$ref`
@@ -821,23 +855,23 @@ fn unexpected_keys<'m>(map: &'m JsonMap<String, JsonValue>, allowed: &[&str]) ->
 }
 
 /// Words joined by dots, as the meta-schema's property path pattern reads them.
-fn is_path(text: &str) -> bool {
+pub(super) fn is_path(text: &str) -> bool {
     text.split('.').all(is_word)
 }
 
 /// A name of 1 to 64 ASCII letters, digits and underscores.
-fn is_word(text: &str) -> bool {
+pub(super) fn is_word(text: &str) -> bool {
     (1..=64).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether `number` is an integer as the meta-schema check read one: unsigned, signed, or
 /// a float with no fractional part.
-fn is_integer(number: &JsonNumber) -> bool {
+pub(super) fn is_integer(number: &JsonNumber) -> bool {
     number.is_u64() || number.is_i64() || number.as_f64().is_some_and(|number| number.fract() == 0.)
 }
 
 /// Whether `number` is below `limit`, exactly across its integer and float readings.
-fn number_below(number: &JsonNumber, limit: i64) -> bool {
+pub(super) fn number_below(number: &JsonNumber, limit: i64) -> bool {
     if let Some(number) = number.as_u64() {
         NumCmp::num_lt(number, limit)
     } else if let Some(number) = number.as_i64() {
@@ -848,7 +882,7 @@ fn number_below(number: &JsonNumber, limit: i64) -> bool {
 }
 
 /// Whether `number` is above `limit`, exactly across its integer and float readings.
-fn number_above(number: &JsonNumber, limit: i64) -> bool {
+pub(super) fn number_above(number: &JsonNumber, limit: i64) -> bool {
     if let Some(number) = number.as_u64() {
         NumCmp::num_gt(number, limit)
     } else if let Some(number) = number.as_i64() {

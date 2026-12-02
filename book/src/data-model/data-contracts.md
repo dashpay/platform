@@ -234,7 +234,14 @@ let schema_again = definition.to_schema(platform_version)?;
   - A keyword added after the first protocol version that carries definitions says the version it is available from. Below that version a node refuses it exactly as a node built before the keyword existed does, as bytes that do not decode, because both builds validate the same blocks until the version is in force. No keyword has been added yet, so no code checks this yet: the first one added brings the check.
   - The generation the form carries (`DocumentTypeDefinition::V0`) is kept for what appending can not do: a keyword whose value changes shape, a group grown past the 64 optional keywords its mask has bits for, another layout of the bytes.
 
-No protocol version carries a definition yet: document types are still registered from their schemas. A test over the contract corpus (`packages/rs-dpp/tests/contract_corpus.rs`) holds every document type registered on mainnet and testnet to reading as a definition that writes back its schema.
+From protocol version 16 a document type can be built from its definition (`DocumentType::try_from_definition`), and registration judges the definition itself:
+
+- **A definition is checked as a definition.** The grammar already rules out an unknown keyword and a value of the wrong kind, so the check (`try_from_schema/typed_schema_check`) holds what the grammar leaves free: the text of a name or a path, the range of a number, the length of a list, two entries that must differ, a keyword that needs another. Each rule is one the schema check makes of the schema the definition writes back to, so a definition is refused exactly when that schema is. The refusal is `InvalidDocumentTypeDefinitionError` (10284), which says where in the definition the rule is broken, in the keywords the author wrote (`properties.title.maxLength`).
+- **One rule is the definition's own: a `$ref` names one of the contract's definitions, `#/$defs/<name>`.** A schema's `$ref` is a pointer into its JSON and may lead anywhere in it. A definition is not JSON, so any other pointer is refused. Every `$ref` of the document types registered on mainnet and testnet has this form.
+- **The validator of its documents is built from the definition**, and is the one built of the schema it writes back to.
+- **Its size is billed in bytes.** Registration records the bytes the definition and the contract's definitions encode to, at the rate a schema pays for each value it holds.
+
+No state transition carries a definition yet: document types are still registered from their schemas. A test over the contract corpus (`packages/rs-dpp/tests/contract_corpus.rs`) holds every document type registered on mainnet and testnet to reading as a definition that writes back its schema.
 
 ## Evolving a Contract: Adding Required Fields
 
