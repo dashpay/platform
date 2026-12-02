@@ -32,6 +32,23 @@ public enum GroupActionMode: Equatable, Sendable {
     case signExisting(position: UInt16, actionId: Data, actionIsProposer: Bool)
 }
 
+// MARK: - Token trade mode change
+
+/// The trade mode a `TokenConfigChange.marketplaceTradeMode` sets, mirroring
+/// `dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode`.
+///
+/// Unlike the persisted `TokenTradeMode`, a tradeable mode carries its minimum
+/// fill: the smallest amount, in base units, a fill of one of the token's
+/// listings or offers takes unless it takes all the order has left. Platform
+/// decides which minimum fills it admits; none is checked here.
+public enum TokenTradeModeChange: Sendable, Equatable {
+    /// Holders cannot trade the token through Platform.
+    case notTradeable
+    /// Holders may list the token and make offers for it through Platform,
+    /// with fills of at least `minFill` base units.
+    case tradeable(minFill: UInt64)
+}
+
 // MARK: - Token configuration change
 
 /// One variant of `dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem`
@@ -49,12 +66,13 @@ public enum TokenConfigChange: Sendable, Equatable {
     case maxSupply(newValue: UInt64?)
 
     /// MarketplaceTradeMode(TokenTradeMode): the token's configuration for
-    /// trading through Platform. Changing it places no order. Platform
-    /// decides whether the token may become tradeable (it must be
-    /// transferable, and the network at protocol version 16 or later) and
+    /// trading through Platform, a tradeable mode with its minimum fill.
+    /// Changing it places no order. Platform decides whether the token may
+    /// become tradeable (it must be transferable, and the network at
+    /// protocol version 16 or later) and which minimum fills it admits, and
     /// refuses the update otherwise; setting `notTradeable` has neither
     /// condition.
-    case marketplaceTradeMode(TokenTradeMode)
+    case marketplaceTradeMode(TokenTradeModeChange)
 
     /// NewTokensDestinationIdentity(Option<Identifier>): the identity newly
     /// minted tokens go to when the mint names no recipient. `nil` removes
@@ -89,8 +107,10 @@ public enum TokenConfigChange: Sendable, Equatable {
 
     /// JSON object the FFI parses for this variant. The shape is
     /// per-tag: for MaxSupply the field is `newMaxSupply` (string-encoded
-    /// u64 or null); for MarketplaceTradeMode it is `tradeMode`, the mode's
-    /// name in a contract's JSON (`"Tradeable"` / `"NotTradeable"`); for
+    /// u64 or null); for MarketplaceTradeMode it is `tradeMode`, the mode as
+    /// a contract's JSON gives it (`"NotTradeable"`, or
+    /// `{"Tradeable":{"minFill":<n>}}` with the minimum fill a JSON number,
+    /// which the FFI reads exactly for every u64); for
     /// NewTokensDestinationIdentity it is `identityId` (base58 or null); for
     /// MintingAllowChoosingDestination it is `allow` (a boolean); for
     /// MainControlGroup it is `groupPosition` (a number or null); for
@@ -103,8 +123,10 @@ public enum TokenConfigChange: Sendable, Equatable {
                 return "{\"newMaxSupply\":\"\(v)\"}"
             }
             return "{\"newMaxSupply\":null}"
-        case .marketplaceTradeMode(let mode):
-            return "{\"tradeMode\":\"\(mode.rawValue)\"}"
+        case .marketplaceTradeMode(.notTradeable):
+            return "{\"tradeMode\":\"NotTradeable\"}"
+        case .marketplaceTradeMode(.tradeable(let minFill)):
+            return "{\"tradeMode\":{\"Tradeable\":{\"minFill\":\(minFill)}}}"
         case .newTokensDestinationIdentity(let identityId):
             if let identityId {
                 return "{\"identityId\":\"\(identityId.toBase58String())\"}"
