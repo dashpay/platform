@@ -696,6 +696,38 @@ fn resolve_ranked_at_levels(
     ))
 }
 
+/// The keywords of an index as they are read, each on its own and none yet weighed against
+/// another: what [`Index::parse_value_map`] reads off a schema, in the order the schema writes
+/// its keys, and what a typed definition holds in its fields. [`Index::from_declared`] makes
+/// the index of it.
+struct DeclaredIndex {
+    unique: bool,
+    null_searchable: bool,
+    name: Option<String>,
+    contested_index: Option<ContestedIndexInformation>,
+    index_properties: Vec<IndexProperty>,
+    countable: IndexCountability,
+    countable_was_explicit: bool,
+    range_countable: bool,
+    range_countable_was_explicit: bool,
+    summable: Option<String>,
+    range_summable: bool,
+    range_summable_was_explicit: bool,
+    averageable: Option<String>,
+    range_averageable: bool,
+    ranked_countable: Ranking,
+    ranked_summable: Ranking,
+    ranked_averageable: Ranking,
+    time_range: Option<TimeRangeTransform>,
+    integer_range: Option<IntegerRangeTransform>,
+    terminal: Option<Vec<String>>,
+    preallocated: bool,
+    outlives_delete: bool,
+    skip_if_absent: bool,
+    skip_if_absent_properties: Vec<String>,
+    summable_off_count_index: Option<String>,
+}
+
 /// One ranking keyword's declaration: its boolean form, or the levels its
 /// `{ "at": … }` object form names, held raw until the property list is
 /// parsed. A repeated key keeps its last spelling, as the meta-schema's JSON
@@ -2878,6 +2910,73 @@ impl Index {
                 }
             }
         }
+
+        Self::from_declared(
+            DeclaredIndex {
+                unique,
+                null_searchable,
+                name,
+                contested_index,
+                index_properties,
+                countable,
+                countable_was_explicit,
+                range_countable,
+                range_countable_was_explicit,
+                summable,
+                range_summable,
+                range_summable_was_explicit,
+                averageable,
+                range_averageable,
+                ranked_countable,
+                ranked_summable,
+                ranked_averageable,
+                time_range,
+                integer_range,
+                terminal,
+                preallocated,
+                outlives_delete,
+                skip_if_absent,
+                skip_if_absent_properties,
+                summable_off_count_index,
+            },
+            range_countable_implies_countable,
+        )
+    }
+
+    /// The index a document type declares, from its keywords as they were read
+    /// ([`DeclaredIndex`]): the rules on which of them go together, and the desugaring of the
+    /// shorthands among them. Reads nothing more of the declaration.
+    fn from_declared(
+        declared: DeclaredIndex,
+        range_countable_implies_countable: bool,
+    ) -> Result<Self, DataContractError> {
+        let DeclaredIndex {
+            unique,
+            null_searchable,
+            name,
+            contested_index,
+            index_properties,
+            mut countable,
+            countable_was_explicit,
+            mut range_countable,
+            range_countable_was_explicit,
+            mut summable,
+            mut range_summable,
+            range_summable_was_explicit,
+            averageable,
+            range_averageable,
+            ranked_countable,
+            ranked_summable,
+            ranked_averageable,
+            time_range,
+            integer_range,
+            terminal,
+            preallocated,
+            outlives_delete,
+            skip_if_absent,
+            mut skip_if_absent_properties,
+            summable_off_count_index,
+        } = declared;
 
         if contested_index.is_some() && !unique {
             return Err(DataContractError::InvalidContractStructure(
