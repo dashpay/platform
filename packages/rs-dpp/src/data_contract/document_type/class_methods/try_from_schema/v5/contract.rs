@@ -149,8 +149,8 @@ fn validate_contract_permissions_v0(
     let structure = |message: String| DataContractError::InvalidContractStructure(message);
     let mut budget = StepBudget::new(limits.max_role_classification_steps);
 
-    // The roles as the config declares them, each read in the role grammar
-    let mut roles = BTreeMap::new();
+    // The roles as the config declares them, each compiled, borrowed from the compilation
+    let mut roles: BTreeMap<&str, &RoleTarget> = BTreeMap::new();
     if let Some(declared) = config.roles() {
         let max_roles = limits.max_contract_roles;
         if declared.len() > usize::from(max_roles) {
@@ -187,7 +187,7 @@ fn validate_contract_permissions_v0(
                     "config.roles role \"{name}\" declares a reference {reason}"
                 )));
             }
-            roles.insert(name.clone(), target.clone());
+            roles.insert(name.as_str(), target);
         }
     }
 
@@ -813,7 +813,7 @@ enum Classification {
 /// each further link one more, and a role closed through more than `max_depth`, or through a
 /// cycle, is open.
 struct Classifier<'a> {
-    roles: &'a BTreeMap<String, RoleTarget>,
+    roles: &'a BTreeMap<&'a str, &'a RoleTarget>,
     types: &'a BTreeMap<&'a str, &'a DocumentTypeV2>,
     data_contract_id: Identifier,
     max_depth: u16,
@@ -828,7 +828,7 @@ struct Classifier<'a> {
 
 impl<'a> Classifier<'a> {
     fn new(
-        roles: &'a BTreeMap<String, RoleTarget>,
+        roles: &'a BTreeMap<&'a str, &'a RoleTarget>,
         types: &'a BTreeMap<&'a str, &'a DocumentTypeV2>,
         data_contract_id: Identifier,
         max_depth: u16,
