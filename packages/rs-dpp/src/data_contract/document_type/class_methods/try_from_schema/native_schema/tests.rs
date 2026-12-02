@@ -1201,6 +1201,494 @@ fn loosely_read_entries() -> Vec<(&'static str, JsonValue)> {
     ]
 }
 
+/// Calls `visit` on every reference `schema` declares: `refersTo` on a top-level property or on
+/// the `items` of one, `ownerRefersTo` and `creatorRefersTo`, and every operand of a reference
+/// expression among them.
+fn for_each_reference(schema: &mut JsonValue, visit: &mut dyn FnMut(&mut JsonValue)) {
+    fn with_operands(reference: Option<&mut JsonValue>, visit: &mut dyn FnMut(&mut JsonValue)) {
+        let Some(reference) = reference.filter(|reference| reference.is_object()) else {
+            return;
+        };
+        visit(reference);
+        for combinator in ["anyOf", "allOf"] {
+            for operand in reference
+                .get_mut(combinator)
+                .and_then(JsonValue::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                with_operands(Some(operand), visit);
+            }
+        }
+    }
+    for keyword in ["ownerRefersTo", "creatorRefersTo"] {
+        with_operands(schema.get_mut(keyword), visit);
+    }
+    for property in schema
+        .get_mut("properties")
+        .and_then(JsonValue::as_object_mut)
+        .into_iter()
+        .flat_map(|properties| properties.values_mut())
+    {
+        with_operands(property.get_mut("refersTo"), visit);
+        with_operands(
+            property
+                .get_mut("items")
+                .and_then(|items| items.get_mut("refersTo")),
+            visit,
+        );
+    }
+}
+
+/// Every reference `schema` declares, as [`for_each_reference`] visits them.
+fn references_of(schema: &JsonValue) -> Vec<JsonValue> {
+    let mut schema = schema.clone();
+    let mut references = Vec::new();
+    for_each_reference(&mut schema, &mut |reference| {
+        references.push(reference.clone())
+    });
+    references
+}
+
+/// Every entry of a `where` among the references `schema` declares.
+fn where_entries_of(schema: &JsonValue) -> Vec<JsonValue> {
+    references_of(schema)
+        .iter()
+        .flat_map(|reference| {
+            reference["where"]
+                .as_object()
+                .into_iter()
+                .flat_map(|entries| entries.values().cloned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Every function a `findBy` among the references `schema` declares computes a key with.
+fn find_by_functions_of(schema: &JsonValue) -> Vec<JsonValue> {
+    references_of(schema)
+        .iter()
+        .flat_map(|reference| {
+            reference["findBy"]
+                .as_object()
+                .into_iter()
+                .flat_map(|entries| {
+                    entries
+                        .values()
+                        .filter(|source| source.is_object())
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A change to a reference, with what it does.
+type ReferenceChange = (&'static str, fn(&mut JsonValue));
+
+/// Changes to a reference that break one of its rules, or bend it into another form it may
+/// take: each is applied to one reference of a document type that builds.
+fn reference_changes() -> Vec<ReferenceChange> {
+    fn first_entry_mut(map: &mut JsonValue) -> Option<&mut JsonValue> {
+        map.as_object_mut()?.values_mut().next()
+    }
+    vec![
+        // What it refers to
+        ("of no type", |reference| {
+            reference.as_object_mut().map(|keys| keys.remove("type"));
+        }),
+        ("of two types", |reference| {
+            reference["type"] = json!(["permanentDocument", "deletableDocument"]);
+        }),
+        ("to an identity", |reference| {
+            reference["type"] = json!("identity")
+        }),
+        ("to a contract", |reference| {
+            reference["type"] = json!("contract")
+        }),
+        ("to a token", |reference| reference["type"] = json!("token")),
+        ("to a key", |reference| {
+            reference["type"] = json!("identityPublicKey")
+        }),
+        ("to a permanent document", |reference| {
+            reference["type"] = json!("permanentDocument")
+        }),
+        ("to a deletable document", |reference| {
+            reference["type"] = json!("deletableDocument")
+        }),
+        ("to a moderated document", |reference| {
+            reference["type"] = json!("moderatedDocument")
+        }),
+        ("of no document type", |reference| {
+            reference
+                .as_object_mut()
+                .map(|keys| keys.remove("documentType"));
+        }),
+        ("of an unnamed document type", |reference| {
+            reference["documentType"] = json!("")
+        }),
+        ("of a long document type", |reference| {
+            reference["documentType"] = json!("t".repeat(65))
+        }),
+        ("of a contract that is no id", |reference| {
+            reference["contractId"] = json!("not an id")
+        }),
+        ("of a contract by its bytes", |reference| {
+            reference["contractId"] = json!(vec![7u8; 32])
+        }),
+        ("of a contract the document names", |reference| {
+            reference["contractId"] = json!("$self.contract");
+            reference["documentType"] = json!("$self.kind");
+        }),
+        // The keys of another kind of target
+        ("with contract requirements", |reference| {
+            reference["contractRequirements"] = json!({ "owner": "self" })
+        }),
+        ("with key requirements", |reference| {
+            reference["keyRequirements"] = json!({ "purpose": "authentication" })
+        }),
+        ("with an unnamed key binding", |reference| {
+            reference["keyRequirements"] = json!({ "boundTo": "" })
+        }),
+        ("with a key id property", |reference| {
+            reference["keyIdProperty"] = json!("keyId")
+        }),
+        ("with an unnamed key id property", |reference| {
+            reference["keyIdProperty"] = json!("")
+        }),
+        ("with an identity property", |reference| {
+            reference["identityProperty"] = json!("$ownerId")
+        }),
+        ("with a system identity property", |reference| {
+            reference["identityProperty"] = json!("$revision")
+        }),
+        ("to a key of an identity property", |reference| {
+            *reference = json!({ "type": "identityPublicKey", "identityProperty": "$ownerId" });
+        }),
+        ("to a key for authentication", |reference| {
+            *reference = json!({
+                "type": "identityPublicKey",
+                "keyIdProperty": "keyId",
+                "keyRequirements": { "purpose": "authentication" },
+            });
+        }),
+        ("to a key for encryption", |reference| {
+            *reference = json!({
+                "type": "identityPublicKey",
+                "keyIdProperty": "keyId",
+                "keyRequirements": { "purpose": "encryption" },
+            });
+        }),
+        ("to a key for decryption", |reference| {
+            *reference = json!({
+                "type": "identityPublicKey",
+                "keyIdProperty": "keyId",
+                "keyRequirements": { "purpose": "decryption" },
+            });
+        }),
+        ("to a key for transfers", |reference| {
+            *reference = json!({
+                "type": "identityPublicKey",
+                "keyIdProperty": "keyId",
+                "keyRequirements": { "purpose": "transfer" },
+            });
+        }),
+        ("to a key for voting", |reference| {
+            *reference = json!({
+                "type": "identityPublicKey",
+                "keyIdProperty": "keyId",
+                "keyRequirements": { "purpose": "voting" },
+            });
+        }),
+        ("to a key of an owner", |reference| {
+            *reference = json!({
+                "type": "identityPublicKey",
+                "keyIdProperty": "keyId",
+                "keyRequirements": { "purpose": "owner" },
+            });
+        }),
+        ("in a list", |reference| {
+            reference["inList"] = json!("members")
+        }),
+        ("in a list of a system property", |reference| {
+            reference["inList"] = json!("$members")
+        }),
+        ("in a list found by its id", |reference| {
+            reference["inList"] = json!("members");
+            reference["findBy"] = json!({ "$id": "holder" });
+        }),
+        ("in a list found by the writer's id", |reference| {
+            reference["inList"] = json!("members");
+            reference["findBy"] = json!({ "$id": "$ownerId" });
+        }),
+        ("in a list compared by its id again", |reference| {
+            reference["inList"] = json!("members");
+            reference["findBy"] = json!({ "$id": "holder" });
+            reference["where"] = json!({ "$id": "other" });
+        }),
+        ("in a list read twice", |reference| {
+            reference["inList"] = json!("members");
+            reference["findBy"] = json!({ "$id": "holder" });
+            reference["where"] = json!({ "$ownerId": "holder" });
+        }),
+        ("consumed", |reference| reference["consume"] = json!(true)),
+        ("consumed by its owner", |reference| {
+            reference["consume"] = json!(true);
+            reference["where"]["$ownerId"] = json!("$ownerId");
+        }),
+        ("aged", |reference| {
+            reference["constraints"] = json!({ "minimumAgeBlocks": 3 })
+        }),
+        // Its conditions
+        ("compared with nothing", |reference| {
+            reference["where"] = json!({})
+        }),
+        ("compared with eleven properties", |reference| {
+            reference["where"] = (0..11)
+                .map(|property| (format!("p{property}"), json!(format!("q{property}"))))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }),
+        ("gated on the writer", |reference| {
+            reference["where"]["gate"] = json!("$ownerId")
+        }),
+        ("gated on another than the writer", |reference| {
+            reference["where"]["gate"] = json!({ "notEqual": "$ownerId" })
+        }),
+        ("compared by a system property", |reference| {
+            reference["where"]["$revision"] = json!("count")
+        }),
+        ("compared with a system property", |reference| {
+            reference["where"]["other"] = json!("$revision")
+        }),
+        ("compared with its own value", |reference| {
+            reference["where"]["other"] = json!(".")
+        }),
+        ("compared with an unnamed property", |reference| {
+            reference["where"]["other"] = json!("")
+        }),
+        ("compared twice with one property", |reference| {
+            reference["where"]["one"] = json!("same");
+            reference["where"]["two"] = json!("same");
+        }),
+        ("among values of two kinds", |reference| {
+            reference["where"]["kind"] = json!({ "in": [1, "one"] })
+        }),
+        ("among a value twice", |reference| {
+            reference["where"]["kind"] = json!({ "in": ["one", "one"] })
+        }),
+        ("among integers written two ways", |reference| {
+            reference["where"]["kind"] = json!({ "in": [1, 1.0] })
+        }),
+        ("among booleans", |reference| {
+            reference["where"]["kind"] = json!({ "in": [true, false] })
+        }),
+        ("with an identifier that holds", |reference| {
+            reference["where"]["$ownerId"] = json!({ "contains": "members" })
+        }),
+        ("with an identifier that holds every one", |reference| {
+            reference["where"]["$id"] = json!({ "containsAll": "members" })
+        }),
+        ("holding every one of the writer", |reference| {
+            reference["where"]["members"] = json!({ "containsAll": "$ownerId" })
+        }),
+        ("with an identifier ordered", |reference| {
+            reference["where"]["$id"] = json!({ "lessThan": "count" })
+        }),
+        ("ordered by the writer", |reference| {
+            reference["where"]["rank"] = json!({ "lessThan": "$ownerId" })
+        }),
+        (
+            "ordered by a system property that is no time",
+            |reference| reference["where"]["rank"] = json!({ "lessThanOrEqual": "$revision" }),
+        ),
+        ("differing from a system property", |reference| {
+            reference["where"]["rank"] = json!({ "notEqual": "$revision" })
+        }),
+        // How its document is found
+        ("found by nothing", |reference| {
+            reference["findBy"] = json!({})
+        }),
+        ("found by its id", |reference| {
+            reference["findBy"] = json!({ "$id": "." })
+        }),
+        ("found by the writer alone", |reference| {
+            reference["findBy"] = json!({ "$ownerId": "$ownerId" })
+        }),
+        ("found by its value twice", |reference| {
+            reference["findBy"] = json!({ "one": ".", "two": "." })
+        }),
+        ("found by a system property", |reference| {
+            reference["findBy"] = json!({ "one": ".", "two": "$revision" })
+        }),
+        ("found by an unnamed property", |reference| {
+            reference["findBy"] = json!({ "one": ".", "two": "" })
+        }),
+        ("found by an unnamed key property", |reference| {
+            reference["findBy"] = json!({ "": "." })
+        }),
+        ("found by five properties", |reference| {
+            reference["findBy"] = json!({ "a": ".", "b": "b", "c": "c", "d": "d", "e": "e", "f": "f", "g": "g", "h": "h", "i": "i" })
+        }),
+        ("found by two computed keys", |reference| {
+            let function = json!({ "function": "sys.hash.sha256d", "params": ["."] });
+            reference["findBy"] = json!({ "one": function, "two": function });
+        }),
+        ("found by a computed system property", |reference| {
+            reference["findBy"] =
+                json!({ "$ownerId": { "function": "sys.hash.sha256d", "params": ["."] } })
+        }),
+        ("found by a key computed from nothing", |reference| {
+            reference["findBy"] =
+                json!({ "hash": { "function": "sys.hash.sha256d", "params": [] } })
+        }),
+        (
+            "found by a key computed from a system property",
+            |reference| {
+                reference["findBy"] = json!({ "hash": { "function": "sys.hash.sha256d", "params": [".", "$revision"] } })
+            },
+        ),
+        ("found by a key computed from an empty text", |reference| {
+            reference["findBy"] = json!({
+                "hash": { "function": "sys.hash.sha256d", "params": [".", { "const": "" }] }
+            })
+        }),
+        (
+            "found by a key computed from seventeen values",
+            |reference| {
+                reference["findBy"] = json!({
+                    "hash": { "function": "sys.hash.sha256d", "params": vec!["."; 17] }
+                })
+            },
+        ),
+        ("found by a key of its value and the writer", |reference| {
+            reference["findBy"] = json!({
+                "hash": { "function": "sys.hash.sha256d", "params": [".", "$ownerId", { "const": "/" }, "label"] }
+            })
+        }),
+        // The constraints on the document found
+        ("constrained by nothing", |reference| {
+            reference["constraints"] = json!({})
+        }),
+        ("aged zero blocks beside its key", |reference| {
+            if reference["findBy"].is_object() {
+                reference["constraints"] = json!({ "minimumAgeBlocks": 0 });
+            }
+        }),
+        ("chosen first among a system property", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["among"] = json!("$ownerId");
+            }
+        }),
+        ("chosen first by nothing", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["by"] = json!([]);
+            }
+        }),
+        ("chosen first by a property twice", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["by"] = json!(["rank", { "rank": "desc" }]);
+            }
+        }),
+        ("chosen first by its id before another", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["by"] = json!(["$id", "rank"]);
+            }
+        }),
+        ("chosen first by its id against the order", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["by"] = json!([{ "rank": "desc" }, "$id"]);
+            }
+        }),
+        ("chosen first by its id with the order", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["by"] = json!([{ "rank": "desc" }, { "$id": "desc" }]);
+            }
+        }),
+        ("chosen first by what it is grouped by", |reference| {
+            if let Some(choose_first) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+            {
+                choose_first["by"] = json!([choose_first["among"].clone()]);
+            }
+        }),
+        ("chosen first when a system property holds", |reference| {
+            if let Some(valid_when) = reference
+                .get_mut("constraints")
+                .and_then(|constraints| constraints.get_mut("chooseFirst"))
+                .and_then(|choose_first| choose_first.get_mut("validWhen"))
+            {
+                let function = first_entry_mut(valid_when).map(|function| function.take());
+                *valid_when = json!({ "$ownerId": function });
+            }
+        }),
+        // Its expression
+        ("of one operand", |reference| {
+            for combinator in ["anyOf", "allOf"] {
+                if let Some(operands) = reference
+                    .get_mut(combinator)
+                    .and_then(JsonValue::as_array_mut)
+                {
+                    operands.truncate(1);
+                }
+            }
+        }),
+        ("of an expression with a key beside it", |reference| {
+            if reference["anyOf"].is_array() || reference["allOf"].is_array() {
+                reference["documentType"] = json!("note");
+            }
+        }),
+        ("of an expression inside its like", |reference| {
+            for combinator in ["anyOf", "allOf"] {
+                if let Some(operands) = reference[combinator].as_array().cloned() {
+                    reference[combinator][0] = json!({ combinator: operands });
+                }
+            }
+        }),
+        ("of an expression inside the other", |reference| {
+            for (combinator, other) in [("anyOf", "allOf"), ("allOf", "anyOf")] {
+                if let Some(operands) = reference[combinator].as_array().cloned() {
+                    reference[combinator][0] = json!({ other: operands });
+                }
+            }
+        }),
+        ("made any of two", |reference| {
+            let operand = reference.take();
+            *reference = json!({ "anyOf": [operand.clone(), { "type": "identity" }] });
+        }),
+        ("made all of two", |reference| {
+            let operand = reference.take();
+            *reference = json!({ "allOf": [{ "type": "identity" }, operand] });
+        }),
+    ]
+}
+
+const ORDERINGS: [&str; 4] = [
+    "greaterThan",
+    "greaterThanOrEqual",
+    "lessThan",
+    "lessThanOrEqual",
+];
+
 /// `case` with `change` applied to its schema and its `$defs`, named after `what` was done.
 fn changed(case: &Case, what: &str, change: impl FnOnce(&mut JsonValue)) -> Case {
     let mut changed = case.clone();
@@ -2171,6 +2659,202 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         cases.extend([case, phased]);
     }
 
+    // Document types that register with the forms of a reference no written one declares,
+    // taken from the tests of those forms (`reference_keyword_cases.json`), and the forms
+    // those do not declare either, made from them
+    let reference_keyword_cases: Vec<JsonValue> =
+        serde_json::from_str(include_str!("reference_keyword_cases.json"))
+            .expect("expected the reference keyword cases to parse");
+    for (position, fixture) in reference_keyword_cases.iter().enumerate() {
+        let mut case = written[0].clone();
+        case.name = fixture["name"]
+            .as_str()
+            .expect("expected a document type name")
+            .to_string();
+        case.origin = format!("reference keywords {position} {}", case.name);
+        case.defs = None;
+        case.schema = fixture["schema"].clone();
+        if fixture["moderated"] == json!(true) {
+            case.config = moderated_config(PlatformVersion::latest());
+        }
+        let each_where_entry = |target: &mut JsonValue, change: &dyn Fn(&mut JsonValue)| {
+            for_each_reference(&mut target["schema"], &mut |reference| {
+                for entry in reference
+                    .get_mut("where")
+                    .and_then(JsonValue::as_object_mut)
+                    .into_iter()
+                    .flat_map(|entries| entries.values_mut())
+                {
+                    change(entry);
+                }
+            });
+        };
+        // An ordering by each of its names, and with a literal or a property for its bound
+        for ordering in ORDERINGS {
+            cases.push(changed(
+                &case,
+                &format!("ordered by {ordering}"),
+                |target| {
+                    each_where_entry(target, &|entry| {
+                        if let Some(bound) = entry.get("greaterThan").cloned() {
+                            *entry = json!({ ordering: bound });
+                        }
+                    });
+                },
+            ));
+        }
+        let integer_property = case.schema["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(_, property)| property["type"] == json!("integer"))
+            .map(|(name, _)| name.clone());
+        for (what, bound) in [
+            ("a literal", Some(json!({ "const": 5 }))),
+            ("a negative literal", Some(json!({ "const": -5 }))),
+            ("a whole number", Some(json!({ "const": 5.0 }))),
+            ("a property", integer_property.map(JsonValue::String)),
+        ] {
+            let Some(bound) = bound else { continue };
+            cases.push(changed(&case, &format!("ordered by {what}"), |target| {
+                each_where_entry(target, &|entry| {
+                    if entry.get("greaterThan").is_some() {
+                        *entry = json!({ "greaterThan": bound });
+                    }
+                });
+            }));
+        }
+        // A literal a property must differ from, where one says what it must equal
+        cases.push(changed(&case, "differing from a literal", |target| {
+            each_where_entry(target, &|entry| {
+                if let Some(literal) = entry.get("const").cloned() {
+                    *entry = json!({ "notEqual": { "const": literal } });
+                }
+            });
+        }));
+        // Each requirement of a contract no document type asks for, and all of them
+        let requirements = [
+            ("minimumSecondsSinceUpdate", json!(60)),
+            ("ownerProtected", json!(true)),
+            ("ownerProtected", json!(false)),
+            ("keepsHistory", json!(true)),
+            ("readonly", json!(true)),
+        ];
+        for (requirement, value) in &requirements {
+            cases.push(changed(
+                &case,
+                &format!("requiring {requirement} {value}"),
+                |target| {
+                    for_each_reference(&mut target["schema"], &mut |reference| {
+                        if reference["contractRequirements"].is_object() {
+                            reference["contractRequirements"][requirement] = value.clone();
+                        }
+                    });
+                },
+            ));
+        }
+        // A function that reads the writer
+        cases.push(changed(&case, "a key computed with the writer", |target| {
+            for_each_reference(&mut target["schema"], &mut |reference| {
+                for source in reference
+                    .get_mut("findBy")
+                    .and_then(JsonValue::as_object_mut)
+                    .into_iter()
+                    .flat_map(|entries| entries.values_mut())
+                {
+                    if let Some(params) = source.get_mut("params").and_then(JsonValue::as_array_mut)
+                    {
+                        params.push(json!("$ownerId"));
+                    }
+                }
+            });
+        }));
+        // Refusals a reference is held to from its definition as from its schema: a list of
+        // one value, a requirement of nothing, a key that finds no document
+        cases.push(changed(&case, "among one value", |target| {
+            each_where_entry(target, &|entry| {
+                if let Some(values) = entry.get_mut("in").and_then(JsonValue::as_array_mut) {
+                    values.truncate(1);
+                }
+            });
+        }));
+        cases.push(changed(&case, "requiring nothing", |target| {
+            for_each_reference(&mut target["schema"], &mut |reference| {
+                for requirements in ["contractRequirements", "keyRequirements", "constraints"] {
+                    if reference[requirements].is_object() {
+                        reference[requirements] = json!({});
+                    }
+                }
+            });
+        }));
+        cases.push(changed(&case, "found by nothing", |target| {
+            for_each_reference(&mut target["schema"], &mut |reference| {
+                if reference["findBy"].is_object() {
+                    reference["findBy"] = json!({});
+                }
+            });
+        }));
+        cases.push(changed(&case, "aged zero blocks", |target| {
+            for_each_reference(&mut target["schema"], &mut |reference| {
+                if reference["constraints"]["minimumAgeBlocks"].is_u64() {
+                    reference["constraints"]["minimumAgeBlocks"] = json!(0);
+                }
+                if reference["contractRequirements"]["minimumAgeSeconds"].is_u64() {
+                    reference["contractRequirements"]["minimumAgeSeconds"] = json!(0);
+                }
+            });
+        }));
+        // A reference declared on a typed array itself, where its elements declare it
+        for key_reference in [false, true] {
+            let on_the_array = changed(&case, "its elements' reference on the array", |target| {
+                for property in target["schema"]
+                    .get_mut("properties")
+                    .and_then(JsonValue::as_object_mut)
+                    .into_iter()
+                    .flat_map(|properties| properties.values_mut())
+                {
+                    let Some(reference) = property
+                        .get_mut("items")
+                        .and_then(JsonValue::as_object_mut)
+                        .and_then(|items| items.remove("refersTo"))
+                    else {
+                        continue;
+                    };
+                    property["refersTo"] = if key_reference {
+                        json!({ "type": "identityPublicKey", "keyIdProperty": "keyId" })
+                    } else {
+                        reference
+                    };
+                }
+            });
+            if on_the_array.schema != case.schema {
+                cases.push(on_the_array);
+            }
+        }
+        // The rules of a reference, each broken on one reference at a time: a definition is
+        // refused as the schema it writes back to is, with the same refusal, whichever rule
+        // comes first
+        let count = references_of(&case.schema).len();
+        for (what, change) in reference_changes() {
+            for position in 0..count {
+                cases.push(changed(
+                    &case,
+                    &format!("reference {position} {what}"),
+                    |target| {
+                        let mut visited = 0;
+                        for_each_reference(&mut target["schema"], &mut |reference| {
+                            if visited == position {
+                                change(reference);
+                            }
+                            visited += 1;
+                        });
+                    },
+                ));
+            }
+        }
+        cases.push(case);
+    }
+
     // An index counted over a range and said not to be countable is refused both ways: left
     // unsaid, the range count would imply it
     cases.push(changed(named("summed"), "said not countable", |target| {
@@ -2926,6 +3610,314 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                         .as_str()
                         .is_some_and(|schema_ref| schema_ref.ends_with("/const"))
                 })
+            })
+        }),
+        ("a reference to a token", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["type"] == json!("token"))
+        }),
+        ("a reference to a contract of another", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["contractId"].is_string() && reference["documentType"].is_string()
+            })
+        }),
+        ("a reference to a moderated document", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["type"] == json!("moderatedDocument"))
+        }),
+        ("a reference to a deletable document", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["type"] == json!("deletableDocument"))
+        }),
+        ("a contract of a minimum age", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractRequirements"]["minimumAgeSeconds"].is_u64())
+        }),
+        ("a contract last updated long enough ago", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["contractRequirements"]["minimumSecondsSinceUpdate"].is_u64()
+            })
+        }),
+        ("a contract with a moderation", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractRequirements"]["moderation"].is_string())
+        }),
+        ("a contract of an owner", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractRequirements"]["owner"].is_string())
+        }),
+        ("a contract with a protected owner", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractRequirements"]["ownerProtected"] == json!(true))
+        }),
+        ("a contract without a protected owner", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["contractRequirements"]["ownerProtected"] == json!(false)
+            })
+        }),
+        ("a read-only contract", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractRequirements"]["readonly"] == json!(true))
+        }),
+        ("a contract keeping its history", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["contractRequirements"]["keepsHistory"] == json!(true))
+        }),
+        ("a where equality", |schema| {
+            where_entries_of(schema).iter().any(JsonValue::is_string)
+        }),
+        ("a where literal", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| !entry["const"].is_null())
+        }),
+        ("a where differing from the writer", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| entry["notEqual"] == json!("$ownerId"))
+        }),
+        ("a where differing from a property", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                entry["notEqual"]
+                    .as_str()
+                    .is_some_and(|name| name != "$ownerId")
+            })
+        }),
+        ("a where differing from a literal", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| entry["notEqual"].is_object())
+        }),
+        ("a where among literals", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| entry["in"].is_array())
+        }),
+        ("a where holding the writer", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| entry["contains"] == json!("$ownerId"))
+        }),
+        ("a where holding a property", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                entry["contains"]
+                    .as_str()
+                    .is_some_and(|name| name != "$ownerId")
+            })
+        }),
+        ("a where holding every element", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| entry["containsAll"].is_string())
+        }),
+        ("a where greater than", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| !entry["greaterThan"].is_null())
+        }),
+        ("a where greater than or equal", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| !entry["greaterThanOrEqual"].is_null())
+        }),
+        ("a where less than", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| !entry["lessThan"].is_null())
+        }),
+        ("a where less than or equal", |schema| {
+            where_entries_of(schema)
+                .iter()
+                .any(|entry| !entry["lessThanOrEqual"].is_null())
+        }),
+        ("a where ordered by a time of the document", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                ORDERINGS.iter().any(|ordering| {
+                    entry[*ordering]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with('$'))
+                })
+            })
+        }),
+        ("a where ordered by a property", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                ORDERINGS.iter().any(|ordering| {
+                    entry[*ordering]
+                        .as_str()
+                        .is_some_and(|name| !name.starts_with('$'))
+                })
+            })
+        }),
+        ("a where ordered by a literal", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                ORDERINGS
+                    .iter()
+                    .any(|ordering| entry[*ordering]["const"].is_u64())
+            })
+        }),
+        ("a where ordered by a negative literal", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                ORDERINGS.iter().any(|ordering| {
+                    entry[*ordering]["const"]
+                        .as_i64()
+                        .is_some_and(|literal| literal < 0)
+                })
+            })
+        }),
+        ("a where ordered by a whole number", |schema| {
+            where_entries_of(schema).iter().any(|entry| {
+                ORDERINGS
+                    .iter()
+                    .any(|ordering| entry[*ordering]["const"].is_f64())
+            })
+        }),
+        ("a document found by the owner", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["findBy"]
+                    .as_object()
+                    .is_some_and(|entries| entries.values().any(|source| source == "$ownerId"))
+            })
+        }),
+        ("a document found by a property", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["findBy"].as_object().is_some_and(|entries| {
+                    entries.values().any(|source| {
+                        source
+                            .as_str()
+                            .is_some_and(|name| name != "." && !name.starts_with('$'))
+                    })
+                })
+            })
+        }),
+        ("a document found by a computed key", |schema| {
+            !find_by_functions_of(schema).is_empty()
+        }),
+        ("a key computed with a fixed text", |schema| {
+            find_by_functions_of(schema).iter().any(|function| {
+                function["params"]
+                    .as_array()
+                    .is_some_and(|params| params.iter().any(JsonValue::is_object))
+            })
+        }),
+        ("a key computed with the writer", |schema| {
+            find_by_functions_of(schema).iter().any(|function| {
+                function["params"]
+                    .as_array()
+                    .is_some_and(|params| params.iter().any(|param| param == "$ownerId"))
+            })
+        }),
+        ("a key computed with several values", |schema| {
+            find_by_functions_of(schema).iter().any(|function| {
+                function["params"]
+                    .as_array()
+                    .is_some_and(|params| params.len() > 1)
+            })
+        }),
+        ("a document of a minimum age", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["constraints"]["minimumAgeBlocks"].is_u64())
+        }),
+        ("a document consumed", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["consume"] == json!(true))
+        }),
+        ("a document chosen first", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["constraints"]["chooseFirst"].is_object())
+        }),
+        ("a document chosen first in a descending order", |schema| {
+            references_of(schema).iter().any(|reference| {
+                reference["constraints"]["chooseFirst"]["by"]
+                    .as_array()
+                    .is_some_and(|by| {
+                        by.iter().any(|order| {
+                            order.as_object().is_some_and(|order| {
+                                order.values().any(|direction| direction == "desc")
+                            })
+                        })
+                    })
+            })
+        }),
+        ("a list a value must be in", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["inList"].is_string())
+        }),
+        ("a key of an identity by its id property", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["keyIdProperty"].is_string())
+        }),
+        ("a key of a purpose", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["keyRequirements"]["purpose"].is_string())
+        }),
+        ("a key bound to a document type", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["keyRequirements"]["boundTo"].is_string())
+        }),
+        ("a key id of an identity property", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["identityProperty"].is_string())
+        }),
+        ("a reference to any of several", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["anyOf"].is_array())
+        }),
+        ("a reference to all of several", |schema| {
+            references_of(schema)
+                .iter()
+                .any(|reference| reference["allOf"].is_array())
+        }),
+        ("a reference expression inside another", |schema| {
+            references_of(schema).iter().any(|reference| {
+                ["anyOf", "allOf"].iter().any(|combinator| {
+                    reference[*combinator].as_array().is_some_and(|operands| {
+                        operands.iter().any(|operand| {
+                            operand["anyOf"].is_array() || operand["allOf"].is_array()
+                        })
+                    })
+                })
+            })
+        }),
+        ("a string that finds a document", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["type"] == json!("string")
+                        && property["refersTo"]["findBy"].is_object()
+                })
+            })
+        }),
+        ("a byte array that finds a document", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["byteArray"] == json!(true)
+                        && property["contentMediaType"].is_null()
+                        && property["refersTo"]["findBy"].is_object()
+                })
+            })
+        }),
+        ("a reference on the elements of a typed array", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties
+                    .values()
+                    .any(|property| property["items"]["refersTo"].is_object())
             })
         }),
     ];

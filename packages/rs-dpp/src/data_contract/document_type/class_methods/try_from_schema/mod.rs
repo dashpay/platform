@@ -65,6 +65,7 @@ mod dynamic_reference;
 mod native_schema;
 mod typed_keywords;
 pub(in crate::data_contract::document_type::class_methods) mod typed_properties;
+pub(in crate::data_contract::document_type::class_methods) mod typed_references;
 mod v0;
 mod v1;
 mod v2;
@@ -265,7 +266,7 @@ fn insert_values(
 
         let options: DocumentPropertyTypeParsingOptions = config.into();
         let typed_array = match typed {
-            Some(typed) => typed.typed_array(&inner_properties, &options, platform_version)?,
+            Some(typed) => typed.typed_array(&options, platform_version)?,
             None => parse_typed_array(&inner_properties, &options, platform_version)?,
         };
         let property_type = match typed_array {
@@ -310,8 +311,19 @@ fn insert_values(
                 }
             }
             property_type => {
-                let property_type =
-                    apply_property_reference(&inner_properties, property_type, platform_version)?;
+                let property_type = match typed {
+                    Some(typed) => typed_references::apply_defined_property_reference(
+                        typed.property(),
+                        &inner_properties,
+                        property_type,
+                        platform_version,
+                    )?,
+                    None => apply_property_reference(
+                        &inner_properties,
+                        property_type,
+                        platform_version,
+                    )?,
+                };
                 let property_type = match typed {
                     Some(typed) => apply_declared_max_bytes(
                         |property_type| typed.max_bytes(property_type),
@@ -350,8 +362,18 @@ fn insert_values(
                         apply_generated_from(&inner_properties, &property_type, platform_version)?
                     }
                 };
-                let revealed_reference =
-                    apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
+                let revealed_reference = match typed {
+                    Some(typed) => typed_references::apply_defined_revealed_reference(
+                        typed.property(),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => apply_revealed_reference(
+                        &inner_properties,
+                        &property_type,
+                        platform_version,
+                    )?,
+                };
                 document_properties.insert(
                     prefixed_property_key,
                     DocumentProperty {
@@ -449,7 +471,7 @@ fn insert_values_nested(
 
     let options: DocumentPropertyTypeParsingOptions = config.into();
     let typed_array = match typed {
-        Some(typed) => typed.typed_array(&inner_properties, &options, platform_version)?,
+        Some(typed) => typed.typed_array(&options, platform_version)?,
         None => parse_typed_array(&inner_properties, &options, platform_version)?,
     };
     let property_type = match typed_array {
@@ -545,8 +567,15 @@ fn insert_values_nested(
     };
     ref_path.truncate(ref_path_len);
 
-    let property_type =
-        apply_property_reference(&inner_properties, property_type, platform_version)?;
+    let property_type = match typed {
+        Some(typed) => typed_references::apply_defined_property_reference(
+            typed.property(),
+            &inner_properties,
+            property_type,
+            platform_version,
+        )?,
+        None => apply_property_reference(&inner_properties, property_type, platform_version)?,
+    };
     let property_type = match typed {
         Some(typed) => apply_declared_max_bytes(
             |property_type| typed.max_bytes(property_type),
@@ -575,8 +604,14 @@ fn insert_values_nested(
         }
         None => apply_generated_from(&inner_properties, &property_type, platform_version)?,
     };
-    let revealed_reference =
-        apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
+    let revealed_reference = match typed {
+        Some(typed) => typed_references::apply_defined_revealed_reference(
+            typed.property(),
+            &property_type,
+            platform_version,
+        )?,
+        None => apply_revealed_reference(&inner_properties, &property_type, platform_version)?,
+    };
 
     document_properties.insert(
         property_key,
@@ -2398,24 +2433,7 @@ pub(super) fn parse_doctype_reference(
         .get(property_names::TYPE)
         .and_then(|reference_type| reference_type.as_text())
         .map(str::to_string);
-    let refusal = match reference_type.as_deref() {
-        Some("contract") => Some(format!(
-            "{keyword} does not take a contract reference: its value is {value}, an identity, \
-             which is never a contract"
-        )),
-        Some("identityPublicKey") => Some(format!(
-            "{keyword} does not take an identityPublicKey reference: it pairs the value with a \
-             key id, which {value} does not carry"
-        )),
-        Some("token") => Some(format!(
-            "{keyword} does not take a token reference: its value, {value}'s identity id, is \
-             never a token id"
-        )),
-        _ => None,
-    };
-    if let Some(refusal) = refusal {
-        return Err(DataContractError::InvalidContractStructure(refusal));
-    }
+    refuse_doctype_reference_type(reference_type.as_deref(), keyword, value)?;
 
     let inner_properties = BTreeMap::from([(property_names::REFERS_TO.to_string(), declaration)]);
     let target = match apply_property_reference(
@@ -2432,6 +2450,46 @@ pub(super) fn parse_doctype_reference(
             )))
         }
     };
+    doctype_reference_target(target, keyword, value, documents_mutable).map(Some)
+}
+
+/// The refusal of a target, by its `type`, that one of a document type's own `refersTo`
+/// keywords cannot take: the value is an identity, never a contract or a token, and it comes
+/// with no key id.
+pub(super) fn refuse_doctype_reference_type(
+    reference_type: Option<&str>,
+    keyword: &str,
+    value: &str,
+) -> Result<(), DataContractError> {
+    let refusal = match reference_type {
+        Some("contract") => Some(format!(
+            "{keyword} does not take a contract reference: its value is {value}, an identity, \
+             which is never a contract"
+        )),
+        Some("identityPublicKey") => Some(format!(
+            "{keyword} does not take an identityPublicKey reference: it pairs the value with a \
+             key id, which {value} does not carry"
+        )),
+        Some("token") => Some(format!(
+            "{keyword} does not take a token reference: its value, {value}'s identity id, is \
+             never a token id"
+        )),
+        _ => None,
+    };
+    match refusal {
+        Some(refusal) => Err(DataContractError::InvalidContractStructure(refusal)),
+        None => Ok(()),
+    }
+}
+
+/// The target one of a document type's own `refersTo` keywords declares, held to what an
+/// identity can be.
+pub(super) fn doctype_reference_target(
+    target: DocumentPropertyReferenceTarget,
+    keyword: &str,
+    value: &str,
+    documents_mutable: bool,
+) -> Result<DocumentPropertyReferenceTarget, DataContractError> {
     // A single target, or every leaf of an `anyOf` / `allOf` expression, must
     // be one the identity can be: a leaf by id could never hold either
     for (leaf_path, leaf) in target.leaves_with_paths() {
@@ -2486,7 +2544,7 @@ pub(super) fn parse_doctype_reference(
             }
         }
     }
-    Ok(Some(target))
+    Ok(target)
 }
 
 /// The `findBy` of a document reference, `find_by_value`: properties of the
