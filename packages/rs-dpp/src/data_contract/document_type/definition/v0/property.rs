@@ -9,6 +9,7 @@ use super::reference::Reference;
 use super::shapes::{names, shapes};
 use super::support::{Always, Finite, Negative, Number, OrderedMap};
 use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_value::Value;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -174,6 +175,30 @@ pub enum Literal {
     List(Vec<Nested<Literal>>),
     /// A group of named values.
     Map(OrderedMap<Nested<Literal>>),
+}
+
+impl Literal {
+    /// The literal as the value a schema holds for it. Call it on a literal read from a schema
+    /// or decoded, which nests within the bound of a definition.
+    pub(crate) fn to_value(&self) -> Value {
+        match self {
+            Literal::Null => Value::Null,
+            Literal::Boolean(boolean) => Value::Bool(*boolean),
+            Literal::Unsigned(integer) => Value::U64(*integer),
+            Literal::Signed(integer) => Value::I64(integer.get()),
+            Literal::Float(number) => Value::Float(number.get()),
+            Literal::Text(text) => Value::Text(text.clone()),
+            Literal::List(members) => {
+                Value::Array(members.iter().map(|member| member.0.to_value()).collect())
+            }
+            Literal::Map(entries) => Value::Map(
+                entries
+                    .iter()
+                    .map(|(name, entry)| (Value::Text(name.to_string()), entry.0.to_value()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Literal {

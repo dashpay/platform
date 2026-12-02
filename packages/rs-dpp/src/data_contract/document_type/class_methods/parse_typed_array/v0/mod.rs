@@ -6,6 +6,12 @@ use platform_version::version::PlatformVersion;
 
 use crate::data_contract::document_type::array::{ArrayItemConstraints, TypedArrayProperty};
 use crate::data_contract::document_type::class_methods::try_from_schema::apply_element_reference;
+use crate::data_contract::document_type::definition::v0::property::{
+    Literal as DefinedLiteral, Property as DefinedProperty, ValueType as DefinedValueType,
+    ValueTypes as DefinedValueTypes,
+};
+use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
+use crate::data_contract::document_type::property::defined_size;
 use crate::data_contract::document_type::{
     property_names, DocumentPropertyType, DocumentPropertyTypeParsingOptions,
 };
@@ -94,6 +100,124 @@ pub(super) fn parse_typed_array_v0(
 /// checks of the declaration (the referenced document type, the
 /// `where` sides and value kinds) need other contracts and run at
 /// registration in drive-abci, which visits element references too.
+/// [`parse_typed_array_v0`] for a property of a typed definition: the same decision from the
+/// same keywords in the same order, read from the definition's typed fields.
+///
+/// `inner_properties` is the schema written back for the property. What the elements refer to
+/// (`refersTo` on `items`) is still read from it.
+pub(super) fn parse_typed_array_from_definition_v0(
+    property: &DefinedProperty,
+    inner_properties: &BTreeMap<String, &Value>,
+    options: &DocumentPropertyTypeParsingOptions,
+    platform_version: &PlatformVersion,
+) -> Result<Option<DocumentPropertyType>, DataContractError> {
+    let is_array = matches!(
+        property.value_type,
+        Some(DefinedValueTypes::One(DefinedValueType::Array))
+    );
+    if !is_array || property.byte_array.is_some() {
+        return Ok(None);
+    }
+
+    let Some(items) = property.items.as_ref().map(|items| &items.0) else {
+        return Err(DataContractError::InvalidContractStructure(
+            "an array property must declare either byteArray: true or the items schema of its \
+             elements"
+                .to_string(),
+        ));
+    };
+    if property.content_media_type.is_some() {
+        return Err(DataContractError::InvalidContractStructure(
+            "contentMediaType belongs on the items of a typed array, not on the array".to_string(),
+        ));
+    }
+
+    let item_type =
+        element_type_from_definition(items, inner_properties, options, platform_version)?;
+    let declared_enum = items
+        .allowed_values
+        .as_ref()
+        .map(|members| Value::Array(members.iter().map(DefinedLiteral::to_value).collect()));
+    let declared_minimum = items.minimum.map(DefinedNumber::to_value);
+    let declared_maximum = items.maximum.map(DefinedNumber::to_value);
+    let item_constraints = item_constraints(
+        declared_enum.as_ref(),
+        declared_minimum.as_ref(),
+        declared_maximum.as_ref(),
+        &item_type,
+    )?;
+
+    let Some(max_items) = defined_size(property.max_items)? else {
+        return Err(DataContractError::InvalidContractStructure(
+            "a typed array must declare maxItems: its inline encoding is sized by it".to_string(),
+        ));
+    };
+    let min_items = defined_size(property.min_items)?;
+    if min_items.is_some_and(|min_items| min_items > max_items) {
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "a typed array's minItems may not exceed its maxItems of {max_items}: no document \
+             could hold the list"
+        )));
+    }
+
+    Ok(Some(DocumentPropertyType::TypedArray(TypedArrayProperty {
+        item_type: Box::new(item_type),
+        item_constraints,
+        min_items,
+        max_items,
+        unique_items: property.unique_items.unwrap_or_default(),
+    })))
+}
+
+/// [`parse_element_type`] for the `items` of a typed definition.
+fn element_type_from_definition(
+    items: &DefinedProperty,
+    inner_properties: &BTreeMap<String, &Value>,
+    options: &DocumentPropertyTypeParsingOptions,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
+    if items.reference.is_some() {
+        return Err(DataContractError::InvalidContractStructure(
+            "the items of a typed array must be an inline element schema, not a $ref".to_string(),
+        ));
+    }
+    match &items.value_type {
+        Some(DefinedValueTypes::One(DefinedValueType::Object)) => {
+            return Err(DataContractError::InvalidContractStructure(
+                "arrays of objects are not supported: the elements of a typed array must be \
+                 scalars (integer, number, string, boolean, byte array or identifier)"
+                    .to_string(),
+            ))
+        }
+        Some(DefinedValueTypes::One(DefinedValueType::Array)) if items.byte_array.is_none() => {
+            return Err(DataContractError::InvalidContractStructure(
+                "arrays of arrays are not supported: an element of a typed array may be a byte \
+                 array (byteArray: true) or an identifier, but not another array"
+                    .to_string(),
+            ))
+        }
+        _ => {}
+    }
+
+    let element_type = DocumentPropertyType::try_from_definition(items, options)?;
+    // What the elements refer to is read from the schema written back for `items`
+    let written_items = inner_properties
+        .get(property_names::ITEMS)
+        .ok_or_else(|| {
+            DataContractError::InvalidContractStructure(
+                "the schema written from a definition holds no items for a typed array".to_string(),
+            )
+        })?
+        .to_btree_ref_string_map()
+        .map_err(|_| {
+            DataContractError::InvalidContractStructure(
+                "the items of a typed array must be one element schema (an object)".to_string(),
+            )
+        })?;
+    let element_type = apply_element_reference(&written_items, element_type, platform_version)?;
+    scalar_element_type(element_type)
+}
+
 fn parse_element_type(
     items: &Value,
     options: &DocumentPropertyTypeParsingOptions,
@@ -134,6 +258,16 @@ fn parse_element_type(
 
     let element_type = DocumentPropertyType::try_from_value_map(&items_map, options)?;
     let element_type = apply_element_reference(&items_map, element_type, platform_version)?;
+    scalar_element_type(element_type)
+}
+
+/// Whether an `enum` member, a `minimum` or a `maximum` is a value of the
+/// element type: a string, an integer, a number (an integer counts) or a
+/// boolean.
+/// The type of a typed array's elements, refused unless it is a scalar one.
+fn scalar_element_type(
+    element_type: DocumentPropertyType,
+) -> Result<DocumentPropertyType, DataContractError> {
     match element_type {
         DocumentPropertyType::U128
         | DocumentPropertyType::I128
@@ -158,9 +292,6 @@ fn parse_element_type(
     }
 }
 
-/// Whether an `enum` member, a `minimum` or a `maximum` is a value of the
-/// element type: a string, an integer, a number (an integer counts) or a
-/// boolean.
 fn is_value_of(element_type: &DocumentPropertyType, value: &Value) -> bool {
     match element_type {
         DocumentPropertyType::String(_) => value.is_text(),
@@ -191,6 +322,23 @@ fn parse_item_constraints(
     element_type: &DocumentPropertyType,
 ) -> Result<ArrayItemConstraints, DataContractError> {
     let items_map = items.to_btree_ref_string_map()?;
+    item_constraints(
+        items_map.get(property_names::ENUM).copied(),
+        items_map.get(property_names::MINIMUM).copied(),
+        items_map.get(property_names::MAXIMUM).copied(),
+        element_type,
+    )
+}
+
+/// [`parse_item_constraints`] on what the `items` schema declares for `enum`, `minimum` and
+/// `maximum`, each as the value a schema holds for it: from a schema, or from a typed
+/// definition.
+fn item_constraints(
+    declared_enum: Option<&Value>,
+    declared_minimum: Option<&Value>,
+    declared_maximum: Option<&Value>,
+    element_type: &DocumentPropertyType,
+) -> Result<ArrayItemConstraints, DataContractError> {
     let mut constraints = ArrayItemConstraints::default();
     let is_number = element_type.is_integer()
         || matches!(
@@ -198,7 +346,7 @@ fn parse_item_constraints(
             DocumentPropertyType::U128 | DocumentPropertyType::I128 | DocumentPropertyType::F64
         );
 
-    if let Some(members) = items_map.get(property_names::ENUM) {
+    if let Some(members) = declared_enum {
         let Some(members) = members.as_array() else {
             return Err(DataContractError::InvalidContractStructure(
                 "the enum of a typed array's elements must be a list of values".to_string(),
@@ -234,21 +382,22 @@ fn parse_item_constraints(
     }
 
     if is_number {
-        let read_bound = |keyword: &str| -> Result<Option<Value>, DataContractError> {
-            let Some(bound) = items_map.get(keyword) else {
-                return Ok(None);
+        let read_bound =
+            |keyword: &str, bound: Option<&Value>| -> Result<Option<Value>, DataContractError> {
+                let Some(bound) = bound else {
+                    return Ok(None);
+                };
+                if !is_value_of(element_type, bound) {
+                    return Err(DataContractError::InvalidContractStructure(format!(
+                        "the {keyword} of a typed array's elements must be a {} value, found {}",
+                        element_type.name(),
+                        bound
+                    )));
+                }
+                Ok(Some(bound.clone()))
             };
-            if !is_value_of(element_type, bound) {
-                return Err(DataContractError::InvalidContractStructure(format!(
-                    "the {keyword} of a typed array's elements must be a {} value, found {}",
-                    element_type.name(),
-                    bound
-                )));
-            }
-            Ok(Some((*bound).clone()))
-        };
-        constraints.minimum = read_bound(property_names::MINIMUM)?;
-        constraints.maximum = read_bound(property_names::MAXIMUM)?;
+        constraints.minimum = read_bound(property_names::MINIMUM, declared_minimum)?;
+        constraints.maximum = read_bound(property_names::MAXIMUM, declared_maximum)?;
         if let (Some(minimum), Some(maximum)) = (&constraints.minimum, &constraints.maximum) {
             if minimum.to_float().ok() > maximum.to_float().ok() {
                 return Err(DataContractError::InvalidContractStructure(

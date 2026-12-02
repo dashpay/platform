@@ -75,6 +75,7 @@ use crate::consensus::basic::document::{
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
 use crate::consensus::basic::identity::{
     DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError,
     DuplicatedIdentityPublicKeyBasicError, DuplicatedIdentityPublicKeyIdBasicError,
@@ -907,6 +908,10 @@ pub enum BasicError {
     #[error(transparent)]
     DuplicatePrivateDocumentEntryError(DuplicatePrivateDocumentEntryError),
 
+    // A key registered for a purpose its key type cannot serve (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForPurposeError(IdentityPublicKeyTypeNotAllowedForPurposeError),
+
     // A token order's structure (protocol version 16).
     #[error(transparent)]
     InvalidTokenOrderPriceError(InvalidTokenOrderPriceError),
@@ -930,6 +935,7 @@ impl From<BasicError> for ConsensusError {
 mod tests {
     use super::*;
     use crate::consensus::basic::document::PropertyConstraintViolation;
+    use crate::identity::{KeyType, Purpose};
     use platform_value::Identifier;
 
     /// `BasicError` is bincode-encoded positionally, so a variant inserted anywhere but the tail
@@ -1183,26 +1189,37 @@ mod tests {
             )),
             213
         );
+        // A key registered for a purpose its key type cannot serve (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(
+                IdentityPublicKeyTypeNotAllowedForPurposeError::new(
+                    1,
+                    KeyType::ML_DSA_65,
+                    Purpose::ENCRYPTION
+                )
+            )),
+            214
+        );
         // A token order's structure (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderPriceError(
                 InvalidTokenOrderPriceError::new(0, 1)
             )),
-            214
+            215
         );
         // A token order's structure (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderFillRangeError(
                 InvalidTokenOrderFillRangeError::new(0, 1)
             )),
-            215
+            216
         );
-        // A token order's structure (protocol version 16).
+        // A token order's structure (protocol version 16): the tail of the enum.
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderValueError(
                 InvalidTokenOrderValueError::new(u64::MAX, u64::MAX, 0)
             )),
-            216
+            217
         );
     }
 
