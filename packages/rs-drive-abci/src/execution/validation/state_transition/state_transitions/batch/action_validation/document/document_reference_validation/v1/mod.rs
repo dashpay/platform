@@ -2389,9 +2389,9 @@ fn validate_pairs_against_removal(
         let Some(referenced_value) = record.value(referenced_property)? else {
             return Ok(removed(referenced_property));
         };
-        // As against a document in state: the writer for `$ownerId`, a
+        // As against a document in state: the writer for either of its names, a
         // property of the document otherwise, one unreadable a mismatch
-        let referring_value = if referring_property == OWNER_ID {
+        let referring_value = if names_the_writer(referring_property) {
             Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
         } else {
             match document_data.get_optional_at_path(referring_property) {
