@@ -250,6 +250,11 @@ impl<'a> TypedProperty<'a> {
             .map(DeclaredText::Typed))
     }
 
+    /// The property of the definition, for a reader that takes several of its keywords.
+    pub(super) fn property(self) -> &'a Property {
+        self.property
+    }
+
     /// `encryptedFor`, as the definition holds it.
     pub(super) fn encrypted_for(self) -> Option<&'a EncryptedFor> {
         self.property.encrypted_for.as_ref()

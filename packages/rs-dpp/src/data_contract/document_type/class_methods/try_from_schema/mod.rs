@@ -7,7 +7,10 @@ use crate::data_contract::document_type::class_methods::apply_required_since::{
 };
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
-use crate::data_contract::document_type::definition::v0::property::EncryptedFor as DefinedEncryptedFor;
+use crate::data_contract::document_type::definition::v0::property::{
+    EncryptedFor as DefinedEncryptedFor, Property as DefinedProperty,
+};
+use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
@@ -332,8 +335,16 @@ fn insert_values(
                         apply_encrypted_for(&inner_properties, &property_type, platform_version)?
                     }
                 };
-                let generated_from =
-                    apply_generated_from(&inner_properties, &property_type, platform_version)?;
+                let generated_from = match typed {
+                    Some(typed) => apply_defined_generated_from(
+                        typed.property(),
+                        &property_type,
+                        platform_version,
+                    )?,
+                    None => {
+                        apply_generated_from(&inner_properties, &property_type, platform_version)?
+                    }
+                };
                 let revealed_reference =
                     apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
                 document_properties.insert(
@@ -548,7 +559,12 @@ fn insert_values_nested(
         }
         None => apply_encrypted_for(&inner_properties, &property_type, platform_version)?,
     };
-    let generated_from = apply_generated_from(&inner_properties, &property_type, platform_version)?;
+    let generated_from = match typed {
+        Some(typed) => {
+            apply_defined_generated_from(typed.property(), &property_type, platform_version)?
+        }
+        None => apply_generated_from(&inner_properties, &property_type, platform_version)?,
+    };
     let revealed_reference =
         apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
 
@@ -3342,6 +3358,29 @@ fn apply_generated_from(
     }
 }
 
+/// [`apply_generated_from`] for a property of a typed definition. A document type is built
+/// from a definition from protocol version 16, which selects generation 1 of the keyword: an
+/// earlier generation has no typed reader.
+pub(in crate::data_contract::document_type::class_methods) fn apply_defined_generated_from(
+    property: &DefinedProperty,
+    property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<Option<GeneratedFrom>, DataContractError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .apply_generated_from
+    {
+        None => Ok(None),
+        Some(1) => defined_generated_from_v1(property, property_type),
+        Some(version) => Err(DataContractError::Unsupported(format!(
+            "apply_generated_from version {version} has no reader of a typed definition"
+        ))),
+    }
+}
+
 fn apply_generated_from_v0(
     inner_properties: &BTreeMap<String, &Value>,
     property_type: &DocumentPropertyType,
@@ -3519,12 +3558,115 @@ fn apply_generated_from_v1(
         }
     }
 
-    let generates_a_property =
-        |function: &SystemFunction| !matches!(function, SystemFunction::Hash(_));
     let function_name = generated_from_map
         .get(property_names::FUNCTION)
         .and_then(|value| value.as_text())
         .ok_or_else(shape_error)?;
+    generated_from_v1_of(
+        function_name,
+        property_type,
+        || admits_every_decimals(inner_properties),
+        || {
+            Ok(generated_from_map
+                .get(property_names::PARAMS)
+                .and_then(|value| value.as_array())
+                .ok_or_else(shape_error)?
+                .iter()
+                .map(|param| param.as_text())
+                .collect())
+        },
+        shape_error,
+    )
+    .map(Some)
+}
+
+/// [`apply_generated_from_v1`] for what a typed definition declares: the same rules in the same
+/// order, on the function and the parameters the definition holds.
+fn defined_generated_from_v1(
+    property: &DefinedProperty,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<GeneratedFrom>, DataContractError> {
+    if let DocumentPropertyType::TypedArray(_) = property_type {
+        if property.generated_from.is_some()
+            || property
+                .items
+                .as_ref()
+                .is_some_and(|items| items.0.generated_from.is_some())
+        {
+            return Err(DataContractError::InvalidContractStructure(
+                "generatedFrom is only allowed on string and integer properties, not on a typed \
+                 array or its items"
+                    .to_string(),
+            ));
+        }
+        return Ok(None);
+    }
+
+    let Some(declared) = &property.generated_from else {
+        return Ok(None);
+    };
+
+    let shape_error = || {
+        DataContractError::InvalidContractStructure(
+            "generatedFrom must be an object with a function (its name) and params (the paths \
+             of the properties of the same document type it reads)"
+                .to_string(),
+        )
+    };
+    generated_from_v1_of(
+        declared.function.name(),
+        property_type,
+        || defined_admits_every_decimals(property),
+        || {
+            Ok(declared
+                .params
+                .iter()
+                .map(|param| Some(param.as_str()))
+                .collect())
+        },
+        shape_error,
+    )
+    .map(Some)
+}
+
+/// [`admits_every_decimals`] for a property of a typed definition.
+fn defined_admits_every_decimals(property: &DefinedProperty) -> Result<bool, DataContractError> {
+    let bound = |declared: Option<DefinedNumber>, when_left_out: i128| match declared {
+        None => Ok(when_left_out),
+        Some(DefinedNumber::Unsigned(integer)) => Ok(i128::from(integer)),
+        Some(DefinedNumber::Signed(integer)) => Ok(i128::from(integer.get())),
+        Some(DefinedNumber::Float(number)) => Err(DataContractError::from(
+            platform_value::Error::StructureError(format!(
+                "value is not an integer, found {}",
+                Value::Float(number.get())
+            )),
+        )),
+    };
+    let minimum = bound(property.minimum, i128::MIN)?;
+    let maximum = bound(property.maximum, i128::MAX)?;
+    Ok(minimum <= 0
+        && maximum >= i128::from(u8::MAX)
+        && property.allowed_values.is_none()
+        && property.constant.is_none()
+        && property.exclusive_minimum.is_none()
+        && property.exclusive_maximum.is_none()
+        && property.multiple_of.is_none())
+}
+
+/// A `generatedFrom` from the name of its function: what kind of property the function
+/// generates, held against `property_type` (`admits_decimals` reads, only for a function that
+/// generates a token's decimals, whether an integer property admits every one of them), and
+/// its parameters, which `params` reads last, each the path it names or `None` where it is not
+/// text.
+fn generated_from_v1_of<'a>(
+    function_name: &str,
+    property_type: &DocumentPropertyType,
+    admits_decimals: impl FnOnce() -> Result<bool, DataContractError>,
+    params: impl FnOnce() -> Result<Vec<Option<&'a str>>, DataContractError>,
+    shape_error: impl Fn() -> DataContractError,
+) -> Result<GeneratedFrom, DataContractError> {
+    let generates_a_property =
+        |function: &SystemFunction| !matches!(function, SystemFunction::Hash(_));
     let function = SystemFunction::from_wire_name(function_name).ok_or_else(|| {
         DataContractError::InvalidContractStructure(format!(
             "generatedFrom function {function_name:?} is unknown, expected one of {}",
@@ -3558,7 +3700,7 @@ fn apply_generated_from_v1(
                 | DocumentPropertyType::I16
                 | DocumentPropertyType::I32
                 | DocumentPropertyType::I64
-                | DocumentPropertyType::I128 => admits_every_decimals(inner_properties)?,
+                | DocumentPropertyType::I128 => admits_decimals()?,
                 _ => false,
             };
             if !admits_every_decimals {
@@ -3579,10 +3721,7 @@ fn apply_generated_from_v1(
         return Err(shape_error());
     };
 
-    let params = generated_from_map
-        .get(property_names::PARAMS)
-        .and_then(|value| value.as_array())
-        .ok_or_else(shape_error)?;
+    let params = params()?;
     if params.len() != parameter_count {
         return Err(DataContractError::InvalidContractStructure(format!(
             "generatedFrom function {function} takes {parameter_count} parameter(s), but params \
@@ -3593,7 +3732,7 @@ fn apply_generated_from_v1(
     let params = params
         .iter()
         .map(|param| {
-            let path = param.as_text().ok_or_else(|| {
+            let path = param.ok_or_else(|| {
                 DataContractError::InvalidContractStructure(
                     "generatedFrom params must be property paths (strings)".to_string(),
                 )
@@ -3614,7 +3753,7 @@ fn apply_generated_from_v1(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(Some(GeneratedFrom { function, params }))
+    Ok(GeneratedFrom { function, params })
 }
 
 /// Whether the property schema `map` admits every token's decimals, 0 to 255: its `minimum`

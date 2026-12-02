@@ -1935,6 +1935,48 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         },
     ));
 
+    // A token's decimals generated onto an integer property, the same on an integer that does
+    // not admit every one of them, and a generated element of a typed array: the last two are
+    // refused both ways
+    let order = |decimals: JsonValue| {
+        changed(named("profile"), "an order", |target| {
+            target["defs"] = JsonValue::Null;
+            target["schema"] = json!({
+                "type": "object",
+                "properties": {
+                    "tokenId": identifier_property(0),
+                    "decimals": decimals,
+                    "label": { "type": "string", "maxLength": 32, "position": 2 },
+                },
+                "required": ["tokenId", "decimals"],
+                "additionalProperties": false,
+            });
+        })
+    };
+    let generated = json!({ "function": "sys.tokens.decimals", "params": ["tokenId"] });
+    cases.extend([
+        order(json!({
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "generatedFrom": generated,
+            "position": 1,
+        })),
+        order(json!({
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255,
+            "generatedFrom": generated,
+            "position": 1,
+        })),
+        order(json!({
+            "type": "array",
+            "maxItems": 2,
+            "items": { "type": "integer", "generatedFrom": generated },
+            "position": 1,
+        })),
+    ]);
+
     // An element keyword on a typed array itself is refused both ways
     let bounded = cases
         .iter()
@@ -2424,6 +2466,10 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                     .values()
                     .any(|property| property["generatedFrom"]["function"].is_string())
             })
+        }),
+        ("generatedFrom, a token's decimals", |schema| {
+            schema["properties"]["decimals"]["generatedFrom"]["function"]
+                == json!("sys.tokens.decimals")
         }),
     ];
     let mut declared_and_built = vec![0usize; typed.len()];
