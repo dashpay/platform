@@ -31,7 +31,8 @@ pub(crate) const STREAMED_SYNC_INTERVAL: Duration = Duration::from_secs(120);
 
 /// Wait before the second pass a stream wake asks for, and before trying again when another
 /// pass held the slot. The node a woken pass reads from may not have applied the matched block
-/// yet: a second pass a few seconds later reads it.
+/// yet: a second pass a few seconds later gives it the time. Best effort: both passes can still
+/// be served an older state, and the backstop pass is the fallback.
 pub(crate) const STREAM_FOLLOW_UP_DELAY: Duration = Duration::from_secs(5);
 
 /// Passes a stream wake asks for: one at once and one [`STREAM_FOLLOW_UP_DELAY`] later.

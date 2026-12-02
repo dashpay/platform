@@ -11,7 +11,9 @@
 //!   wallet's platform addresses, for the platform address coordinator. Off by default: see
 //!   there for what it reveals.
 //!
-//! A match wakes the coordinator, which runs a pass at once and another a few seconds later.
+//! A match wakes the coordinator, which runs a pass at once and, best effort, another a few
+//! seconds later, for a node that had not applied the matched block yet. Both can still read
+//! an older state; the backstop pass is then the fallback.
 //! Only a match the watch confirms itself counts: the subscription proves each transition, not
 //! which filters it matched, so the watch checks it against its own filters. While the stream
 //! works, the coordinator's timer slows to two minutes at least and is only a backstop, for what
@@ -253,8 +255,9 @@ impl StateTransitionWatch {
     /// Stream the wallets' platform addresses too, so platform address sync runs on a match
     /// and polls only as a backstop. Off by default. A change is taken up at once: a
     /// subscription being opened or running with the old setting is dropped, a wait between
-    /// attempts ends, and the next request is built with the new one. A request the watch is
-    /// sending at the very moment of the change can still go out; none after it.
+    /// attempts ends, and the next request is built with the new one. Opens the subscription
+    /// had already started at the moment of the change, at most one per source, can still go
+    /// out; none after them.
     ///
     /// **What it reveals:** the subscription names every address a wallet has derived, used or
     /// not, in one request to each node it streams from (two by default), for as long as it
@@ -332,6 +335,16 @@ impl StateTransitionWatch {
         .await
     }
 
+    /// [`watched`](Self::watched), or `None` once `cancel` fires: reading the wallets can wait
+    /// for a lock, and a cancelled watch does not.
+    async fn snapshot(&self, cancel: &CancellationToken) -> Option<Watched> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            watched = self.watched() => Some(watched),
+        }
+    }
+
     /// Every wallet's platform addresses when `addresses`, and identities when `identities`.
     async fn read_watched(&self, addresses: bool, identities: bool) -> Watched {
         let mut watched = Watched::default();
@@ -386,7 +399,9 @@ impl StateTransitionWatch {
         // watched changed, a live start otherwise.
         let mut resume_from = None;
         loop {
-            let mut watched = self.watched().await;
+            let Some(mut watched) = self.snapshot(cancel).await else {
+                return;
+            };
             // What goes on the wire: a kind left out stays out however it changes.
             let sent = watched.filters();
             if sent.is_empty() {
@@ -454,7 +469,9 @@ impl StateTransitionWatch {
                         break;
                     }
                     _ = recheck.tick() => {
-                        let now = self.watched().await;
+                        let Some(now) = self.snapshot(cancel).await else {
+                            return;
+                        };
                         if now != watched {
                             if now.filters() != sent {
                                 // What the old subscription did not watch may have changed
