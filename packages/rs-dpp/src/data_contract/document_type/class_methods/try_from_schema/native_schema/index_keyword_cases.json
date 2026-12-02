@@ -1,0 +1,709 @@
+[
+  {
+    "name": "tip",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 20,
+          "position": 0
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "position": 1
+        }
+      },
+      "required": [
+        "label",
+        "amount"
+      ],
+      "transient": [
+        "amount"
+      ],
+      "indices": [
+        {
+          "averageable": "amount",
+          "name": "byLabel",
+          "properties": [
+            {
+              "label": "asc"
+            }
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "msg",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "price": {
+          "type": "integer",
+          "position": 0
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 63,
+          "position": 1
+        }
+      },
+      "indices": [
+        {
+          "name": "byPriceBand",
+          "properties": [
+            {
+              "price": "asc"
+            },
+            {
+              "category": "asc"
+            }
+          ],
+          "integerRange": {
+            "on": "price",
+            "range": 300,
+            "step": 100
+          },
+          "countable": "countable"
+        }
+      ],
+      "required": [
+        "price",
+        "category"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "charter",
+    "schema": {
+      "type": "object",
+      "indexOnly": true,
+      "documentsMutable": false,
+      "properties": {
+        "postId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 61
+          },
+          "maxItems": 4,
+          "uniqueItems": true,
+          "position": 1
+        },
+        "postAuthor": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 2
+        }
+      },
+      "required": [
+        "$createdAt",
+        "postId",
+        "postAuthor"
+      ],
+      "indices": [
+        {
+          "name": "byPost",
+          "properties": [
+            {
+              "postId": "asc"
+            }
+          ],
+          "terminal": "$ownerId",
+          "rangeCountable": true
+        },
+        {
+          "name": "byTagPost",
+          "properties": [
+            {
+              "tags": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "rangeCountable": true
+        },
+        {
+          "name": "byTrendTagPost",
+          "properties": [
+            {
+              "$createdAt": "asc"
+            },
+            {
+              "tags": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "terminal": "$ownerId",
+          "rangeCountable": true,
+          "timeRange": {
+            "on": "$createdAt",
+            "range": 86400,
+            "step": 21600,
+            "ttl": 604800
+          },
+          "outlivesDelete": true
+        },
+        {
+          "name": "byAuthorPostTime",
+          "properties": [
+            {
+              "postAuthor": "asc"
+            },
+            {
+              "postId": "asc"
+            },
+            {
+              "$createdAt": "asc"
+            }
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "review",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 32,
+          "position": 0
+        },
+        "grade": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "position": 1
+        }
+      },
+      "required": [
+        "restaurantId",
+        "grade"
+      ],
+      "additionalProperties": false,
+      "indices": [
+        {
+          "name": "byRestaurant",
+          "properties": [
+            {
+              "restaurantId": "asc"
+            }
+          ],
+          "averageable": "grade",
+          "rangeAverageable": true,
+          "rankedAverageable": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "tip",
+    "schema": {
+      "type": "object",
+      "documentsSummable": "amount",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 61,
+          "position": 0
+        },
+        "amount": {
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "position": 1
+        }
+      },
+      "required": [
+        "label",
+        "amount"
+      ],
+      "indices": [
+        {
+          "name": "byLabel",
+          "properties": [
+            {
+              "label": "asc"
+            }
+          ],
+          "rangeSummable": true,
+          "rankedSummable": true,
+          "summable": "amount"
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "electedCharter",
+    "schema": {
+      "type": "object",
+      "documentsMutable": false,
+      "canBeDeleted": false,
+      "indices": [
+        {
+          "name": "byTargetContract",
+          "properties": [
+            {
+              "targetContractId": "asc"
+            }
+          ],
+          "unique": true,
+          "contested": {
+            "resolution": 1,
+            "description": "Contest for the moderation seat"
+          }
+        },
+        {
+          "name": "bySubmittedCharter",
+          "properties": [
+            {
+              "submittedCharterId": "asc"
+            }
+          ]
+        }
+      ],
+      "properties": {
+        "targetContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "refersTo": {
+            "type": "contract",
+            "contractRequirements": {
+              "moderation": "electionOpen"
+            }
+          },
+          "position": 0
+        },
+        "submittedCharterId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "refersTo": {
+            "type": "permanentDocument",
+            "documentType": "submittedCharter",
+            "where": {
+              "$ownerId": "$ownerId",
+              "targetContractId": "targetContractId"
+            }
+          },
+          "position": 1
+        },
+        "members": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 15,
+          "uniqueItems": true,
+          "items": {
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "distinctFrom": "$ownerId",
+            "refersTo": {
+              "type": "permanentDocument",
+              "documentType": "joinRequest",
+              "findBy": {
+                "submittedCharterId": "submittedCharterId",
+                "$ownerId": "."
+              }
+            }
+          },
+          "description": "Team besides the leader, each with a join request",
+          "position": 2
+        }
+      },
+      "required": [
+        "$createdAt",
+        "targetContractId",
+        "submittedCharterId",
+        "members"
+      ],
+      "additionalProperties": false,
+      "description": "A proposal put to the vote with its team"
+    }
+  },
+  {
+    "name": "charter",
+    "schema": {
+      "type": "object",
+      "documentsMutable": true,
+      "properties": {
+        "hashtags": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 61
+          },
+          "position": 0
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 2,
+          "position": 1
+        },
+        "author": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 2
+        }
+      },
+      "required": [
+        "$createdAt"
+      ],
+      "indices": [
+        {
+          "name": "byHashtagLanguage",
+          "properties": [
+            {
+              "hashtags": "asc"
+            },
+            {
+              "language": "asc"
+            }
+          ],
+          "skipIfAbsent": true
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "charter",
+    "schema": {
+      "type": "object",
+      "documentsMutable": true,
+      "properties": {
+        "hashtags": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 61
+          },
+          "position": 0
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 2,
+          "position": 1
+        },
+        "author": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 2
+        }
+      },
+      "required": [
+        "$createdAt",
+        "hashtags"
+      ],
+      "indices": [
+        {
+          "name": "byHashtagLanguage",
+          "properties": [
+            {
+              "hashtags": "asc"
+            },
+            {
+              "language": "asc"
+            }
+          ],
+          "skipIfAbsent": [
+            "language"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "like",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "indexOnly": true,
+      "documentsMutable": false,
+      "canBeDeleted": true,
+      "properties": {
+        "postId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "documentType": "post",
+            "where": {
+              "hashtag": "hashtag",
+              "$ownerId": "postAuthor"
+            }
+          }
+        },
+        "hashtag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 59,
+          "position": 1
+        },
+        "postAuthor": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 2
+        }
+      },
+      "indices": [
+        {
+          "name": "byPost",
+          "properties": [
+            {
+              "postId": "asc"
+            }
+          ],
+          "terminal": "$ownerId",
+          "rangeCountable": true,
+          "rankedCountable": true,
+          "preallocated": true
+        },
+        {
+          "name": "byAuthorPost",
+          "properties": [
+            {
+              "postAuthor": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "summableOffCountIndex": "byPost",
+          "rangeCountable": true,
+          "rangeSummable": true,
+          "rankedSummable": {
+            "at": [
+              "postAuthor",
+              "postId"
+            ]
+          },
+          "rankedAverageable": {
+            "at": [
+              "postAuthor"
+            ]
+          },
+          "preallocated": true
+        },
+        {
+          "name": "byHashtagPost",
+          "properties": [
+            {
+              "hashtag": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "summableOffCountIndex": "byPost",
+          "rangeCountable": true,
+          "rangeSummable": true,
+          "rankedSummable": {
+            "at": [
+              "hashtag",
+              "postId"
+            ]
+          },
+          "rankedAverageable": {
+            "at": [
+              "hashtag"
+            ]
+          },
+          "skipIfAbsent": true,
+          "preallocated": true
+        }
+      ],
+      "required": [
+        "postId",
+        "postAuthor"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "like",
+    "moderated": true,
+    "schema": {
+      "type": "object",
+      "indexOnly": true,
+      "documentsMutable": false,
+      "canBeDeleted": true,
+      "properties": {
+        "postId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 0,
+          "refersTo": {
+            "type": "moderatedDocument",
+            "documentType": "post",
+            "where": {
+              "tags": "tags",
+              "$ownerId": "postAuthor"
+            }
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,61}$",
+            "maxLength": 61
+          },
+          "maxItems": 4,
+          "uniqueItems": true,
+          "position": 1
+        },
+        "postAuthor": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 2
+        }
+      },
+      "indices": [
+        {
+          "name": "byPost",
+          "properties": [
+            {
+              "postId": "asc"
+            }
+          ],
+          "terminal": "$ownerId",
+          "rangeCountable": true,
+          "rankedCountable": true,
+          "preallocated": true
+        },
+        {
+          "name": "byTagPost",
+          "properties": [
+            {
+              "tags": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "summableOffCountIndex": "byPost",
+          "rangeCountable": true,
+          "rangeSummable": true,
+          "rankedCountable": {
+            "at": [
+              "tags",
+              "postId"
+            ]
+          },
+          "preallocated": true
+        },
+        {
+          "name": "byAuthorPost",
+          "properties": [
+            {
+              "postAuthor": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "summableOffCountIndex": "byPost",
+          "rangeCountable": true,
+          "rangeSummable": true,
+          "rankedCountable": {
+            "at": [
+              "postAuthor",
+              "postId"
+            ]
+          },
+          "preallocated": true
+        },
+        {
+          "name": "byTrendTagPost",
+          "properties": [
+            {
+              "$createdAt": "asc"
+            },
+            {
+              "tags": "asc"
+            },
+            {
+              "postId": "asc"
+            }
+          ],
+          "terminal": "$ownerId",
+          "rangeCountable": true,
+          "rankedCountable": {
+            "at": [
+              "tags",
+              "postId"
+            ]
+          },
+          "timeRange": {
+            "on": "$createdAt",
+            "range": 86400,
+            "step": 21600,
+            "ttl": 604800
+          },
+          "outlivesDelete": true
+        }
+      ],
+      "required": [
+        "$createdAt",
+        "postId",
+        "postAuthor"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

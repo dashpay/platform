@@ -76,10 +76,13 @@ pub enum EmergencySwitch {
     /// allows one again. Credits already on Platform are not touched, and what Core pays
     /// Platform in a block is consensus and is not gated.
     AssetLockFunding = 8,
+    /// Identity keys of type `ML_DSA_65`: a state transition signed with one, or adding one, is
+    /// refused.
+    KeyTypeMlDsa65 = 9,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 9] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 10] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -89,6 +92,7 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 9] = [
     EmergencySwitch::KeyTypeEddsa25519Hash160,
     EmergencySwitch::ShieldedPools,
     EmergencySwitch::AssetLockFunding,
+    EmergencySwitch::KeyTypeMlDsa65,
 ];
 
 impl EmergencySwitch {
@@ -142,6 +146,7 @@ impl EmergencySwitch {
             KeyType::ECDSA_HASH160 => EmergencySwitch::KeyTypeEcdsaHash160,
             KeyType::BIP13_SCRIPT_HASH => EmergencySwitch::KeyTypeBip13ScriptHash,
             KeyType::EDDSA_25519_HASH160 => EmergencySwitch::KeyTypeEddsa25519Hash160,
+            KeyType::ML_DSA_65 => EmergencySwitch::KeyTypeMlDsa65,
         }
     }
 }
@@ -158,6 +163,7 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeEddsa25519Hash160 => "KeyTypeEddsa25519Hash160",
             EmergencySwitch::ShieldedPools => "ShieldedPools",
             EmergencySwitch::AssetLockFunding => "AssetLockFunding",
+            EmergencySwitch::KeyTypeMlDsa65 => "KeyTypeMlDsa65",
         };
         write!(f, "{}", name)
     }

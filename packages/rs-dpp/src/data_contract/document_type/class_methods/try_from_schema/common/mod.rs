@@ -24,6 +24,10 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
+use crate::data_contract::document_type::definition::v0::index::Index as DefinedIndex;
+use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
+use crate::data_contract::document_type::definition::v0::rule::Rule as DefinedRule;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
@@ -38,7 +42,7 @@ use crate::data_contract::document_type::property::{
     KeyIdReference, KeyReferenceIdentityProperty, PropertyReference, ReferenceHolder,
 };
 use crate::data_contract::document_type::property_constraints::{
-    parse_property_constraint_condition, PropertyConstraint, SystemProperty,
+    parse_property_constraint_condition, typed as typed_rules, PropertyConstraint, SystemProperty,
 };
 use crate::data_contract::document_type::property_names::moderator_abilities::{
     delete_settled, CHANGE_FIELDS, DELETE, DELETE_KEEPS_FIELDS, DELETE_KEEPS_RECORD,
@@ -90,6 +94,7 @@ use indexmap::IndexMap;
 use super::native_schema;
 use super::typed_keywords;
 use super::typed_properties;
+use super::typed_properties::TypedSource;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -502,6 +507,9 @@ struct CoreParseContext<'a> {
     /// stage that has a typed reader then takes its keyword from it. `None` for a document
     /// type registered or loaded from its schema, where every stage reads the schema.
     definition: Option<&'a DocumentTypeDefinitionV0>,
+    /// The typed definitions of the contract, when the document type is built from its
+    /// definition and the contract has any: what a property's `$ref` refers to.
+    definitions: Option<&'a SortedMap<DefinedProperty>>,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
@@ -558,7 +566,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -578,7 +586,8 @@ pub(super) fn parse_document_type_core(
         full_validation,
         index_only,
         deleted_only_when_consumed,
-        definition,
+        definition: typed.map(|typed| typed.definition),
+        definitions: typed.and_then(|typed| typed.definitions),
         generation,
         platform_version,
     };
@@ -1015,16 +1024,20 @@ fn parse_document_properties(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<ParsedProperties, ProtocolError> {
     // Extract the properties
-    // From a definition, the positions it declares: in the order of `property_values`
+    // From a definition, the positions it declares and its own properties: both in the order
+    // of `property_values`
+    let mut defined_properties: Vec<&DefinedProperty> = Vec::new();
     let (property_values, declared_positions): (IndexMap<String, &Value>, Option<Vec<u64>>) =
         match ctx.definition {
             Some(definition) => {
                 let ordered = typed_properties::in_position_order(definition, schema_map)?;
                 let mut positions = Vec::with_capacity(ordered.len());
+                defined_properties.reserve(ordered.len());
                 let property_values = ordered
                     .into_iter()
-                    .map(|(name, position, written)| {
+                    .map(|(name, position, written, property)| {
                         positions.push(position);
+                        defined_properties.push(property);
                         (name, written)
                     })
                     .collect();
@@ -1101,7 +1114,25 @@ fn parse_document_properties(
     };
 
     // Based on the property name, determine the type
-    for (property_key, property_value) in property_values {
+    for (index, (property_key, property_value)) in property_values.into_iter().enumerate() {
+        let typed_property = match (ctx.definition, defined_properties.get(index)) {
+            (Some(definition), Some(property)) => {
+                Some(typed_properties::TypedProperty::of_the_document_type(
+                    TypedSource {
+                        definition,
+                        definitions: ctx.definitions,
+                    },
+                    property,
+                ))
+            }
+            (Some(_), None) => {
+                return Err(ProtocolError::CorruptedCodeExecution(format!(
+                    "the definition holds no property for \"{property_key}\", which its \
+                     written schema holds"
+                )))
+            }
+            (None, _) => None,
+        };
         // TODO: It's very inefficient. It must be done in one iteration and flattened properties
         //  must keep a reference? We even could keep only one collection
         insert_values(
@@ -1111,6 +1142,7 @@ fn parse_document_properties(
             None,
             property_key.clone(),
             property_value,
+            typed_property,
             root_schema,
             ctx.data_contact_config,
             ctx.platform_version,
@@ -1124,6 +1156,7 @@ fn parse_document_properties(
             true,
             property_key,
             property_value,
+            typed_property,
             root_schema,
             &mut Vec::new(),
             ctx.data_contact_config,
@@ -1150,6 +1183,12 @@ fn parse_document_properties(
     })
 }
 
+/// An index as a document type declares it: its schema, or the index of a typed definition.
+enum IndexDeclaration<'a> {
+    Written(&'a Value),
+    Typed(&'a DefinedIndex),
+}
+
 /// The document type's indices: the index grammar this generation admits,
 /// the admission checks for index features it does not have, the per-index
 /// validation limits, and the index tree built from the result.
@@ -1159,6 +1198,9 @@ fn parse_document_properties(
 ///
 /// `flags`, `flattened_document_properties` and `validation_operations` are
 /// only read by the validation-gated checks.
+///
+/// Each index is read from the typed definition the document type is built from, where there
+/// is one, and from the schema otherwise; every check after that read is the same.
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_indices(
     ctx: &CoreParseContext<'_>,
@@ -1169,8 +1211,17 @@ fn parse_indices(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<(BTreeMap<String, Index>, IndexLevel), ProtocolError> {
     // Initialize indices
-    let index_values = Value::inner_optional_array_slice_value(schema_map, property_names::INDICES)
-        .map_err(consensus_or_protocol_value_error)?;
+    // Each index as it is declared: in the schema, or in the definition the document type is
+    // built from
+    let index_declarations: Option<Vec<IndexDeclaration<'_>>> = match ctx.definition {
+        Some(definition) => definition
+            .indices
+            .as_ref()
+            .map(|indices| indices.iter().map(IndexDeclaration::Typed).collect()),
+        None => Value::inner_optional_array_slice_value(schema_map, property_names::INDICES)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(|index_values| index_values.iter().map(IndexDeclaration::Written).collect()),
+    };
 
     #[cfg(feature = "validation")]
     let mut index_names: HashSet<String> = HashSet::new();
@@ -1186,11 +1237,11 @@ fn parse_indices(
     #[cfg(feature = "validation")]
     let mut contested_indices_count = 0;
 
-    let indices: BTreeMap<String, Index> = index_values
-        .map(|index_values| {
-            index_values
-                .iter()
-                .map(|index_value| {
+    let indices: BTreeMap<String, Index> = index_declarations
+        .map(|index_declarations| {
+            index_declarations
+                .into_iter()
+                .map(|index_declaration| {
                     // RANKED: whether the `ranked*` keywords are part of the
                     // grammar at all is the generation's own constant. When it
                     // is `false` they fall through to the unknown-key arm and
@@ -1202,29 +1253,41 @@ fn parse_indices(
                     // tables say (`ContestedIndexResolution::try_from_schema_value`): that
                     // is a method version, not a property of the generation, since
                     // protocol version 14 parses generation 3 and version 15 parses generation 4.
-                    let mut index: Index = Index::try_from_value_map_for_platform_version(
-                        index_value
-                            .to_map()
-                            .map_err(consensus_or_protocol_value_error)?
-                            .as_slice(),
-                        IndexGrammarAdmissions {
-                            ranked: ctx.generation.admit_ranked,
-                            time_range: ctx.generation.admit_time_range,
-                            integer_range: ctx.generation.admit_integer_range,
-                            terminal: ctx.generation.admit_index_terminal,
-                            preallocated: ctx.generation.admit_index_preallocated,
-                            outlives_delete: ctx.generation.admit_index_outlives_delete,
-                            skip_if_absent: ctx.generation.admit_index_skip_if_absent,
-                            summable_off_count_index: ctx
-                                .generation
-                                .admit_index_summable_off_count_index,
-                            range_countable_implies_countable: ctx
-                                .generation
-                                .admit_range_countable_implies_countable,
-                            no_locking_resolution: ctx.generation.admit_index_no_locking_resolution,
-                        },
-                        ctx.platform_version,
-                    )?;
+                    let admissions = IndexGrammarAdmissions {
+                        ranked: ctx.generation.admit_ranked,
+                        time_range: ctx.generation.admit_time_range,
+                        integer_range: ctx.generation.admit_integer_range,
+                        terminal: ctx.generation.admit_index_terminal,
+                        preallocated: ctx.generation.admit_index_preallocated,
+                        outlives_delete: ctx.generation.admit_index_outlives_delete,
+                        skip_if_absent: ctx.generation.admit_index_skip_if_absent,
+                        summable_off_count_index: ctx
+                            .generation
+                            .admit_index_summable_off_count_index,
+                        range_countable_implies_countable: ctx
+                            .generation
+                            .admit_range_countable_implies_countable,
+                        no_locking_resolution: ctx.generation.admit_index_no_locking_resolution,
+                    };
+                    let mut index: Index = match index_declaration {
+                        IndexDeclaration::Written(index_value) => {
+                            Index::try_from_value_map_for_platform_version(
+                                index_value
+                                    .to_map()
+                                    .map_err(consensus_or_protocol_value_error)?
+                                    .as_slice(),
+                                admissions,
+                                ctx.platform_version,
+                            )?
+                        }
+                        IndexDeclaration::Typed(index) => {
+                            Index::try_from_definition_for_platform_version(
+                                index,
+                                admissions,
+                                ctx.platform_version,
+                            )?
+                        }
+                    };
 
                     // INTEGER RANGE: the index grammar cannot see property
                     // types, so the source's key encoding is resolved here,
@@ -4240,16 +4303,24 @@ pub(super) fn parse_property_name_list_keyword(
         .collect()
 }
 
+/// A condition as it is declared: the value a schema writes for it, or the rule a typed
+/// definition holds.
+#[derive(Debug)]
+pub(super) enum DeclaredCondition<'a> {
+    Written(Value),
+    Typed(&'a DefinedRule),
+}
+
 /// What the `immutable` keyword lists (protocol version 14), read before the
 /// core parse consumes `schema`.
 #[derive(Debug, Default)]
-pub(super) struct ImmutableKeyword {
+pub(super) struct ImmutableKeyword<'a> {
     /// The properties listed by name, frozen at document creation.
     pub(super) always: BTreeSet<String>,
     /// The properties listed with a condition, each with its `when` as
     /// declared: its paths are judged against the parsed document type, so it
     /// is parsed by [`apply_immutable_fields`].
-    pub(super) conditional: BTreeMap<String, Value>,
+    pub(super) conditional: BTreeMap<String, DeclaredCondition<'a>>,
 }
 
 /// Reads the doctype-level `immutable` keyword: an array whose entries are a
@@ -4267,7 +4338,7 @@ pub(super) struct ImmutableKeyword {
 pub(super) fn parse_immutable_keyword(
     schema: &Value,
     name: &str,
-) -> Result<ImmutableKeyword, ProtocolError> {
+) -> Result<ImmutableKeyword<'static>, ProtocolError> {
     let structure_error = |message: String| {
         consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
             message,
@@ -4344,7 +4415,9 @@ pub(super) fn parse_immutable_keyword(
                 listed.always.insert(property);
             }
             Some(when) => {
-                listed.conditional.insert(property, when);
+                listed
+                    .conditional
+                    .insert(property, DeclaredCondition::Written(when));
             }
         }
     }
@@ -4373,7 +4446,7 @@ pub(super) fn parse_immutable_keyword(
 /// contract unreadable.
 pub(super) fn apply_immutable_fields(
     document_type: &mut DocumentTypeV2,
-    listed: ImmutableKeyword,
+    listed: ImmutableKeyword<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
     full_validation: bool,
@@ -4701,7 +4774,7 @@ fn index_only_array_index_error(
 #[allow(clippy::too_many_arguments)]
 fn parse_replace_condition(
     document_type: &DocumentTypeV2,
-    when: &Value,
+    when: &DeclaredCondition<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
     keyword: &str,
@@ -4722,14 +4795,17 @@ fn parse_replace_condition(
     // The parse reads a path through `$old.` as the path after it
     let property_kind =
         |path: &str| super::property_equality_kind(&document_type.flattened_properties, path);
-    let condition =
-        parse_property_constraint_condition(when, name, &property_kind, platform_version).map_err(
-            |message| {
-                consensus_or_protocol_data_contract_error(condition_error(format!(
-                    "{subject} {message}"
-                )))
-            },
-        )?;
+    let condition = match when {
+        DeclaredCondition::Written(when) => {
+            parse_property_constraint_condition(when, name, &property_kind, platform_version)
+        }
+        DeclaredCondition::Typed(when) => {
+            typed_rules::constraint_condition(when, name, &property_kind, platform_version)
+        }
+    }
+    .map_err(|message| {
+        consensus_or_protocol_data_contract_error(condition_error(format!("{subject} {message}")))
+    })?;
     super::validate_property_constraint_reads(
         document_type,
         schema_defs,
@@ -4787,6 +4863,7 @@ fn parse_replace_condition(
 /// on every parse. Runs after the core parse, whose properties it reads.
 pub(super) fn apply_retracted_when(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     data_contract_config: &DataContractConfig,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
@@ -4799,13 +4876,22 @@ pub(super) fn apply_retracted_when(
             message,
         ))
     };
-    let Some(when) = document_type
-        .schema
-        .to_map()
-        .ok()
-        .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
-        .cloned()
-    else {
+    // The condition as it is declared: by the definition the document type is built from, or
+    // by the schema
+    let declared = match definition {
+        Some(definition) => definition
+            .retracted_when
+            .as_ref()
+            .map(DeclaredCondition::Typed),
+        None => document_type
+            .schema
+            .to_map()
+            .ok()
+            .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
+            .cloned()
+            .map(DeclaredCondition::Written),
+    };
+    let Some(when) = declared else {
         return Ok(());
     };
     if !document_type.documents_mutable {

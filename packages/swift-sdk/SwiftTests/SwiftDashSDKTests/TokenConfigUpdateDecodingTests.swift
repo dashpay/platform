@@ -23,6 +23,67 @@ final class TokenConfigUpdateDecodingTests: XCTestCase {
         XCTAssertEqual(TokenConfigChange.minimumPoolNotesForOutgoing(1).ffiTag, 5)
     }
 
+    /// The 26 rule items take tags 6 to 31 in the order of the FFI's
+    /// `ACTION_TAKERS_ITEMS`, which is the order rs-dpp declares them.
+    func testShouldEncodeTheRuleItemsAsTags6To31InTheFFIOrder() {
+        let ffiOrder: [TokenConfigRuleItem] = [
+            .conventionsControlGroup,
+            .conventionsAdminGroup,
+            .maxSupplyControlGroup,
+            .maxSupplyAdminGroup,
+            .perpetualDistributionControlGroup,
+            .perpetualDistributionAdminGroup,
+            .newTokensDestinationIdentityControlGroup,
+            .newTokensDestinationIdentityAdminGroup,
+            .mintingAllowChoosingDestinationControlGroup,
+            .mintingAllowChoosingDestinationAdminGroup,
+            .manualMinting,
+            .manualMintingAdminGroup,
+            .manualBurning,
+            .manualBurningAdminGroup,
+            .freeze,
+            .freezeAdminGroup,
+            .unfreeze,
+            .unfreezeAdminGroup,
+            .destroyFrozenFunds,
+            .destroyFrozenFundsAdminGroup,
+            .emergencyAction,
+            .emergencyActionAdminGroup,
+            .marketplaceTradeModeControlGroup,
+            .marketplaceTradeModeAdminGroup,
+            .minimumPoolNotesForOutgoingControlGroup,
+            .minimumPoolNotesForOutgoingAdminGroup,
+        ]
+        XCTAssertEqual(ffiOrder.count, 26)
+        XCTAssertEqual(TokenConfigRuleItem.allCases, ffiOrder)
+        for (index, item) in ffiOrder.enumerated() {
+            XCTAssertEqual(
+                TokenConfigChange.actionTakers(item, .noOne).ffiTag,
+                UInt8(6 + index),
+                "\(item)"
+            )
+        }
+    }
+
+    /// The five forms are the ones the FFI's
+    /// `should_decode_every_form_of_action_takers` test decodes.
+    func testShouldRenderEveryFormOfActionTakersPayload() {
+        let identityId = Data(repeating: 7, count: 32)
+        let payloads: [(TokenActionTakers, String)] = [
+            (.noOne, #"{"actionTakers":{"$type":"noOne"}}"#),
+            (.contractOwner, #"{"actionTakers":{"$type":"contractOwner"}}"#),
+            (.mainGroup, #"{"actionTakers":{"$type":"mainGroup"}}"#),
+            (
+                .identity(identityId),
+                #"{"actionTakers":{"$type":"identity","identity":"\#(identityId.toBase58String())"}}"#
+            ),
+            (.group(position: 65535), #"{"actionTakers":{"$type":"group","position":65535}}"#),
+        ]
+        for (takers, payload) in payloads {
+            XCTAssertEqual(TokenConfigChange.actionTakers(.freeze, takers).payloadJSON(), payload)
+        }
+    }
+
     /// The identity is base58, the form rs-dpp reads an identifier from in
     /// JSON. 32 bytes of 7 are the identifier the FFI test decodes.
     func testShouldRenderTheNewTokensDestinationIdentityPayload() {
