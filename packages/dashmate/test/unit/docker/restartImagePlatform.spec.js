@@ -8,6 +8,8 @@ import getConfigMock from '../../../src/test/mock/getConfigMock.js';
 
 describe('restart image platform', () => {
   const image = 'registry.example:5000/team/image:5';
+  const manifestType = 'application/vnd.oci.image.manifest.v1+json';
+  const indexType = 'application/vnd.oci.image.index.v1+json';
   const amd64 = { Os: 'linux', Architecture: 'amd64' };
   const arm64 = { Os: 'linux', Architecture: 'arm64' };
   const selector = { os: 'linux', architecture: 'amd64' };
@@ -123,14 +125,16 @@ describe('restart image platform', () => {
   });
 
   [
-    ['selected manifest', { os: 'linux', architecture: 'arm64', variant: 'v9' }, arm64],
-    ['config variant', { os: 'linux', architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
-    ['index without a platform', undefined, { ...arm64, Variant: 'v9' }],
-    ['incomplete descriptor', { architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
-  ].forEach(([source, platform, config]) => {
+    ['OCI image manifest', manifestType,
+      { os: 'linux', architecture: 'arm64', variant: 'v9' }, arm64],
+    ['Docker image manifest', 'application/vnd.docker.distribution.manifest.v2+json', { os: 'linux', architecture: 'arm64', variant: 'v9' }, arm64],
+    ['config variant', manifestType, { os: 'linux', architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
+    ['index without a platform', indexType, undefined, { ...arm64, Variant: 'v9' }],
+    ['incomplete descriptor', manifestType, { architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
+  ].forEach(([source, mediaType, platform, config]) => {
     it(`should reuse an ARM64 v9 image confirmed by the ${source}`, async () => {
       process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64/v9';
-      inspectResults.push({ ...config, Descriptor: { platform } });
+      inspectResults.push({ ...config, Descriptor: { mediaType, platform } });
       expect(await dockerCompose.pullMissingImages(first)).to.deep.equal([]);
       expect(pulls).to.deep.equal([]);
     });
@@ -142,10 +146,23 @@ describe('restart image platform', () => {
   ].forEach((platform) => {
     it(`should honor a differing selected manifest (${platform.architecture}/${platform.variant || 'default'})`, async () => {
       process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64/v9';
-      const cached = { ...arm64, Variant: 'v9', Descriptor: { platform } };
+      const cached = { ...arm64, Variant: 'v9', Descriptor: { mediaType: manifestType, platform } };
       inspectResults.push(cached, cached);
       await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('expected linux/arm64/v9');
       expect(pulls).to.deep.equal(['linux/arm64/v9']);
+    });
+  });
+
+  [indexType, 'application/vnd.docker.distribution.manifest.list.v2+json', undefined].forEach((mediaType) => {
+    it(`should keep the group running when a non-manifest descriptor (${mediaType}) masks a wrong image`, async () => {
+      const cached = { ...arm64, Descriptor: { mediaType, platform: selector } };
+      inspectResults.push(cached, cached);
+      const error = await restart().then(() => null, (e) => e);
+      expect(error, 'restart must verify the image config').to.not.equal(null);
+      expect(error.getError().message).to.include('linux/arm64').and.include('linux/amd64');
+      expect(pulls).to.deep.equal(['linux/amd64']);
+      expect(stop).to.not.have.been.called();
+      expect(start).to.not.have.been.called();
     });
   });
 
@@ -201,7 +218,9 @@ describe('restart image platform', () => {
   it('should refuse an unverified config variant when the matching descriptor omits it', async () => {
     process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64';
     const cached = {
-      ...arm64, Variant: '9', Descriptor: { platform: { os: 'linux', architecture: 'arm64' } },
+      ...arm64,
+      Variant: '9',
+      Descriptor: { mediaType: manifestType, platform: { os: 'linux', architecture: 'arm64' } },
     };
     inspectResults.push(cached, cached);
     await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('no verifiable platform metadata');

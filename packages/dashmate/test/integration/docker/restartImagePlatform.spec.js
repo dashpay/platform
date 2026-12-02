@@ -24,7 +24,11 @@ describe('restart preflight against the Docker Engine HTTP API', () => {
         if (pulls.length === 0) {
           res.writeHead(404).end('{"message":"image not found"}');
         } else {
-          res.end(JSON.stringify({ Os: 'linux', Architecture: 'arm64', Descriptor: { platform } }));
+          res.end(JSON.stringify({
+            Os: 'linux',
+            Architecture: 'arm64',
+            Descriptor: { mediaType: 'application/vnd.oci.image.manifest.v1+json', platform },
+          }));
         }
       } else {
         res.writeHead(400).end('{"message":"unexpected request"}');

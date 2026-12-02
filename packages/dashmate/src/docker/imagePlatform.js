@@ -1,3 +1,8 @@
+const imageManifestTypes = new Set([
+  'application/vnd.oci.image.manifest.v1+json',
+  'application/vnd.docker.distribution.manifest.v2+json',
+]);
+
 // Normalize OCI platform components using containerd's architecture aliases
 // and default CPU variants. Missing OS or architecture cannot identify an image.
 function normalizeImagePlatform(os, architecture, variant = '') {
@@ -55,7 +60,9 @@ function normalizeImagePlatform(os, architecture, variant = '') {
 }
 
 export function getInspectedImagePlatform(metadata) {
-  const selected = metadata?.Descriptor?.platform;
+  // Engine may return the index descriptor even when inspecting a single platform.
+  const descriptor = metadata?.Descriptor;
+  const selected = imageManifestTypes.has(descriptor?.mediaType) ? descriptor.platform : undefined;
   const manifest = normalizeImagePlatform(selected?.os, selected?.architecture, selected?.variant);
   if (!manifest) {
     return normalizeImagePlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
