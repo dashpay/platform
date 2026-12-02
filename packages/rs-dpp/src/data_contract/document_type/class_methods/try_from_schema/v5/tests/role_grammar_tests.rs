@@ -86,6 +86,79 @@ fn should_accept_a_role_leaf_naming_another_contract() {
     accepted(&contract);
 }
 
+/// A contract whose role finds its members in another contract reads back as written from each
+/// form it travels in, JSON, a platform value and a transition's bytes: the role as declared, the
+/// other contract's id in base58, and the type naming the role compiling it alike.
+#[test]
+fn should_round_trip_a_contract_with_a_cross_contract_role() {
+    use crate::data_contract::config::v3::DataContractConfigGettersV3;
+    use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::serialization::{
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+        PlatformSerializableWithPlatformVersion,
+    };
+    use platform_version::TryFromPlatformVersioned;
+
+    let mut written = club();
+    written["config"]["roles"]["hasProfile"] = versioned_role(json!({
+        "contractId": base58(3),
+        "documentType": "profile",
+        "findBy": { "$ownerId": "$actorId" }
+    }));
+    written["documentSchemas"]["event"]["permissions"]["profilesPost"] =
+        json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] });
+    let contract = accepted(&written);
+    let roles_of = |contract: &DataContract| contract.config().roles().cloned();
+    let compiled_of = |contract: &DataContract| {
+        contract
+            .document_type_for_name("event")
+            .expect("event")
+            .permissions()
+            .and_then(|permissions| permissions.roles.get("hasProfile").cloned())
+    };
+
+    // The form a contract is written in at the version, roles included
+    let written_form = DataContractInSerializationFormat::try_from_platform_versioned(
+        contract.clone(),
+        &TEST_PLATFORM_V5,
+    )
+    .expect("the contract writes at the permission tables");
+    let json = serde_json::to_value(&written_form).expect("the contract writes as JSON");
+    assert_eq!(
+        json["config"]["roles"]["hasProfile"]["contractId"],
+        json!(base58(3))
+    );
+    let from_json =
+        DataContract::from_json(json, true, &TEST_PLATFORM_V5).expect("the JSON reads back");
+
+    let value = contract.to_value(&TEST_PLATFORM_V5).expect("to_value");
+    // The value writes the other contract's id as text, the form the role grammar reads it in
+    let contract_id = value
+        .get_value("config")
+        .and_then(|config| config.get_value("roles"))
+        .and_then(|roles| roles.get_value("hasProfile"))
+        .and_then(|role| role.get_value("contractId"))
+        .expect("the role's contractId");
+    assert_eq!(contract_id, &platform_value::Value::Text(base58(3)));
+    let from_value =
+        DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the value reads back");
+
+    let bytes = contract
+        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .expect("the contract encodes");
+    let from_bytes = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5)
+        .expect("the bytes read back");
+
+    for read in [from_json, from_value, from_bytes] {
+        assert_eq!(roles_of(&read), roles_of(&contract));
+        assert_eq!(compiled_of(&read), compiled_of(&contract));
+        assert!(compiled_of(&read).is_some());
+    }
+}
+
 /// A leaf naming the contract's own id is one within it: judged against the contract's own
 /// types, and closed as the same leaf without `contractId` is.
 #[test]

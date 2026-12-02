@@ -140,6 +140,64 @@ mod json_convertible_tests {
         }
     }
 
+    /// A role in another contract, its id written in base58 or as its 32 bytes.
+    fn cross_contract(contract_id: serde_json::Value) -> serde_json::Value {
+        role_json(json!({
+            "contractId": contract_id,
+            "documentType": "profile",
+            "findBy": { "$ownerId": "$actorId" },
+            "where": { "verified": { "const": true } }
+        }))
+    }
+
+    /// The three forms a role travels in, JSON, a platform value and bytes, each read back as the
+    /// role written, the other contract's id in the form it was written in, and every form
+    /// compiled to the same lookup into that contract.
+    #[test]
+    fn should_round_trip_a_cross_contract_role_through_json_a_value_and_bytes() {
+        use crate::data_contract::document_type::class_methods::compile_role;
+        use crate::data_contract::document_type::permissions::RoleLeaf;
+        use platform_value::string_encoding::Encoding;
+        use platform_value::Identifier;
+        use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+        let other = Identifier::new([0xc4; 32]);
+        for written in [
+            cross_contract(json!(other.to_string(Encoding::Base58))),
+            cross_contract(json!(other.to_buffer().to_vec())),
+        ] {
+            let role = ContractRole::from_json(written.clone()).expect("the role reads");
+            // JSON
+            assert_eq!(role.to_json().expect("to_json"), written);
+            // A platform value
+            let value = role.to_object().expect("to_object");
+            assert_eq!(
+                value
+                    .try_to_validating_json()
+                    .expect("the value writes as JSON"),
+                written
+            );
+            assert_eq!(ContractRole::from_object(value).expect("from_object"), role);
+            // Bytes
+            let bytes = role.serialize_to_bytes().expect("the role encodes");
+            assert_eq!(
+                ContractRole::deserialize_from_bytes_untrusted(&bytes).expect("the role decodes"),
+                role
+            );
+            // The other contract, whichever form its id is written in
+            let compiled = compile_role(role.declaration(), &TEST_PLATFORM_V5)
+                .expect("the table compiles roles")
+                .expect("the role compiles");
+            let leaves = compiled.leaves_with_paths();
+            let [(_, leaf)] = leaves.as_slice() else {
+                panic!("one leaf: {compiled:?}");
+            };
+            assert!(matches!(leaf, RoleLeaf::Lookup(_)), "{compiled:?}");
+            assert_eq!(leaf.contract_id(), Some(other));
+            assert_eq!(leaf.document_type_name(), "profile");
+        }
+    }
+
     /// A role is held to the depth the typed definition holds a reference to, however it is
     /// read: from JSON, a platform value and bytes alike, `anyOf` and `allOf` alternating.
     #[test]
