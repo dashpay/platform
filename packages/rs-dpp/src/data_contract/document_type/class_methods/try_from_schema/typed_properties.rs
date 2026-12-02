@@ -71,7 +71,7 @@ impl<'a> TypedProperty<'a> {
     pub(super) fn member_at(self, index: usize, name: &str) -> Result<Self, DataContractError> {
         let members = self.property.properties.as_ref();
         members
-            .and_then(|members| members.iter().nth(index))
+            .and_then(|members| members.get_at(index))
             .filter(|(declared, _)| *declared == name)
             .map(|(_, member)| member)
             .or_else(|| members.and_then(|members| members.get(name)))

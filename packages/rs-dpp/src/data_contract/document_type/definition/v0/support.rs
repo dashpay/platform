@@ -118,6 +118,13 @@ impl<T> OrderedMap<T> {
         self.0
     }
 
+    /// The entry at `index`, in the order of the entries.
+    pub fn get_at(&self, index: usize) -> Option<(&str, &T)> {
+        self.0
+            .get(index)
+            .map(|(name, value)| (name.as_str(), value))
+    }
+
     /// The entry named `name`.
     pub fn get(&self, name: &str) -> Option<&T> {
         self.0
