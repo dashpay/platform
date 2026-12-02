@@ -8,7 +8,6 @@ use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
-use dpp::identity::key_disable_rule::check_keys_can_be_disabled;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::KeyType;
@@ -183,14 +182,9 @@ impl IdentityWallet {
 
         // DIP-11 refusal before the nonce is reserved: a refused update is never
         // broadcast, so it must not advance the SDK's nonce cache.
-        check_keys_can_be_disabled(&identity, &add_public_keys, &disable_public_keys, None)
-            .map_err(|refusal| {
-                PlatformWalletError::Sdk(dash_sdk::Error::Protocol(refusal.into()))
-            })?;
-
         let identity_nonce = self
             .sdk
-            .get_identity_nonce(identity.id(), true, settings)
+            .identity_update_nonce(&identity, &add_public_keys, &disable_public_keys, settings)
             .await?;
 
         let user_fee_increase = settings
@@ -477,13 +471,9 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
         // DIP-11 refusal before the nonce is reserved, as above.
-        check_keys_can_be_disabled(identity, &add_public_keys, &disable_public_keys, None)
-            .map_err(|refusal| dash_sdk::Error::Protocol(refusal.into()))?;
-
-        // Get identity nonce from Platform.
         let identity_nonce = self
             .sdk
-            .get_identity_nonce(identity.id(), true, settings)
+            .identity_update_nonce(identity, &add_public_keys, &disable_public_keys, settings)
             .await?;
 
         let user_fee_increase = settings
