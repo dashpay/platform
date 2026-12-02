@@ -1510,6 +1510,7 @@ fn map_identity_create_result(
                 ),
             )
         }
+        Err(error @ PlatformWalletError::IdentityCreationKeys(_)) => error.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -3753,6 +3754,7 @@ mod tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use platform_wallet::wallet::shielded::store::PendingRedrive;
     use platform_wallet::wallet::shielded::{FileBackedShieldedStore, ShieldedStore, SubwalletId};
+    use platform_wallet::IdentityCreationKeysError;
     use std::ffi::CString;
 
     #[test]
@@ -6508,6 +6510,11 @@ mod tests {
     #[test]
     fn should_keep_the_delivery_class_through_the_identity_create_mapping() {
         let cases = [
+            (
+                IdentityCreationKeysError::ExpiredKey { key_id: 2 }.into(),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+            ),
             (
                 PlatformWalletError::ShieldedBroadcastUnconfirmed {
                     identity_id: dpp::prelude::Identifier::from([5; 32]),

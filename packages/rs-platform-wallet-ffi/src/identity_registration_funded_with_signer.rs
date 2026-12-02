@@ -901,7 +901,9 @@ mod creation_keys_wiring_tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         assert!(
-            expiry_margin.1.contains("expires within the margin"),
+            expiry_margin
+                .1
+                .contains("expires within the required safety margin"),
             "{expiry_margin:?}"
         );
         assert_eq!(null_policy.0, PlatformWalletFFIResultCode::ErrorNullPointer);

@@ -1785,17 +1785,23 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::InvalidParameter(..) => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
-            // The creation pre-flight could not run: no fault of the caller's.
-            PlatformWalletError::IdentityCreationKeys(
-                IdentityCreationKeysError::ValidationUnavailable(..),
-            ) => PlatformWalletFFIResultCode::ErrorUnknown,
-            // A key set the creation pre-flight refused (authentication
-            // levels or structure): a caller-input error the host fixes by
-            // passing the Rust layout's keys. The typed Display names the
-            // fault.
-            PlatformWalletError::IdentityCreationKeys(..) => {
-                PlatformWalletFFIResultCode::ErrorInvalidParameter
-            }
+            PlatformWalletError::IdentityCreationKeys(error) => match error {
+                IdentityCreationKeysError::ValidationUnavailable(..) => {
+                    PlatformWalletFFIResultCode::ErrorUnknown
+                }
+                IdentityCreationKeysError::Empty
+                | IdentityCreationKeysError::KeyIdMismatch { .. }
+                | IdentityCreationKeysError::DisabledKey { .. }
+                | IdentityCreationKeysError::ExpiredKey { .. }
+                | IdentityCreationKeysError::ExpiresWithinMargin { .. }
+                | IdentityCreationKeysError::KeyZeroNotMasterAuthentication
+                | IdentityCreationKeysError::CannotWaiveAuthenticationLevel(..)
+                | IdentityCreationKeysError::MissingAuthenticationKey { .. }
+                | IdentityCreationKeysError::InactiveKeyFormat { .. }
+                | IdentityCreationKeysError::StructureRefused { .. } => {
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter
+                }
+            },
             // A second producer of code 31 (the arm above is the first),
             // reached without any marker inspection at this layer: message
             // signing found no signable account for the address, or the signer

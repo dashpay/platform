@@ -223,9 +223,15 @@ pub enum IdentityCreationKeysError {
         /// The disabled key's id.
         key_id: KeyID,
     },
-    /// A key is expired or expires within the policy's margin according to the local clock.
-    #[error("key id {key_id} has expired or expires within the margin")]
+    /// A key has expired according to the local clock.
+    #[error("key id {key_id} has expired")]
     ExpiredKey {
+        /// The rejected key's id.
+        key_id: KeyID,
+    },
+    /// A still-valid key expires at or before the policy cutoff.
+    #[error("key id {key_id} expires within the required safety margin")]
+    ExpiresWithinMargin {
         /// The rejected key's id.
         key_id: KeyID,
     },
@@ -317,9 +323,15 @@ impl IdentityCreationKeys {
             return Err(IdentityCreationKeysError::DisabledKey { key_id: key.id() });
         }
         let margin_ms = u64::try_from(policy.expiry_margin.as_millis()).unwrap_or(u64::MAX);
-        let cutoff = now_ms().saturating_add(margin_ms);
+        let now = now_ms();
+        let cutoff = now.saturating_add(margin_ms);
         if let Some(key) = keys.values().find(|key| key.is_expired_at(cutoff)) {
-            return Err(IdentityCreationKeysError::ExpiredKey { key_id: key.id() });
+            let key_id = key.id();
+            return Err(if key.is_expired_at(now) {
+                IdentityCreationKeysError::ExpiredKey { key_id }
+            } else {
+                IdentityCreationKeysError::ExpiresWithinMargin { key_id }
+            });
         }
         match keys.get(&0) {
             Some(key)
@@ -1295,6 +1307,7 @@ mod tests {
             ),
             "expected an expired key refusal, got {result:?}"
         );
+        assert_eq!(result.unwrap_err().to_string(), "key id 2 has expired");
     }
 
     #[test]
@@ -1314,13 +1327,15 @@ mod tests {
             .identity_creation_keys(keys_with_expiring_high_key(Some(now + 10 * 60_000)))
             .await
             .expect_err("a key expiring in ten minutes must be refused");
+        assert!(error
+            .to_string()
+            .contains("key id 2 expires within the required safety margin"));
         assert!(matches!(
             error,
-            PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
-                key_id: 2
-            })
+            PlatformWalletError::IdentityCreationKeys(
+                IdentityCreationKeysError::ExpiresWithinMargin { key_id: 2 }
+            )
         ));
-        assert!(error.to_string().contains("expires within the margin"));
         wallet
             .identity()
             .identity_creation_keys(keys_with_expiring_high_key(Some(now + 20 * 60_000)))
@@ -2093,14 +2108,18 @@ mod tests {
             expiry_margin: std::time::Duration::MAX,
             ..CreationKeyPolicy::default()
         };
-        for (keys, policy) in [(keys, largest_margin), (expired, opt_out)] {
-            assert!(matches!(
-                refused_custom_registration(&wallet, keys, policy).await,
-                PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
-                    key_id: 2
-                })
-            ));
-        }
+        assert!(matches!(
+            refused_custom_registration(&wallet, keys, largest_margin).await,
+            PlatformWalletError::IdentityCreationKeys(
+                IdentityCreationKeysError::ExpiresWithinMargin { key_id: 2 }
+            )
+        ));
+        assert!(matches!(
+            refused_custom_registration(&wallet, expired, opt_out).await,
+            PlatformWalletError::IdentityCreationKeys(IdentityCreationKeysError::ExpiredKey {
+                key_id: 2
+            })
+        ));
         assert!(wallet.asset_locks().list_tracked_locks().await.is_empty());
     }
 
