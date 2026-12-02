@@ -19,6 +19,7 @@ use dpp::identity::key_disable_rule::{
     check_keys_can_be_disabled as dpp_check_keys_can_be_disabled, LastAuthenticationKeyError,
 };
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::version::PlatformVersion;
 
 /// Disabling `key_id` would leave the identity without an enabled key of
 /// `purpose` able to sign. Wallet policy, not a DIP rule or consensus:
@@ -72,8 +73,15 @@ pub fn check_keys_can_be_disabled(
     identity: &Identity,
     add_public_keys: &[IdentityPublicKey],
     disable_public_keys: &[KeyID],
+    platform_version: &PlatformVersion,
 ) -> Result<(), KeyDisableRefusal> {
-    dpp_check_keys_can_be_disabled(identity, add_public_keys, disable_public_keys, None)?;
+    dpp_check_keys_can_be_disabled(
+        identity,
+        add_public_keys,
+        disable_public_keys,
+        None,
+        platform_version,
+    )?;
 
     for key_id in disable_public_keys {
         let Some(key) = identity.public_keys().get(key_id) else {
@@ -151,7 +159,12 @@ mod tests {
     #[test]
     fn should_refuse_disabling_the_last_enabled_transfer_key() {
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
                 key_id: 3,
                 purpose: Purpose::TRANSFER,
@@ -163,12 +176,22 @@ mod tests {
     fn should_allow_disabling_a_transfer_key_another_enabled_one_replaces() {
         let second = key(4, Purpose::TRANSFER, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![second.clone()]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![second.clone()]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Ok(())
         );
         // A transfer key added in the same update counts.
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![]), &[second], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![]),
+                &[second],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Ok(())
         );
     }
@@ -178,13 +201,23 @@ mod tests {
         let mut disabled = key(4, Purpose::TRANSFER, SecurityLevel::CRITICAL);
         disabled.set_disabled_at(1_700_000_000_000);
         assert!(matches!(
-            check_keys_can_be_disabled(&identity_with(vec![disabled]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![disabled]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
         ));
         // Disabling both transfer keys at once leaves none.
         let second = key(4, Purpose::TRANSFER, SecurityLevel::CRITICAL);
         assert!(matches!(
-            check_keys_can_be_disabled(&identity_with(vec![second]), &[], &[3, 4]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![second]),
+                &[],
+                &[3, 4],
+                PlatformVersion::latest()
+            ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
         ));
     }
@@ -216,12 +249,22 @@ mod tests {
                 purpose: Purpose::TRANSFER,
             }));
             assert_eq!(
-                check_keys_can_be_disabled(&identity_with(vec![unusable.clone()]), &[], &[3]),
+                check_keys_can_be_disabled(
+                    &identity_with(vec![unusable.clone()]),
+                    &[],
+                    &[3],
+                    PlatformVersion::latest()
+                ),
                 refused,
                 "{key_type:?} held by the identity"
             );
             assert_eq!(
-                check_keys_can_be_disabled(&identity_with(vec![]), &[unusable], &[3]),
+                check_keys_can_be_disabled(
+                    &identity_with(vec![]),
+                    &[unusable],
+                    &[3],
+                    PlatformVersion::latest()
+                ),
                 refused,
                 "{key_type:?} added in the same update"
             );
@@ -232,7 +275,12 @@ mod tests {
     fn should_not_count_a_transfer_key_below_critical_as_remaining() {
         let high = transfer_key(4, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH);
         assert!(matches!(
-            check_keys_can_be_disabled(&identity_with(vec![high]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![high]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
         ));
     }
@@ -241,13 +289,23 @@ mod tests {
     fn should_count_a_hash160_transfer_key_as_remaining() {
         let hash160 = transfer_key(4, KeyType::ECDSA_HASH160, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![hash160.clone()]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![hash160.clone()]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Ok(())
         );
         // And the last one is protected like any other that can sign.
         let only_hash160 = transfer_key(3, KeyType::ECDSA_HASH160, SecurityLevel::CRITICAL);
         assert!(matches!(
-            check_keys_can_be_disabled(&identity_with(vec![only_hash160]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![only_hash160]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
         ));
     }
@@ -258,7 +316,12 @@ mod tests {
         // is the identity's only TRANSFER key and disabling it costs no ability.
         let only_unusable = transfer_key(3, KeyType::BIP13_SCRIPT_HASH, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![only_unusable]), &[], &[3]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![only_unusable]),
+                &[],
+                &[3],
+                PlatformVersion::latest()
+            ),
             Ok(())
         );
     }
@@ -266,8 +329,13 @@ mod tests {
     #[test]
     fn should_say_the_remaining_transfer_key_must_be_able_to_sign() {
         let unusable = transfer_key(4, KeyType::BIP13_SCRIPT_HASH, SecurityLevel::CRITICAL);
-        let refusal = check_keys_can_be_disabled(&identity_with(vec![unusable]), &[], &[3])
-            .expect_err("an unusable key does not replace the last one that can sign");
+        let refusal = check_keys_can_be_disabled(
+            &identity_with(vec![unusable]),
+            &[],
+            &[3],
+            PlatformVersion::latest(),
+        )
+        .expect_err("an unusable key does not replace the last one that can sign");
         assert_eq!(
             refusal.to_string(),
             "cannot disable TRANSFER key 3: no other enabled TRANSFER key able to sign \
@@ -278,7 +346,12 @@ mod tests {
     #[test]
     fn should_report_the_dip11_refusal_for_authentication_keys() {
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![]), &[], &[1]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![]),
+                &[],
+                &[1],
+                PlatformVersion::latest()
+            ),
             Err(KeyDisableRefusal::LastAuthenticationKey(
                 LastAuthenticationKeyError {
                     key_id: 1,
@@ -292,7 +365,12 @@ mod tests {
     fn should_allow_disabling_keys_of_other_purposes() {
         let encryption = key(5, Purpose::ENCRYPTION, SecurityLevel::MEDIUM);
         assert_eq!(
-            check_keys_can_be_disabled(&identity_with(vec![encryption]), &[], &[5]),
+            check_keys_can_be_disabled(
+                &identity_with(vec![encryption]),
+                &[],
+                &[5],
+                PlatformVersion::latest()
+            ),
             Ok(())
         );
     }

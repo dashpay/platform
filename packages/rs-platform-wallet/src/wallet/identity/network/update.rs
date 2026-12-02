@@ -100,6 +100,7 @@ impl IdentityWallet {
             &managed.identity,
             &[],
             disable_public_keys,
+            self.sdk.version(),
         ))
     }
 
@@ -201,7 +202,12 @@ impl IdentityWallet {
 
         // Refuse a disable this wallet does not allow before fetching a nonce
         // or signing anything.
-        check_keys_can_be_disabled(&identity, &add_public_keys, &disable_public_keys)?;
+        check_keys_can_be_disabled(
+            &identity,
+            &add_public_keys,
+            &disable_public_keys,
+            self.sdk.version(),
+        )?;
 
         // Increment revision for the update transition.
         let transition_revision = update_revision(identity_id, identity.revision())?;
@@ -513,7 +519,12 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
         // DIP-11 refusal before the nonce is reserved, as above.
-        check_keys_can_be_disabled(identity, &add_public_keys, &disable_public_keys)?;
+        check_keys_can_be_disabled(
+            identity,
+            &add_public_keys,
+            &disable_public_keys,
+            self.sdk.version(),
+        )?;
 
         let identity_nonce = self
             .sdk

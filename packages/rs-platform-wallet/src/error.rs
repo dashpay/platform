@@ -1881,6 +1881,7 @@ impl PlatformWalletError {
             | Self::MessageSigningKeyUnavailable { .. }
             | Self::MessageSigningFailed { .. }
             | Self::InvalidParameter(_)
+            | Self::LastEnabledKey(_)
             | Self::MasternodeListUnavailable
             | Self::MasternodeVotingKeyNotInWallet { .. }
             | Self::AddressNotFound(_)
@@ -2271,6 +2272,7 @@ impl PlatformWalletError {
                 | Self::MessageSigningKeyUnavailable { .. }
                 | Self::MessageSigningFailed { .. }
                 | Self::InvalidParameter(_)
+                | Self::LastEnabledKey(_)
                 | Self::MasternodeListUnavailable
                 | Self::MasternodeVotingKeyNotInWallet { .. }
                 | Self::AddressNotFound(_)
@@ -3411,7 +3413,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3552,6 +3554,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::LastEnabledKey(_) => 132,
         }
     }
 
@@ -3869,6 +3872,13 @@ mod payment_delivery_tests {
             (E::AddressSync(s()), MaybeSent),
             (E::AddressOperation(s()), MaybeSent),
             (E::InvalidParameter(s()), NotSent),
+            (
+                E::LastEnabledKey(crate::wallet::identity::LastEnabledKeyError {
+                    key_id: 1,
+                    purpose: dpp::identity::Purpose::TRANSFER,
+                }),
+                NotSent,
+            ),
             (E::MasternodeListUnavailable, NotSent),
             (
                 E::OnlyOutputAddressesFunded {
