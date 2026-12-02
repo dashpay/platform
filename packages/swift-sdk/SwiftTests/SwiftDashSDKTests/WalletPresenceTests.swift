@@ -3,43 +3,41 @@ import XCTest
 
 @testable import SwiftDashSDK
 
-/// The presence-marker lifecycle of `WalletStorage` — `storeMnemonic`,
+/// The presence-flag lifecycle of `WalletStorage` — `storeMnemonic`,
 /// `deleteMnemonic` and `walletPresence()` — run against an in-memory
-/// keychain instead of the real one (the same reason
+/// keychain and flag instead of the real ones (the same reason
 /// `IdentityResolverSignIntegrationTests` uses an in-memory storage: a
 /// CI runner's keychain session is an environment, not what is under
-/// test). The fake models the *outcome* of each keychain step on a
-/// device in a given state — unreadable, readable-empty, readable-with-
-/// ids — and records the order of the steps, so the invariant *marker ⇒
-/// a mnemonic was stored* can be checked at every interruption point
-/// and across an interleaving between two storage instances.
+/// test). The fake models the *outcome* of each step on a device in a
+/// given state — inventory unreadable, readable-empty, readable-with-ids —
+/// and records the order of the steps, so the invariant *flag ⇒ a
+/// mnemonic is stored* can be checked at every interruption point and
+/// across an interleaving between two storage instances.
 final class WalletPresenceTests: XCTestCase {
-    /// One keychain shared by every `FakeStorage` in a test, the way the
-    /// real one is shared by every `WalletStorage()` in the process.
+    /// One keychain and flag shared by every `FakeStorage` in a test, the
+    /// way the real ones are shared by every `WalletStorage()` in the
+    /// process.
     private final class FakeKeychain: @unchecked Sendable {
         private let lock = NSLock()
         private var mnemonics: Set<Data> = []
-        private var markers: Set<Data> = []
+        private var flagValue = false
         private var log: [String] = []
 
-        /// `nil` means readable; a status means every read of that set
+        /// `nil` means readable; a status means every inventory read
         /// throws `keychainError(status)`, as on a locked device.
         var inventoryFailure: OSStatus?
-        var markerReadFailure: OSStatus?
-        var markerWriteFailure: OSStatus?
-        var markerDeleteFailure: OSStatus?
         var mnemonicAddFailure: OSStatus?
         var mnemonicDeleteFailure: OSStatus?
 
-        func seed(mnemonics: [Data] = [], markers: [Data] = []) {
+        func seed(mnemonics: [Data] = [], flag: Bool = false) {
             lock.withLock {
                 self.mnemonics = Set(mnemonics)
-                self.markers = Set(markers)
+                flagValue = flag
             }
         }
 
         var mnemonicIds: Set<Data> { lock.withLock { mnemonics } }
-        var markerIds: Set<Data> { lock.withLock { markers } }
+        var flag: Bool { lock.withLock { flagValue } }
         var steps: [String] { lock.withLock { log } }
 
         private static func tag(_ id: Data) -> String {
@@ -51,14 +49,6 @@ final class WalletPresenceTests: XCTestCase {
                 log.append("inventory")
                 if let status = inventoryFailure { throw WalletStorageError.keychainError(status) }
                 return Array(mnemonics)
-            }
-        }
-
-        func listMarkers() throws -> [Data] {
-            try lock.withLock {
-                log.append("markers")
-                if let status = markerReadFailure { throw WalletStorageError.keychainError(status) }
-                return Array(markers)
             }
         }
 
@@ -78,26 +68,24 @@ final class WalletPresenceTests: XCTestCase {
             }
         }
 
-        func addMarker(_ id: Data) throws {
-            try lock.withLock {
-                log.append("addMarker:\(Self.tag(id))")
-                if let status = markerWriteFailure { throw WalletStorageError.keychainError(status) }
-                markers.insert(id)
+        func readFlag() -> Bool {
+            lock.withLock {
+                log.append("flag?")
+                return flagValue
             }
         }
 
-        func deleteMarker(_ id: Data) throws {
-            try lock.withLock {
-                log.append("deleteMarker:\(Self.tag(id))")
-                if let status = markerDeleteFailure { throw WalletStorageError.keychainError(status) }
-                markers.remove(id)
+        func writeFlag(_ value: Bool) {
+            lock.withLock {
+                log.append(value ? "flag:on" : "flag:off")
+                flagValue = value
             }
         }
     }
 
-    /// `WalletStorage` whose keychain steps go to a `FakeKeychain`. Only
-    /// the item-level primitives are overridden; the lifecycle logic under
-    /// test is the real one.
+    /// `WalletStorage` whose keychain and flag steps go to a `FakeKeychain`.
+    /// Only the item-level primitives are overridden; the lifecycle logic
+    /// under test is the real one.
     private class FakeStorage: WalletStorage, @unchecked Sendable {
         let keychain: FakeKeychain
 
@@ -107,13 +95,12 @@ final class WalletPresenceTests: XCTestCase {
         }
 
         override func listWalletIdsWithMnemonic() throws -> [Data] { try keychain.listMnemonics() }
-        override func markedWalletIds() throws -> [Data] { try keychain.listMarkers() }
         override func addMnemonicItem(_ data: Data, for walletId: Data) throws {
             try keychain.addMnemonic(walletId)
         }
         override func deleteMnemonicItem(for walletId: Data) throws { try keychain.deleteMnemonic(walletId) }
-        override func storePresenceMarker(for walletId: Data) throws { try keychain.addMarker(walletId) }
-        override func deletePresenceMarker(for walletId: Data) throws { try keychain.deleteMarker(walletId) }
+        override func readPresenceFlag() -> Bool { keychain.readFlag() }
+        override func writePresenceFlag(_ present: Bool) { keychain.writeFlag(present) }
     }
 
     private let walletA = Data(repeating: 0xA1, count: 32)
@@ -122,199 +109,135 @@ final class WalletPresenceTests: XCTestCase {
 
     // MARK: - Classification
 
-    func testUnreadableMarkerIsUnknownWithoutConsultingTheInventory() {
+    func testFlaggedWalletIsPresentWhileTheInventoryIsUnreadable() {
         let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA])
-        keychain.markerReadFailure = locked // before the first unlock since boot
-
-        XCTAssertEqual(FakeStorage(keychain).walletPresence(), .unknown(locked))
-        XCTAssertEqual(keychain.steps, ["markers"], "an unreadable marker set ends the lookup")
-    }
-
-    func testMarkedWalletIsPresentWhileTheInventoryIsUnreadable() {
-        let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA], markers: [walletA])
+        keychain.seed(mnemonics: [walletA], flag: true)
         keychain.inventoryFailure = locked
 
         XCTAssertEqual(FakeStorage(keychain).walletPresence(), .present)
-        XCTAssertEqual(keychain.steps, ["markers", "inventory"], "no writes while locked")
+        XCTAssertEqual(keychain.steps, ["inventory", "flag?"], "no writes while locked")
     }
 
-    func testEmptyMarkerSetWithUnreadableInventoryIsUnknownNotAbsent() {
-        // A locked device holding wallets stored before the marker
-        // existed: the marker set reads empty, the inventory cannot be read.
+    func testMissingFlagWithUnreadableInventoryIsUnknownNotAbsent() {
+        // A locked device holding a wallet stored before the flag existed,
+        // or before the first unlock, when `UserDefaults` reads empty.
         let keychain = FakeKeychain()
         keychain.seed(mnemonics: [walletA])
         keychain.inventoryFailure = locked
 
         XCTAssertEqual(FakeStorage(keychain).walletPresence(), .unknown(locked))
-        XCTAssertTrue(keychain.markerIds.isEmpty)
+        XCTAssertFalse(keychain.flag)
+        XCTAssertEqual(keychain.steps, ["inventory", "flag?"], "no writes while locked")
     }
 
-    func testReadableEmptyInventoryIsAbsent() {
+    func testReadableEmptyInventoryIsAbsentAndClearsAStaleFlag() {
         let keychain = FakeKeychain()
+        keychain.seed(flag: true)
 
         XCTAssertEqual(FakeStorage(keychain).walletPresence(), .absent)
-        XCTAssertEqual(keychain.steps, ["markers", "inventory"])
+        XCTAssertFalse(keychain.flag)
     }
 
-    // MARK: - Reconciliation while the inventory is readable
-
-    func testUnmarkedWalletsAreBackfilledFromTheInventory() {
+    func testUnflaggedWalletIsBackfilledFromTheInventory() {
+        // A wallet stored before the flag existed, or a reinstall: the
+        // keychain survived, `UserDefaults` did not.
         let keychain = FakeKeychain()
         keychain.seed(mnemonics: [walletA, walletB])
 
         XCTAssertEqual(FakeStorage(keychain).walletPresence(), .present)
-        XCTAssertEqual(keychain.markerIds, [walletA, walletB])
-    }
-
-    func testMarkerWithoutMnemonicIsRemovedAndTheVerdictIsAbsent() {
-        // A phantom left by an older build or an interrupted write: the
-        // inventory is authoritative once readable.
-        let keychain = FakeKeychain()
-        keychain.seed(markers: [walletA])
-
-        XCTAssertEqual(FakeStorage(keychain).walletPresence(), .absent)
-        XCTAssertTrue(keychain.markerIds.isEmpty)
-    }
-
-    func testMarkerSetIsRewrittenToMatchTheInventory() {
-        let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletB], markers: [walletA])
-
-        XCTAssertEqual(FakeStorage(keychain).walletPresence(), .present)
-        XCTAssertEqual(keychain.markerIds, [walletB])
-    }
-
-    func testFailedBackfillDoesNotChangeTheVerdict() {
-        let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA])
-        keychain.markerWriteFailure = errSecWrPerm
-
-        XCTAssertEqual(FakeStorage(keychain).walletPresence(), .present)
-        XCTAssertTrue(keychain.markerIds.isEmpty)
+        XCTAssertTrue(keychain.flag)
     }
 
     // MARK: - Ordering inside storeMnemonic / deleteMnemonic
 
-    func testStoreWritesTheMnemonicBeforeTheMarker() throws {
+    func testStoreSetsTheFlagOnlyAfterTheMnemonic() throws {
         let keychain = FakeKeychain()
 
         try FakeStorage(keychain).storeMnemonic("abandon", for: walletA)
 
         XCTAssertEqual(
             keychain.steps,
-            ["deleteMarker:a1", "deleteMnemonic:a1", "addMnemonic:a1", "addMarker:a1"]
+            ["flag:off", "deleteMnemonic:a1", "addMnemonic:a1", "flag:on"]
         )
         XCTAssertEqual(keychain.mnemonicIds, [walletA])
-        XCTAssertEqual(keychain.markerIds, [walletA])
+        XCTAssertTrue(keychain.flag)
     }
 
-    func testFailedMnemonicWriteLeavesNoMarker() {
-        // The interruption the order exists for: a process killed after
-        // the marker step but before the mnemonic step must not leave a
-        // marker behind — so the marker step is last.
+    func testFailedMnemonicWriteLeavesNoFlag() {
         let keychain = FakeKeychain()
+        keychain.seed(mnemonics: [walletA], flag: true)
         keychain.mnemonicAddFailure = errSecWrPerm
 
+        // A rewrite whose add fails: the old mnemonic is gone, so the flag
+        // must not survive the gap between delete and add.
         XCTAssertThrowsError(try FakeStorage(keychain).storeMnemonic("abandon", for: walletA))
-        XCTAssertTrue(keychain.markerIds.isEmpty)
-        XCTAssertFalse(keychain.steps.contains("addMarker:a1"))
+        XCTAssertTrue(keychain.mnemonicIds.isEmpty)
+        XCTAssertFalse(keychain.flag)
+        XCTAssertFalse(keychain.steps.contains("flag:on"))
     }
 
-    func testRewriteTakesTheMarkerOffBeforeTheDeleteAddGap() throws {
-        // A kill between the old mnemonic's delete and the new one's add
-        // must not retain the marker across the gap.
+    func testDeletingTheLastWalletClearsTheFlag() throws {
         let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA], markers: [walletA])
-
-        try FakeStorage(keychain).storeMnemonic("abandon", for: walletA)
-
-        let steps = keychain.steps
-        let markerOff = try XCTUnwrap(steps.firstIndex(of: "deleteMarker:a1"))
-        let mnemonicOff = try XCTUnwrap(steps.firstIndex(of: "deleteMnemonic:a1"))
-        XCTAssertLessThan(markerOff, mnemonicOff)
-        XCTAssertEqual(keychain.markerIds, [walletA])
-    }
-
-    func testFailedTrailingMarkerWriteDoesNotFailTheStore() throws {
-        let keychain = FakeKeychain()
-        keychain.markerWriteFailure = errSecWrPerm
-
-        try FakeStorage(keychain).storeMnemonic("abandon", for: walletA)
-
-        XCTAssertEqual(keychain.mnemonicIds, [walletA], "the mnemonic is stored")
-        XCTAssertTrue(keychain.markerIds.isEmpty, "the safe direction of drift")
-        keychain.markerWriteFailure = nil
-        XCTAssertEqual(FakeStorage(keychain).walletPresence(), .present)
-        XCTAssertEqual(keychain.markerIds, [walletA], "and the next unlocked read repairs it")
-    }
-
-    func testDeleteRemovesTheMarkerBeforeTheMnemonic() throws {
-        let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA], markers: [walletA])
+        keychain.seed(mnemonics: [walletA], flag: true)
 
         try FakeStorage(keychain).deleteMnemonic(for: walletA)
 
-        XCTAssertEqual(keychain.steps, ["deleteMarker:a1", "deleteMnemonic:a1"])
+        XCTAssertEqual(keychain.steps, ["flag:off", "deleteMnemonic:a1", "inventory"])
         XCTAssertTrue(keychain.mnemonicIds.isEmpty)
-        XCTAssertTrue(keychain.markerIds.isEmpty)
+        XCTAssertFalse(keychain.flag)
     }
 
-    func testFailedMnemonicDeleteLeavesAnUnmarkedMnemonicNotAPhantom() {
-        // The interruption between the two deletions: the marker is
-        // already gone, the mnemonic is still there. A locked read then
-        // says unknown rather than present-for-a-wallet-that-is-gone, and
-        // an unlocked read re-marks the surviving mnemonic.
+    func testDeletingOneOfTwoWalletsKeepsTheFlag() throws {
         let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA], markers: [walletA])
+        keychain.seed(mnemonics: [walletA, walletB], flag: true)
+
+        try FakeStorage(keychain).deleteMnemonic(for: walletA)
+
+        XCTAssertEqual(keychain.mnemonicIds, [walletB])
+        XCTAssertTrue(keychain.flag)
+    }
+
+    func testFailedMnemonicDeleteLeavesAnUnflaggedMnemonicNotAPhantom() {
+        // The flag is already off, the mnemonic is still there. A locked
+        // read then says unknown rather than present-for-a-wallet-that-is-
+        // gone, and an unlocked read re-flags the surviving mnemonic.
+        let keychain = FakeKeychain()
+        keychain.seed(mnemonics: [walletA], flag: true)
         keychain.mnemonicDeleteFailure = errSecWrPerm
 
         XCTAssertThrowsError(try FakeStorage(keychain).deleteMnemonic(for: walletA))
         XCTAssertEqual(keychain.mnemonicIds, [walletA])
-        XCTAssertTrue(keychain.markerIds.isEmpty, "the safe direction of drift")
+        XCTAssertFalse(keychain.flag, "the safe direction of drift")
 
         keychain.inventoryFailure = locked
         XCTAssertEqual(FakeStorage(keychain).walletPresence(), .unknown(locked))
 
         keychain.inventoryFailure = nil
         XCTAssertEqual(FakeStorage(keychain).walletPresence(), .present)
-        XCTAssertEqual(keychain.markerIds, [walletA], "and the next unlocked read repairs it")
-    }
-
-    func testFailedMarkerDeleteLeavesTheMnemonicInPlace() {
-        // The first step failing must not remove the mnemonic behind a
-        // marker that still exists.
-        let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA], markers: [walletA])
-        keychain.markerDeleteFailure = errSecWrPerm
-
-        XCTAssertThrowsError(try FakeStorage(keychain).deleteMnemonic(for: walletA))
-        XCTAssertEqual(keychain.steps, ["deleteMarker:a1"])
-        XCTAssertEqual(keychain.mnemonicIds, [walletA])
-        XCTAssertEqual(keychain.markerIds, [walletA])
+        XCTAssertTrue(keychain.flag, "and the next unlocked read repairs it")
     }
 
     // MARK: - Interleaving across storage instances
 
-    func testPresenceReadCannotBackfillAMarkerDuringADeletion() throws {
-        // `deleteMnemonic` on one instance is paused at its first keychain
-        // step (the marker delete); `walletPresence()` on a second
-        // instance (the inventory still lists the wallet, no marker yet)
-        // must wait for the deletion instead of backfilling a marker the
-        // deletion would then leave behind.
+    func testPresenceReadCannotSetTheFlagDuringADeletion() throws {
+        // `deleteMnemonic` on one instance is paused at its first step
+        // (clearing the flag); `walletPresence()` on a second instance
+        // (the inventory still lists the wallet) must wait for the deletion
+        // instead of setting a flag the deletion would then leave behind.
         final class PausingStorage: FakeStorage, @unchecked Sendable {
             let entered = DispatchSemaphore(value: 0)
             let release = DispatchSemaphore(value: 0)
-            override func deletePresenceMarker(for walletId: Data) throws {
-                entered.signal()
-                release.wait()
-                try super.deletePresenceMarker(for: walletId)
+            override func writePresenceFlag(_ present: Bool) {
+                if !present {
+                    entered.signal()
+                    release.wait()
+                }
+                super.writePresenceFlag(present)
             }
         }
 
         let keychain = FakeKeychain()
-        keychain.seed(mnemonics: [walletA])
+        keychain.seed(mnemonics: [walletA], flag: true)
         let deleting = PausingStorage(keychain)
         let reading = FakeStorage(keychain)
 
@@ -336,14 +259,14 @@ final class WalletPresenceTests: XCTestCase {
         // touched the keychain yet.
         Thread.sleep(forTimeInterval: 0.2)
         XCTAssertNil(verdict.value)
-        XCTAssertFalse(keychain.steps.contains("markers"))
+        XCTAssertFalse(keychain.steps.contains("inventory"))
 
         deleting.release.signal()
         wait(for: [deleteDone, presenceDone], timeout: 5)
 
         XCTAssertEqual(verdict.value, .absent)
         XCTAssertTrue(keychain.mnemonicIds.isEmpty)
-        XCTAssertTrue(keychain.markerIds.isEmpty, "no marker survives the deletion")
+        XCTAssertFalse(keychain.flag, "no flag survives the deletion")
     }
 
     private final class LockedBox<T>: @unchecked Sendable {
@@ -356,17 +279,25 @@ final class WalletPresenceTests: XCTestCase {
         }
     }
 
-    // MARK: - Layout
+    // MARK: - The real flag
 
-    func testMarkerServiceIsASiblingOfTheMnemonicService() {
-        // The marker items are `AfterFirstUnlock`, the mnemonic items
-        // `WhenUnlocked`; a shared service would make one service-wide
-        // query cover both accessibility classes. See the doc comment on
-        // `presenceKeychainService` for why that must not happen.
+    func testFlagRoundTripsThroughUserDefaults() {
+        let key = WalletStorage.presenceDefaultsKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+
+        let storage = WalletStorage()
+        storage.writePresenceFlag(true)
+        XCTAssertTrue(storage.readPresenceFlag())
+        storage.writePresenceFlag(false)
+        XCTAssertFalse(storage.readPresenceFlag())
+        XCTAssertNil(UserDefaults.standard.object(forKey: key), "cleared, not stored as false")
+    }
+
+    func testFlagKeyFollowsTheKeychainService() {
         XCTAssertEqual(
-            WalletStorage.presenceKeychainService,
-            "\(WalletStorage.keychainService).presence"
+            WalletStorage.presenceDefaultsKey,
+            "\(WalletStorage.keychainService).walletPresent"
         )
-        XCTAssertNotEqual(WalletStorage.presenceKeychainService, WalletStorage.keychainService)
     }
 }
