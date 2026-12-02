@@ -156,8 +156,9 @@ the streams start. Nothing below that height is delivered. A stream that opens o
 another stream reads from opens again, up to 4 times in a row, and then shares that node, so
 streams share one when the SDK's active set of nodes is smaller than the number of streams, or
 the opens keep landing on taken ones. A stream a node refused at the height it resumes from
-opens again only once more before it shares, until that height moves, and not when one more
-refusal would end the subscription. Nodes differ in how far their state has come: once a node
+opens again only once more before it shares, and not when one more refusal would end the
+subscription. Each node that refuses that height for the first time gives it that one more open
+again, until the height moves; a node refusing it again does not. Nodes differ in how far their state has come: once a node
 has opened another stream of the subscription, a node that refuses a stream with `NOT_FOUND` or
 `OUT_OF_RANGE` is passed over like one that lacks the heights, up to 8 nodes in a row. The read
 for a live start asks for a proof even when the SDK does not verify proofs, as the protocol

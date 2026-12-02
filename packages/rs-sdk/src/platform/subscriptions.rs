@@ -9,10 +9,12 @@
 //! ([`SubscriptionConfig::sources`]): each is a stream, resumed on its own. A source that opens
 //! on a node another source reads from opens again, up to 4 times in a row, and then shares
 //! that node, so the sources read from distinct nodes as far as the opens find them. After a
-//! node refused its place to resume from, it opens again only once more until that place
-//! moves, and not when one more refusal would end the subscription, before it shares: that
-//! node serves the place, and the next may not. The place moving lets it look for a node of
-//! its own as before. A node can
+//! node refused its place to resume from, it opens again only once more before it shares, and
+//! not when one more refusal would end the subscription: that node serves the place, and the
+//! next may not. Each node refusing the place for the first time gives it that one more open
+//! again, so an open dropped on the shared node does not leave nodes it has not tried untried;
+//! a node refusing it again does not. The place moving lets it look for a node of its own as
+//! before. A node can
 //! leave a match out, and no proof shows it, so a transition is delivered whichever source
 //! sends it first, and a checkpoint is given only once every source has scanned through its
 //! height. As long as every height below a checkpoint was scanned by at least one honest node,
@@ -176,10 +178,11 @@ const MAX_REMEMBERED_TRANSITIONS: usize = 10_000;
 const MAX_SHARED_NODE_OPENS: u32 = 4;
 
 /// [`MAX_SHARED_NODE_OPENS`] for a source a node refused at its place to resume from: it
-/// tries another node once more until that place moves, and not when one more refusal would
-/// end it, and then shares the node another source reads from, which serves that place where
-/// the next may not. The refusals of a node it shares count toward
-/// [`MAX_NODES_PASSED_OVER_IN_A_ROW`] too.
+/// tries another node once more, and not when one more refusal would end it, and then shares
+/// the node another source reads from, which serves that place where the next may not. A node
+/// that refuses the place for the first time renews that one more try, until the place moves;
+/// one refusing it again does not, as the rotation can return the same node. The refusals of a
+/// node it shares count toward [`MAX_NODES_PASSED_OVER_IN_A_ROW`] too.
 const MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL: u32 = 1;
 
 /// Settings of a state transition subscription.
@@ -419,8 +422,9 @@ pub struct StateTransitionSubscription {
 
 /// One stream of a subscription at a time, from one node at a time: it opens, verifies and
 /// resumes on its own. It opens again when it lands on a node another source reads from, up
-/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node; once until its place
-/// to resume from moves, when a node was passed over there.
+/// to [`MAX_SHARED_NODE_OPENS`] times in a row, and then shares that node; once after each
+/// node that refused its place to resume from for the first time, when a node was passed over
+/// there.
 struct Source {
     sdk: Sdk,
     filters: Vec<StateTransitionFilter>,
@@ -446,6 +450,9 @@ struct Source {
     verifying: Option<Verifying>,
     /// Nodes in a row passed over, since the place to resume from moved.
     passed_over_in_a_row: u32,
+    /// Those nodes, the ones whose address is known, each once: at most
+    /// [`MAX_NODES_PASSED_OVER_IN_A_ROW`], as the source ends at that many passed over.
+    refused_here: Vec<Address>,
     /// The wait before the next reconnect, and the one after it.
     retry: Option<Timer>,
     retry_delay: Duration,
@@ -457,8 +464,9 @@ struct Source {
     nodes: NodesInUse,
     /// Opens in a row that landed on a node another source reads from.
     shared_node_opens: u32,
-    /// Of those, the ones dropped since a node was passed over, at this place to resume from.
-    /// Keeping a stream does not reset it: only the place moving does.
+    /// Of those, the ones dropped since a node refused this place to resume from for the first
+    /// time. Keeping a stream does not reset it, nor a node refusing the place again: only a
+    /// node refusing it for the first time does, and the place moving.
     shared_opens_dropped_since_refused: u32,
     /// Opens that failed or were refused, and streams that broke, since a stream last sent
     /// something valid.
@@ -788,6 +796,7 @@ impl Source {
             start: resume_from,
             verifying: None,
             passed_over_in_a_row: 0,
+            refused_here: Vec::new(),
             retry: None,
             retry_delay: FIRST_RETRY_DELAY,
             idle: IdleWatch {
@@ -922,7 +931,8 @@ impl Source {
                 }
                 Some(Some(Err(status))) if is_transient(&status) || self.passed_over(&status) => {
                     let passed_over = self.passed_over(&status);
-                    if passed_over && self.gives_up_on_the_nodes() {
+                    let node = self.stream.as_ref().map(|stream| stream.address.clone());
+                    if passed_over && self.gives_up_on_the_nodes(node.as_ref()) {
                         return Err(status_error(status));
                     }
                     // A node passed over serves everything else: the next stream moves off it,
@@ -1006,9 +1016,9 @@ impl Source {
                 // Another source reads from this node, and a node that leaves a match out
                 // would leave it out of both: open again, on the next node of the rotation.
                 // Once a node was passed over at this place to resume from, this node serves
-                // the place and the next may not: open again only once more until the place
-                // moves, and not when one more refusal would end the source. A refusal of this
-                // node then counts too.
+                // the place and the next may not: open again only once more since the last node
+                // that refused the place for the first time, and not when one more refusal
+                // would end the source. A refusal of this node then counts too.
                 let refused = self.passed_over_in_a_row;
                 let look_on = if refused == 0 {
                     self.shared_node_opens < MAX_SHARED_NODE_OPENS
@@ -1039,7 +1049,7 @@ impl Source {
                         if let Some(address) = &error.address {
                             self.sdk.address_list().evict_from_rotation(address);
                         }
-                        !self.gives_up_on_the_nodes()
+                        !self.gives_up_on_the_nodes(error.address.as_ref())
                     }
                     DapiClientError::Transport(TransportError::Grpc(status)) => {
                         is_transient(status)
@@ -1057,12 +1067,23 @@ impl Source {
         }
     }
 
-    /// Count a node passed over. `true` once so many were in a row, without the place to
-    /// resume from moving, that the subscription ends: the heights are pruned on the nodes this
-    /// SDK reaches, a checkpoint named a height the chain has not reached, or no node serves
-    /// this source what another source's node served. Either way no stream will come, and the
-    /// app must catch up from a proved read.
-    fn gives_up_on_the_nodes(&mut self) -> bool {
+    /// Count a node passed over, `node` when it is known. `true` once so many were in a row,
+    /// without the place to resume from moving, that the subscription ends: the heights are
+    /// pruned on the nodes this SDK reaches, a checkpoint named a height the chain has not
+    /// reached, or no node serves this source what another source's node served. Either way no
+    /// stream will come, and the app must catch up from a proved read.
+    ///
+    /// A node that had not refused this place before renews the one more try at a node of the
+    /// source's own ([`MAX_SHARED_NODE_OPENS_AFTER_A_REFUSAL`]): without it, an open dropped on
+    /// the shared node before this refusal would have the source share that node next, though
+    /// nodes it has not tried may serve the place.
+    fn gives_up_on_the_nodes(&mut self, node: Option<&Address>) -> bool {
+        if let Some(node) = node {
+            if !self.refused_here.contains(node) {
+                self.refused_here.push(node.clone());
+                self.shared_opens_dropped_since_refused = 0;
+            }
+        }
         self.passed_over_in_a_row += 1;
         self.passed_over_in_a_row >= MAX_NODES_PASSED_OVER_IN_A_ROW
     }
@@ -1165,6 +1186,7 @@ impl Source {
         if resume_from != self.resume_from {
             self.retry_delay = FIRST_RETRY_DELAY;
             self.passed_over_in_a_row = 0;
+            self.refused_here.clear();
             self.shared_opens_dropped_since_refused = 0;
         }
         self.resume_from = resume_from;
@@ -2398,40 +2420,112 @@ mod tests {
         Ok((silent(vec![checkpoint(41), checkpoint(45)]), node_at(1)))
     }
 
-    /// Once a node refused a source's place to resume from, the source drops only one more
-    /// open on a node another source reads from, and shares that node at the next: it serves
-    /// the place, and the nodes the source turns to next may refuse it too. Here nodes keep
-    /// refusing between those opens, as a rotation of up-to-date nodes does a place a lagging
-    /// node still holds.
+    /// A stream on the node at `port` that refuses the place to resume from at once, as a node
+    /// whose replay window moved past it does.
+    fn refused_by(port: u16) -> Open {
+        let refusal = ending(vec![Err(Status::out_of_range("behind the replay window"))]);
+        Ok((refusal, node_at(port)))
+    }
+
+    /// A stream on the node at `port` that opens and then lacks the block at 42.
+    fn lacking_at(port: u16) -> Open {
+        let stream = ending(vec![
+            checkpoint(41),
+            Err(Status::failed_precondition("block 42 is pruned")),
+        ]);
+        Ok((stream, node_at(port)))
+    }
+
+    /// Once a node refused a source's place to resume from, the source drops one more open on
+    /// a node another source reads from after each node that refuses the place for the first
+    /// time, and shares that node once one more refusal would end the subscription: it serves
+    /// the place, and the nodes the source turns to next may refuse it too. Here every other
+    /// node refuses, as a rotation of up-to-date nodes does a place a lagging node still holds.
     #[tokio::test(start_paused = true)]
     async fn should_share_a_node_that_serves_what_other_nodes_refuse() {
-        let refused = || Err(Status::out_of_range("behind the replay window"));
+        let refusing = (2..).take(MAX_NODES_PASSED_OVER_IN_A_ROW as usize - 1);
         let mut opens = vec![busy()];
-        opens.extend((0..4).map(|_| refused()));
-        opens.extend([taken(), refused(), taken()]);
+        for port in refusing.clone() {
+            opens.extend([refused_by(port), taken()]);
+        }
+        let opens_in_all = opens.len();
         let (mut subscription, opened) = merged_with(2, 42, opens);
         assert_eq!(
             events(&mut subscription, 2).await,
             ["checkpoint 41", "checkpoint 45"]
         );
-        assert_eq!(self::opens(&opened), vec![Some(42); 8]);
+        // Every open on node 1 after a refusal is dropped but the one after the 7th.
+        assert_eq!(self::opens(&opened), vec![Some(42); opens_in_all]);
+        assert_eq!(opens_in_all, 1 + 2 * refusing.count());
         assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
     }
 
+    /// A node refusing the place to resume from for the first time renews the source's one
+    /// more try at a node of its own, though the try after the refusal before was spent
+    /// dropping an open on the node another source reads from: the source reaches a node it
+    /// has not tried, rather than sharing while that node holds the place.
+    #[tokio::test(start_paused = true)]
+    async fn should_try_a_node_it_has_not_tried_after_each_new_refusal() {
+        let opens = vec![
+            busy(),
+            refused_by(2),
+            taken(),
+            lacking_at(3),
+            taken(),
+            Ok((silent(vec![checkpoint(41), checkpoint(45)]), node_at(4))),
+        ];
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        assert_eq!(self::opens(&opened), vec![Some(42); 6]);
+        let mut nodes = reading(&subscription);
+        nodes.sort_by_key(|node| node.as_ref().map(|address| address.uri().to_string()));
+        assert_eq!(nodes, [Some(node_at(1)), Some(node_at(4))]);
+    }
+
+    /// The nodes that refused a place are forgotten once it moves: a node that refused 42 and
+    /// refuses 46 too renews the try at a node of the source's own there, as any node refusing
+    /// 46 for the first time does.
+    #[tokio::test(start_paused = true)]
+    async fn should_forget_the_nodes_that_refused_a_place_once_it_moves() {
+        let opens = vec![
+            busy(),
+            refused_by(2),
+            taken(),
+            Ok((ending(vec![checkpoint(41), checkpoint(45)]), node_at(3))),
+            refused_by(5),
+            taken(),
+            refused_by(2),
+            taken(),
+            Ok((silent(vec![checkpoint(45), checkpoint(50)]), node_at(4))),
+        ];
+        let (mut subscription, opened) = merged_with(2, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["checkpoint 41", "checkpoint 45"]
+        );
+        for _ in 0..3 {
+            assert!(quiet(&mut subscription).await);
+        }
+        assert_eq!(
+            self::opens(&opened),
+            [vec![Some(42); 4], vec![Some(46); 5]].concat()
+        );
+        let mut nodes = reading(&subscription);
+        nodes.sort_by_key(|node| node.as_ref().map(|address| address.uri().to_string()));
+        assert_eq!(nodes, [Some(node_at(1)), Some(node_at(4))]);
+    }
+
     /// A node that opens the stream and then lacks a block at the place to resume from, kept
-    /// as a node of the source's own, does not renew the source's one more try at another
-    /// node: after it refused once, the source shares the node another source reads from,
-    /// which serves the place, rather than dropping it for that node again and again.
+    /// as a node of the source's own, renews the source's one more try at another node only
+    /// the first time it refuses: when the rotation returns it and it refuses again, the source
+    /// shares the node another source reads from, which serves the place, rather than dropping
+    /// it for that node again and again.
     #[tokio::test(start_paused = true)]
     async fn should_keep_a_taken_node_that_serves_over_one_that_keeps_lacking_the_block() {
-        let lacking = || {
-            let stream = ending(vec![
-                checkpoint(41),
-                Err(Status::failed_precondition("block 42 is pruned")),
-            ]);
-            Ok((stream, node_at(2)))
-        };
-        let opens = vec![busy(), lacking(), taken(), lacking(), taken()];
+        let opens = vec![busy(), lacking_at(2), taken(), lacking_at(2), taken()];
         let (mut subscription, opened) = merged_with(2, 42, opens);
         assert_eq!(
             events(&mut subscription, 2).await,
@@ -2460,9 +2554,9 @@ mod tests {
         assert_eq!(reading(&subscription), [Some(node_at(1)), Some(node_at(1))]);
     }
 
-    /// The one more try at a node of its own after a refusal is per place to resume from:
-    /// a source that spent it at 42, and then scanned to 45 on another node, has it again when
-    /// a node refuses it at 46, and reaches a free node rather than sharing.
+    /// The one more try at a node of its own after a refusal comes back once the place to
+    /// resume from moves: a source that spent it at 42, and then scanned to 45 on another node,
+    /// has it again when a node refuses it at 46, and reaches a free node rather than sharing.
     #[tokio::test(start_paused = true)]
     async fn should_look_for_a_node_of_its_own_again_once_its_place_moves() {
         let opens = vec![
@@ -2526,8 +2620,8 @@ mod tests {
             Ok((stream, node_at(1)))
         };
         // 4 opens on the taken node dropped and the next read, lacking the block; 1 more
-        // dropped after that refusal; then 7 read, lacking it too: a stream kept at the same
-        // place does not renew the try at another node.
+        // dropped after that refusal; then 7 read, lacking it too: the same node refusing the
+        // same place again does not renew the try at another node.
         let opens_in_all = 1
             + MAX_SHARED_NODE_OPENS as usize
             + 1
