@@ -5,7 +5,7 @@ use super::*;
 
 /// The system properties a document schema's `properties` may name, each with any schema
 /// whose patterns compile ([`Checker::compiled_patterns`]).
-const SYSTEM_PROPERTIES: [&str; 12] = [
+pub(in super::super) const SYSTEM_PROPERTIES: [&str; 12] = [
     "$id",
     "$ownerId",
     "$revision",
