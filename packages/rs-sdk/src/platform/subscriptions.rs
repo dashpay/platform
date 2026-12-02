@@ -14,12 +14,14 @@
 //! of it, repeats included, half the refusals that end the subscription. A probe that reaches
 //! a node of its own reads from it, and the held stream is dropped once that node moves the
 //! place. A probe refused by a node that had not refused the place before gives one more
-//! probe, as above. A probe refused by a node that had, one that fails or ends without moving
-//! the place, or one landing on a taken node with no probe left, has the source read the held
-//! stream at once rather than open it again: a node near the edge of its replay window may not
-//! admit the place a second time. So does the held node once no other source reads from it,
-//! as it is then a node of the source's own. The waits between probes start from the first,
-//! so a held stream is read well within the time a node keeps it open unread. The nodes come from
+//! probe, as above; one refused by a node that had, one that fails or ends without moving the
+//! place, or one landing on a taken node spends a probe and gives none. When a probe gives no
+//! node of its own and no probe is left, or the held node is no longer read by another source,
+//! the source reads the held stream at once rather than open it again: a node near the edge
+//! of its replay window may not admit the place a second time. A probe that reaches a node of
+//! its own is read even when the held node is free, as that node is distinct from the one the
+//! other source scanned. The waits between probes start from the first, so a held stream is
+//! read well within the time a node keeps it open unread. The nodes come from
 //! one rotation that every request of the SDK moves on, so reading from distinct nodes is
 //! best effort. The place moving lets it look for a node of its own as before. A node can
 //! leave a match out, and no proof shows it, so a transition is delivered whichever source
@@ -1038,16 +1040,15 @@ impl Source {
                 // Another source reads from this node, and a node that leaves a match out
                 // would leave it out of both: open again, on the next node of the rotation.
                 let taken = self.read_by_another(&address);
-                // A probe, while a stream is held: a node of its own is read, and the held
-                // stream kept until that node moves the place. One another source reads from
-                // spends the probe. The held node no other source reads from any more is a node
-                // of its own already, admitted: it is read, and the probe's open dropped.
+                // A probe, while a stream is held: a node of its own is read, distinct from the
+                // one the other source scanned, and the held stream kept until that node moves
+                // the place. One another source reads from spends the probe, unless the held
+                // node is no longer read by another source: it is a node of its own then, and
+                // admitted the place, so it is read.
                 if self.held.is_some() {
-                    if self.held_node_is_free() {
-                        self.read_held();
-                    } else if !taken {
+                    if !taken {
                         self.read_stream(messages, address);
-                    } else if !self.probe_once_more() {
+                    } else if self.held_node_is_free() || !self.probe_once_more() {
                         self.read_held();
                     }
                     return Ok(());
@@ -1094,6 +1095,7 @@ impl Source {
                 // cannot end the source.
                 if self.held.is_some() {
                     tracing::debug!(error = %error.inner, "probe for another node failed");
+                    self.failures_in_a_row = self.failures_in_a_row.saturating_add(1);
                     if self.held_node_is_free() || !self.probe_once_more() {
                         self.read_held();
                     } else {
@@ -2176,17 +2178,19 @@ mod tests {
     }
 
     /// A source of the subscription whose other source reads from node 1, opening on that
-    /// node after node 2 refused the place: the open is held. Its later opens yield `then`.
-    async fn holding(then: Vec<Open>) -> (Source, NodesInUse) {
+    /// node after the nodes at `refusers` refused the place at the open: the open is held. Its
+    /// later opens yield `then`.
+    async fn holding(refusers: &[u16], then: Vec<Open>) -> (Source, NodesInUse) {
         let taken = SourceNode {
             now: Some(node_at(1)),
             served: true,
         };
         let nodes = Arc::new(Mutex::new(vec![SourceNode::default(), taken]));
-        let mut answers = vec![
-            refused_at_open_by(2),
-            Ok((silent(vec![checkpoint(41)]), node_at(1))),
-        ];
+        let mut answers: Vec<Open> = refusers
+            .iter()
+            .map(|port| refused_at_open_by(*port))
+            .collect();
+        answers.push(Ok((silent(vec![checkpoint(41)]), node_at(1))));
         answers.extend(then);
         let open = opener(Duration::ZERO, answers, Opens::default());
         let mut source = Source::new(
@@ -2199,30 +2203,67 @@ mod tests {
         );
         // As after earlier failures in a row.
         source.retry_delay = source.config.max_backoff;
-        source.reopen().await.expect("refused and passed over");
+        for _ in refusers {
+            source.reopen().await.expect("refused and passed over");
+        }
         source.reopen().await.expect("held");
         assert!(source.held.is_some() && source.stream.is_none());
         (source, nodes)
     }
 
     /// Once no other source reads from the held node, the held stream is a node of the
-    /// source's own, and it admitted the place: the next probe to land is dropped for it.
+    /// source's own, and it admitted the place: a probe landing on the node the other source
+    /// moved to has the source read it rather than spend a probe it still has.
     #[tokio::test(start_paused = true)]
     async fn should_read_the_held_stream_once_its_node_is_no_longer_taken() {
         let probe = Ok((silent(vec![checkpoint(41)]), node_at(3)));
-        let (mut source, nodes) = holding(vec![probe]).await;
-        nodes.lock().unwrap()[1].now = None;
-        source.reopen().await.expect("probed");
+        // Two nodes refused: a probe is left after the first.
+        let (mut source, nodes) = holding(&[2, 4], vec![probe]).await;
+        nodes.lock().unwrap()[1].now = Some(node_at(3));
+        source
+            .reopen()
+            .await
+            .expect("probe on the other source's node");
         let reading = source.stream.as_ref().map(|stream| stream.address.clone());
         assert_eq!(reading, Some(node_at(1)));
         assert!(source.held.is_none());
+    }
+
+    /// A probe that reaches a node of its own is read even when the held node is free again:
+    /// it is distinct from the node the other source scanned. The held stream stays, should
+    /// that node not move the place.
+    #[tokio::test(start_paused = true)]
+    async fn should_read_a_probe_of_its_own_before_a_freed_held_node() {
+        let probe = Ok((silent(vec![checkpoint(41)]), node_at(3)));
+        let (mut source, nodes) = holding(&[2], vec![probe]).await;
+        nodes.lock().unwrap()[1].now = None;
+        source.reopen().await.expect("probed");
+        let reading = source.stream.as_ref().map(|stream| stream.address.clone());
+        assert_eq!(reading, Some(node_at(3)));
+        assert!(source.held.is_some());
+    }
+
+    /// A probe whose open fails counts as a failed attempt, as any failed open does, so the
+    /// subscription can still tell the app streaming was interrupted.
+    #[tokio::test(start_paused = true)]
+    async fn should_count_a_failed_probe_open_as_a_failure() {
+        let (mut source, _) = holding(&[2], vec![unavailable()]).await;
+        let before = source.failures_in_a_row;
+        source.reopen().await.expect("probe failed");
+        assert_eq!(source.failures_in_a_row, before + 1);
+        let reading = source.stream.as_ref().map(|stream| stream.address.clone());
+        assert_eq!(
+            reading,
+            Some(node_at(1)),
+            "no probe left: the held stream is read"
+        );
     }
 
     /// Holding a stream starts the waits between probes from the first, so failures before
     /// it cannot stretch them past the time a node keeps an unread stream open.
     #[tokio::test(start_paused = true)]
     async fn should_wait_from_the_first_delay_between_probes() {
-        let (mut source, _) = holding(vec![refused_at_open_by(3)]).await;
+        let (mut source, _) = holding(&[2], vec![refused_at_open_by(3)]).await;
         assert_eq!(source.retry_delay, FIRST_RETRY_DELAY);
         source.reopen().await.expect("probe refused by a new node");
         assert!(source.held.is_some(), "a new refuser gives one more probe");
