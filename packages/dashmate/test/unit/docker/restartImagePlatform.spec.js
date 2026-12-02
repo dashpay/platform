@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import Docker from 'dockerode';
+import compose from '@dashevo/docker-compose';
 import DockerCompose from '../../../src/docker/DockerCompose.js';
 import dockerPullFactory from '../../../src/docker/dockerPullFactory.js';
 import GroupRestartCommand from '../../../src/commands/group/restart.js';
@@ -11,6 +12,7 @@ describe('restart image platform', () => {
   const arm64 = { Os: 'linux', Architecture: 'arm64' };
   const selector = { os: 'linux', architecture: 'amd64' };
   let dockerCompose;
+  let composeVersion;
   let inspectResults;
   let inspections;
   let pulls;
@@ -63,7 +65,8 @@ describe('restart image platform', () => {
       (config) => services.get(config),
       dockerPullFactory(docker),
     );
-    this.sinon.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+    this.sinon.stub(dockerCompose, 'throwErrorIfDockerIsNotInstalled').resolves();
+    composeVersion = this.sinon.stub(compose, 'version').resolves({ out: '2.14.2' });
   });
 
   function restart() {
@@ -78,6 +81,73 @@ describe('restart image platform', () => {
       () => {},
     );
   }
+
+  ['2.0.0', '2.14.1', '2.14.2-rc.1', 'unknown', 'build 2026 (unknown)', undefined].forEach((version) => {
+    it(`should keep the group running with an override when Compose reports ${version}`, async () => {
+      composeVersion.resolves({ out: version });
+      inspectResults.push(arm64, amd64);
+      const error = await restart().then(() => null, (e) => e);
+
+      expect(error, 'restart must fail before preparing a replacement image').to.not.equal(null);
+      expect(error.getError().message).to.include('unset DOCKER_DEFAULT_PLATFORM').and.include('2.14.2');
+      expect(inspections).to.deep.equal([]);
+      expect(pulls).to.deep.equal([]);
+      expect(stop).to.not.have.been.called();
+      expect(start).to.not.have.been.called();
+    });
+  });
+
+  ['2.14.2', 'v2.32.4-desktop.1\n'].forEach((version) => {
+    it(`should reuse the verified Compose version across preflights (${version.trim()})`, async () => {
+      composeVersion.resolves({ out: version });
+      inspectResults.push(amd64, amd64);
+      await dockerCompose.pullMissingImages(first);
+      await dockerCompose.pullMissingImages(first);
+      expect(inspections).to.deep.equal([selector, selector]);
+      expect(composeVersion).to.have.been.calledOnce();
+    });
+  });
+
+  ['', undefined].forEach((override) => {
+    it(`should allow Compose 2.0.0 without a platform override (${String(override)})`, async () => {
+      if (override === undefined) {
+        delete process.env.DOCKER_DEFAULT_PLATFORM;
+      } else {
+        process.env.DOCKER_DEFAULT_PLATFORM = override;
+      }
+      composeVersion.resolves({ out: '2.0.0' });
+      inspectResults.push(arm64);
+      expect(await dockerCompose.pullMissingImages(first)).to.deep.equal([]);
+      expect(inspections).to.deep.equal([null]);
+    });
+  });
+
+  [
+    ['selected manifest', { os: 'linux', architecture: 'arm64', variant: 'v9' }, arm64],
+    ['config variant', { os: 'linux', architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
+    ['index without a platform', undefined, { ...arm64, Variant: 'v9' }],
+    ['incomplete descriptor', { architecture: 'arm64' }, { ...arm64, Variant: 'v9' }],
+  ].forEach(([source, platform, config]) => {
+    it(`should reuse an ARM64 v9 image confirmed by the ${source}`, async () => {
+      process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64/v9';
+      inspectResults.push({ ...config, Descriptor: { platform } });
+      expect(await dockerCompose.pullMissingImages(first)).to.deep.equal([]);
+      expect(pulls).to.deep.equal([]);
+    });
+  });
+
+  [
+    { os: 'linux', architecture: 'arm64', variant: 'v8' },
+    { os: 'linux', architecture: 'amd64' },
+  ].forEach((platform) => {
+    it(`should honor a differing selected manifest (${platform.architecture}/${platform.variant || 'default'})`, async () => {
+      process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64/v9';
+      const cached = { ...arm64, Variant: 'v9', Descriptor: { platform } };
+      inspectResults.push(cached, cached);
+      await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('expected linux/arm64/v9');
+      expect(pulls).to.deep.equal(['linux/arm64/v9']);
+    });
+  });
 
   [undefined, arm64].forEach((cached) => {
     it(`should pull and verify amd64 when the tag is ${cached ? 'cached for arm64' : 'absent'}`, async () => {
@@ -126,6 +196,15 @@ describe('restart image platform', () => {
     expect(pulls).to.deep.equal([]);
     expect(stop).to.not.have.been.called();
     expect(start).to.not.have.been.called();
+  });
+
+  it('should refuse an unverified config variant when the matching descriptor omits it', async () => {
+    process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64';
+    const cached = {
+      ...arm64, Variant: '9', Descriptor: { platform: { os: 'linux', architecture: 'arm64' } },
+    };
+    inspectResults.push(cached, cached);
+    await expect(dockerCompose.pullMissingImages(first)).to.be.rejectedWith('no verifiable platform metadata');
   });
 
   it('should refuse an image without metadata confirming a requested non-default variant', async () => {

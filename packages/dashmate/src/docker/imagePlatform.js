@@ -1,6 +1,6 @@
 // Normalize OCI platform components using containerd's architecture aliases
 // and default CPU variants. Missing OS or architecture cannot identify an image.
-export function normalizeImagePlatform(os, architecture, variant = '') {
+function normalizeImagePlatform(os, architecture, variant = '') {
   if (typeof os !== 'string' || !/^[a-z0-9_-]+$/i.test(os)
     || typeof architecture !== 'string' || !/^[a-z0-9_-]+$/i.test(architecture)
     || typeof variant !== 'string' || /[^a-z0-9_-]/i.test(variant)) {
@@ -52,6 +52,25 @@ export function normalizeImagePlatform(os, architecture, variant = '') {
 
   const osName = os.toLowerCase();
   return { os: osName === 'macos' ? 'darwin' : osName, architecture: arch, ...(cpu && { variant: cpu }) };
+}
+
+export function getInspectedImagePlatform(metadata) {
+  const selected = metadata?.Descriptor?.platform;
+  const manifest = normalizeImagePlatform(selected?.os, selected?.architecture, selected?.variant);
+  if (!manifest) {
+    return normalizeImagePlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
+  }
+
+  // A selected manifest can carry the variant missing from the image config.
+  // When it omits the variant, only use the config's variant for the same OS and architecture.
+  if (!selected.variant && metadata.Variant) {
+    const config = normalizeImagePlatform(metadata.Os, metadata.Architecture);
+    if (config?.os === manifest.os && config.architecture === manifest.architecture) {
+      return normalizeImagePlatform(selected.os, selected.architecture, metadata.Variant);
+    }
+  }
+
+  return manifest;
 }
 
 export function parseImagePlatform(value) {

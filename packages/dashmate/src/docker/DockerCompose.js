@@ -9,11 +9,13 @@ import semver from 'semver';
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
 import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
-import { formatImagePlatform, normalizeImagePlatform, parseImagePlatform } from './imagePlatform.js';
+import { formatImagePlatform, getInspectedImagePlatform, parseImagePlatform } from './imagePlatform.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
 import ServiceIsNotRunningError from './errors/ServiceIsNotRunningError.js';
+
+const COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM = '2.14.2';
 
 export default class DockerCompose {
   /**
@@ -42,6 +44,8 @@ export default class DockerCompose {
    * @type {boolean}
    */
   #isDockerSetupVerified = false;
+
+  #composeVersion;
 
   /**
    * @type {Error}
@@ -716,7 +720,14 @@ export default class DockerCompose {
   async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined } = {}) {
     await this.throwErrorIfNotInstalled();
 
-    const platform = parseImagePlatform(process.env.DOCKER_DEFAULT_PLATFORM);
+    const defaultPlatform = process.env.DOCKER_DEFAULT_PLATFORM;
+    if (defaultPlatform && (!this.#composeVersion
+      || semver.lt(this.#composeVersion, COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM))) {
+      throw new Error('To restart, unset DOCKER_DEFAULT_PLATFORM or upgrade Docker Compose '
+        + `to ${COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM} or higher so container creation honors the requested platform.`);
+    }
+
+    const platform = parseImagePlatform(defaultPlatform);
     const configs = Array.isArray(configOrGroup) ? configOrGroup : [configOrGroup];
     let serviceList = configs.flatMap((config) => this.#getServiceList(config));
 
@@ -804,7 +815,7 @@ export default class DockerCompose {
       });
 
       // Engines before API 1.49 ignore the inspect selector.
-      const actual = normalizeImagePlatform(metadata?.Os, metadata?.Architecture, metadata?.Variant);
+      const actual = getInspectedImagePlatform(metadata);
       const target = formatImagePlatform(platform);
       if (!actual) {
         return `has no verifiable platform metadata for ${target}`;
@@ -951,6 +962,7 @@ export default class DockerCompose {
       throw new Error(`Docker Compose V2 is not available in your system. Please follow instructions ${dockerComposeInstallLink}`);
     }
 
+    this.#composeVersion = typeof version === 'string' ? semver.parse(version.trim()) : null;
     if (typeof version !== 'string') {
       if (process.env.DEBUG) {
         // eslint-disable-next-line no-console
@@ -960,7 +972,9 @@ export default class DockerCompose {
       return;
     }
 
-    const parsedVersion = semver.coerce(version);
+    // Keep the permissive minimum-version check for ordinary Compose operations.
+    // Only a complete version from "compose version --short" can confirm feature support.
+    const parsedVersion = this.#composeVersion ?? semver.coerce(version);
 
     if (parsedVersion === null) {
       if (process.env.DEBUG) {
@@ -971,7 +985,7 @@ export default class DockerCompose {
       return;
     }
 
-    if (semver.lt(parsedVersion, DockerCompose.DOCKER_COMPOSE_MIN_VERSION)) {
+    if (parsedVersion.compareMain(DockerCompose.DOCKER_COMPOSE_MIN_VERSION) < 0) {
       throw new Error(`Update Docker Compose to version ${DockerCompose.DOCKER_COMPOSE_MIN_VERSION} or higher. Please follow instructions ${dockerComposeInstallLink}`);
     }
   }
