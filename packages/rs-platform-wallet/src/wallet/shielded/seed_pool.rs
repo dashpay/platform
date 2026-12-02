@@ -158,22 +158,28 @@ impl PlatformWallet {
         // pool is seeded at genesis (DRIVE_SHIELDED_SNAPSHOT); seeding it
         // from a client would burn real value to no purpose.
         if self.network() == key_wallet::Network::Mainnet {
-            return Err(PlatformWalletError::ShieldedBuildError(
-                "shielded_seed_pool_notes is a devnet/testnet utility and is disabled on mainnet \
-                 (Network::Mainnet) — the mainnet shielded pool is seeded at genesis via \
-                 DRIVE_SHIELDED_SNAPSHOT"
-                    .to_string(),
+            return Err(seed_refusal(
+                PlatformWalletError::ShieldedBuildError(
+                    "shielded_seed_pool_notes is a devnet/testnet utility and is disabled on \
+                     mainnet (Network::Mainnet) — the mainnet shielded pool is seeded at genesis \
+                     via DRIVE_SHIELDED_SNAPSHOT"
+                        .to_string(),
+                ),
+                false,
             ));
         }
 
         // The wallet must own this id and have its shielded sub-wallet
         // bound, or there's no default address to send the real notes to.
         if self.wallet_id() != *wallet_id {
-            return Err(PlatformWalletError::ShieldedBuildError(format!(
-                "shielded_seed_pool_notes called with wallet_id {} but this wallet is {}",
-                hex::encode(wallet_id),
-                hex::encode(self.wallet_id())
-            )));
+            return Err(seed_refusal(
+                PlatformWalletError::ShieldedBuildError(format!(
+                    "shielded_seed_pool_notes called with wallet_id {} but this wallet is {}",
+                    hex::encode(wallet_id),
+                    hex::encode(self.wallet_id())
+                )),
+                false,
+            ));
         }
         // Snapshot the starting count so the batch-total estimate is
         // stable for the whole run.
@@ -183,11 +189,15 @@ impl PlatformWallet {
             None,
             fetch_shielded_notes_count(&sdk),
         )
-        .await?
+        .await
+        .map_err(|e| seed_refusal(e, false))?
         .map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "failed to fetch shielded notes count before seeding: {e}"
-            ))
+            seed_refusal(
+                PlatformWalletError::ShieldedBuildError(format!(
+                    "failed to fetch shielded notes count before seeding: {e}"
+                )),
+                false,
+            )
         })?;
 
         let max_batch_actions = max_actions_per_batch(sdk.version());
@@ -218,7 +228,9 @@ impl PlatformWallet {
             None,
             self.seed_pool_recipient(account),
         )
-        .await??;
+        .await
+        .and_then(|recipient| recipient)
+        .map_err(|e| seed_refusal(e, false))?;
 
         // One prover handle for the whole run (zero-sized; shares the
         // process-global cached proving key).
@@ -228,7 +240,9 @@ impl PlatformWallet {
         let mut batches_submitted = 0u64;
 
         while pool_notes_now < target_total_notes {
-            seed_batch_checkpoint(&self.asset_locks.finality_cancel, None, async {}).await?;
+            seed_batch_checkpoint(&self.asset_locks.finality_cancel, None, async {})
+                .await
+                .map_err(|e| seed_refusal(e, batches_submitted > 0))?;
             let remaining = target_total_notes - pool_notes_now;
 
             // Notes this batch adds: 1 real + `dummy_outputs` fillers,
@@ -253,40 +267,29 @@ impl PlatformWallet {
             // real note lands at ~REAL_NOTE_VALUE_CREDITS and the surplus
             // is structurally zero.
             let num_actions = shield_from_asset_lock_num_actions(dummy_outputs);
-            let pool_fee = Self::shield_from_asset_lock_pool_fee(num_actions, self.sdk.version())?;
+            let pool_fee = Self::shield_from_asset_lock_pool_fee(num_actions, self.sdk.version())
+                .map_err(|e| seed_refusal(e, batches_submitted > 0))?;
             let lock_credits = pool_fee
                 .checked_add(REAL_NOTE_VALUE_CREDITS)
                 .ok_or_else(|| {
-                    PlatformWalletError::ShieldedBuildError(
-                        "seed batch lock amount overflowed credits".to_string(),
+                    seed_refusal(
+                        PlatformWalletError::ShieldedBuildError(
+                            "seed batch lock amount overflowed credits".to_string(),
+                        ),
+                        batches_submitted > 0,
                     )
                 })?;
             let amount_duffs = lock_credits.div_ceil(CREDITS_PER_DUFF);
 
-            // Rapid back-to-back batches chain unconfirmed L1 change
-            // outputs; around core's unconfirmed-ancestor depth limit
-            // (~25 chained txs) InstantSend/ChainLock proofs stop
-            // arriving until a core block confirms the chain, and the
-            // funding resolution surfaces `FinalityTimeout`. That's a
-            // transient pacing condition, not a failure — retry the
-            // batch a few times with a pause to let a block land
-            // instead of aborting the whole run.
-            //
-            // The timed-out lock is already broadcast and tracked, so the
-            // retry MUST resume it (`FromExistingAssetLock` with the
-            // outpoint from the error) rather than build a fresh lock:
-            // re-funding from wallet balance would strand the original
-            // lock, burn another UTXO per attempt, and chain the new lock
-            // on top of the very unconfirmed-ancestor depth that caused
-            // the stall.
-            let mut attempt = 0u32;
-            let mut funding = AssetLockFunding::FromWalletBalance {
-                amount_duffs,
-                account_index: funding_account_index,
-            };
-            loop {
-                attempt += 1;
-                let result = {
+            // Retries a finality timeout by resuming the batch's own lock.
+            fund_seed_batch(
+                &self.asset_locks.finality_cancel,
+                batches_submitted,
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs,
+                    account_index: funding_account_index,
+                },
+                |funding| async move {
                     let out_point = match &funding {
                         AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
                             Some(*out_point)
@@ -312,38 +315,14 @@ impl PlatformWallet {
                         dummy_outputs,
                         settings,
                         // Bounded: a ChainLock timeout here is the deliberate
-                        // unconfirmed-ancestor pacing signal this loop retries on.
+                        // unconfirmed-ancestor pacing signal the batch retries on.
                         Some(CL_FALLBACK_TIMEOUT),
                         None,
                     )
                     .await
-                };
-                match result {
-                    Ok(()) => break,
-                    Err(PlatformWalletError::FinalityTimeout(out_point))
-                        if attempt < SEED_BATCH_FINALITY_RETRIES =>
-                    {
-                        tracing::warn!(
-                            batch = batches_submitted,
-                            attempt,
-                            %out_point,
-                            "seed batch finality timed out; pausing for a core block then \
-                             resuming the tracked lock"
-                        );
-                        funding = AssetLockFunding::FromExistingAssetLock {
-                            out_point,
-                            consume_invitation_voucher: false,
-                        };
-                        seed_batch_checkpoint(
-                            &self.asset_locks.finality_cancel,
-                            Some(out_point),
-                            async {},
-                        )
-                        .await?;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
+                },
+            )
+            .await?;
 
             batches_submitted += 1;
 
@@ -356,7 +335,8 @@ impl PlatformWallet {
                 None,
                 fetch_shielded_notes_count(&sdk),
             )
-            .await?
+            .await
+            .map_err(|e| seed_refusal(e, true))?
             .map_err(|e| {
                 PlatformWalletError::ShieldedBuildError(format!(
                     "failed to fetch shielded notes count after seed batch {batches_submitted}: {e}"
@@ -425,6 +405,104 @@ async fn seed_batch_checkpoint<T>(
             }
             read.await
         } => Ok(result),
+    }
+}
+
+/// Fund one seed batch with `fund`, starting from `funding`, and class its
+/// failure for the whole run ([`seed_batch_failure`]).
+///
+/// Rapid back-to-back batches chain unconfirmed L1 change outputs; around
+/// core's unconfirmed-ancestor depth limit (~25 chained txs) InstantSend /
+/// ChainLock proofs stop arriving until a core block confirms the chain, and
+/// the funding resolution surfaces `FinalityTimeout`. That's a transient
+/// pacing condition, not a failure — retry the batch a few times with a pause
+/// to let a block land instead of aborting the whole run.
+///
+/// The timed-out lock is already broadcast and tracked, so the retry MUST
+/// resume it (`FromExistingAssetLock` with the outpoint from the error) rather
+/// than build a fresh lock: re-funding from wallet balance would strand the
+/// original lock, burn another UTXO per attempt, and chain the new lock on top
+/// of the very unconfirmed-ancestor depth that caused the stall. A failure of
+/// that retry follows this batch's own broadcast, so it is classed as
+/// dispatched even in the run's first batch.
+///
+/// Only a timeout that names its lock as held is retried: that class proves
+/// no Platform submission of the batch happened, so the retry is the batch's
+/// first. A timeout that names no held lock (the ChainLock upgrade after an
+/// InstantSend submission that may have reached a node) ends the run, since
+/// the retry would sign and submit a new shield transition for the batch.
+/// The retry pause ends early when `cancel` fires.
+async fn fund_seed_batch<F, Fut>(
+    cancel: &CancellationToken,
+    batches_submitted: u64,
+    mut funding: AssetLockFunding,
+    mut fund: F,
+) -> Result<(), PlatformWalletError>
+where
+    F: FnMut(AssetLockFunding) -> Fut,
+    Fut: std::future::Future<Output = Result<(), PlatformWalletError>>,
+{
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        match fund(funding).await.map_err(|e| {
+            let held_timeout = e
+                .held_asset_lock()
+                .filter(|held| e.instant_lock_timeout() == Some(*held));
+            (held_timeout, e)
+        }) {
+            Ok(()) => return Ok(()),
+            Err((Some(out_point), _)) if attempt < SEED_BATCH_FINALITY_RETRIES => {
+                tracing::warn!(
+                    batch = batches_submitted,
+                    attempt,
+                    %out_point,
+                    "seed batch finality timed out; pausing for a core block then \
+                     resuming the tracked lock"
+                );
+                funding = AssetLockFunding::FromExistingAssetLock {
+                    out_point,
+                    consume_invitation_voucher: false,
+                };
+                seed_batch_checkpoint(cancel, Some(out_point), async {})
+                    .await
+                    .map_err(|e| seed_batch_failure(e, true))?;
+            }
+            // A retry resumes the lock this batch already broadcast, so the
+            // batch dispatched even when the resume is refused.
+            Err((_, e)) => return Err(seed_batch_failure(e, batches_submitted > 0 || attempt > 1)),
+        }
+    }
+}
+
+/// A refusal of the seed run raised before its next batch builds a lock:
+/// `NotSent` while no batch has dispatched, the run's failure after an
+/// earlier batch ([`seed_batch_failure`]).
+fn seed_refusal(error: PlatformWalletError, dispatched: bool) -> PlatformWalletError {
+    if dispatched {
+        seed_batch_failure(error, true)
+    } else {
+        error.before_dispatch()
+    }
+}
+
+/// The error a seed run ends with, classed for the whole run rather than the
+/// last batch alone. `dispatched` says the run already moved Core funds: a
+/// committed batch, or this batch's own lock broadcast (a finality retry that
+/// resumes it). After that a refusal is not `NotSent`.
+///
+/// A held batch lock is not offered for resume either, and becomes
+/// `MaybeSent` with no held lock, keeping its diagnostic: the batch carried
+/// `dummy_outputs` fillers that the generic resume (a single-note shield)
+/// cannot reproduce, so resuming it would not complete the batch the run was
+/// building. The lock stays tracked, so the wallet's resumable-lock list still
+/// lists it.
+fn seed_batch_failure(error: PlatformWalletError, dispatched: bool) -> PlatformWalletError {
+    use crate::PaymentDelivery;
+    match error.payment_delivery() {
+        PaymentDelivery::LockHeld(_) => error.without_held_lock(),
+        PaymentDelivery::NotSent if dispatched => error.after_dispatch(),
+        PaymentDelivery::NotSent | PaymentDelivery::MaybeSent => error,
     }
 }
 
@@ -597,6 +675,177 @@ mod tests {
             std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(actual))))
                 if actual == op));
         assert_eq!(tokio::time::Instant::now(), start);
+    }
+
+    /// A refusal after the run dispatched (a committed batch, or this batch's
+    /// own lock) is not `NotSent`, a held batch lock is not offered for the
+    /// generic resume, and a refusal before any dispatch keeps its own class.
+    #[test]
+    fn should_class_a_seed_failure_for_the_whole_run() {
+        use crate::PaymentDelivery;
+        let refusal = || PlatformWalletError::AssetLockInsufficientFunds {
+            available: 1,
+            required: 2,
+        };
+        let held = || {
+            PlatformWalletError::FinalityTimeout(dashcore::OutPoint::new(
+                dashcore::Txid::from_byte_array([7; 32]),
+                0,
+            ))
+        };
+
+        // A refusal before any batch builds a lock (mainnet gate, wallet id,
+        // starting count, recipient, batch-0 fee) never sent anything.
+        let gate = || PlatformWalletError::ShieldedBuildError("mainnet".to_string());
+        let before_any = seed_refusal(gate(), false);
+        assert_eq!(before_any.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(before_any.to_string(), gate().to_string());
+        let after_a_batch = seed_refusal(gate(), true);
+        assert_eq!(after_a_batch.payment_delivery(), PaymentDelivery::MaybeSent);
+
+        let first = seed_batch_failure(refusal(), false);
+        assert_eq!(first.payment_delivery(), PaymentDelivery::NotSent);
+
+        let after_dispatch = seed_batch_failure(refusal(), true);
+        assert_eq!(
+            after_dispatch.payment_delivery(),
+            PaymentDelivery::MaybeSent
+        );
+        assert!(!after_dispatch.is_retryable());
+        assert_eq!(after_dispatch.to_string(), refusal().to_string());
+
+        // A lock the funded-lock seam named as held, or a bare held lock.
+        let named = || PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: Some(dashcore::OutPoint::new(
+                dashcore::Txid::from_byte_array([8; 32]),
+                1,
+            )),
+            source: Box::new(refusal()),
+        };
+        for dispatched in [false, true] {
+            for error in [
+                seed_batch_failure(held(), dispatched),
+                seed_batch_failure(named(), dispatched),
+            ] {
+                assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+                assert_eq!(error.held_asset_lock(), None);
+            }
+            assert_eq!(
+                seed_batch_failure(named(), dispatched).to_string(),
+                refusal().to_string()
+            );
+        }
+    }
+
+    /// A batch whose own lock timed out is retried by resuming that lock, so
+    /// a refusal of the retry follows a broadcast: even in the run's first
+    /// batch it is not `NotSent`. A first attempt refused before anything was
+    /// broadcast keeps its own class.
+    #[tokio::test(start_paused = true)]
+    async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
+        use crate::PaymentDelivery;
+        let out_point = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0);
+        let refusal = || PlatformWalletError::AssetLockNotTracked(out_point);
+        let first_funding = || AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+        };
+
+        let mut calls = Vec::new();
+        let error = fund_seed_batch(&CancellationToken::new(), 0, first_funding(), |funding| {
+            calls.push(funding);
+            let result = if calls.len() == 1 {
+                Err(PlatformWalletError::FinalityTimeout(out_point))
+            } else {
+                Err(refusal())
+            };
+            async move { result }
+        })
+        .await
+        .expect_err("the resume is refused");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(!error.is_retryable());
+        assert!(matches!(
+            calls.as_slice(),
+            [
+                AssetLockFunding::FromWalletBalance { .. },
+                AssetLockFunding::FromExistingAssetLock { out_point: resumed, .. }
+            ] if *resumed == out_point
+        ));
+
+        let first = fund_seed_batch(&CancellationToken::new(), 0, first_funding(), |_| async {
+            Err(refusal())
+        })
+        .await
+        .expect_err("the first attempt is refused");
+        assert_eq!(first.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    /// Run one batch whose first funding fails with `first` and whose next
+    /// one succeeds; the batch's result and the fundings it was called with.
+    async fn seed_batch_calls(
+        first: PlatformWalletError,
+    ) -> (Result<(), PlatformWalletError>, Vec<AssetLockFunding>) {
+        let mut first = Some(first);
+        let mut calls = Vec::new();
+        let result = fund_seed_batch(
+            &CancellationToken::new(),
+            0,
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 1,
+                account_index: 0,
+            },
+            |funding| {
+                calls.push(funding);
+                let result = first.take().map_or(Ok(()), Err);
+                async move { result }
+            },
+        )
+        .await;
+        (result, calls)
+    }
+
+    fn timed_out(held_lock: Option<dashcore::OutPoint>) -> PlatformWalletError {
+        PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock,
+            source: Box::new(PlatformWalletError::FinalityTimeout(seed_out_point())),
+        }
+    }
+
+    fn seed_out_point() -> dashcore::OutPoint {
+        dashcore::OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0)
+    }
+
+    /// A timeout that names its lock as held, the proof that no Platform
+    /// submission of the batch happened, resumes that lock.
+    #[tokio::test(start_paused = true)]
+    async fn should_resume_a_batch_whose_timeout_holds_its_lock() {
+        let (result, calls) = seed_batch_calls(timed_out(Some(seed_out_point()))).await;
+        result.expect("the resumed batch is submitted");
+        assert!(matches!(
+            calls.as_slice(),
+            [
+                AssetLockFunding::FromWalletBalance { .. },
+                AssetLockFunding::FromExistingAssetLock { out_point: resumed, .. }
+            ] if *resumed == seed_out_point()
+        ));
+    }
+
+    /// A timeout that names no held lock may follow a submission of the
+    /// batch, so the run ends with it instead of signing the batch again: the
+    /// batch fails as possibly sent, keeps the timeout's diagnostic and names
+    /// no lock to resume.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_retry_a_batch_whose_timeout_names_no_held_lock() {
+        let (result, calls) = seed_batch_calls(timed_out(None)).await;
+        let error = result.expect_err("the unresolved batch is not counted as submitted");
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+        assert_eq!(error.instant_lock_timeout(), Some(seed_out_point()));
+        assert_eq!(error.held_asset_lock(), None);
+        assert!(matches!(
+            calls.as_slice(),
+            [AssetLockFunding::FromWalletBalance { .. }]
+        ));
     }
 
     #[test]
