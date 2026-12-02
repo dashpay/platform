@@ -14,8 +14,10 @@
 use crate::identity::accessors::IdentityGettersV0;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use crate::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use crate::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use crate::prelude::TimestampMillis;
+use crate::version::feature_initial_protocol_versions::ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION;
+use crate::version::PlatformVersion;
 
 /// An identity update would disable the last valid authentication key of a security level,
 /// which DIP-11 forbids. Signing-side policy, not a consensus error: Platform would accept the
@@ -54,6 +56,8 @@ pub struct LastAuthenticationKeyError {
 ///   an unbounded key or one with identical bounds. Platform refuses a bound key outside its
 ///   bounds.
 ///
+/// A candidate's key type must also be active in `platform_version`.
+///
 /// `now_ms` is the caller's current time in Unix milliseconds. dpp reads no clock, so `None`
 /// judges conservatively: a key with any `expires_at` does not count as remaining. With
 /// `Some(now)`, a key counts until `now` reaches its `expires_at`. Each of these is stricter
@@ -66,7 +70,9 @@ pub fn check_keys_can_be_disabled(
     add_public_keys: &[IdentityPublicKey],
     disable_public_keys: &[KeyID],
     now_ms: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
 ) -> Result<(), LastAuthenticationKeyError> {
+    let ml_dsa_active = platform_version.protocol_version >= ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION;
     let remaining_valid_keys = || {
         identity
             .public_keys()
@@ -76,6 +82,7 @@ pub fn check_keys_can_be_disabled(
             .filter(|key| {
                 key.purpose() == Purpose::AUTHENTICATION
                     && key.key_type().can_sign_state_transitions()
+                    && (ml_dsa_active || key.key_type() != KeyType::ML_DSA_65)
                     && key.disabled_at().is_none()
                     && key.total_budget().is_none()
                     && is_unexpired(key, now_ms)
@@ -125,11 +132,25 @@ pub(crate) mod tests {
     use crate::identity::identity_public_key::contract_bounds::ContractBounds;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use crate::identity::v0::IdentityV0;
-    use crate::identity::KeyType;
     use platform_value::{BinaryData, Identifier};
     use std::collections::BTreeMap;
 
     const NOW_MS: TimestampMillis = 1_800_000_000_000;
+
+    fn check_at_latest(
+        identity: &Identity,
+        add_public_keys: &[IdentityPublicKey],
+        disable_public_keys: &[KeyID],
+        now_ms: Option<TimestampMillis>,
+    ) -> Result<(), LastAuthenticationKeyError> {
+        check_keys_can_be_disabled(
+            identity,
+            add_public_keys,
+            disable_public_keys,
+            now_ms,
+            PlatformVersion::latest(),
+        )
+    }
 
     pub(crate) fn key(
         id: KeyID,
@@ -188,9 +209,47 @@ pub(crate) mod tests {
         ])
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    fn should_count_an_added_ml_dsa_65_key_only_at_a_supported_protocol_version() {
+        use crate::identity::identity_factory::IdentityFactory;
+        use crate::util::ml_dsa_65;
+        use crate::ProtocolError;
+
+        let mut replacement = key(
+            4,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            KeyType::ML_DSA_65,
+        );
+        replacement.set_data(ml_dsa_65::public_key_from_seed(&[7; 32]).to_vec().into());
+        let update = |version| {
+            IdentityFactory::new(version).create_identity_update_transition(
+                one_key_per_level(),
+                1,
+                Some(vec![(&replacement).into()]),
+                Some(vec![1]),
+            )
+        };
+        let refused = update(ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION - 1);
+        assert!(
+            matches!(
+                refused,
+                Err(ProtocolError::LastAuthenticationKey(
+                    LastAuthenticationKeyError {
+                        key_id: 1,
+                        security_level: SecurityLevel::CRITICAL,
+                    }
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert!(update(ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION).is_ok());
+    }
+
     #[test]
     fn should_refuse_disabling_the_only_critical_key() {
-        let result = check_keys_can_be_disabled(&one_key_per_level(), &[], &[1], Some(NOW_MS));
+        let result = check_at_latest(&one_key_per_level(), &[], &[1], Some(NOW_MS));
         assert_eq!(
             result,
             Err(LastAuthenticationKeyError {
@@ -202,7 +261,7 @@ pub(crate) mod tests {
 
     #[test]
     fn should_refuse_disabling_the_only_master_key_without_adding_one() {
-        let result = check_keys_can_be_disabled(&one_key_per_level(), &[], &[0], Some(NOW_MS));
+        let result = check_at_latest(&one_key_per_level(), &[], &[0], Some(NOW_MS));
         assert_eq!(
             result,
             Err(LastAuthenticationKeyError {
@@ -218,7 +277,7 @@ pub(crate) mod tests {
         // the only HIGH or MEDIUM key disableable.
         for (key_id, security_level) in [(2, SecurityLevel::HIGH), (3, SecurityLevel::MEDIUM)] {
             assert_eq!(
-                check_keys_can_be_disabled(&one_key_per_level(), &[], &[key_id], Some(NOW_MS)),
+                check_at_latest(&one_key_per_level(), &[], &[key_id], Some(NOW_MS)),
                 Err(LastAuthenticationKeyError {
                     key_id,
                     security_level,
@@ -227,7 +286,7 @@ pub(crate) mod tests {
         }
         let second_high = authentication_key(4, SecurityLevel::HIGH);
         assert_eq!(
-            check_keys_can_be_disabled(&one_key_per_level(), &[second_high], &[2], Some(NOW_MS)),
+            check_at_latest(&one_key_per_level(), &[second_high], &[2], Some(NOW_MS)),
             Ok(())
         );
     }
@@ -239,7 +298,7 @@ pub(crate) mod tests {
             authentication_key(0, SecurityLevel::MASTER),
             authentication_key(1, SecurityLevel::CRITICAL),
         ]);
-        assert!(check_keys_can_be_disabled(&identity, &[], &[1], Some(NOW_MS)).is_err());
+        assert!(check_at_latest(&identity, &[], &[1], Some(NOW_MS)).is_err());
     }
 
     #[test]
@@ -262,12 +321,12 @@ pub(crate) mod tests {
                 unsignable.clone(),
             ]);
             assert_eq!(
-                check_keys_can_be_disabled(&held, &[], &[1], Some(NOW_MS)),
+                check_at_latest(&held, &[], &[1], Some(NOW_MS)),
                 refused,
                 "a held {key_type:?} key must not stand in"
             );
             assert_eq!(
-                check_keys_can_be_disabled(&one_key_per_level(), &[unsignable], &[1], Some(NOW_MS)),
+                check_at_latest(&one_key_per_level(), &[unsignable], &[1], Some(NOW_MS)),
                 refused,
                 "an added {key_type:?} key must not stand in"
             );
@@ -278,12 +337,12 @@ pub(crate) mod tests {
     fn should_allow_disabling_a_key_replaced_in_the_same_update() {
         let replacement = authentication_key(4, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&one_key_per_level(), &[replacement], &[1], Some(NOW_MS)),
+            check_at_latest(&one_key_per_level(), &[replacement], &[1], Some(NOW_MS)),
             Ok(())
         );
         let master_replacement = authentication_key(4, SecurityLevel::MASTER);
         assert_eq!(
-            check_keys_can_be_disabled(
+            check_at_latest(
                 &one_key_per_level(),
                 &[master_replacement],
                 &[0],
@@ -300,11 +359,8 @@ pub(crate) mod tests {
             authentication_key(1, SecurityLevel::CRITICAL),
             authentication_key(2, SecurityLevel::CRITICAL),
         ]);
-        assert_eq!(
-            check_keys_can_be_disabled(&identity, &[], &[1], Some(NOW_MS)),
-            Ok(())
-        );
-        assert!(check_keys_can_be_disabled(&identity, &[], &[1, 2], Some(NOW_MS)).is_err());
+        assert_eq!(check_at_latest(&identity, &[], &[1], Some(NOW_MS)), Ok(()));
+        assert!(check_at_latest(&identity, &[], &[1, 2], Some(NOW_MS)).is_err());
     }
 
     #[test]
@@ -319,19 +375,16 @@ pub(crate) mod tests {
             disabled,
             expired,
         ]);
-        assert!(check_keys_can_be_disabled(&identity, &[], &[1], Some(NOW_MS)).is_err());
+        assert!(check_at_latest(&identity, &[], &[1], Some(NOW_MS)).is_err());
 
         let expired_replacement =
             authentication_key(4, SecurityLevel::CRITICAL).with_limits(None, Some(NOW_MS));
-        assert!(
-            check_keys_can_be_disabled(&identity, &[expired_replacement], &[1], Some(NOW_MS))
-                .is_err()
-        );
+        assert!(check_at_latest(&identity, &[expired_replacement], &[1], Some(NOW_MS)).is_err());
 
         let unexpired =
             authentication_key(5, SecurityLevel::CRITICAL).with_limits(None, Some(NOW_MS + 1));
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[unexpired], &[1], Some(NOW_MS)),
+            check_at_latest(&identity, &[unexpired], &[1], Some(NOW_MS)),
             Ok(())
         );
     }
@@ -345,19 +398,17 @@ pub(crate) mod tests {
         let mut identity = one_key_per_level();
         identity.add_public_key(far_future.clone());
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[], &[1], None),
+            check_at_latest(&identity, &[], &[1], None),
             Err(LastAuthenticationKeyError {
                 key_id: 1,
                 security_level: SecurityLevel::CRITICAL,
             })
         );
-        assert!(
-            check_keys_can_be_disabled(&one_key_per_level(), &[far_future], &[1], None).is_err()
-        );
+        assert!(check_at_latest(&one_key_per_level(), &[far_future], &[1], None).is_err());
         // A key without limits counts the same either way.
         let replacement = authentication_key(5, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&one_key_per_level(), &[replacement], &[1], None),
+            check_at_latest(&one_key_per_level(), &[replacement], &[1], None),
             Ok(())
         );
     }
@@ -371,13 +422,13 @@ pub(crate) mod tests {
         identity.add_public_key(budgeted.clone());
         for now_ms in [Some(NOW_MS), None] {
             assert_eq!(
-                check_keys_can_be_disabled(&identity, &[], &[1], now_ms),
+                check_at_latest(&identity, &[], &[1], now_ms),
                 Err(LastAuthenticationKeyError {
                     key_id: 1,
                     security_level: SecurityLevel::CRITICAL,
                 })
             );
-            assert!(check_keys_can_be_disabled(
+            assert!(check_at_latest(
                 &one_key_per_level(),
                 std::slice::from_ref(&budgeted),
                 &[1],
@@ -388,7 +439,7 @@ pub(crate) mod tests {
         // An unbudgeted replacement added in the same update still counts.
         let replacement = authentication_key(5, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[replacement], &[1], Some(NOW_MS)),
+            check_at_latest(&identity, &[replacement], &[1], Some(NOW_MS)),
             Ok(())
         );
     }
@@ -410,15 +461,13 @@ pub(crate) mod tests {
         let mut identity = one_key_per_level();
         identity.add_public_key(bound.clone());
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[], &[1], Some(NOW_MS)),
+            check_at_latest(&identity, &[], &[1], Some(NOW_MS)),
             Err(LastAuthenticationKeyError {
                 key_id: 1,
                 security_level: SecurityLevel::CRITICAL,
             })
         );
-        assert!(
-            check_keys_can_be_disabled(&one_key_per_level(), &[bound], &[1], Some(NOW_MS)).is_err()
-        );
+        assert!(check_at_latest(&one_key_per_level(), &[bound], &[1], Some(NOW_MS)).is_err());
     }
 
     #[test]
@@ -430,17 +479,17 @@ pub(crate) mod tests {
         ]);
         let unbounded = authentication_key(5, SecurityLevel::CRITICAL);
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[unbounded], &[4], Some(NOW_MS)),
+            check_at_latest(&identity, &[unbounded], &[4], Some(NOW_MS)),
             Ok(())
         );
         let same_bounds = bound_to(authentication_key(5, SecurityLevel::CRITICAL), 7);
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[same_bounds], &[4], Some(NOW_MS)),
+            check_at_latest(&identity, &[same_bounds], &[4], Some(NOW_MS)),
             Ok(())
         );
         let other_bounds = bound_to(authentication_key(5, SecurityLevel::CRITICAL), 8);
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[other_bounds], &[4], Some(NOW_MS)),
+            check_at_latest(&identity, &[other_bounds], &[4], Some(NOW_MS)),
             Err(LastAuthenticationKeyError {
                 key_id: 4,
                 security_level: SecurityLevel::CRITICAL,
@@ -466,7 +515,7 @@ pub(crate) mod tests {
             ),
         ]);
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[], &[1, 2, 9], Some(NOW_MS)),
+            check_at_latest(&identity, &[], &[1, 2, 9], Some(NOW_MS)),
             Ok(())
         );
         // A non-authentication key does not keep an authentication level valid.
@@ -475,9 +524,7 @@ pub(crate) mod tests {
             identity.add_public_key(authentication_key(3, SecurityLevel::CRITICAL));
             identity
         };
-        assert!(
-            check_keys_can_be_disabled(&identity_with_critical, &[], &[3], Some(NOW_MS)).is_err()
-        );
+        assert!(check_at_latest(&identity_with_critical, &[], &[3], Some(NOW_MS)).is_err());
     }
 
     #[test]
@@ -491,12 +538,9 @@ pub(crate) mod tests {
         );
         let mut identity = one_key_per_level();
         identity.add_public_key(hash160.clone());
+        assert_eq!(check_at_latest(&identity, &[], &[1], None), Ok(()));
         assert_eq!(
-            check_keys_can_be_disabled(&identity, &[], &[1], None),
-            Ok(())
-        );
-        assert_eq!(
-            check_keys_can_be_disabled(&one_key_per_level(), &[hash160], &[1], None),
+            check_at_latest(&one_key_per_level(), &[hash160], &[1], None),
             Ok(())
         );
     }

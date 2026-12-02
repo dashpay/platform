@@ -270,6 +270,7 @@ impl IdentityFactory {
             &added_keys,
             public_key_ids_to_disable.as_deref().unwrap_or_default(),
             None,
+            PlatformVersion::get(self.protocol_version)?,
         )?;
 
         let mut identity_update_transition = IdentityUpdateTransitionV0::default();

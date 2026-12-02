@@ -11,8 +11,8 @@ use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 
 impl Sdk {
-    /// Reserve the identity nonce for an update of `identity` that adds `add_public_keys` and
-    /// disables `disable_public_keys`. An update that would disable the last valid
+    /// Reserve the identity nonce for an update of `identity` that adds `new_keys` and
+    /// disables `disable_key_ids`. An update that would disable the last valid
     /// authentication key of a security level (DIP-11, [`check_keys_can_be_disabled`]) is
     /// refused first and reserves no nonce, so the nonce cache does not advance for an update
     /// that is never broadcast.
@@ -24,11 +24,11 @@ impl Sdk {
     pub async fn identity_update_nonce(
         &self,
         identity: &Identity,
-        add_public_keys: &[IdentityPublicKey],
-        disable_public_keys: &[KeyID],
+        new_keys: &[IdentityPublicKey],
+        disable_key_ids: &[KeyID],
         settings: Option<PutSettings>,
     ) -> Result<IdentityNonce, Error> {
-        check_keys_can_be_disabled(identity, add_public_keys, disable_public_keys, None)
+        check_keys_can_be_disabled(identity, new_keys, disable_key_ids, None, self.version())
             .map_err(ProtocolError::from)?;
         self.get_identity_nonce(identity.id(), true, settings).await
     }

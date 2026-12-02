@@ -51,7 +51,7 @@ impl IdentityUpdateTransitionMethodsV0 for IdentityUpdateTransitionV0 {
         nonce: IdentityNonce,
         user_fee_increase: UserFeeIncrease,
         signer: &S,
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
         // DIP-11 signing-side policy, checked before anything is signed. This is an in-place edit
@@ -59,7 +59,13 @@ impl IdentityUpdateTransitionMethodsV0 for IdentityUpdateTransitionV0 {
         // them: only clients build transitions here (no Drive or drive-abci code path calls this
         // builder), and a request the rule accepts yields the same transition as before. dpp
         // reads no clock, so a key with any expiry does not count as remaining (`None`).
-        check_keys_can_be_disabled(identity, &add_public_keys, &disable_public_keys, None)?;
+        check_keys_can_be_disabled(
+            identity,
+            &add_public_keys,
+            &disable_public_keys,
+            None,
+            platform_version,
+        )?;
 
         let add_public_keys_in_creation = add_public_keys
             .iter()
