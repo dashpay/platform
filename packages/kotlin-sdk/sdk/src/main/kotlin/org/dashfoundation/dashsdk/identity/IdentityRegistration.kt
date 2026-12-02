@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.identity
 
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opWithCleanupOnCancellation
 
@@ -7,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.handbackFailure as nativeHandbackFailure
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.ContestedDpnsNamesNativeResult
 import org.dashfoundation.dashsdk.ffi.IdentityNative
@@ -77,6 +79,7 @@ class IdentityRegistration internal constructor(
         ManagedIdentityLookupNativeCall(TokensNative::getManagedIdentity),
     private val cachedContestedDpnsNative: CachedContestedDpnsNativeCall =
         CachedContestedDpnsNativeCall(TokensNative::managedIdentityContestedDpnsNames),
+    private val handbackFailure: (String, Throwable) -> DashSdkError = ::nativeHandbackFailure,
 ) {
 
     /** One canonical network sync followed by one fresh cached snapshot. */
@@ -187,13 +190,17 @@ class IdentityRegistration internal constructor(
             destroyManagedIdentity,
         )
         managed.use {
-            check(native.managedIdentityHandle != 0L) {
-                "native registration returned a null managed-identity handle"
+            // The registration already went through: a result Kotlin
+            // cannot read carries Rust's handback class.
+            readingPaidOutput("the registered identity", handbackFailure) {
+                check(native.managedIdentityHandle != 0L) {
+                    "native registration returned a null managed-identity handle"
+                }
+                check(native.identityId.size == 32) {
+                    "native registration returned ${native.identityId.size}-byte identity id"
+                }
+                native.identityId.copyOf()
             }
-            check(native.identityId.size == 32) {
-                "native registration returned ${native.identityId.size}-byte identity id"
-            }
-            native.identityId.copyOf()
         }
     }
 
@@ -252,13 +259,17 @@ class IdentityRegistration internal constructor(
             destroyManagedIdentity,
         )
         managed.use {
-            check(native.managedIdentityHandle != 0L) {
-                "native reclaim returned a null managed-identity handle"
+            // The registration already went through: a result Kotlin
+            // cannot read carries Rust's handback class.
+            readingPaidOutput("the registered identity", handbackFailure) {
+                check(native.managedIdentityHandle != 0L) {
+                    "native reclaim returned a null managed-identity handle"
+                }
+                check(native.identityId.size == 32) {
+                    "native reclaim returned ${native.identityId.size}-byte identity id"
+                }
+                native.identityId.copyOf()
             }
-            check(native.identityId.size == 32) {
-                "native reclaim returned ${native.identityId.size}-byte identity id"
-            }
-            native.identityId.copyOf()
         }
     }
 
@@ -315,13 +326,17 @@ class IdentityRegistration internal constructor(
             destroyManagedIdentity,
         )
         managed.use {
-            check(native.managedIdentityHandle != 0L) {
-                "native claim returned a null managed-identity handle"
+            // The registration already went through: a result Kotlin
+            // cannot read carries Rust's handback class.
+            readingPaidOutput("the registered identity", handbackFailure) {
+                check(native.managedIdentityHandle != 0L) {
+                    "native claim returned a null managed-identity handle"
+                }
+                check(native.identityId.size == 32) {
+                    "native claim returned ${native.identityId.size}-byte identity id"
+                }
+                native.identityId.copyOf()
             }
-            check(native.identityId.size == 32) {
-                "native claim returned ${native.identityId.size}-byte identity id"
-            }
-            native.identityId.copyOf()
         }
     }
 

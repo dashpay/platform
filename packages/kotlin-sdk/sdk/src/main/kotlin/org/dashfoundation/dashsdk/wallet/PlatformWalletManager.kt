@@ -23,6 +23,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
@@ -2731,7 +2732,11 @@ class PlatformWalletManager(
                 signerHandle,
             )
         }
-        decodeShieldedCreatePayload(packed)
+        // The identity create already went through: a payload Kotlin cannot
+        // read carries Rust's handback class.
+        readingPaidOutput("the shielded identity create result") {
+            decodeShieldedCreatePayload(packed)
+        }
     }
 
     /**
