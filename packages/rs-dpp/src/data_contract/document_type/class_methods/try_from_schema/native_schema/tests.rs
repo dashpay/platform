@@ -13,7 +13,10 @@ use crate::consensus::codes::ErrorWithCode;
 use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::accessors::v1::DataContractV1Getters;
-use crate::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
+use crate::data_contract::config::moderation::{
+    ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
+    ModerationAbility, DEFAULT_ELECTION_WINDOW_SECONDS,
+};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
@@ -1537,9 +1540,188 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ]
     }));
 
+    // And the aggregate and moderator keywords no written document type declares
+    let named = |name: &str| {
+        written
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("expected a written document type {name}"))
+    };
+    // Each kind of history kept on its own, so that one flag is not read for another
+    cases.extend(
+        [
+            "keepsTransferHistory",
+            "keepsPurchaseHistory",
+            "keepsPricingHistory",
+        ]
+        .map(|keyword| {
+            changed(named("profile"), keyword, |target| {
+                for other in [
+                    "keepsTransferHistory",
+                    "keepsPurchaseHistory",
+                    "keepsPricingHistory",
+                ] {
+                    target["schema"][other] = json!(other == keyword);
+                }
+            })
+        }),
+    );
+    cases.extend([
+        changed(named("summed"), "counted over a range", |target| {
+            target["schema"]["rangeCountable"] = json!(true);
+        }),
+        changed(named("summed"), "averaged", |target| {
+            let schema = target["schema"]
+                .as_object_mut()
+                .expect("expected a schema object");
+            for keyword in ["documentsCountable", "documentsSummable", "rangeSummable"] {
+                schema.remove(keyword);
+            }
+            schema.insert("documentsAverageable".to_string(), json!("amount"));
+            schema.insert("rangeAverageable".to_string(), json!(true));
+        }),
+        changed(named("profile"), "private", |target| {
+            target["schema"] = json!({
+                "type": "object",
+                "private": { "entrySize": 704 },
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "properties": {
+                    "accountReference": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4_294_967_295u64,
+                        "position": 0,
+                    },
+                    "encryptedPublicKey": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 96,
+                        "maxItems": 96,
+                        "position": 1,
+                    },
+                },
+                "required": ["accountReference", "encryptedPublicKey"],
+                "additionalProperties": false,
+            });
+        }),
+        changed(named("profile"), "an object two down", |target| {
+            let next = target["schema"]["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            target["schema"]["properties"]["deep"] = json!({
+                "type": "object",
+                "properties": {
+                    "inner": {
+                        "type": "object",
+                        "properties": {
+                            "leaf": { "type": "string", "maxLength": 10, "position": 0 },
+                            "other": { "type": "string", "maxLength": 10, "position": 1 },
+                        },
+                        "required": ["leaf"],
+                        "additionalProperties": false,
+                        "position": 0,
+                    },
+                },
+                "required": ["inner"],
+                "additionalProperties": false,
+                "position": next,
+            });
+        }),
+        changed(named("constrained"), "two conditions", |target| {
+            target["schema"]["immutable"] = json!([
+                { "property": "text", "when": { "absent": "locked" } },
+                { "property": "price", "when": { "present": "locked" } },
+            ]);
+        }),
+        changed(named("fees"), "every action priced", |target| {
+            target["schema"]["documentsMutable"] = json!(true);
+            target["schema"]["canBeDeleted"] = json!(true);
+            target["schema"]["transferable"] = json!(1);
+            target["schema"]["tradeMode"] = json!(1);
+            target["schema"]["actionFees"] = json!({
+                "pricing": "fixed",
+                "create": { "owner": 1 },
+                "replace": { "owner": 2 },
+                "delete": { "owner": 3 },
+                "transfer": { "owner": 4 },
+                "update_price": { "owner": 5 },
+                "purchase": { "owner": 6 },
+            });
+            let cost = |amount: u64, paid_by: u64, optional: bool| {
+                json!({
+                    "contractId": vec![7; 32],
+                    "tokenPosition": amount,
+                    "amount": amount * 10,
+                    "gasFeesPaidBy": paid_by,
+                    "optional": optional,
+                })
+            };
+            target["schema"]["tokenCost"] = json!({
+                "create": cost(1, 0, false),
+                "replace": cost(2, 1, false),
+                "delete": cost(3, 2, false),
+                "transfer": cost(4, 0, true),
+                "update_price": cost(5, 1, false),
+                "purchase": cost(6, 2, true),
+            });
+        }),
+        changed(named("moderated"), "keeping no record", |target| {
+            let abilities = target["schema"]["moderatorAbilities"]
+                .as_object_mut()
+                .expect("expected the abilities");
+            abilities.remove("deleteKeepsFields");
+            abilities.insert("deleteKeepsRecord".to_string(), json!(false));
+        }),
+        changed(named("moderated"), "refunding the owner", |target| {
+            target["schema"]["moderatorAbilities"]["deleteRefundsOwner"] = json!(true);
+        }),
+        {
+            // A settled deletion names the leader of an elected team
+            let mut settled = changed(named("moderated"), "settled", |target| {
+                target["schema"]["moderatorAbilities"]["deleteSettled"] = json!({ "leader": true });
+                target["schema"]["required"] = json!(["$createdAt", "$updatedAt"]);
+            });
+            settled.config = DataContractConfig::default_for_version(PlatformVersion::latest())
+                .expect("expected a default config")
+                .with_moderation(Some(ContractModerationConfig {
+                    banlist: true,
+                    suspensions: false,
+                    moderators: ContractModerators::Elected(Box::new(ElectedModerators {
+                        join_window: DEFAULT_ELECTION_WINDOW_SECONDS,
+                        vote_window: DEFAULT_ELECTION_WINDOW_SECONDS,
+                        challenge_cool_down: None,
+                        election_delay: None,
+                        max_added_moderators: 0,
+                        moderated_document_types: BTreeMap::from([(
+                            "moderated".to_string(),
+                            BTreeSet::from([ModerationAbility::DeleteDocuments]),
+                        )]),
+                        interim: InterimModerators::ContractOwner,
+                        owner_protected: false,
+                    })),
+                    warnings: false,
+                }));
+            settled
+        },
+        changed(named("moderated"), "changing a field", |target| {
+            target["schema"]["moderatorAbilities"]["changeFields"] = json!(["deleted"]);
+        }),
+    ]);
+
+    // A private type with a keyword it may not declare is refused both ways
+    let private = cases
+        .iter()
+        .find(|case| case.origin.ends_with("(private)"))
+        .expect("expected the private document type")
+        .clone();
+    cases.push(changed(&private, "with a security level", |target| {
+        target["schema"]["signatureSecurityLevelRequirement"] = json!(2);
+    }));
+
     // The keywords read from the definition's typed fields, and whether a case declares one
     type Declares = fn(&JsonValue) -> bool;
-    let typed: [(&str, Declares); 5] = [
+    let typed: Vec<(&str, Declares)> = vec![
         ("indexOnly", |schema| schema["indexOnly"] == json!(true)),
         ("entryPayload", |schema| schema["entryPayload"].is_array()),
         ("ttl", |schema| schema["ttl"].is_u64()),
@@ -1547,8 +1729,209 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ("canBeDeleted: onlyWhenConsumed", |schema| {
             schema["canBeDeleted"] == json!("onlyWhenConsumed")
         }),
+        ("documentsCountable", |schema| {
+            schema["documentsCountable"] == json!(true)
+        }),
+        ("rangeCountable", |schema| {
+            schema["rangeCountable"] == json!(true)
+        }),
+        ("documentsSummable", |schema| {
+            schema["documentsSummable"].is_string()
+        }),
+        ("rangeSummable", |schema| {
+            schema["rangeSummable"] == json!(true)
+        }),
+        ("documentsAverageable", |schema| {
+            schema["documentsAverageable"].is_string()
+        }),
+        ("rangeAverageable", |schema| {
+            schema["rangeAverageable"] == json!(true)
+        }),
+        ("moderatorAbilities.delete", |schema| {
+            schema["moderatorAbilities"]["delete"] == json!(true)
+        }),
+        ("moderatorAbilities.deleteWithin", |schema| {
+            schema["moderatorAbilities"]["deleteWithin"].is_u64()
+        }),
+        // Said to be `false`: left out, a deletion keeps a record
+        ("moderatorAbilities.deleteKeepsRecord", |schema| {
+            schema["moderatorAbilities"]["deleteKeepsRecord"] == json!(false)
+        }),
+        ("moderatorAbilities.deleteRefundsOwner", |schema| {
+            schema["moderatorAbilities"]["deleteRefundsOwner"].is_boolean()
+        }),
+        ("moderatorAbilities.deleteSettled", |schema| {
+            schema["moderatorAbilities"]["deleteSettled"].is_object()
+        }),
+        ("moderatorAbilities.deleteKeepsFields", |schema| {
+            schema["moderatorAbilities"]["deleteKeepsFields"].is_array()
+        }),
+        ("moderatorAbilities.changeFields", |schema| {
+            schema["moderatorAbilities"]["changeFields"].is_array()
+        }),
+        ("immutable, by name", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(JsonValue::is_string))
+        }),
+        ("immutable, with a condition", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(JsonValue::is_object))
+        }),
+        ("immutable, with two conditions", |schema| {
+            schema["immutable"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().filter(|entry| entry.is_object()).count() > 1)
+        }),
+        ("actionFees, every action", |schema| {
+            schema["actionFees"]
+                .as_object()
+                .is_some_and(|fees| fees.len() == 7)
+        }),
+        ("actionFees.pricing", |schema| {
+            schema["actionFees"]["pricing"] == json!("fixed")
+        }),
+        ("actionFees, an owner's part", |schema| {
+            schema["actionFees"]
+                .as_object()
+                .is_some_and(|fees| fees.values().any(|fee| fee["owner"].is_u64()))
+        }),
+        ("actionFees, the moderators' part", |schema| {
+            schema["actionFees"]
+                .as_object()
+                .is_some_and(|fees| fees.values().any(|fee| fee["moderators"].is_u64()))
+        }),
+        ("documentsKeepHistory", |schema| {
+            schema["documentsKeepHistory"] == json!(true)
+        }),
+        ("keepsTransferHistory alone", |schema| {
+            schema["keepsTransferHistory"] == json!(true)
+                && schema["keepsPurchaseHistory"] == json!(false)
+                && schema["keepsPricingHistory"] == json!(false)
+        }),
+        ("keepsPurchaseHistory alone", |schema| {
+            schema["keepsPurchaseHistory"] == json!(true)
+                && schema["keepsTransferHistory"] == json!(false)
+                && schema["keepsPricingHistory"] == json!(false)
+        }),
+        ("keepsPricingHistory alone", |schema| {
+            schema["keepsPricingHistory"] == json!(true)
+                && schema["keepsTransferHistory"] == json!(false)
+                && schema["keepsPurchaseHistory"] == json!(false)
+        }),
+        ("documentsMutable: true", |schema| {
+            schema["documentsMutable"] == json!(true)
+        }),
+        ("documentsMutable: false", |schema| {
+            schema["documentsMutable"] == json!(false)
+        }),
+        ("canBeDeleted: true", |schema| {
+            schema["canBeDeleted"] == json!(true)
+        }),
+        ("canBeDeleted: false", |schema| {
+            schema["canBeDeleted"] == json!(false)
+        }),
+        ("transferable", |schema| schema["transferable"] == json!(1)),
+        ("tradeMode", |schema| schema["tradeMode"] == json!(1)),
+        ("creationRestrictionMode", |schema| {
+            schema["creationRestrictionMode"]
+                .as_u64()
+                .is_some_and(|mode| mode > 0)
+        }),
+        ("signatureSecurityLevelRequirement", |schema| {
+            schema["signatureSecurityLevelRequirement"]
+                .as_u64()
+                .is_some_and(|level| level != 2)
+        }),
+        ("requiresIdentityEncryptionBoundedKey", |schema| {
+            schema["requiresIdentityEncryptionBoundedKey"].is_u64()
+        }),
+        ("requiresIdentityDecryptionBoundedKey", |schema| {
+            schema["requiresIdentityDecryptionBoundedKey"].is_u64()
+        }),
+        ("tokenCost, in another contract's token", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.values().any(|cost| cost["contractId"].is_array()))
+        }),
+        ("tokenCost, in a token of the contract", |schema| {
+            schema["tokenCost"].as_object().is_some_and(|costs| {
+                costs
+                    .values()
+                    .any(|cost| cost.is_object() && cost.get("contractId").is_none())
+            })
+        }),
+        ("tokenCost, burnt", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.values().any(|cost| cost["effect"] == json!(1)))
+        }),
+        ("tokenCost.gasFeesPaidBy", |schema| {
+            schema["tokenCost"].as_object().is_some_and(|costs| {
+                costs
+                    .values()
+                    .any(|cost| cost["gasFeesPaidBy"].as_u64().is_some_and(|by| by > 0))
+            })
+        }),
+        ("tokenCost.optional", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.values().any(|cost| cost["optional"] == json!(true)))
+        }),
+        ("tokenCost, every action", |schema| {
+            schema["tokenCost"]
+                .as_object()
+                .is_some_and(|costs| costs.len() == 6)
+        }),
+        ("private", |schema| schema["private"]["entrySize"].is_u64()),
+        ("required", |schema| {
+            schema["required"]
+                .as_array()
+                .is_some_and(|required| !required.is_empty())
+        }),
+        ("required, of an object's members", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["required"]
+                        .as_array()
+                        .is_some_and(|required| !required.is_empty())
+                })
+            })
+        }),
+        ("required, two objects down", |schema| {
+            schema["properties"].as_object().is_some_and(|properties| {
+                properties.values().any(|property| {
+                    property["properties"].as_object().is_some_and(|members| {
+                        members.values().any(|member| {
+                            member["required"]
+                                .as_array()
+                                .is_some_and(|required| !required.is_empty())
+                        })
+                    })
+                })
+            })
+        }),
+        ("transient", |schema| {
+            schema["transient"]
+                .as_array()
+                .is_some_and(|transient| !transient.is_empty())
+        }),
+        (
+            "properties declared out of the order of their positions",
+            |schema| {
+                schema["properties"].as_object().is_some_and(|properties| {
+                    let positions: Vec<u64> = properties
+                        .values()
+                        .filter_map(|property| property["position"].as_u64())
+                        .collect();
+                    positions.len() == properties.len()
+                        && positions.windows(2).any(|pair| pair[0] > pair[1])
+                })
+            },
+        ),
     ];
-    let mut declared_and_built = [0usize; 5];
+    let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);
     let mut differences = Vec::new();
     for case in &cases {
@@ -1584,12 +1967,16 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     );
     // Enough build for the comparison to mean something, and each typed keyword is among them
     assert!(built > written.len() + 300, "{built} of {read}");
-    for (count, (keyword, _)) in declared_and_built.iter().zip(&typed) {
-        assert!(
-            *count > 0,
-            "no document type that builds declares `{keyword}`"
-        );
-    }
+    let never_built: Vec<&str> = declared_and_built
+        .iter()
+        .zip(&typed)
+        .filter(|(count, _)| **count == 0)
+        .map(|(_, (keyword, _))| *keyword)
+        .collect();
+    assert!(
+        never_built.is_empty(),
+        "no document type that builds declares {never_built:?}"
+    );
 }
 
 /// A document schema with a value at every keyword that takes one of a few names or codes.
