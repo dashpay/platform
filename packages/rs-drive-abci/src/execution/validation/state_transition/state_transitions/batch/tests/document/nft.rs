@@ -2290,6 +2290,455 @@ mod nft_tests {
         assert_eq!(consensus_error.to_string(), "Document transition action on document type: card identity trying to purchase a document that is already owned by the purchaser is not supported");
     }
 
+    /// Transferring a listed document to its own owner is how the owner takes it off sale:
+    /// the transfer action removes `$price` and keeps the owner. Mainnet runs protocol
+    /// version 14, so the scenario is pinned there as well as on the latest version.
+    #[tokio::test]
+    async fn test_document_set_price_then_transfer_to_owner_clears_price() {
+        run_document_set_price_then_transfer_to_owner_at_protocol_version(
+            PlatformVersion::latest().protocol_version,
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase.json",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_document_set_price_then_transfer_to_owner_clears_price_protocol_version_14() {
+        run_document_set_price_then_transfer_to_owner_at_protocol_version(
+            14,
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase.json",
+        )
+        .await;
+    }
+
+    /// With a unique index that includes $ownerId, a transfer to the owner is refused: the
+    /// transfer's uniqueness check always treats the owner as changed, so it does not let the
+    /// document match itself and reports it as a duplicate of itself. The document stays
+    /// listed. Pinned so a change to this behaviour is deliberate.
+    #[tokio::test]
+    async fn test_document_set_price_then_transfer_to_owner_with_unique_owner_index_is_refused() {
+        run_document_set_price_then_transfer_to_owner_at_protocol_version(
+            PlatformVersion::latest().protocol_version,
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase-unique-creator-id-with-owner-id-index.json",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_document_set_price_then_transfer_to_owner_with_unique_owner_index_is_refused_protocol_version_14(
+    ) {
+        run_document_set_price_then_transfer_to_owner_at_protocol_version(
+            14,
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase-unique-creator-id-with-owner-id-index.json",
+        )
+        .await;
+    }
+
+    async fn run_document_set_price_then_transfer_to_owner_at_protocol_version(
+        protocol_version: dpp::version::ProtocolVersion,
+        card_game_path: &str,
+    ) {
+        let platform_version = PlatformVersion::get(protocol_version)
+            .expect("expected platform version for the requested protocol_version");
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(protocol_version)
+            .build_with_mock_rpc()
+            .set_initial_state_structure();
+
+        let contract = json_document_to_contract(card_game_path, true, platform_version)
+            .expect("expected to get data contract");
+
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply contract successfully");
+
+        let mut rng = StdRng::seed_from_u64(433);
+
+        let platform_state = platform.state.load();
+
+        let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.5));
+
+        let (purchaser, purchaser_signer, purchaser_key) =
+            setup_identity(&mut platform, 450, dash_to_credits!(1.0));
+
+        let card_document_type = contract
+            .document_type_for_name("card")
+            .expect("expected a card document type");
+
+        assert_eq!(card_document_type.trade_mode(), TradeMode::DirectPurchase);
+
+        let has_unique_owner_index = card_document_type.indexes().values().any(|index| {
+            index.unique
+                && index
+                    .properties
+                    .iter()
+                    .any(|property| property.name == "$ownerId")
+        });
+
+        let entropy = Bytes32::random_with_rng(&mut rng);
+
+        let mut document = card_document_type
+            .random_document_with_identifier_and_entropy(
+                &mut rng,
+                identity.id(),
+                entropy,
+                DocumentFieldFillType::DoNotFillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version,
+            )
+            .expect("expected a random document");
+        document
+            .set_id_for_creation(card_document_type, &entropy.0, 2, platform_version)
+            .expect("expected to set the document id");
+
+        document.set("attack", 4.into());
+        document.set("defense", 7.into());
+
+        let documents_batch_create_transition =
+            BatchTransition::new_document_creation_transition_from_document(
+                document.clone(),
+                card_document_type,
+                entropy.0,
+                &key,
+                2,
+                0,
+                None,
+                &signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expect to create documents batch transition");
+
+        let documents_batch_create_serialized_transition = documents_batch_create_transition
+            .serialize_to_bytes()
+            .expect("expected documents batch serialized state transition");
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &vec![documents_batch_create_serialized_transition],
+                &platform_state,
+                &BlockInfo::default(),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process state transition");
+
+        assert_eq!(processing_result.valid_count(), 1);
+
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit transaction");
+
+        // List the document for sale
+
+        document.set_revision(Some(2));
+
+        let documents_batch_update_price_transition =
+            BatchTransition::new_document_update_price_transition_from_document(
+                document.clone(),
+                card_document_type,
+                dash_to_credits!(0.1),
+                &key,
+                3,
+                0,
+                None,
+                &signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expect to create documents batch transition for the update price");
+
+        let documents_batch_update_price_serialized_transition =
+            documents_batch_update_price_transition
+                .serialize_to_bytes()
+                .expect("expected documents batch serialized state transition");
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &vec![documents_batch_update_price_serialized_transition],
+                &platform_state,
+                &BlockInfo::default_with_time(50000000),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process state transition");
+
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit transaction");
+
+        assert_eq!(processing_result.invalid_paid_count(), 0);
+
+        assert_eq!(processing_result.invalid_unpaid_count(), 0);
+
+        assert_eq!(processing_result.valid_count(), 1);
+
+        let owner_documents_sql_string =
+            format!("select * from card where $ownerId == '{}'", identity.id());
+
+        let query_owner_documents = DriveDocumentQuery::from_sql_expr(
+            owner_documents_sql_string.as_str(),
+            &contract,
+            Some(&platform.config.drive),
+            platform_version,
+        )
+        .expect("expected document query");
+
+        let purchaser_documents_sql_string =
+            format!("select * from card where $ownerId == '{}'", purchaser.id());
+
+        let query_purchaser_documents = DriveDocumentQuery::from_sql_expr(
+            purchaser_documents_sql_string.as_str(),
+            &contract,
+            Some(&platform.config.drive),
+            platform_version,
+        )
+        .expect("expected document query");
+
+        let query_owner_results = platform
+            .drive
+            .query_documents(query_owner_documents.clone(), None, false, None, None)
+            .expect("expected query result");
+
+        let mut listed_document = query_owner_results.documents_owned().remove(0);
+
+        let price: Option<Credits> = listed_document
+            .properties()
+            .get_optional_integer("$price")
+            .expect("expected to get back price");
+
+        assert_eq!(price, Some(dash_to_credits!(0.1)));
+
+        let transferred_at_before = listed_document.transferred_at();
+
+        // Transfer the document to its own owner to take it off sale
+
+        let transfer_time_ms = 60000000;
+
+        assert_ne!(transferred_at_before, Some(transfer_time_ms));
+
+        listed_document.set_revision(Some(3));
+
+        let documents_batch_transfer_transition =
+            BatchTransition::new_document_transfer_transition_from_document(
+                listed_document,
+                card_document_type,
+                identity.id(),
+                &key,
+                4,
+                0,
+                None,
+                &signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expect to create documents batch transition for transfer");
+
+        let documents_batch_transfer_serialized_transition = documents_batch_transfer_transition
+            .serialize_to_bytes()
+            .expect("expected documents batch serialized state transition");
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &vec![documents_batch_transfer_serialized_transition],
+                &platform_state,
+                &BlockInfo::default_with_time(transfer_time_ms),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process state transition");
+
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit transaction");
+
+        if has_unique_owner_index {
+            assert_eq!(processing_result.invalid_paid_count(), 1);
+
+            let result = processing_result.into_execution_results().remove(0);
+
+            let StateTransitionExecutionResult::PaidConsensusError {
+                error: consensus_error,
+                ..
+            } = result
+            else {
+                panic!("expected a paid consensus error");
+            };
+            assert_matches!(
+                consensus_error,
+                ConsensusError::StateError(StateError::DuplicateUniqueIndexError(_))
+            );
+
+            // The refused transfer left the document listed
+
+            let query_owner_results = platform
+                .drive
+                .query_documents(query_owner_documents, None, false, None, None)
+                .expect("expected query result");
+
+            let document = query_owner_results.documents_owned().remove(0);
+
+            assert_eq!(document.owner_id(), identity.id());
+
+            let price: Option<Credits> = document
+                .properties()
+                .get_optional_integer("$price")
+                .expect("expected to get back price");
+
+            assert_eq!(price, Some(dash_to_credits!(0.1)));
+
+            assert_eq!(document.revision(), Some(2));
+
+            return;
+        }
+
+        assert_eq!(
+            processing_result.invalid_paid_count(),
+            0,
+            "PROTOCOL_VERSION_{}: transfer to owner must not be refused: {:?}",
+            protocol_version,
+            processing_result.execution_results(),
+        );
+
+        assert_eq!(processing_result.invalid_unpaid_count(), 0);
+
+        assert_eq!(processing_result.valid_count(), 1);
+
+        let query_owner_results = platform
+            .drive
+            .query_documents(query_owner_documents.clone(), None, false, None, None)
+            .expect("expected query result");
+
+        assert_eq!(query_owner_results.documents().len(), 1);
+
+        let mut document = query_owner_results.documents_owned().remove(0);
+
+        assert_eq!(document.owner_id(), identity.id());
+
+        let price: Option<Credits> = document
+            .properties()
+            .get_optional_integer("$price")
+            .expect("expected to get back price");
+
+        assert_eq!(price, None);
+
+        assert_eq!(document.revision(), Some(3));
+
+        assert_eq!(document.transferred_at(), Some(transfer_time_ms));
+
+        // Another identity can no longer buy it
+
+        document.set_revision(Some(4));
+
+        let documents_batch_purchase_transition =
+            BatchTransition::new_document_purchase_transition_from_document(
+                document.clone(),
+                card_document_type,
+                purchaser.id(),
+                dash_to_credits!(0.1), // the price it was listed at
+                &purchaser_key,
+                1, // 1 because the purchaser has never done anything
+                0,
+                None,
+                &purchaser_signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expect to create documents batch transition for the purchase");
+
+        let documents_batch_purchase_serialized_transition = documents_batch_purchase_transition
+            .serialize_to_bytes()
+            .expect("expected documents batch serialized state transition");
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &vec![documents_batch_purchase_serialized_transition],
+                &platform_state,
+                &BlockInfo::default_with_time(transfer_time_ms + 1000),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process state transition");
+
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit transaction");
+
+        assert_eq!(processing_result.invalid_paid_count(), 1);
+
+        let result = processing_result.into_execution_results().remove(0);
+
+        let StateTransitionExecutionResult::PaidConsensusError {
+            error: consensus_error,
+            ..
+        } = result
+        else {
+            panic!("expected a paid consensus error");
+        };
+        assert_eq!(
+            consensus_error.to_string(),
+            format!("{} document not for sale", document.id())
+        );
+
+        let query_owner_results = platform
+            .drive
+            .query_documents(query_owner_documents, None, false, None, None)
+            .expect("expected query result");
+
+        let query_purchaser_results = platform
+            .drive
+            .query_documents(query_purchaser_documents, None, false, None, None)
+            .expect("expected query result");
+
+        assert_eq!(query_owner_results.documents().len(), 1);
+
+        assert_eq!(query_purchaser_results.documents().len(), 0);
+    }
+
     /// Helper for the paired Purchase-then-buy-back test. Same scenario at
     /// PROTOCOL_VERSION_11 (legacy bump-only fee) and PROTOCOL_VERSION_12+
     /// (bump emission active for every per-tx failure). Both versions land
