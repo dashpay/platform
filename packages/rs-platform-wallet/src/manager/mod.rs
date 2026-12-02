@@ -2889,8 +2889,9 @@ mod tests {
     async fn should_not_restart_background_shielded_sync_into_a_sealed_gate() {
         let mgr = make_manager();
         let sync = &mgr.shielded_sync_manager;
-        let stop_intents = sync.stop_intents();
         assert!(sync.quiesce_sealed_within(Duration::from_secs(1)).await);
+        // Sampled after the sealing stop, so only the seal can refuse the restart.
+        let stop_intents = sync.stop_intents();
 
         Arc::clone(sync).restart_unless_stopped_since(stop_intents);
 
