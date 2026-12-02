@@ -95,6 +95,8 @@ use super::native_schema;
 use super::typed_keywords;
 use super::typed_properties;
 use super::typed_properties::TypedSource;
+#[cfg(feature = "validation")]
+use super::typed_schema_check;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -873,6 +875,16 @@ fn check_document_type_schema(
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
+    // A definition is checked as one, with the rules this check makes of the schema it writes
+    // back to
+    if let Some(definition) = ctx.definition {
+        return typed_schema_check::check_document_type_definition(
+            ctx.name,
+            definition,
+            ctx.definitions,
+            ctx.platform_version,
+        );
+    }
     match ctx
         .platform_version
         .dpp
