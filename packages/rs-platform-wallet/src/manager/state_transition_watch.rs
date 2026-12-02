@@ -4,8 +4,9 @@
 //! The DashPay and platform address coordinators poll on timers (15 s by default). While one
 //! of them runs, this watch keeps one state transition subscription open on what it syncs:
 //! - contact requests sent to any identity a wallet tracks, for the DashPay coordinator. Its
-//!   passes already ask nodes for exactly these requests, so the stream tells a node nothing
-//!   new;
+//!   passes already ask nodes for these requests, one identity at a time. The stream asks for
+//!   every watched identity in one request, so each node it streams from (two by default) also
+//!   sees which identities this manager watches together;
 //! - only when [`StateTransitionWatch::set_stream_platform_addresses`] turns it on, every
 //!   wallet's platform addresses, for the platform address coordinator. Off by default: see
 //!   there for what it reveals.
@@ -48,6 +49,7 @@ use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
 use dash_sdk::platform::subscriptions::SubscriptionEvent;
 use dash_sdk::Sdk;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::PlatformWalletError;
@@ -201,6 +203,9 @@ pub struct StateTransitionWatch {
     streaming: AtomicBool,
     /// Whether the wallets' platform addresses are streamed.
     stream_addresses: AtomicBool,
+    /// Told when `stream_addresses` changes, so a subscription opened or running with the
+    /// old setting is dropped before another request goes out.
+    stream_addresses_changed: Notify,
 }
 
 impl StateTransitionWatch {
@@ -219,6 +224,7 @@ impl StateTransitionWatch {
             registry,
             streaming: AtomicBool::new(false),
             stream_addresses: AtomicBool::new(false),
+            stream_addresses_changed: Notify::new(),
         });
         // Started with the first coordinator it covers. The hook holds the watch weakly, as the
         // watch holds the coordinators.
@@ -245,20 +251,26 @@ impl StateTransitionWatch {
     }
 
     /// Stream the wallets' platform addresses too, so platform address sync runs on a match
-    /// and polls only as a backstop. Off by default; taken up within 15 seconds.
+    /// and polls only as a backstop. Off by default. A change is taken up at once: a
+    /// subscription being opened or running with the old setting is dropped, and the next
+    /// request is built with the new one.
     ///
     /// **What it reveals:** the subscription names every address a wallet has derived, used or
-    /// not, to each node it streams from (two by default), for as long as it runs. Platform
-    /// address sync on its own reads balances in chunks of the address tree that hide each
-    /// address among others, and names an address only when it spends from it. Turn this on
-    /// only where faster balance updates are worth that.
+    /// not, in one request to each node it streams from (two by default), for as long as it
+    /// runs. Platform address sync on its own reads balances in chunks of the address tree
+    /// that hide each address among others, and names an address only when it spends from it.
+    /// Turn this on only where faster balance updates are worth that.
     ///
     /// **What it does not show at once:** a transition that failed is never delivered, though
-    /// one spending from an address still takes its fee from it. Only a transition signed with
-    /// the address's key can, so this wallet's own or another holding the same keys; the
-    /// backstop pass shows it within two minutes.
+    /// it can still change an address's balance. One spending from the address takes its fee
+    /// from it, which only a transition signed with the address's key can do: this wallet's
+    /// own, or another holding the same keys. A failed identity creation from the shielded pool
+    /// credits the fallback address it names. The backstop pass shows either within the
+    /// backstop interval: two minutes, or the coordinator's interval when that is longer.
     pub fn set_stream_platform_addresses(&self, enabled: bool) {
-        self.stream_addresses.store(enabled, Ordering::Release);
+        if self.stream_addresses.swap(enabled, Ordering::AcqRel) != enabled {
+            self.stream_addresses_changed.notify_one();
+        }
     }
 
     /// Whether the wallets' platform addresses are streamed; see
@@ -362,9 +374,10 @@ impl StateTransitionWatch {
         // watched changed, a live start otherwise.
         let mut resume_from = None;
         loop {
-            let watched = self.watched().await;
-            let filters = watched.filters();
-            if filters.is_empty() {
+            let mut watched = self.watched().await;
+            // What goes on the wire: a kind left out stays out however it changes.
+            let sent = watched.filters();
+            if sent.is_empty() {
                 self.set_streamed(&none);
                 resume_from = None;
                 if waited_out(cancel, RECHECK_INTERVAL).await {
@@ -372,7 +385,7 @@ impl StateTransitionWatch {
                 }
                 continue;
             }
-            let (filters, wakes): (Vec<_>, Vec<_>) = filters.into_iter().unzip();
+            let (filters, wakes): (Vec<_>, Vec<_>) = sent.iter().cloned().unzip();
             let covered: BTreeSet<Covered> = wakes.iter().copied().collect();
             // The node's word on which filters a transition matched is not proved: matches are
             // checked against the same filters here, resolved as a node resolves them.
@@ -388,15 +401,23 @@ impl StateTransitionWatch {
                     continue;
                 }
             };
+            let from = resume_from.take();
+            // Biased, so a changed setting is seen before the open is polled again: the open
+            // sends nothing more once dropped, retries on other nodes included.
             let subscribed = tokio::select! {
+                biased;
                 _ = cancel.cancelled() => return,
-                subscribed = self.sdk.subscribe_to_state_transitions(filters, resume_from.take(), None) => subscribed,
-            };
-            let mut subscription = match subscribed {
-                Ok(subscription) => {
-                    delay = FIRST_RESUBSCRIBE_DELAY;
-                    subscription
+                _ = self.stream_addresses_changed.notified() => {
+                    self.set_streamed(&none);
+                    resume_from = from;
+                    continue;
                 }
+                subscribed = self.sdk.subscribe_to_state_transitions(filters, from, None) => subscribed,
+            };
+            // The backoff starts again once the subscription delivers, not when it opens: an
+            // open can come back with its first stream still failing.
+            let mut subscription = match subscribed {
+                Ok(subscription) => subscription,
                 Err(error) => {
                     tracing::debug!(%error, "cannot subscribe to state transitions; polling");
                     self.set_streamed(&none);
@@ -410,28 +431,43 @@ impl StateTransitionWatch {
             let start = tokio::time::Instant::now() + RECHECK_INTERVAL;
             let mut recheck = tokio::time::interval_at(start, RECHECK_INTERVAL);
             loop {
+                // Biased for the same reason: a reconnect inside `next()` would send the old
+                // filters to another node.
                 tokio::select! {
+                    biased;
                     _ = cancel.cancelled() => return,
+                    _ = self.stream_addresses_changed.notified() => {
+                        self.set_streamed(&none);
+                        resume_from = Some(subscription.resume_height());
+                        break;
+                    }
                     _ = recheck.tick() => {
-                        if self.watched().await != watched {
-                            // What the old subscription did not watch may have changed before
-                            // the new one starts: a pass now reads it.
-                            self.set_streamed(&none);
-                            resume_from = Some(subscription.resume_height());
-                            break;
+                        let now = self.watched().await;
+                        if now != watched {
+                            if now.filters() != sent {
+                                // What the old subscription did not watch may have changed
+                                // before the new one starts: a pass now reads it.
+                                self.set_streamed(&none);
+                                resume_from = Some(subscription.resume_height());
+                                break;
+                            }
+                            watched = now;
                         }
                     }
                     event = subscription.next() => match event {
                         Ok(SubscriptionEvent::StateTransition(event)) => {
                             self.set_streamed(&covered);
+                            delay = FIRST_RESUBSCRIBE_DELAY;
                             let platform_version = PlatformVersion::get(event.protocol_version)
                                 .unwrap_or_else(|_| self.sdk.version());
                             for kind in woken(&resolved, &wakes, &event.state_transition, platform_version) {
                                 self.trigger(kind).wake();
                             }
                         }
-                        Ok(SubscriptionEvent::Checkpoint { .. }) => self.set_streamed(&covered),
-                        Ok(SubscriptionEvent::Resumed) => self.set_streamed(&covered),
+                        Ok(SubscriptionEvent::Checkpoint { .. } | SubscriptionEvent::Resumed) => {
+                            self.set_streamed(&covered);
+                            delay = FIRST_RESUBSCRIBE_DELAY;
+                        }
                         Ok(SubscriptionEvent::Interrupted) => {
                             tracing::debug!("state transition stream interrupted; polling");
                             self.set_streamed(&none);
@@ -661,6 +697,51 @@ mod tests {
         let filters = watched.filters();
         assert_eq!(kinds(&filters), [Covered::DashPay, Covered::DashPay]);
         assert!(fits(&filters));
+    }
+
+    /// Addresses left out for the request size can change without changing what is sent, so
+    /// the subscription is kept: only a change to the filters sent replaces it.
+    #[test]
+    fn should_send_the_same_filters_when_only_left_out_addresses_change() {
+        let identities: BTreeSet<Identifier> = (0..2400u32)
+            .map(|n| {
+                let mut id = [0u8; 32];
+                id[..4].copy_from_slice(&n.to_be_bytes());
+                Identifier::from(id)
+            })
+            .collect();
+        let before = Watched {
+            addresses: addresses(14 * MAX_ADDRESSES_PER_FILTER),
+            identities: identities.clone(),
+        };
+        let after = Watched {
+            addresses: addresses(14 * MAX_ADDRESSES_PER_FILTER + 1),
+            identities,
+        };
+        assert_ne!(before, after);
+        assert_eq!(before.filters(), after.filters());
+    }
+
+    /// Turning address streaming on or off tells the running watch at once, so it drops a
+    /// subscription built with the old setting; setting it to what it is tells nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_tell_the_watch_when_address_streaming_changes() {
+        let (manager, _) = test_platform_wallet_manager().await;
+        let watch = manager.state_transition_watch();
+        let told = || {
+            tokio::time::timeout(
+                Duration::from_millis(50),
+                watch.stream_addresses_changed.notified(),
+            )
+        };
+
+        watch.set_stream_platform_addresses(false);
+        assert!(told().await.is_err(), "unchanged");
+        watch.set_stream_platform_addresses(true);
+        assert!(told().await.is_ok(), "turned on");
+        watch.set_stream_platform_addresses(false);
+        assert!(told().await.is_ok(), "turned off");
+        let _ = manager.shutdown().await;
     }
 
     /// A contact request creating a document for `recipient`, signed by another identity.
