@@ -74,6 +74,16 @@
 //! way. Once 8 nodes in a row are
 //! passed over, the subscription ends, and the app catches up from a proved read.
 //!
+//! A subscription that cannot stream says so rather than retrying in silence: once every
+//! source has failed 3 attempts in a row ([`SubscriptionConfig::interrupted_after_failures`]),
+//! its opens failing or refused, or its streams breaking, with nothing valid sent in between,
+//! it gives [`SubscriptionEvent::Interrupted`], and [`SubscriptionEvent::Resumed`] once a
+//! source sends something valid again. It keeps reconnecting in between, as long as it is read. An
+//! app that also reads the state it watches with proved queries can prefer the subscription
+//! and fall back to those reads: poll them on a timer while the subscription is interrupted,
+//! and let its matches trigger them otherwise. What was committed while it was interrupted is
+//! delivered after it resumes, as its streams resume from the place to resume from.
+//!
 //! ```no_run
 //! use dash_sdk::dash_platform_queries::subscriptions::{DocumentFilter, StateTransitionFilter};
 //! use dash_sdk::dpp::prelude::Identifier;
@@ -95,6 +105,8 @@
 //!             SubscriptionEvent::Checkpoint { block_height } => {
 //!                 let _resume_after_restart_from = block_height + 1; // persist this
 //!             }
+//!             SubscriptionEvent::Interrupted => println!("not streaming: poll instead"),
+//!             SubscriptionEvent::Resumed => println!("streaming again"),
 //!         }
 //!     }
 //! }
@@ -192,6 +204,11 @@ pub struct SubscriptionConfig {
     /// node operator what the subscription watches together. With 1, the filters still go to
     /// each node a reconnect lands on. Default: 2.
     pub sources: usize,
+    /// Failed attempts in a row, on every source, before the subscription gives
+    /// [`SubscriptionEvent::Interrupted`]: an open that fails or is refused, or a stream that
+    /// breaks, is one, and a stream that sends something valid starts the count again. At
+    /// least 1. Default: 3, about 3 seconds of reconnects when nodes answer at once.
+    pub interrupted_after_failures: u32,
 }
 
 impl Default for SubscriptionConfig {
@@ -201,6 +218,7 @@ impl Default for SubscriptionConfig {
             idle_timeout: Duration::from_secs(60),
             max_backoff: Duration::from_secs(30),
             sources: 2,
+            interrupted_after_failures: 3,
         }
     }
 }
@@ -242,6 +260,14 @@ pub enum SubscriptionEvent {
         /// The highest fully scanned height.
         block_height: u64,
     },
+    /// Every source failed [`SubscriptionConfig::interrupted_after_failures`] attempts in a
+    /// row: its opens failed or were refused, or its streams broke, with nothing valid sent in
+    /// between. Nothing comes until [`SubscriptionEvent::Resumed`], and the subscription keeps
+    /// reconnecting as long as it is read. Read what it watches another way meanwhile.
+    Interrupted,
+    /// A source sent something valid after [`SubscriptionEvent::Interrupted`]. What was
+    /// committed in between follows, as streams resume from the place to resume from.
+    Resumed,
 }
 
 /// The messages of one stream.
@@ -382,6 +408,13 @@ pub struct StateTransitionSubscription {
     turn: usize,
     /// Why the subscription ended, once it has.
     terminated: Option<String>,
+    /// Failed attempts in a row, on every source, that interrupt the subscription.
+    interrupted_after: u32,
+    /// Whether [`SubscriptionEvent::Interrupted`] was given last, not
+    /// [`SubscriptionEvent::Resumed`].
+    interrupted: bool,
+    /// The event a source gave with the change that resumed the subscription, given next.
+    pending: Option<SubscriptionEvent>,
 }
 
 /// One stream of a subscription at a time, from one node at a time: it opens, verifies and
@@ -427,6 +460,9 @@ struct Source {
     /// Of those, the ones dropped since a node was passed over, at this place to resume from.
     /// Keeping a stream does not reset it: only the place moving does.
     shared_opens_dropped_since_refused: u32,
+    /// Opens that failed or were refused, and streams that broke, since a stream last sent
+    /// something valid.
+    failures_in_a_row: u32,
 }
 
 /// Notices a stream that sent nothing for a whole window, with one timer however many messages
@@ -544,6 +580,7 @@ impl StateTransitionSubscription {
         start: u64,
     ) -> Self {
         let count = config.sources.clamp(1, MAX_SOURCES);
+        let interrupted_after = config.interrupted_after_failures.max(1);
         let nodes: NodesInUse = Arc::new(Mutex::new(vec![SourceNode::default(); count]));
         let sources = (0..count)
             .map(|slot| {
@@ -565,15 +602,19 @@ impl StateTransitionSubscription {
             given_order: VecDeque::new(),
             turn: 0,
             terminated: None,
+            interrupted_after,
+            interrupted: false,
+            pending: None,
         }
     }
 
-    /// The next matching transition or checkpoint, from whichever source has one. Cancel-safe.
-    /// Broken streams are resumed without limit; an error means the subscription cannot
-    /// continue (the request was refused, a transition this SDK cannot decode was delivered,
-    /// the context provider cannot give the key of the quorum that signed a block, or node
-    /// after node was passed over), and every later call fails too. What every source had in
-    /// progress is dropped then, its streams and any quorum key fetch included.
+    /// The next matching transition or checkpoint, from whichever source has one, or the
+    /// news that streaming was interrupted or resumed. Cancel-safe. Broken streams are resumed
+    /// without limit; an error means the subscription cannot continue (the request was
+    /// refused, a transition this SDK cannot decode was delivered, the context provider cannot
+    /// give the key of the quorum that signed a block, or node after node was passed over),
+    /// and every later call fails too. What every source had in progress is dropped then, its
+    /// streams and any quorum key fetch included.
     pub async fn next(&mut self) -> Result<SubscriptionEvent, Error> {
         if let Some(reason) = &self.terminated {
             return Err(Error::Cancelled(format!(
@@ -581,6 +622,14 @@ impl StateTransitionSubscription {
             )));
         }
         loop {
+            if let Some(event) = self.pending.take() {
+                return Ok(event);
+            }
+            // Failures made outside a read, the first open of the subscription's, may already
+            // interrupt it: say so before waiting for the next attempt.
+            if let Some(change) = self.streaming_change() {
+                return Ok(change);
+            }
             // Each source is polled first in turn. A source replaying history almost always
             // has a message ready, and one polled after it every time would go unread until
             // its node dropped it for not reading.
@@ -589,7 +638,7 @@ impl StateTransitionSubscription {
                 let mut reads: Vec<_> = self
                     .sources
                     .iter_mut()
-                    .map(|source| Box::pin(source.next()))
+                    .map(|source| Box::pin(source.read()))
                     .collect();
                 let first = self.turn % reads.len().max(1);
                 reads.rotate_left(first);
@@ -597,7 +646,14 @@ impl StateTransitionSubscription {
             };
             match read {
                 Ok(event) => {
-                    if let Some(event) = self.merge(event) {
+                    let event = event.and_then(|event| self.merge(event));
+                    // News of streaming goes first: a source that resumes the subscription
+                    // does it with the message that carries its event.
+                    if let Some(change) = self.streaming_change() {
+                        self.pending = event;
+                        return Ok(change);
+                    }
+                    if let Some(event) = event {
                         return Ok(event);
                     }
                 }
@@ -678,7 +734,29 @@ impl StateTransitionSubscription {
                     block_height: lowest,
                 })
             }
+            // Sources give neither: the subscription tells them from the sources' failures.
+            SubscriptionEvent::Interrupted | SubscriptionEvent::Resumed => None,
         }
+    }
+
+    /// [`SubscriptionEvent::Interrupted`] once every source has failed
+    /// [`SubscriptionConfig::interrupted_after_failures`] attempts in a row, and
+    /// [`SubscriptionEvent::Resumed`] once one of them sends something valid again.
+    fn streaming_change(&mut self) -> Option<SubscriptionEvent> {
+        let interrupted = self
+            .sources
+            .iter()
+            .all(|source| source.failures_in_a_row >= self.interrupted_after);
+        if interrupted == self.interrupted {
+            return None;
+        }
+        self.interrupted = interrupted;
+        Some(if interrupted {
+            tracing::debug!("state transition subscription interrupted: no source can stream");
+            SubscriptionEvent::Interrupted
+        } else {
+            SubscriptionEvent::Resumed
+        })
     }
 }
 
@@ -721,26 +799,32 @@ impl Source {
             nodes,
             shared_node_opens: 0,
             shared_opens_dropped_since_refused: 0,
+            failures_in_a_row: 0,
         }
     }
 
-    /// The next matching transition or checkpoint of this source. Cancel-safe. Broken streams
-    /// are resumed without limit; an error means the source cannot continue, and every later
-    /// call fails too.
-    async fn next(&mut self) -> Result<SubscriptionEvent, Error> {
+    /// Read one message of this source, or open its stream: the event it gives, if any.
+    /// Cancel-safe. Broken streams are resumed without limit; an error means the source cannot
+    /// continue, and every later call fails too.
+    async fn read(&mut self) -> Result<Option<SubscriptionEvent>, Error> {
         if let Some(reason) = &self.terminated {
             return Err(Error::Cancelled(format!(
                 "the subscription ended: {reason}"
             )));
         }
+        let read = self.step().await;
+        if let Err(error) = &read {
+            self.stop(error.to_string());
+        }
+        read
+    }
+
+    /// The next matching transition or checkpoint of this source, as [`Self::read`] gives them.
+    #[cfg(test)]
+    async fn next(&mut self) -> Result<SubscriptionEvent, Error> {
         loop {
-            match self.step().await {
-                Ok(Some(event)) => return Ok(event),
-                Ok(None) => {}
-                Err(error) => {
-                    self.stop(error.to_string());
-                    return Err(error);
-                }
+            if let Some(event) = self.read().await? {
+                return Ok(event);
             }
         }
     }
@@ -898,6 +982,7 @@ impl Source {
         if stream.opened.elapsed() >= self.config.idle_timeout {
             self.retry_delay = FIRST_RETRY_DELAY;
         }
+        self.failures_in_a_row = self.failures_in_a_row.saturating_add(1);
         tracing::debug!(%cause, "state transition stream broke; resuming");
         self.schedule_retry();
         Ok(None)
@@ -964,6 +1049,7 @@ impl Source {
                 if !transient {
                     return Err(Error::from(error.inner));
                 }
+                self.failures_in_a_row = self.failures_in_a_row.saturating_add(1);
                 tracing::debug!(error = %error.inner, "cannot reopen the state transition stream; retrying");
                 self.schedule_retry();
                 Ok(())
@@ -1033,7 +1119,7 @@ impl Source {
             Some(Version::V0(response)) => response.responses,
             None => None,
         };
-        match responses {
+        let taken = match responses {
             Some(Responses::Checkpoint(checkpoint)) => {
                 self.accept_checkpoint(checkpoint.block_height)
             }
@@ -1044,7 +1130,12 @@ impl Source {
             }
             Some(Responses::StateTransition(matched)) => take_transition(matched, proved).map(Some),
             None => Err(node_fault("unknown response kind").into()),
+        };
+        // The stream sent something valid: it works, whether or not the message gives an event.
+        if taken.is_ok() {
+            self.failures_in_a_row = 0;
         }
+        taken
     }
 
     /// Take a checkpoint at `block_height`. The place to resume from only moves up: a stream
@@ -1872,8 +1963,125 @@ mod tests {
             Ok(SubscriptionEvent::StateTransition(event)) => {
                 format!("transition {}", event.block_height)
             }
+            Ok(SubscriptionEvent::Interrupted) => "interrupted".to_string(),
+            Ok(SubscriptionEvent::Resumed) => "resumed".to_string(),
             Err(error) => format!("error: {error}"),
         }
+    }
+
+    /// A refusal to open that the subscription retries.
+    fn unavailable() -> Open {
+        Err(Status::unavailable("node down"))
+    }
+
+    /// Once every source has failed three opens in a row, the app is told streaming was
+    /// interrupted, and once one opens, that it resumed, before what that stream gives.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_an_interruption_once_every_source_failed_and_its_end() {
+        let mut answers: Vec<Open> = (0..6).map(|_| unavailable()).collect();
+        answers.push(Ok((silent(vec![checkpoint(41)]), node_at(1))));
+        answers.push(Ok((silent(vec![checkpoint(41)]), node_at(2))));
+        let (mut subscription, recorded) = merged_with(2, 42, answers);
+        assert_eq!(events(&mut subscription, 1).await, ["interrupted"]);
+        assert_eq!(opens(&recorded).len(), 6, "three failed opens per source");
+        assert_eq!(
+            events(&mut subscription, 2).await,
+            ["resumed", "checkpoint 41"]
+        );
+        assert!(quiet(&mut subscription).await);
+    }
+
+    /// A source that cannot stream does not interrupt the subscription while another one
+    /// streams: the app keeps getting what that one gives.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_report_an_interruption_while_a_source_streams() {
+        let mut answers: Vec<Open> = vec![Ok((silent(vec![checkpoint(41)]), node_at(1)))];
+        answers.extend((0..4).map(|_| unavailable()));
+        let (mut subscription, recorded) = merged_with(2, 42, answers);
+        assert_eq!(events(&mut subscription, 1).await, ["checkpoint 41"]);
+        assert!(quiet(&mut subscription).await);
+        assert!(
+            opens(&recorded).len() >= 4,
+            "the other source failed three opens in a row meanwhile"
+        );
+    }
+
+    /// When the subscription's first open already failed as many times as interrupt it, the
+    /// first read says so at once, without waiting for the retry.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_an_interruption_the_first_open_already_reached() {
+        let recorded = Opens::default();
+        let open = opener(Duration::ZERO, vec![unavailable()], recorded.clone());
+        let config = SubscriptionConfig {
+            sources: 1,
+            interrupted_after_failures: 1,
+            ..Default::default()
+        };
+        let mut subscription =
+            StateTransitionSubscription::new(verifying_sdk(), filters(), config, open, 42);
+        subscription.sources[0]
+            .reopen()
+            .await
+            .expect("a transient failure is retried");
+        let started = tokio::time::Instant::now();
+        assert_eq!(events(&mut subscription, 1).await, ["interrupted"]);
+        assert_eq!(started.elapsed(), Duration::ZERO, "no retry was waited for");
+        assert_eq!(opens(&recorded).len(), 1);
+    }
+
+    /// Opening again because the stream landed on a node another source reads from is a
+    /// choice, not a failure: it does not count toward an interruption, however often.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_count_opens_dropped_on_a_taken_node_as_failures() {
+        let taken = SourceNode {
+            now: Some(node_at(1)),
+            served: true,
+        };
+        let nodes = Arc::new(Mutex::new(vec![SourceNode::default(), taken]));
+        let answers = (0..=MAX_SHARED_NODE_OPENS)
+            .map(|_| Ok((silent(vec![checkpoint(41)]), node_at(1))))
+            .collect();
+        let open = opener(Duration::ZERO, answers, Opens::default());
+        let mut source = Source::new(
+            verifying_sdk(),
+            filters(),
+            SubscriptionConfig::default(),
+            open,
+            42,
+            (0, nodes),
+        );
+        for _ in 0..MAX_SHARED_NODE_OPENS {
+            source.reopen().await.expect("opened");
+            assert!(source.stream.is_none(), "dropped: the node is taken");
+            assert_eq!(source.failures_in_a_row, 0);
+        }
+        source.reopen().await.expect("opened");
+        assert!(source.stream.is_some(), "shared after the tries ran out");
+        assert_eq!(source.failures_in_a_row, 0);
+    }
+
+    /// A valid message that gives the app nothing, a checkpoint below the place to resume from,
+    /// still shows the stream works: the count of failures starts again.
+    #[tokio::test(start_paused = true)]
+    async fn should_restart_the_failure_count_on_a_valid_message_that_gives_nothing() {
+        let (mut source, _) = subscription(42, silent(vec![checkpoint(30)]), vec![]);
+        source.failures_in_a_row = 2;
+        assert!(matches!(source.read().await, Ok(None)));
+        assert_eq!(source.failures_in_a_row, 0);
+        assert_eq!(source.resume_height(), 42, "the place to resume from stays");
+    }
+
+    /// A stream that ends before it sends anything is a failed attempt too: a node that accepts
+    /// every stream and drops it at once interrupts the subscription as a refusal would.
+    #[tokio::test(start_paused = true)]
+    async fn should_count_a_stream_that_ends_before_sending_anything_as_a_failure() {
+        let mut opens: Vec<Open> = (0..3).map(|_| Ok((ending(vec![]), node_at(1)))).collect();
+        opens.push(Ok((silent(vec![checkpoint(41)]), node_at(1))));
+        let (mut subscription, _) = merged_with(1, 42, opens);
+        assert_eq!(
+            events(&mut subscription, 3).await,
+            ["interrupted", "resumed", "checkpoint 41"]
+        );
     }
 
     /// The next `count` events of `subscription`, said short.
