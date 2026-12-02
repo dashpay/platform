@@ -977,6 +977,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// failed step's diagnostic: the variants named above are then its
     /// [`dispatched_source`](PlatformWalletError::dispatched_source). An entry
     /// refusal (the lock not tracked, already consumed) keeps its own class.
+    /// A cancelled resume names the lock only when it is known to be
+    /// resumable; when Platform reported it consumed, or its consumption is
+    /// unknown, the cancellation is `MaybeSent` instead.
     pub async fn resume_asset_lock(
         &self,
         out_point: &OutPoint,
