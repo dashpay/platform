@@ -1,8 +1,10 @@
 //! Generation 0 of building a document type from its definition, for protocol version 16.
 //!
-//! The document type a definition builds is the one its schema builds through generation 4 of
-//! the schema parser, the generation protocol version 16 registers schemas with. This
-//! generation reaches that by sections: what it reads from the definition's typed fields it
+//! The document type a definition builds is the one its schema builds through the generation of
+//! the schema parser the protocol version registers schemas with, the `try_from_schema` slot of
+//! its tables: generation 4, or generation 5, which also reads `permissions`. Any other is an
+//! internal error, so the two entry points can not build one definition into two document
+//! types. This generation reaches that by sections: what it reads from the definition's typed fields it
 //! hands to the stages that apply it, and what it does not read yet it reads from the schema
 //! the definition writes back, with the parser. Each section moved from the second kind to the
 //! first is held to the parser by the tests beside this module, which build every document
@@ -25,8 +27,8 @@
 //!
 //! Still read from the written-back schema: each property itself (its type, its bounds and
 //! what it refers to, is generated from or is encrypted for), the indexes, `ownerRefersTo` and `creatorRefersTo`, and the rules (`propertyConstraints`,
-//! `deleteConstraints`, `retractedWhen`); the schema check of registration and the validator
-//! of documents are built from it too.
+//! `deleteConstraints`, `retractedWhen`), and, through generation 5, `permissions`; the schema
+//! check of registration and the validator of documents are built from it too.
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -64,20 +66,47 @@ impl DocumentType {
             .map(|definitions| definitions.to_schema_defs(platform_version))
             .transpose()
             .map_err(refusal_of_the_contract)?;
-        DocumentType::try_from_definition_through_generation_4(
-            data_contract_id,
-            data_contract_system_version,
-            contract_config_version,
-            name,
-            definition_v0,
-            schema,
-            schema_defs.as_ref(),
-            token_configurations,
-            data_contact_config,
-            full_validation,
-            validation_operations,
-            platform_version,
-        )
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema
+        {
+            4 => DocumentType::try_from_definition_through_generation_4(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition_v0,
+                schema,
+                schema_defs.as_ref(),
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
+            5 => DocumentType::try_from_definition_through_generation_5(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition_v0,
+                schema,
+                schema_defs.as_ref(),
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::try_from_definition_v0 (try_from_schema)".to_string(),
+                known_versions: vec![4, 5],
+                received: version,
+            }),
+        }
     }
 }
 
