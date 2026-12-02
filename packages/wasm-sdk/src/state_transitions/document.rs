@@ -884,6 +884,12 @@ impl WasmSdk {
 const DOCUMENT_TRANSFER_OPTIONS_TS: &'static str = r#"
 /**
  * Options for transferring a document to another identity.
+ *
+ * Every transfer clears the document's price. Transferring a document to its
+ * current owner keeps the owner and only clears the price, which takes a
+ * listed document off sale. Platform refuses that transfer with a
+ * duplicate unique index error when the document type has a unique index
+ * that includes `$ownerId`.
  */
 export interface DocumentTransferOptions {
   /**
@@ -906,6 +912,7 @@ export interface DocumentTransferOptions {
 
   /**
    * The new owner's identity ID.
+   * Pass the current owner's ID to keep the owner and clear the price.
    */
   recipientId: Identifier;
 
@@ -952,6 +959,12 @@ extern "C" {
 impl WasmSdk {
     /// Transfer a document to another identity.
     ///
+    /// Every transfer clears the document's price. Transferring a document to its
+    /// current owner keeps the owner and only clears the price, which takes a
+    /// listed document off sale. Platform refuses that transfer with a
+    /// duplicate unique index error when the document type has a unique index
+    /// that includes `$ownerId`.
+    ///
     /// This method handles the complete document transfer flow:
     /// 1. Fetches the data contract from Platform
     /// 2. Creates and signs the document transfer transition
@@ -973,19 +986,11 @@ impl WasmSdk {
 
         // Get metadata from document
         let contract_id: Identifier = document_wasm.data_contract_id().into();
-        let owner_id: Identifier = document.owner_id();
         let document_type_name = document_wasm.document_type_name();
 
         // Extract recipient ID from options
         let recipient_id: Identifier =
             IdentifierWasm::try_from_options(&options, "recipientId")?.into();
-
-        // Validate not transferring to self
-        if owner_id == recipient_id {
-            return Err(WasmSdkError::invalid_argument(
-                "Cannot transfer document to yourself",
-            ));
-        }
 
         // Extract identity key from options
         let identity_key_wasm = IdentityPublicKeyWasm::try_from_options(&options, "identityKey")?;
@@ -1204,7 +1209,8 @@ export interface DocumentSetPriceOptions {
   /**
    * The price in credits.
    * A price of 0 does not take the document off sale: it stays listed, and
-   * anyone may buy it for 0 credits.
+   * anyone may buy it for 0 credits. To take it off sale, transfer it to its
+   * current owner with `documentTransfer`, which clears the price.
    */
   price: bigint;
 
