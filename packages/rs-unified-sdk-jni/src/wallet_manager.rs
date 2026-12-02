@@ -51,7 +51,10 @@ use crate::events::{build_event_extension, build_event_vtable, KotlinEventCtx};
 use crate::persistence::{
     build_extension, build_vtable, restrict_account_writers, slice_or_empty, KotlinPersistenceCtx,
 };
-use crate::support::{guard, take_pwffi_error, throw_pwffi_result, throw_sdk_exception, JVM};
+use crate::support::{
+    guard, paid_byte_array, paid_jstring, take_pwffi_error, throw_handback_failure,
+    throw_pwffi_result, throw_sdk_exception, JVM,
+};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{
     jboolean, jbyteArray, jdoubleArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE,
@@ -1366,16 +1369,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
             return ptr::null_mut();
         }
         if out_txid.is_null() {
-            throw_sdk_exception(env, 1, "broadcast returned a NULL txid");
+            // The broadcast went out: a handback failure.
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "broadcast returned a NULL txid",
+            );
             return ptr::null_mut();
         }
         let txid = unsafe { CStr::from_ptr(out_txid) }
             .to_string_lossy()
             .into_owned();
         unsafe { platform_wallet_ffi::core_wallet_free_address(out_txid) };
-        env.new_string(txid)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &txid)
     })
 }
 
@@ -1678,16 +1684,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
             return ptr::null_mut();
         }
         if out_txid.is_null() {
-            throw_sdk_exception(env, 1, "broadcast returned a NULL txid");
+            // The broadcast went out: a handback failure.
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "broadcast returned a NULL txid",
+            );
             return ptr::null_mut();
         }
         let txid = unsafe { CStr::from_ptr(out_txid) }
             .to_string_lossy()
             .into_owned();
         unsafe { platform_wallet_ffi::core_wallet_free_address(out_txid) };
-        env.new_string(txid)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &txid)
     })
 }
 
@@ -2623,9 +2632,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
                     &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
                 )
             };
-            env.byte_array_from_slice(&blob)
-                .map(|a| a.into_raw())
-                .unwrap_or(ptr::null_mut())
+            paid_byte_array(env, &blob)
         };
 
         let destroy_result =
@@ -2722,9 +2729,7 @@ fn withdraw_platform_address_credits(
                 &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
             )
         };
-        env.byte_array_from_slice(&blob)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &blob)
     };
 
     let destroy_result =

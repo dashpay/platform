@@ -1,7 +1,7 @@
 //! Shared JNI plumbing: JVM caching, panic guards, exception throwing.
 
 use jni::objects::{JObject, JThrowable, JValue};
-use jni::sys::jint;
+use jni::sys::{jbyteArray, jint, jstring};
 use jni::{JNIEnv, JavaVM};
 use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
@@ -10,6 +10,7 @@ use platform_wallet_ffi::error::{
 use rs_sdk_ffi::{DashSDKConsensusErrorKind, FFINetwork};
 use std::ffi::CStr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
 use std::sync::OnceLock;
 
 /// The platform-wallet kind that shares each rs-sdk-ffi consensus kind's
@@ -154,6 +155,51 @@ pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
             ],
         )
     });
+}
+
+/// Throw the wallet's handback failure (`MaybeSent`, not retryable) for the
+/// output of a paid call that already succeeded but cannot be handed to
+/// Kotlin: the call returned no output, or the JVM could not hold it. A JVM
+/// exception a failed allocation left pending is replaced, since it would
+/// reach Kotlin without the payment's class and read as a refusal.
+pub fn throw_handback_failure(env: &mut JNIEnv, code: PlatformWalletFFIResultCode, message: &str) {
+    let _ = env.exception_clear();
+    let failure = PlatformWalletFFIResult::handback_failure(code, message);
+    throw_pwffi_result(env, &failure);
+}
+
+/// `value`, the output of a paid call that already succeeded, as a Java
+/// string; `null` with the handback failure thrown when the JVM cannot
+/// allocate it ([`throw_handback_failure`]).
+pub fn paid_jstring(env: &mut JNIEnv, value: &str) -> jstring {
+    match env.new_string(value) {
+        Ok(string) => string.into_raw(),
+        Err(_) => {
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                "the call succeeded but its result could not be handed to Kotlin",
+            );
+            ptr::null_mut()
+        }
+    }
+}
+
+/// `bytes`, the output of a paid call that already succeeded, as a Java
+/// byte array; `null` with the handback failure thrown when the JVM cannot
+/// allocate it ([`throw_handback_failure`]).
+pub fn paid_byte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
+    match env.byte_array_from_slice(bytes) {
+        Ok(array) => array.into_raw(),
+        Err(_) => {
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                "the call succeeded but its result could not be handed to Kotlin",
+            );
+            ptr::null_mut()
+        }
+    }
 }
 
 /// The held asset lock of `result` under `LockHeld`, in the 36-byte raw

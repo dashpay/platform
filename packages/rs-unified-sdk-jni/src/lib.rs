@@ -27,6 +27,7 @@ mod dpns_marketplace;
 mod emergency_switches;
 mod events;
 mod funding;
+mod handback;
 mod identity;
 mod identity_key_limits;
 mod identity_removal;

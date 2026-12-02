@@ -18,10 +18,14 @@
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.DecisionProposalsNative`.
 
 use crate::results::{take_error, unwrap_string};
-use crate::support::{guard, net_from_ord, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, net_from_ord, paid_jstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception,
+};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     platform_wallet_decision_proposal_create, platform_wallet_decision_proposal_edit,
@@ -216,9 +220,10 @@ pub(crate) unsafe fn take_wallet_json(
     call: &str,
 ) -> Option<String> {
     if json.is_null() {
-        throw_sdk_exception(
+        // The write already went through: a handback failure.
+        throw_handback_failure(
             env,
-            99,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
             &format!("{call} returned success but no document JSON"),
         );
         return None;
@@ -377,17 +382,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         if env.set_byte_array_region(&out_proposal_id, 0, &id).is_err() {
             // Unreachable after the check above; kept as a backstop that says the proposal
             // exists, so a caller does not retry a paid create.
-            let _ = env.exception_clear();
-            throw_sdk_exception(
+            throw_handback_failure(
                 env,
-                99,
+                PlatformWalletFFIResultCode::ErrorSerialization,
                 "the decision proposal was created, but its id could not be returned",
             );
             return ptr::null_mut();
         }
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -463,9 +465,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         else {
             return ptr::null_mut();
         };
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 

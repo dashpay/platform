@@ -46,7 +46,10 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, paid_byte_array, paid_jstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception,
+};
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring, JNI_TRUE};
 use jni::JNIEnv;
@@ -226,23 +229,6 @@ fn checked_change_item_tag(env: &mut JNIEnv, value: jint) -> Option<u8> {
     }
 }
 
-/// Consume a Rust-owned C string out-param produced by a platform-wallet
-/// entry point (freed with `platform_wallet_string_free`), copy it into a
-/// Java `String`, and free the Rust buffer. Null → null jstring.
-///
-/// # Safety
-/// `c_str` must be null or a live `platform_wallet_string_free`-owned buffer.
-unsafe fn consume_pw_string(env: &mut JNIEnv, c_str: *mut c_char) -> jstring {
-    if c_str.is_null() {
-        return ptr::null_mut();
-    }
-    let value = CStr::from_ptr(c_str).to_string_lossy().into_owned();
-    platform_wallet_ffi::platform_wallet_string_free(c_str);
-    env.new_string(value)
-        .map(|s| s.into_raw())
-        .unwrap_or(ptr::null_mut())
-}
-
 /// Consume a Rust-owned C string out-param produced by the group-query
 /// entry points (freed with `platform_wallet_free_string`), copy it into a
 /// Java `String`, and free the Rust buffer. Null → null jstring.
@@ -258,6 +244,47 @@ unsafe fn consume_pw_free_string(env: &mut JNIEnv, c_str: *mut c_char) -> jstrin
     env.new_string(value)
         .map(|s| s.into_raw())
         .unwrap_or(ptr::null_mut())
+}
+
+/// Consume the Rust-owned C string output (freed with
+/// `platform_wallet_string_free`) of a paid token action that already
+/// succeeded into a Java `String`: a NULL output or a string the JVM cannot
+/// hold throws the handback failure instead of returning `null` with no
+/// class.
+///
+/// # Safety
+/// `c_str` must be null or a live `platform_wallet_string_free`-owned buffer.
+unsafe fn consume_paid_pw_string(env: &mut JNIEnv, c_str: *mut c_char) -> jstring {
+    if c_str.is_null() {
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
+            "the token action succeeded but returned no output",
+        );
+        return ptr::null_mut();
+    }
+    let value = CStr::from_ptr(c_str).to_string_lossy().into_owned();
+    platform_wallet_ffi::platform_wallet_string_free(c_str);
+    paid_jstring(env, &value)
+}
+
+/// [`consume_pw_free_string`] for the output of a paid call that already
+/// succeeded ([`consume_paid_pw_string`]).
+///
+/// # Safety
+/// `c_str` must be null or a live `platform_wallet_free_string`-owned buffer.
+unsafe fn consume_paid_pw_free_string(env: &mut JNIEnv, c_str: *mut c_char) -> jstring {
+    if c_str.is_null() {
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
+            "the token action succeeded but returned no output",
+        );
+        return ptr::null_mut();
+    }
+    let value = CStr::from_ptr(c_str).to_string_lossy().into_owned();
+    platform_wallet_ffi::platform_wallet_free_string(c_str);
+    paid_jstring(env, &value)
 }
 
 // ── Token actions ─────────────────────────────────────────────────────
@@ -349,7 +376,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenMin
             // On error nothing was written through out_json (FFI nulls it).
             return ptr::null_mut();
         }
-        unsafe { consume_pw_string(env, out_json) }
+        unsafe { consume_paid_pw_string(env, out_json) }
     })
 }
 
@@ -427,7 +454,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenBur
             // On error nothing was written through out_json (FFI nulls it).
             return ptr::null_mut();
         }
-        unsafe { consume_pw_string(env, out_json) }
+        unsafe { consume_paid_pw_string(env, out_json) }
     })
 }
 
@@ -489,7 +516,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenTra
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        unsafe { consume_pw_string(env, out_json) }
+        unsafe { consume_paid_pw_string(env, out_json) }
     })
 }
 
@@ -1095,7 +1122,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        unsafe { consume_pw_free_string(env, out_json) }
+        unsafe { consume_paid_pw_free_string(env, out_json) }
     })
 }
 
@@ -1458,9 +1485,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendDash
         let mut packed = [0u8; 40];
         packed[..32].copy_from_slice(&txid);
         packed[32..].copy_from_slice(&fee_duffs.to_le_bytes());
-        env.byte_array_from_slice(&packed)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &packed)
     })
 }
 
