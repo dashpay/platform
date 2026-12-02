@@ -2588,6 +2588,54 @@
       ]
     },
     {
+      "id": "tokens.config_update_action_takers",
+      "title": "Change who may perform or change a token setting, and who may change that rule",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_update_config_and_refresh"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "TokenConfigChange.actionTakers(TokenConfigRuleItem, TokenActionTakers) renders change item tags 6 to 31 (the 26 TokenConfigurationChangeItem variants that carry an AuthorizedActionTakers) and the actionTakers payload for ManagedPlatformWallet.tokenUpdateConfig. The Change Permissions form (TokenUpdateActionTakersActionView, built on TokenConfigChangeForm) picks one of 13 settings, a side of its rule and the new value, and stores the contract the update produced. The current value comes from the stored token, which keeps no rule for the shielded pool minimum notes. Platform alone decides whether the signing identity administers the rule, whether the rule may be set to no one and whether the identity or group named exists; its refusal reaches the form as a consensus rejection. The form's row is not gated on the stored rules, and the form is single-signer only: it sends no group information, so a change that needs more signatures cannot be made from the app yet. Not yet run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI bridge already passes any change item tag and payload to platform_wallet_token_update_config_and_refresh, but TokenConfigChange has only MaxSupply and KotlinExampleApp has no controls. Port TokenConfigRuleItem, TokenActionTakers and TokenConfigChange.actionTakers (tags 6 to 31) from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/Tokens/TokenActions.swift and the SwiftExampleApp TokenUpdateActionTakersActionView form, reusing its tokenPermissions.* accessibility identifiers as testTags."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
+          "id": "should_decode_every_action_takers_item_under_its_tag",
+          "command": "cargo test -p platform-wallet-ffi --lib update_config",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TokenConfigUpdateDecodingTests.swift",
+          "id": "testShouldEncodeTheRuleItemsAsTags6To31InTheFFIOrder",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/TokenConfigUpdateDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-25",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "tokens.max_supply_proposal_discovery",
       "title": "Pending max-supply group proposals are discoverable",
       "area": "example_app",
