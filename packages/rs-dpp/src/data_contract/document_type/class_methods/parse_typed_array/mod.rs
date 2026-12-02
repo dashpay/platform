@@ -46,10 +46,9 @@ pub(crate) fn parse_typed_array(
 }
 
 /// [`parse_typed_array`] for a property of a typed definition, in the generation the protocol
-/// version selects. `inner_properties` is the schema written back for the property.
+/// version selects.
 pub(crate) fn parse_typed_array_from_definition(
     property: &DefinedProperty,
-    inner_properties: &BTreeMap<String, &Value>,
     options: &DocumentPropertyTypeParsingOptions,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPropertyType>, DataContractError> {
@@ -61,12 +60,7 @@ pub(crate) fn parse_typed_array_from_definition(
         .parse_typed_array
     {
         None => Ok(None),
-        Some(0) => v0::parse_typed_array_from_definition_v0(
-            property,
-            inner_properties,
-            options,
-            platform_version,
-        ),
+        Some(0) => v0::parse_typed_array_from_definition_v0(property, options, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_typed_array version {version} is not supported"
         ))),
