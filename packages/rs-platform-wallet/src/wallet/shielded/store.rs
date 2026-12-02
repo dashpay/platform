@@ -1037,7 +1037,7 @@ pub trait ShieldedStore: Send + Sync + 'static {
 
     /// Record the ledger covered by a completed pass for verification on restore.
     fn record_rebuild_scan(
-        &self,
+        &mut self,
         _id: SubwalletId,
         _index: u64,
         _fvk: &[u8; 96],
@@ -1134,6 +1134,8 @@ pub(super) struct PendingSpend {
 pub(super) struct SubwalletState {
     /// All known notes (spent + unspent), in insertion order.
     pub notes: Vec<ShieldedNote>,
+    /// Spends committed by completed post-reset scans, including receipts the host lost.
+    pub recorded_spends: BTreeSet<[u8; 32]>,
     /// Nullifier → index into `notes`, for O(1) `mark_spent`.
     pub nullifier_index: BTreeMap<[u8; 32], usize>,
     /// Sync watermark: count of note positions scanned = the next
@@ -1186,16 +1188,18 @@ impl SubwalletState {
     /// `is_spent`: a spend is final, and a stale copy saved after it
     /// must not offer the note again.
     pub(super) fn save_note(&mut self, note: &ShieldedNote) {
+        let mut note = note.clone();
+        note.is_spent |= self.recorded_spends.contains(&note.nullifier);
         if let Some(&existing_idx) = self.nullifier_index.get(&note.nullifier) {
             let existing = &mut self.notes[existing_idx];
             let was_spent = existing.is_spent;
-            *existing = note.clone();
+            *existing = note;
             existing.is_spent |= was_spent;
             return;
         }
         let idx = self.notes.len();
         self.nullifier_index.insert(note.nullifier, idx);
-        self.notes.push(note.clone());
+        self.notes.push(note);
     }
 
     /// Borrow the selectable notes so balance reads do not clone note payloads.

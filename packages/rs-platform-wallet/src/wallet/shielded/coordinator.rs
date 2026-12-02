@@ -1798,9 +1798,9 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             }
-            let (index, recorded_spends) = store.rebuild_restore_state(*id, &fvk_bytes, sub)?;
+            let index = store.verified_restore_index(*id, &fvk_bytes, sub)?;
             if sub.notes.iter().any(|note| {
-                recorded_spends.contains(&note.nullifier)
+                store.has_recorded_spend(*id, &note.nullifier)
                     && deserialize_note(&note.note_data).is_none_or(|parsed| {
                         parsed.nullifier(registered_fvk).to_bytes() != note.nullifier
                     })
@@ -1809,9 +1809,9 @@ impl NetworkShieldedCoordinator {
                     "restored note does not match the registered key for a recorded spend".into(),
                 ));
             }
-            restores.push((id, sub, index, recorded_spends));
+            restores.push((id, sub, index));
         }
-        for (id, sub, index, recorded_spends) in restores {
+        for (id, sub, index) in restores {
             // This restore writes state an in-flight pass over the wallet
             // may have snapshotted (or be about to overwrite).
             self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1833,7 +1833,7 @@ impl NetworkShieldedCoordinator {
                 .map(|n| n.nullifier)
                 .collect();
             for note in &sub.notes {
-                let recorded_spent = recorded_spends.contains(&note.nullifier);
+                let recorded_spent = store.has_recorded_spend(*id, &note.nullifier);
                 let known = known_nullifiers.contains(&note.nullifier);
                 if known && !recorded_spent {
                     continue;
@@ -3886,7 +3886,7 @@ fn unchanged<S: ShieldedStore>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::wallet::shielded::keys::OrchardKeySet;
@@ -3991,7 +3991,9 @@ mod tests {
         }
     }
 
-    fn identity_guard(keys: &AccountViewingKeys) -> (PendingRedrive, Vec<[u8; 32]>) {
+    pub(in crate::wallet::shielded) fn identity_guard(
+        keys: &AccountViewingKeys,
+    ) -> (PendingRedrive, Vec<[u8; 32]>) {
         // Real IVK/OVK encryption, without an expensive proof: this test exercises
         // recovery of stored wire bytes, not consensus admission.
         let actions = vec![

@@ -1110,7 +1110,7 @@ where
             // keeps a known receipt's first height: re-stamping would move
             // it into a later cluster, whose new receipts the deriver then
             // skips as already recorded.
-            let shielded_note = super::store::ShieldedNote {
+            let mut shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
                 cmx: d.cmx,
@@ -1122,6 +1122,9 @@ where
             };
             store
                 .save_note(*id, &shielded_note)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            shielded_note.is_spent = store
+                .is_note_spent(*id, &nullifier)
                 .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             changeset.record_note(*id, shielded_note);
             if known.is_none() {

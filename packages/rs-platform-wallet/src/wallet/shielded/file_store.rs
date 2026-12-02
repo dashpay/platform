@@ -44,9 +44,6 @@ const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielde
 /// the record's bytes ([`PrivatePaymentRecord::to_bytes`]).
 type JournalRow = ([u8; 32], Vec<u8>);
 
-// The coverage blob stores the format byte, ledger digest and spent nullifiers.
-const SCAN_LEDGER_FORMAT: u8 = 1;
-
 fn scan_ledger_digest(
     fvk: &[u8; 96],
     index: u64,
@@ -80,43 +77,19 @@ fn spent_nullifiers_below(notes: &[ShieldedNote], index: u64) -> impl Iterator<I
         .map(|note| &note.nullifier)
 }
 
-struct RebuildScan {
-    // A rebuild sets this to -1 to invalidate coverage while retaining spends.
-    end_index: i64,
-    digest: [u8; 32],
-    spent: BTreeSet<[u8; 32]>,
-}
-
 fn read_rebuild_scan(
     conn: &rusqlite::Connection,
     id: SubwalletId,
-) -> Result<Option<RebuildScan>, FileShieldedStoreError> {
-    let row: Option<(i64, Vec<u8>)> = conn
-        .query_row(
-            "SELECT end_index, ledger_digest FROM shielded_rebuild_scan
-             WHERE wallet_id = ?1 AND account_index = ?2",
-            rusqlite::params![id.wallet_id.as_slice(), id.account_index],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| FileShieldedStoreError::Storage(format!("read scan coverage: {e}")))?;
-    let Some((end_index, ledger)) = row else {
-        return Ok(None);
-    };
-    // A completed rescan replaces a blob with unreadable coverage and spends.
-    let Some((digest, spent)) = ledger
-        .strip_prefix(&[SCAN_LEDGER_FORMAT])
-        .and_then(<[u8]>::split_first_chunk::<32>)
-    else {
-        return Ok(None);
-    };
-    // A partial trailing entry invalidates coverage but keeps every complete spend.
-    let (spent, rest) = spent.as_chunks::<32>();
-    Ok(Some(RebuildScan {
-        end_index: if rest.is_empty() { end_index } else { -1 },
-        digest: *digest,
-        spent: spent.iter().copied().collect(),
-    }))
+) -> Result<Option<(u64, [u8; 32])>, FileShieldedStoreError> {
+    conn.query_row(
+        "SELECT end_index, digest FROM shielded_scan_coverage
+         WHERE wallet_id = ?1 AND account_index = ?2 AND typeof(end_index) = 'integer'
+         AND end_index BETWEEN 0 AND ?3 AND typeof(digest) = 'blob' AND length(digest) = 32",
+        rusqlite::params![id.wallet_id, id.account_index, u32::MAX],
+        |row| Ok((u64::from(row.get::<_, u32>(0)?), row.get(1)?)),
+    )
+    .optional()
+    .map_err(|e| FileShieldedStoreError::Storage(format!("read scan coverage: {e}")))
 }
 
 /// Error type for [`FileBackedShieldedStore`].
@@ -197,6 +170,18 @@ impl SignalledSubwallets {
             map: BTreeMap::new(),
             signal: Arc::new(watch::Sender::new(0)),
         }
+    }
+
+    fn load_spends(&mut self, conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        let mut stmt = conn
+            .prepare("SELECT wallet_id, account_index, nullifier FROM shielded_spent_nullifiers")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = SubwalletId::new(row.get(0)?, row.get(1)?);
+            let state = self.map.entry(id).or_default();
+            state.recorded_spends.insert(row.get(2)?);
+        }
+        Ok(())
     }
 }
 
@@ -614,37 +599,34 @@ impl FileBackedShieldedStore {
         })
     }
 
-    /// Return verified host coverage and independently recorded spend nullifiers.
-    pub(super) fn rebuild_restore_state(
+    pub(super) fn has_recorded_spend(&self, id: SubwalletId, nullifier: &[u8; 32]) -> bool {
+        self.subwallets
+            .get(&id)
+            .is_some_and(|s| s.recorded_spends.contains(nullifier))
+    }
+
+    /// Return the completed cursor whose receipt digest matches the host snapshot.
+    pub(super) fn verified_restore_index(
         &self,
         id: SubwalletId,
         fvk: &[u8; 96],
         snapshot: &ShieldedSubwalletStartState,
-    ) -> Result<(Option<u64>, BTreeSet<[u8; 32]>), FileShieldedStoreError> {
+    ) -> Result<Option<u64>, FileShieldedStoreError> {
         if !self.tree_was_reset {
-            return Ok((Some(snapshot.last_synced_index), BTreeSet::new()));
+            return Ok(Some(snapshot.last_synced_index));
         }
         let conn = self
             .pending_conn
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("scan coverage mutex: {e}")))?;
-        let Some(scan) = read_rebuild_scan(&conn, id)? else {
-            return Ok((None, BTreeSet::new()));
+        let Some((index, digest)) = read_rebuild_scan(&conn, id)? else {
+            return Ok(None);
         };
-        let index = u64::try_from(scan.end_index).ok().filter(|&index| {
-            if index > snapshot.last_synced_index {
-                return false;
-            }
-            let host_digest =
-                scan_ledger_digest(fvk, index, &snapshot.notes, &snapshot.outgoing_notes);
-            if scan.digest != host_digest {
-                return false;
-            }
-            // Host snapshots may contain additional spends made since the completed scan.
-            let host_spent: BTreeSet<_> = spent_nullifiers_below(&snapshot.notes, index).collect();
-            scan.spent.iter().all(|nf| host_spent.contains(nf))
-        });
-        Ok((index, scan.spent))
+        if index > snapshot.last_synced_index {
+            return Ok(None);
+        }
+        let host_digest = scan_ledger_digest(fvk, index, &snapshot.notes, &snapshot.outgoing_notes);
+        Ok((digest == host_digest).then_some(index))
     }
 
     /// Add restore provenance without downgrading a live scan or rewinding it.
@@ -846,11 +828,18 @@ impl FileBackedShieldedStore {
                     key   TEXT    NOT NULL PRIMARY KEY,
                     value INTEGER NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS shielded_rebuild_scan (
+                DROP TABLE IF EXISTS shielded_rebuild_scan;
+                CREATE TABLE IF NOT EXISTS shielded_spent_nullifiers (
+                    wallet_id     BLOB    NOT NULL,
+                    account_index INTEGER NOT NULL,
+                    nullifier     BLOB    NOT NULL CHECK(length(nullifier) = 32),
+                    PRIMARY KEY (wallet_id, account_index, nullifier)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS shielded_scan_coverage (
                     wallet_id     BLOB    NOT NULL,
                     account_index INTEGER NOT NULL,
                     end_index     INTEGER NOT NULL,
-                    ledger_digest BLOB    NOT NULL,
+                    digest        BLOB    NOT NULL CHECK(length(digest) = 32),
                     PRIMARY KEY (wallet_id, account_index)
                 );",
             )
@@ -870,12 +859,18 @@ impl FileBackedShieldedStore {
         tip_recipients::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
         })?;
+        let mut subwallets = SignalledSubwallets::new();
+        if tree_was_reset {
+            subwallets.load_spends(&pending_conn).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("load recorded spends: {e}"))
+            })?;
+        }
         let mut store = Self {
             tree: Mutex::new(tree),
             path,
             max_checkpoints,
             tree_was_reset,
-            subwallets: SignalledSubwallets::new(),
+            subwallets,
             pending_conn: Mutex::new(pending_conn),
             private_contact_payments: BTreeMap::new(),
             unloaded_private_contact_payments: BTreeSet::new(),
@@ -2113,40 +2108,47 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn record_rebuild_scan(
-        &self,
+        &mut self,
         id: SubwalletId,
         index: u64,
         fvk: &[u8; 96],
     ) -> Result<(), Self::Error> {
-        let Some(state) = self.subwallets.get(&id).filter(|_| self.tree_was_reset) else {
+        if !self.tree_was_reset {
+            return Ok(());
+        }
+        let Some(state) = self.subwallets.get_mut(&id) else {
             return Ok(());
         };
         let digest = scan_ledger_digest(fvk, index, &state.notes, &state.outgoing_notes);
         let index = u32::try_from(index).map_err(|e| {
             FileShieldedStoreError::Storage(format!("scan coverage exceeds checkpoint range: {e}"))
         })?;
-        let conn = self
+        let mut conn = self
             .pending_conn
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("scan coverage mutex: {e}")))?;
-        let mut spent = read_rebuild_scan(&conn, id)?
-            .map(|scan| scan.spent)
-            .unwrap_or_default();
-        spent.extend(spent_nullifiers_below(&state.notes, u64::from(index)).copied());
-        let mut ledger = vec![SCAN_LEDGER_FORMAT];
-        ledger.extend(digest);
-        ledger.extend(spent.into_iter().flatten());
-        conn.execute(
-            "INSERT OR REPLACE INTO shielded_rebuild_scan
-             (wallet_id, account_index, end_index, ledger_digest) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![
-                id.wallet_id.as_slice(),
-                id.account_index,
-                index,
-                ledger.as_slice()
-            ],
+        let spent: Vec<_> = spent_nullifiers_below(&state.notes, u64::from(index))
+            .filter(|nf| !state.recorded_spends.contains(*nf))
+            .copied()
+            .collect();
+        let sql_error = |e| FileShieldedStoreError::Storage(format!("write scan coverage: {e}"));
+        let tx = conn.transaction().map_err(sql_error)?;
+        {
+            let sql = "INSERT OR IGNORE INTO shielded_spent_nullifiers VALUES (?1, ?2, ?3)";
+            let mut insert = tx.prepare_cached(sql).map_err(sql_error)?;
+            for nf in &spent {
+                insert
+                    .execute(rusqlite::params![id.wallet_id, id.account_index, nf])
+                    .map_err(sql_error)?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO shielded_scan_coverage VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![id.wallet_id, id.account_index, index, digest],
         )
-        .map_err(|e| FileShieldedStoreError::Storage(format!("write scan coverage: {e}")))?;
+        .map_err(sql_error)?;
+        tx.commit().map_err(sql_error)?;
+        state.recorded_spends.extend(spent);
         Ok(())
     }
 
@@ -2184,11 +2186,18 @@ impl ShieldedStore for FileBackedShieldedStore {
                 FileShieldedStoreError::Storage(format!("purge pending spends for wallet: {e}"))
             })?;
             tx.execute(
-                "DELETE FROM shielded_rebuild_scan WHERE wallet_id = ?1",
+                "DELETE FROM shielded_spent_nullifiers WHERE wallet_id = ?1",
                 [wallet_id.as_slice()],
             )
             .map_err(|e| {
-                FileShieldedStoreError::Storage(format!("purge wallet scan ledger: {e}"))
+                FileShieldedStoreError::Storage(format!("purge wallet spend evidence: {e}"))
+            })?;
+            tx.execute(
+                "DELETE FROM shielded_scan_coverage WHERE wallet_id = ?1",
+                [wallet_id.as_slice()],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge wallet scan coverage: {e}"))
             })?;
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
@@ -2233,11 +2242,18 @@ impl ShieldedStore for FileBackedShieldedStore {
                 FileShieldedStoreError::Storage(format!("purge pending spends for subwallet: {e}"))
             })?;
             tx.execute(
-                "DELETE FROM shielded_rebuild_scan WHERE wallet_id = ?1 AND account_index = ?2",
+                "DELETE FROM shielded_spent_nullifiers WHERE wallet_id = ?1 AND account_index = ?2",
                 rusqlite::params![id.wallet_id.as_slice(), id.account_index],
             )
             .map_err(|e| {
-                FileShieldedStoreError::Storage(format!("purge account scan ledger: {e}"))
+                FileShieldedStoreError::Storage(format!("purge account spend evidence: {e}"))
+            })?;
+            tx.execute(
+                "DELETE FROM shielded_scan_coverage WHERE wallet_id = ?1 AND account_index = ?2",
+                rusqlite::params![id.wallet_id.as_slice(), id.account_index],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge account scan coverage: {e}"))
             })?;
             super::token_pool::purge_subwallet(&tx, id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge token pools for subwallet: {e}"))
@@ -2272,7 +2288,8 @@ impl ShieldedStore for FileBackedShieldedStore {
                 .transaction()
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin full purge: {e}")))?;
             tx.execute_batch(
-                "DELETE FROM shielded_pending_spends; DELETE FROM shielded_rebuild_scan;",
+                "DELETE FROM shielded_pending_spends; DELETE FROM shielded_scan_coverage;
+                 DELETE FROM shielded_spent_nullifiers;",
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge all spend records: {e}"))
@@ -2346,7 +2363,7 @@ impl ShieldedStore for FileBackedShieldedStore {
              DELETE FROM commitment_tree_shards;
              DELETE FROM commitment_tree_cap;
              DELETE FROM shielded_tree_sync_height;
-             UPDATE shielded_rebuild_scan SET end_index = -1;
+             DELETE FROM shielded_scan_coverage;
              INSERT OR IGNORE INTO shielded_store_meta (key, value) VALUES ('tree_scan_reset', 1);",
             "reset commitment tree tables",
         )
@@ -2443,8 +2460,13 @@ mod tests {
             let conn = store.pending_conn.lock().unwrap();
             for (wallet, account) in [(wallet, 0), (wallet, 1), (other, 0)] {
                 conn.execute(
-                    "INSERT INTO shielded_rebuild_scan VALUES (?1, ?2, 1, ?3)",
-                    rusqlite::params![wallet.as_slice(), account, [3u8; 65].as_slice()],
+                    "INSERT INTO shielded_scan_coverage VALUES (?1, ?2, 1, ?3)",
+                    rusqlite::params![wallet.as_slice(), account, [3u8; 32].as_slice()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO shielded_spent_nullifiers VALUES (?1, ?2, zeroblob(32))",
+                    rusqlite::params![wallet.as_slice(), account],
                 )
                 .unwrap();
             }
@@ -2452,7 +2474,8 @@ mod tests {
         let rows = |store: &FileBackedShieldedStore| -> Vec<(Vec<u8>, u32)> {
             let conn = store.pending_conn.lock().unwrap();
             let mut query = conn
-                .prepare("SELECT wallet_id, account_index FROM shielded_rebuild_scan ORDER BY 1, 2")
+                .prepare("SELECT wallet_id, account_index FROM shielded_scan_coverage
+                          UNION ALL SELECT wallet_id, account_index FROM shielded_spent_nullifiers ORDER BY 1, 2")
                 .unwrap();
             query
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -2464,12 +2487,73 @@ mod tests {
         let after_account = rows(&store);
         store.purge_wallet(wallet).unwrap();
         drop(store);
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert_eq!(
             after_account,
-            vec![(wallet.to_vec(), 1), (other.to_vec(), 0)]
+            vec![
+                (wallet.to_vec(), 1),
+                (wallet.to_vec(), 1),
+                (other.to_vec(), 0),
+                (other.to_vec(), 0)
+            ]
         );
-        assert_eq!(rows(&store), vec![(other.to_vec(), 0)]);
+        assert_eq!(rows(&store), vec![(other.to_vec(), 0); 2]);
+        store.purge_all_subwallets().unwrap();
+        assert!(rows(&store).is_empty());
+    }
+
+    #[test]
+    fn should_commit_recorded_spends_and_coverage_together_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let id = SubwalletId::new([7; 32], 0);
+        let fvk = [1; 96];
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [2; 32],
+            nullifier: [3; 32],
+            block_height: 1,
+            value: 100,
+            is_spent: true,
+            note_data: vec![],
+        };
+        store.reset_commitment_tree().unwrap();
+        store.save_note(id, &note).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_coverage BEFORE INSERT ON shielded_scan_coverage
+                            BEGIN SELECT RAISE(ABORT, 'injected coverage failure'); END;",
+        )
+        .unwrap();
+        let error = store.record_rebuild_scan(id, 1, &fvk).unwrap_err();
+        assert!(
+            error.to_string().contains("injected coverage failure"),
+            "{error}"
+        );
+        assert!(!store.has_recorded_spend(id, &note.nullifier));
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM shielded_spent_nullifiers",
+                [],
+                |row| row.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert!(read_rebuild_scan(&conn, id).unwrap().is_none());
+
+        conn.execute_batch("DROP TRIGGER reject_coverage").unwrap();
+        store.record_rebuild_scan(id, 1, &fvk).unwrap();
+        // Shorter coverage can replace the cursor without forgetting a spend.
+        store.record_rebuild_scan(id, 0, &fvk).unwrap();
+        drop(store);
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.has_recorded_spend(id, &note.nullifier));
+        assert_eq!(
+            read_rebuild_scan(&conn, id).unwrap(),
+            Some((0, scan_ledger_digest(&fvk, 0, &[], &[])))
+        );
     }
 
     #[test]
@@ -2486,12 +2570,12 @@ mod tests {
             let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
             let id = SubwalletId::new([7; 32], 0);
             let spent = [8; 32];
-            let ledger = [&[SCAN_LEDGER_FORMAT][..], &[0; 32], &spent].concat();
+            store.reset_commitment_tree().unwrap();
             {
                 let conn = store.pending_conn.lock().unwrap();
                 conn.execute(
-                    "INSERT INTO shielded_rebuild_scan VALUES (?1, ?2, -1, ?3)",
-                    rusqlite::params![id.wallet_id.as_slice(), id.account_index, ledger],
+                    "INSERT INTO shielded_spent_nullifiers VALUES (?1, ?2, ?3)",
+                    rusqlite::params![id.wallet_id.as_slice(), id.account_index, spent],
                 )
                 .unwrap();
                 conn.execute(
@@ -2512,10 +2596,7 @@ mod tests {
                 .contains("injected token pool purge failure"));
             drop(store);
             let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-            let conn = reopened.pending_conn.lock().unwrap();
-            if read_rebuild_scan(&conn, id).unwrap().map(|scan| scan.spent)
-                != Some(BTreeSet::from([spent]))
-            {
+            if !reopened.has_recorded_spend(id, &spent) {
                 missing_evidence.push(scope);
             }
         }
