@@ -179,6 +179,20 @@ describe('restart image platform', () => {
     });
   });
 
+  it('should keep the group running when ARM architecture aliases encode conflicting variants', async () => {
+    process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm/v7';
+    const cached = {
+      Os: 'linux',
+      Architecture: 'armel',
+      Descriptor: { mediaType: manifestType, platform: { os: 'linux', architecture: 'armhf' } },
+    };
+    inspectResults.push(cached, cached);
+    const error = await restart().then(() => null, (e) => e);
+    expect(error).not.to.equal(null);
+    expect(error.getError().message).to.include('no verifiable platform metadata');
+    expect(stop).not.to.have.been.called();
+  });
+
   [indexType, 'application/vnd.docker.distribution.manifest.list.v2+json', undefined].forEach((mediaType) => {
     it(`should keep the group running when a non-manifest descriptor (${mediaType}) masks a wrong image`, async () => {
       const cached = { ...arm64, Descriptor: { mediaType, platform: selector } };

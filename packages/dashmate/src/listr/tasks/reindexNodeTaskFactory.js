@@ -108,7 +108,10 @@ export default function reindexNodeTaskFactory(
           return startNodeTask(config);
         },
         // Listr also runs this rollback when a returned start or restart subtask fails.
-        rollback: () => {
+        rollback: (ctx, task) => {
+          // Listr rethrows and renders only the task title after a successful rollback.
+          // eslint-disable-next-line no-param-reassign
+          task.title = `${task.title}: ${task.task.message.error}`;
           writeServiceConfigs(config.getName(), { [configPath]: renderTemplate(templatePath, config.options) });
         },
       },

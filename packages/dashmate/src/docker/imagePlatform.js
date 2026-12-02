@@ -74,6 +74,10 @@ function normalizeInspectedPlatform(os, architecture, variant) {
   return normalizeImagePlatform(os, architecture, cpu);
 }
 
+function specifiesVariant(platform) {
+  return platform.variant || /^(armhf|armel)$/i.test(platform.architecture);
+}
+
 export function getInspectedImagePlatform(metadata) {
   // Engine may return the index descriptor even when inspecting a single platform.
   const descriptor = metadata?.Descriptor;
@@ -99,8 +103,8 @@ export function getInspectedImagePlatform(metadata) {
     return undefined;
   }
 
-  if (other.variant && platform.variant !== corroborating.variant) {
-    if (primary.variant || !other.os || !other.architecture) {
+  if (specifiesVariant(other) && platform.variant !== corroborating.variant) {
+    if (specifiesVariant(primary) || !other.os || !other.architecture) {
       return undefined;
     }
     return corroborating;
