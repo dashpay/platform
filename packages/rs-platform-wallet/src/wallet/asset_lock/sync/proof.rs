@@ -287,11 +287,15 @@ async fn read_finality_record(
         return Ok(in_memory);
     }
     let persister = persister.clone();
-    AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+    match AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
         persister.get_core_tx_record(&txid)
     }))
     .await
-    .map_err(PersistenceError::backend)?
+    {
+        Ok(record) => record,
+        Err(join_err) if join_err.is_panic() => std::panic::resume_unwind(join_err.into_panic()),
+        Err(cancelled) => Err(PersistenceError::backend(cancelled)),
+    }
 }
 
 /// Family-aware in-memory funding-tx record lookup, shared by EVERY proof,
@@ -1891,6 +1895,16 @@ mod tests {
         WalletPersister::new([0u8; 32], inner)
     }
 
+    #[tokio::test]
+    #[should_panic(expected = "test finality storage panic")]
+    async fn should_propagate_a_panic_from_the_blocking_finality_read() {
+        let storage = Arc::new(FakeRecordStore::with_records([]));
+        *storage.before_read.lock().unwrap() =
+            Some(Box::new(|| panic!("test finality storage panic")));
+        let persister = wallet_persister(storage);
+        let _ = read_finality_record(None, &persister, Txid::all_zeros()).await;
+    }
+
     #[test]
     fn record_or_persister_prefers_in_memory_when_present() {
         // The in-memory record wins; the persister's record is never
@@ -3051,11 +3065,58 @@ mod chain_lock_wait_tests {
             let started = tokio::time::Instant::now();
             assert!(futures::poll!(&mut wait).is_pending());
             ctx.manager.finality_cancel.cancel();
-            assert!(matches!(futures::poll!(&mut wait),
-                std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op))))
-                if op == ctx.out_point));
+            let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+                panic!("cancelled fallback must return while the wallet is locked");
+            };
+            assert!(matches!(error.dispatched_source(),
+                PlatformWalletError::FinalityCancelled(Some(op)) if *op == ctx.out_point));
+            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+            assert_eq!(error.held_asset_lock(), None);
             assert_eq!(started.elapsed(), Duration::ZERO);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_chain_fallback_without_offering_a_proofless_recovered_lock() {
+        let ctx = ok_ctx(
+            TransactionContext::Mempool,
+            AssetLockStatus::RecoveredFromChain,
+            None,
+            None,
+        )
+        .await;
+        let FundingResolution::IsTimeout { out_point } = ctx
+            .manager
+            .resolve_funding_with_is_timeout_fallback(
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point: ctx.out_point,
+                    consume_invitation_voucher: false,
+                },
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                None,
+                &ctx.signer,
+                None,
+            )
+            .await
+            .expect("resume must time out into the ChainLock fallback")
+        else {
+            panic!("the recovered lock has no proof");
+        };
+        let wait = ctx
+            .manager
+            .resolve_chain_proof_after_is_timeout(&out_point, None);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        ctx.manager.finality_cancel.cancel();
+        let error = wait.await.expect_err("the ChainLock wait was cancelled");
+        assert!(matches!(error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled(Some(op)) if *op == ctx.out_point));
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+        assert_eq!(error.held_asset_lock(), None);
+        let row = ok_tracked_row(&ctx).await;
+        assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+        assert!(row.proof.is_none());
     }
 
     #[tokio::test(start_paused = true)]

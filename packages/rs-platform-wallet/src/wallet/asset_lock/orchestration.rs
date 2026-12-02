@@ -38,6 +38,7 @@ use std::time::Duration;
 use crate::changeset::ShieldedRecipientRaw;
 use dashcore::OutPoint;
 use dpp::prelude::AssetLockProof;
+use futures::FutureExt;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -797,12 +798,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         cl_wait: Option<Duration>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        // The lock timed out after its broadcast (or resume): every failure
-        // from here on leaves it held, never `NotSent`.
+        // The lock timed out after broadcast or resume, so failures are post-dispatch.
         self.with_funded_lock(Some(*out_point), async {
             let chain_proof = self
                 .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    PlatformWalletError::FinalityCancelled(_) => {
+                        // Confirm resumability only if the wallet read is ready now.
+                        let resumable = self.resumable_lock(out_point).now_or_never().flatten();
+                        hold_resumable_lock(error, resumable)
+                    }
+                    other => other,
+                })?;
 
             // The row now carries the proof, so this resume takes the
             // already-final arm rather than waiting for one.

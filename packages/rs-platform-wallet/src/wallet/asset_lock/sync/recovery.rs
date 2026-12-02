@@ -999,7 +999,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Err(error) => error,
         };
         if transport_missed.load(Ordering::Relaxed) {
-            if let Some(deferred_from) = self.status_needing_a_send(out_point).await? {
+            if let Some(deferred_from) = self
+                .status_needing_a_send(out_point)
+                .await
+                .map_err(PlatformWalletError::without_held_lock)?
+            {
                 if !self.finality_cancel.is_cancelled() {
                     self.resume_when_transport_ready(*out_point, deferred_from, timeout);
                 }
@@ -3948,8 +3952,13 @@ mod tests {
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(broadcaster.attempts().len(), 1);
         fixture.manager.finality_cancel.cancel();
-        assert!(matches!(futures::poll!(&mut wait),
-            std::task::Poll::Ready(Err(PlatformWalletError::FinalityCancelled(Some(op)))) if op == fixture.out_point));
+        let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+            panic!("cancelled status read must return while the wallet is locked");
+        };
+        assert!(matches!(error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled(Some(op)) if *op == fixture.out_point));
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+        assert_eq!(error.held_asset_lock(), None);
         assert!(!fixture.retry_deferred());
         storage.held_write.lock().unwrap().take();
         assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
