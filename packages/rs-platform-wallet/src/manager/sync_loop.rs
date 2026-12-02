@@ -100,8 +100,9 @@ pub(crate) struct SyncLoop {
     last_sync_unix: AtomicU64,
     /// What a state transition stream tells the loop.
     trigger: StreamTrigger,
-    /// Passes admitted so far, by any caller: tells the loop whether its own pass ran.
-    admissions: AtomicU64,
+    /// Sweeps admitted so far, the loop's or a manual `sync_now`: tells the loop whether a
+    /// sweep ran after a stream wake. A one-wallet pass is not one.
+    sweeps: AtomicU64,
 }
 
 /// Outcome of asking to run a pass.
@@ -139,7 +140,7 @@ impl SyncLoop {
             gate: QuiesceGate::default(),
             last_sync_unix: AtomicU64::new(0),
             trigger: StreamTrigger::default(),
-            admissions: AtomicU64::new(0),
+            sweeps: AtomicU64::new(0),
         }
     }
 
@@ -222,8 +223,17 @@ impl SyncLoop {
         if self.gate.is_closed() {
             return Admission::Closed;
         }
-        self.admissions.fetch_add(1, Ordering::AcqRel);
         Admission::Admitted(PassPermit { _slot: slot })
+    }
+
+    /// [`admit`](Self::admit) a sweep of every wallet, counted as one: a stream wake owes the
+    /// loop sweeps, which a one-wallet pass does not pay.
+    pub(crate) fn admit_sweep(&self) -> Admission<'_> {
+        let admission = self.admit();
+        if matches!(admission, Admission::Admitted(_)) {
+            self.sweeps.fetch_add(1, Ordering::AcqRel);
+        }
+        admission
     }
 
     /// Whether new sync passes are currently barred — a drain in flight, a
@@ -363,9 +373,9 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                     break;
                 }
 
-                let admitted = sync.admissions.load(Ordering::Acquire);
+                let swept = sync.sweeps.load(Ordering::Acquire);
                 this.background_pass().await;
-                if sync.admissions.load(Ordering::Acquire) != admitted {
+                if sync.sweeps.load(Ordering::Acquire) != swept {
                     owed = owed.saturating_sub(1);
                 }
 
@@ -528,7 +538,7 @@ mod tests {
         }
 
         async fn background_pass(&self) {
-            if let Admission::Admitted(_permit) = self.sync.admit() {
+            if let Admission::Admitted(_permit) = self.sync.admit_sweep() {
                 self.passes.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -659,6 +669,25 @@ mod tests {
             .drain(|| sync.cancel_loop(), Duration::from_secs(2))
             .await
             .is_some());
+    }
+
+    /// Only a sweep pays what a stream wake owes: a one-wallet pass admitted meanwhile does not
+    /// count.
+    #[test]
+    fn should_count_sweeps_but_not_one_wallet_passes() {
+        let sync = make_loop();
+        drop(sync.admit());
+        assert_eq!(sync.sweeps.load(Ordering::Acquire), 0);
+        drop(sync.admit_sweep());
+        assert_eq!(sync.sweeps.load(Ordering::Acquire), 1);
+        let held = sync.admit();
+        assert!(matches!(sync.admit_sweep(), Admission::Busy));
+        assert_eq!(
+            sync.sweeps.load(Ordering::Acquire),
+            1,
+            "a refused sweep is not one"
+        );
+        drop(held);
     }
 
     /// A loop a working stream covers sleeps the backstop interval at least, and its own
