@@ -24,6 +24,40 @@ final class PaymentHoldSitesTests: XCTestCase {
         PlatformWalletError.walletOperation("refused", payment: payment)
     }
 
+    /// A paid submission is held by Rust's class alone, whatever the case:
+    /// `.maybeSent`, `.lockHeld` and no class hold it (a classless result is
+    /// how a paid call whose output Rust could not hand back arrives), any
+    /// `.notSent` releases it, and an error that is not an SDK error (the
+    /// screen's own input check) never holds.
+    func testSubmissionHoldIsReadFromTheClass() {
+        for (payment, permits) in Self.table {
+            for error: Error in [
+                PlatformWalletError.walletOperation("x", payment: payment),
+                PlatformWalletError.serialization("x", payment: payment),
+                PlatformWalletError.transactionBroadcastUnconfirmed("x", payment: payment),
+            ] {
+                XCTAssertEqual(
+                    PaymentFailure.holdsSubmission(after: error), !permits,
+                    "\(error) \(String(describing: payment))"
+                )
+            }
+        }
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: SDKError.networkError("x")))
+        XCTAssertFalse(PaymentFailure.holdsSubmission(after: CocoaError(.fileNoSuchFile)))
+    }
+
+    /// A progress footer names Dismiss only where the failure releases its slot.
+    func testProgressFooterNamesDismissOnlyForAReleasedSlot() {
+        for (payment, permits) in Self.table {
+            let failure = PaymentFailure(payment: payment, detail: "x")
+            XCTAssertEqual(
+                failure.progressFooter(dismissText: "Tap Dismiss") == "Tap Dismiss",
+                permits,
+                "\(String(describing: payment))"
+            )
+        }
+    }
+
     func testCreateInvitationHoldsAfterAFailureThatKeepsItsSlot() {
         for (payment, permits) in Self.table {
             let kept = CreateInvitationSheet.failureAfterCreate(nil, error: Self.error(payment))

@@ -335,6 +335,13 @@ match on the variant. The serde tag for versioned enums is `$formatVersion`
 with variants renamed to `"0"`, `"1"`; `$version` is reserved for the legacy
 protocol-version fields and must not be reused. New variants are appended.
 
+One type grows another way. The typed definition of a document type
+(`DocumentTypeDefinition`) is a grammar of some ninety types that hold one
+another, so a keyword added to it is appended to its group and is available
+from a protocol version, instead of being added in a `V1` copy of every type
+that holds it. Its generation enum is kept for a change of layout. See
+[The Typed Definition of a Document Type](../data-model/data-contracts.md#the-typed-definition-of-a-document-type).
+
 The full pattern, including the derive stack and the round-trip test template,
 is in `docs/json-value-conversion-canonical-pattern.md` and the
 [Serialization](../serialization/platform-serialization.md) chapters.

@@ -14,8 +14,8 @@ import DashSDKFFI
 /// rather than treating it as unregistered — re-registering the same
 /// keys while the identity is live would fail the registered-key-hash
 /// stateful check and burn the funds. The note reservations were
-/// intentionally left in place wallet-side; the next nullifier sync
-/// reconciles them.
+/// intentionally left in place wallet-side; a sync that does not show
+/// the spend yet does not prove it failed.
 ///
 /// `identityId` is the 32-byte derived id the FFI filled into
 /// `outIdentityId` on this specific result code (valid, deterministic
@@ -1554,7 +1554,7 @@ extension PlatformWalletManager {
     /// node's refusal or consensus verdict included): it may already be on
     /// chain or may still execute, so the caller must
     /// NOT retry (a retry signs a second transition;
-    /// the next sync reconciles the outcome). Like every shield it spends
+    /// a sync that does not show it yet does not prove it failed). Like every shield it spends
     /// no notes. An unresolved debit blocks a fresh shield from that identity
     /// with `.shieldedIdentityDebitPending`. Inspect durable records with
     /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; explicit abandonment

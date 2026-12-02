@@ -99,7 +99,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             } header: {
                 Text("Top Up Progress")
             } footer: {
-                Text(footerText(step: step, isFailed: isFailed))
+                Text(footerText(step: step))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -305,9 +305,9 @@ struct AddressFundFromAssetLockProgressSection: View {
         }
     }
 
-    private func footerText(step: Int, isFailed: Bool) -> String {
-        if isFailed {
-            return "Tap Dismiss to clear this entry."
+    private func footerText(step: Int) -> String {
+        if case .failed(let failure) = controller.phase {
+            return failure.progressFooter(dismissText: "Tap Dismiss to clear this entry.")
         }
         switch step {
         case 1: return "Building a Core asset-lock transaction from wallet funds."

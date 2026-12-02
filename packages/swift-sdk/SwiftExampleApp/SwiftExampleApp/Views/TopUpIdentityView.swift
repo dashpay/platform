@@ -253,6 +253,7 @@ struct TopUpIdentityView: View {
                     pendingShieldedTopUpsSection
                     fundingSection
                     amountSection
+                    heldFailureSection
                     // Kept while submitting: the spend reserves notes, so the
                     // pushed balance can close the gate mid-proof.
                     if canSubmit || isToppingUp {
@@ -531,6 +532,24 @@ struct TopUpIdentityView: View {
             .buttonStyle(.borderedProminent)
             .disabled(!canSubmit || isToppingUp || failure?.holdsSlot == true)
             .accessibilityIdentifier("topup.submit")
+        }
+    }
+
+    /// A held top-up failure: what it says, and the confirmed release when it
+    /// has no lock to resume.
+    @ViewBuilder
+    private var heldFailureSection: some View {
+        if let failure, failure.holdsSlot {
+            Section("Top-up on hold") {
+                Text(failure.title)
+                    .font(.headline)
+                Text(failure.message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                ReleasePaymentHoldButton(failure: failure) {
+                    self.failure = nil
+                }
+            }
         }
     }
 

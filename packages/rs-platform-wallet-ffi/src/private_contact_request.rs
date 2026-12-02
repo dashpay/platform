@@ -834,6 +834,16 @@ fn record_payment_failure(
     error
 }
 
+/// The failure [`record_payment_failure`] kept, as the export returns it. It
+/// is the FFI's own refusal, and the wallet only saw a stand-in error for it,
+/// so it carries no payment class ([`PlatformWalletFFIPaymentDelivery::Unknown`]).
+fn recorded_payment_failure(
+    slot: &Mutex<Option<PaymentFailure>>,
+) -> Option<PlatformWalletFFIResult> {
+    let (code, message) = slot.lock().ok()?.take()?;
+    Some(PlatformWalletFFIResult::err(code, message))
+}
+
 /// The wallet of `wallet_id` under the manager `handle`, without the
 /// shielded coordinator, which only a private reply needs. Wait-free (the
 /// manager's wallet map is read without a lock or the runtime), with the
@@ -999,12 +1009,8 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
             PlatformWalletFFIResult::ok()
         }
         Err(error) => {
-            if let Some((code, message)) = payment_failure_slot
-                .lock()
-                .ok()
-                .and_then(|mut slot| slot.take())
-            {
-                return PlatformWalletFFIResult::err_from_wallet_error(code, message, &error);
+            if let Some(result) = recorded_payment_failure(&payment_failure_slot) {
+                return result;
             }
             let error = match seed_mismatch_result(error) {
                 Ok(result) => return result,
@@ -1025,6 +1031,31 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
 mod tests {
     use super::*;
     use std::ffi::CStr;
+
+    /// A private reply the FFI itself could not pay for comes back unclassified:
+    /// the stand-in error it hands the wallet must not become a class.
+    #[test]
+    fn should_leave_a_recorded_private_reply_failure_unclassified() {
+        let slot = Mutex::new(None);
+        assert!(recorded_payment_failure(&slot).is_none());
+        record_payment_failure(
+            &slot,
+            (
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                "no shielded coordinator".to_string(),
+            ),
+        );
+        let result = recorded_payment_failure(&slot).expect("recorded");
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!result.retryable);
+    }
 
     /// A wrong seed refused by the private sync, or by the store read a send
     /// or accept makes first, takes the code every DashPay export gives it,

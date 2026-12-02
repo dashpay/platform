@@ -233,6 +233,27 @@ struct PaymentFailure: Equatable {
     /// they confirmed the original payment in the history. Never released
     /// automatically: only the history shows whether the payment went through.
     var releasableAfterReconciliation: Bool { holdsSlot && heldLock == nil }
+
+    /// A failed progress screen's footer: `dismissText` only where Dismiss is
+    /// offered (a failure that releases its slot), else the action that is.
+    func progressFooter(dismissText: String) -> String {
+        guard holdsSlot else { return dismissText }
+        return heldLock != nil
+            ? "Resume the held asset lock to finish this payment."
+            : "Check the payment in the history before releasing this entry."
+    }
+}
+
+extension PaymentFailure {
+    /// Whether a screen whose paid submission threw `error` must not offer
+    /// it again: an SDK error whose failure holds its slot (`holdsSlot`:
+    /// `.maybeSent`, `.lockHeld`, or no class, which is how a paid call's
+    /// result Rust could not hand back arrives). Read from Rust's class
+    /// alone, never from the error's case. An error that is not an SDK error
+    /// (the screen's own input check) never holds.
+    static func holdsSubmission(after error: Error) -> Bool {
+        ofPayment(error)?.holdsSlot ?? false
+    }
 }
 
 extension AssetLockBuiltOutPoint {

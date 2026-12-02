@@ -1117,7 +1117,7 @@ final class WalletDrainRecoveryTests: XCTestCase {
         )
         let footer = Progress.footerText(
             step: 2,
-            isFailed: false,
+            failure: nil,
             finalityKindUnknown: false,
             isResumingExistingLock: true
         )
@@ -1125,7 +1125,7 @@ final class WalletDrainRecoveryTests: XCTestCase {
         for step in 1...6 {
             let text = Progress.footerText(
                 step: step,
-                isFailed: false,
+                failure: nil,
                 finalityKindUnknown: false,
                 isResumingExistingLock: true
             )
@@ -1154,7 +1154,7 @@ final class WalletDrainRecoveryTests: XCTestCase {
         )
         XCTAssertEqual(Progress.stepTitle(2, isResumingExistingLock: false, lockStatusRaw: 0), "Broadcasting")
         XCTAssertEqual(
-            Progress.footerText(step: 1, isFailed: false, finalityKindUnknown: false, isResumingExistingLock: false),
+            Progress.footerText(step: 1, failure: nil, finalityKindUnknown: false, isResumingExistingLock: false),
             "Building a Core asset-lock transaction from wallet funds."
         )
     }
@@ -1169,7 +1169,7 @@ final class WalletDrainRecoveryTests: XCTestCase {
             )
             let footer = Progress.footerText(
                 step: 5,
-                isFailed: false,
+                failure: nil,
                 finalityKindUnknown: false,
                 isResumingExistingLock: isResume
             )

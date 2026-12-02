@@ -1077,7 +1077,7 @@ struct EraseDocumentView: View {
                     }
                     isSubmitting = false
                 }
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(_, _) {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
                 await MainActor.run {
                     actionError = .init(message: "Erase outcome unknown; do not resubmit automatically; read history first.")
                     isSubmitting = false

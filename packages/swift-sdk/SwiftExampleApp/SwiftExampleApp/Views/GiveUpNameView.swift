@@ -38,7 +38,7 @@ struct GiveUpNameView: View {
         case sdkPinned(String)
         case failed(String)
         case loaded(DpnsNameGiveUpChoices)
-        /// A give-up was sent and may have been delivered, but was not
+        /// A give-up may have been sent and delivered, but was not
         /// confirmed. No further give-up is offered for this name here.
         case unconfirmed(String)
     }
@@ -143,7 +143,7 @@ struct GiveUpNameView: View {
             }
             .accessibilityIdentifier("giveUpName.sdkPinned")
         case .unconfirmed(let message):
-            Section("Sent, not confirmed yet") {
+            Section("May have been sent, not confirmed yet") {
                 Text(GiveUpNameUI.unconfirmedExplanation)
                 Text(message)
                     .font(.caption)
@@ -368,7 +368,7 @@ enum GiveUpNameUI {
             + "names up. Update the app to use this feature."
 
     static let unconfirmedExplanation =
-        "The give-up was sent but Platform has not confirmed it, so it may still take "
+        "The give-up may have been sent, and Platform has not confirmed it, so it may still take "
             + "effect. To avoid a second paid or permanent change, nothing more is offered "
             + "here. To update which names you hold, refresh the Name Marketplace later: "
             + "its sync finds names that left. A refresh does not show that the give-up failed."
@@ -415,9 +415,10 @@ enum GiveUpNameUI {
     }
 
     static func submitFailure(_ error: Error) -> SubmitFailure {
+        if PaymentFailure.holdsSubmission(after: error) {
+            return .unconfirmed(error.localizedDescription)
+        }
         switch error as? PlatformWalletError {
-        case .transactionBroadcastUnconfirmed(let message, _)?:
-            return .unconfirmed(message)
         case .protocolVersionNotActive?:
             return .failed("Not available on this network yet. " + notAvailableExplanation)
         case .sdkPinnedBelowProtocolVersion?:
