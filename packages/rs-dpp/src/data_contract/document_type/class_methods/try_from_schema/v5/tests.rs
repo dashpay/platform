@@ -1033,6 +1033,44 @@ fn should_decide_closedness_per_leaf() {
 
 // ---- protocol versions --------------------------------------------------------------------------
 
+/// Parser generation 5 compiles the shared roles its rules name through the reference parse
+/// that reads the actor: every version selecting the generation, the mock version exercising
+/// document permissions included, selects `apply_property_reference` 2 or later, so a role
+/// never meets a table it can not be compiled under.
+#[test]
+fn should_select_the_actor_reading_reference_parse_beside_parser_generation_5() {
+    let selecting: Vec<&PlatformVersion> = PLATFORM_VERSIONS
+        .iter()
+        .chain([&TEST_PLATFORM_V5])
+        .filter(|platform_version| {
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .class_method_versions
+                .try_from_schema
+                == 5
+        })
+        .collect();
+    assert!(
+        !selecting.is_empty(),
+        "no version selects parser generation 5"
+    );
+    for platform_version in selecting {
+        assert!(
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .apply_property_reference
+                .is_some_and(|version| version >= 2),
+            "protocol version {} compiles roles without the actor",
+            platform_version.protocol_version
+        );
+    }
+}
+
 /// No shipped protocol version admits permissions or shared roles: the native schema check
 /// refuses the key, and config V3 is not admitted.
 #[test]
