@@ -25,9 +25,7 @@ use crate::sqlite::rehydrate::{
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
-use crate::sqlite::schema::{
-    accounts::DASHPAY_EXTERNAL_LABEL, core_pool::UnverifiedContactAddresses,
-};
+use crate::sqlite::schema::core_pool::UnverifiedContactAddresses;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -1895,7 +1893,7 @@ fn load_wallet_snapshot(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (mut core_state, utxo_accounts) =
+    let (mut core_state, mut utxo_accounts) =
         schema::core_state::load_state(conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -1932,12 +1930,12 @@ fn load_wallet_snapshot(
             Option<schema::core_pool::OwningAccount>,
         > = std::collections::HashMap::new();
         for (addr, owner) in pool {
-            if owner.account_type != DASHPAY_EXTERNAL_LABEL || !excluded.contains_key(&addr) {
-                union.entry(addr).or_insert(Some(owner));
-            }
+            let owner = (!excluded.contains_key(&addr)).then_some(owner);
+            union.entry(addr).or_insert(owner);
         }
         for (addr, owner) in utxo {
             if excluded.contains_key(&addr) {
+                union.insert(addr, None);
                 continue;
             }
             match union.entry(addr) {
@@ -2027,11 +2025,19 @@ fn load_wallet_snapshot(
     }
     let excluded =
         schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
-    let used_core_addresses = merge_used(&excluded)?;
+    let mut used_core_addresses = merge_used(&excluded)?;
+    // A stale row cannot identify the owner. A reciprocal receiving pool may hold the address.
+    let accounts = wallet_info.accounts.all_accounts();
+    let held = |addr: &_| accounts.iter().any(|a| a.contains_address(addr));
+    used_core_addresses.retain(|addr, _| !excluded.contains_key(addr) || held(addr));
     // Exclude these coins before discovery, direct placement and the fallback account.
     let mut withheld = BTreeMap::new();
     core_state.new_utxos.retain(|coin| {
         if let Some(account) = excluded.get(&coin.address) {
+            if held(&coin.address) {
+                utxo_accounts.remove(&coin.outpoint);
+                return true;
+            }
             *withheld.entry(*account).or_default() += 1;
             return false;
         }

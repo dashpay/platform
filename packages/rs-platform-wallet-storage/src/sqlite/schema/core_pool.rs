@@ -24,7 +24,7 @@ use key_wallet::managed_account::address_pool::{
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::rehydrate::MAX_REHYDRATION_DERIVATION_INDEX;
-use crate::sqlite::schema::accounts;
+use crate::sqlite::schema::accounts::{self, STANDARD_BIP44_LABEL};
 use crate::sqlite::schema::blob;
 use crate::sqlite::util::safe_cast::{i64_to_u32, i64_to_u64};
 
@@ -575,12 +575,8 @@ const ONE_TIME_FUNDING_LABELS: [&str; 6] = [
 ];
 
 const ONE_TIME_ROW_UNMATCHED: &str = "one-time funding key row matches no restored account";
-
-/// Account-type label of the standard BIP44 account, as stored in `account_type`.
-const STANDARD_BIP44_LABEL: &str = "standard_bip44";
-
-const BIP44_RESERVATION_KEY_CLASS: &str = "standard BIP44 reservation has a nonzero key class";
 const ONE_TIME_ROW_NOT_RESTORED: &str = "one-time funding key row could not be restored";
+const BIP44_RESERVATION_KEY_CLASS: &str = "standard BIP44 reservation has a nonzero key class";
 
 /// Refuse a stored pool row.
 ///
@@ -892,6 +888,8 @@ pub(crate) fn restore_pools(
                 }
                 if !pool.addresses().contains_key(&index)
                     && pool_type != AddressPoolType::AbsentHardened
+                    // A contact address held at another index still needs the duplicate check below.
+                    && (external.is_none() || !pool.contains_address(&address))
                 {
                     // The pool was derived as far as its budget reaches, so a
                     // row above its end is one the budget left out.

@@ -431,16 +431,21 @@ original claim on disk.
 
 For an external DashPay payment account, both policies compare each stored
 address with the child at its index under the contact's current extended
-public key. A mismatch leaves the row on disk. The wallet issues addresses
-from the current key and excludes coins on the mismatched address from all
-accounts. Load diagnostics count the excluded rows and unspent outputs per
-contact using a wallet-scoped contact tag.
+public key. An address known at a different index in the same pool fails
+validation. For a stale contact address, the row stays on disk and the wallet
+issues addresses from the current key. If another restored pool holds the
+old address, it can still claim its coins. Otherwise the loader withholds
+the unspent outputs. Load
+diagnostics count mismatched rows and withheld outputs per contact using a
+wallet-scoped contact tag.
 
-**Known limitation.** A later pool snapshot can overwrite an old address at
-the same index. Coins on old addresses remain unavailable for spending from
-the wallet until contact-account lifecycle support restores them. The
-rotation writer in [#6264](https://github.com/dashpay/platform/pull/6264)
-addresses the overwrite.
+**Known limitation.** This exclusion lasts only while the stale row survives.
+Persisting the first address issued under the new key at that index overwrites
+the row. On the next load, if no pool holds the old address, `fallback_account`
+places its coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. The contact-account lifecycle writer work tracks this overwrite.
+[#6264](https://github.com/dashpay/platform/pull/6264)
 
 ### `core_utxos`
 

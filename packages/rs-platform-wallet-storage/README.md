@@ -88,10 +88,16 @@ the wallet: Strict aborts the load; Recovery drops that wallet and reports
 `WalletRehydration`. A live standard BIP44 reservation under a nonzero key
 class also fails its wallet.
 
-An external DashPay address that differs from the contact's current key at
-its saved index is reported as `UnverifiedContactPoolRow`. Unspent outputs
-on such addresses are reported as `UnverifiedContactUtxo` and excluded from
-the wallet balance. See the [pool restore rules and known limitation](SCHEMA.md#core_address_pool).
+An external DashPay pool row that no longer matches the contact's current
+key is reported as `UnverifiedContactPoolRow`. An address known at a different
+index in that contact pool fails validation. If no other restored pool holds
+the stale address, the loader reports its unspent outputs as
+`UnverifiedContactUtxo` and excludes them from the balance while the stale row
+survives. Persisting the first new-key address issued at that index overwrites
+the row. On the next load, `fallback_account`
+places the old coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. [Pool restore rules and known limitation](SCHEMA.md#core_address_pool)
 
 `LoadDegradation` also reports `unimplemented_rows`: rows sitting in tables
 `load()` has no reader for. Those are intact, merely unread, so they never
