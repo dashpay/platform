@@ -1081,6 +1081,23 @@ pub enum PlatformWalletError {
     #[error("input sum overflow: caller-supplied input balances exceed u64::MAX")]
     InputSumOverflow,
 
+    // The `Display` text reaches the user through the withdrawal preflight,
+    // like `OnlyDustInputs` above, so it says what to do and names no API.
+    #[error(
+        "Cannot withdraw {requested} credits: the amount must be between {min} \
+         and {max} credits for this account at the chosen Core fee rate."
+    )]
+    WithdrawalAmountOutOfRange {
+        /// The amount the caller asked to withdraw.
+        requested: Credits,
+        /// The smallest withdrawal the protocol version accepts at the
+        /// chosen Core fee rate.
+        min: Credits,
+        /// The largest amount the account's addresses can withdraw in one
+        /// transition, after the transition fee.
+        max: Credits,
+    },
+
     #[error("Platform address not found in wallet: {0}")]
     AddressNotFound(String),
 
@@ -1913,6 +1930,7 @@ impl PlatformWalletError {
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
+            | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
@@ -2302,6 +2320,7 @@ impl PlatformWalletError {
                 | Self::ShieldedPlanChanged { .. }
                 | Self::ShieldedSpendTooManyNotes { .. }
                 | Self::ShieldedWithdrawalAmountOutOfRange { .. }
+                | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
@@ -3395,7 +3414,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3535,7 +3554,8 @@ mod payment_delivery_tests {
             E::ShieldedWithdrawalAmountOutOfRange { .. } => 128,
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
-            E::ShieldedIdentityCreateInputsConsumed { .. } => 131,
+            E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
         }
     }
 
@@ -3918,6 +3938,14 @@ mod payment_delivery_tests {
             (
                 E::ShieldedWithdrawalAmountOutOfRange {
                     amount: 1,
+                    min: 2,
+                    max: 3,
+                },
+                NotSent,
+            ),
+            (
+                E::WithdrawalAmountOutOfRange {
+                    requested: 1,
                     min: 2,
                     max: 3,
                 },
