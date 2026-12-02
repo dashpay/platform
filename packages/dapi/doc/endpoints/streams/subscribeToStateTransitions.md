@@ -159,9 +159,12 @@ the opens keep landing on taken ones. Once a node refused the height a stream re
 open on a taken node is held, unread, while the stream probes for a node of its own: once for
 each distinct node that refused that height, until the height moves, and not after 4 refusals
 of it, repeats included, half the refusals that end the subscription. A probe that reaches a
-node of its own reads from it, and the held stream is dropped once that node moves the height;
-otherwise the stream reads the held one rather than opening it again, as a node near the edge
-of its replay window may not admit the height a second time. The nodes come from one rotation
+node of its own reads from it, and the held stream is dropped once that node moves the height.
+A probe refused by a node that had not refused the height before gives one more probe; a probe
+refused again, one that fails or ends without moving the height, or one landing on a taken node
+with no probe left has the stream read the held one rather than open it again, as a node near
+the edge of its replay window may not admit the height a second time. So does the held node once
+no other stream reads from it. The nodes come from one rotation
 that every request of the SDK moves on, so streams reading from distinct nodes is best effort.
 Nodes differ in how far their state has come: once a node
 has opened another stream of the subscription, a node that refuses a stream with `NOT_FOUND` or

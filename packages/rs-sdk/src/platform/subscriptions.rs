@@ -13,9 +13,13 @@
 //! of its own: once for each distinct node that refused that place, and not after 4 refusals
 //! of it, repeats included, half the refusals that end the subscription. A probe that reaches
 //! a node of its own reads from it, and the held stream is dropped once that node moves the
-//! place. A probe refused, failed or ended first, or one landing on a taken node with no probe
-//! left, has the source read the held stream at once rather than open it again: a node near
-//! the edge of its replay window may not admit the place a second time. The nodes come from
+//! place. A probe refused by a node that had not refused the place before gives one more
+//! probe, as above. A probe refused by a node that had, one that fails or ends without moving
+//! the place, or one landing on a taken node with no probe left, has the source read the held
+//! stream at once rather than open it again: a node near the edge of its replay window may not
+//! admit the place a second time. So does the held node once no other source reads from it,
+//! as it is then a node of the source's own. The waits between probes start from the first,
+//! so a held stream is read well within the time a node keeps it open unread. The nodes come from
 //! one rotation that every request of the SDK moves on, so reading from distinct nodes is
 //! best effort. The place moving lets it look for a node of its own as before. A node can
 //! leave a match out, and no proof shows it, so a transition is delivered whichever source
@@ -983,7 +987,8 @@ impl Source {
 
     /// Drop the stream that broke for `cause`, ban its node or move the next stream off it,
     /// and schedule the reopen. A probe that broke before moving the place has the source read
-    /// the held stream at once, unless a probe is left.
+    /// the held stream at once, unless a probe is left and another source still reads from the
+    /// held node.
     fn broken(
         &mut self,
         cause: Error,
@@ -1007,7 +1012,7 @@ impl Source {
         }
         self.failures_in_a_row = self.failures_in_a_row.saturating_add(1);
         tracing::debug!(%cause, "state transition stream broke; resuming");
-        if self.held.is_some() && !self.probe_once_more() {
+        if self.held.is_some() && (self.held_node_is_free() || !self.probe_once_more()) {
             self.read_held();
             return Ok(None);
         }
@@ -1035,9 +1040,12 @@ impl Source {
                 let taken = self.read_by_another(&address);
                 // A probe, while a stream is held: a node of its own is read, and the held
                 // stream kept until that node moves the place. One another source reads from
-                // spends the probe.
+                // spends the probe. The held node no other source reads from any more is a node
+                // of its own already, admitted: it is read, and the probe's open dropped.
                 if self.held.is_some() {
-                    if !taken {
+                    if self.held_node_is_free() {
+                        self.read_held();
+                    } else if !taken {
                         self.read_stream(messages, address);
                     } else if !self.probe_once_more() {
                         self.read_held();
@@ -1053,8 +1061,11 @@ impl Source {
                     } else if self.probe_once_more() {
                         // Once a node was passed over at this place, this node serves the place
                         // and the next may not, and this node may not admit it again near the
-                        // edge of its replay window: hold its stream, and probe at once.
+                        // edge of its replay window: hold its stream, and probe at once. The
+                        // waits between probes start from the first, so earlier failures do not
+                        // keep the held stream unread past the time its node keeps it open.
                         self.held = Some((messages, address));
+                        self.retry_delay = FIRST_RETRY_DELAY;
                         return Ok(());
                     }
                 }
@@ -1083,10 +1094,10 @@ impl Source {
                 // cannot end the source.
                 if self.held.is_some() {
                     tracing::debug!(error = %error.inner, "probe for another node failed");
-                    if self.probe_once_more() {
-                        self.schedule_retry();
-                    } else {
+                    if self.held_node_is_free() || !self.probe_once_more() {
                         self.read_held();
+                    } else {
+                        self.schedule_retry();
                     }
                     return Ok(());
                 }
@@ -1140,6 +1151,14 @@ impl Source {
         self.read_from(Some(address.clone()));
         self.stream = Some(OpenStream::new(messages, address, self.resume_from));
         self.idle.heard();
+    }
+
+    /// Whether a stream is held whose node no other source reads from any more: a node of the
+    /// source's own, which admitted the place.
+    fn held_node_is_free(&self) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|(_, address)| !self.read_by_another(address))
     }
 
     /// Read the held stream, if any: its node, which another source reads from, admitted the
@@ -2154,6 +2173,64 @@ mod tests {
         source.reopen().await.expect("opened");
         assert!(source.stream.is_some(), "shared after the tries ran out");
         assert_eq!(source.failures_in_a_row, 0);
+    }
+
+    /// A source of the subscription whose other source reads from node 1, opening on that
+    /// node after node 2 refused the place: the open is held. Its later opens yield `then`.
+    async fn holding(then: Vec<Open>) -> (Source, NodesInUse) {
+        let taken = SourceNode {
+            now: Some(node_at(1)),
+            served: true,
+        };
+        let nodes = Arc::new(Mutex::new(vec![SourceNode::default(), taken]));
+        let mut answers = vec![
+            refused_at_open_by(2),
+            Ok((silent(vec![checkpoint(41)]), node_at(1))),
+        ];
+        answers.extend(then);
+        let open = opener(Duration::ZERO, answers, Opens::default());
+        let mut source = Source::new(
+            verifying_sdk(),
+            filters(),
+            SubscriptionConfig::default(),
+            open,
+            42,
+            (0, nodes.clone()),
+        );
+        // As after earlier failures in a row.
+        source.retry_delay = source.config.max_backoff;
+        source.reopen().await.expect("refused and passed over");
+        source.reopen().await.expect("held");
+        assert!(source.held.is_some() && source.stream.is_none());
+        (source, nodes)
+    }
+
+    /// Once no other source reads from the held node, the held stream is a node of the
+    /// source's own, and it admitted the place: the next probe to land is dropped for it.
+    #[tokio::test(start_paused = true)]
+    async fn should_read_the_held_stream_once_its_node_is_no_longer_taken() {
+        let probe = Ok((silent(vec![checkpoint(41)]), node_at(3)));
+        let (mut source, nodes) = holding(vec![probe]).await;
+        nodes.lock().unwrap()[1].now = None;
+        source.reopen().await.expect("probed");
+        let reading = source.stream.as_ref().map(|stream| stream.address.clone());
+        assert_eq!(reading, Some(node_at(1)));
+        assert!(source.held.is_none());
+    }
+
+    /// Holding a stream starts the waits between probes from the first, so failures before
+    /// it cannot stretch them past the time a node keeps an unread stream open.
+    #[tokio::test(start_paused = true)]
+    async fn should_wait_from_the_first_delay_between_probes() {
+        let (mut source, _) = holding(vec![refused_at_open_by(3)]).await;
+        assert_eq!(source.retry_delay, FIRST_RETRY_DELAY);
+        source.reopen().await.expect("probe refused by a new node");
+        assert!(source.held.is_some(), "a new refuser gives one more probe");
+        assert_eq!(
+            source.retry_delay,
+            FIRST_RETRY_DELAY * 2,
+            "waited the first delay"
+        );
     }
 
     /// A valid message that gives the app nothing, a checkpoint below the place to resume from,
