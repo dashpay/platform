@@ -96,22 +96,32 @@ impl DocumentType {
     ) -> Result<Self, ProtocolError> {
         let DocumentTypeDefinition::V0(definition_v0) = definition;
         // A definition whose schema nests deeper than a schema registers does not write: a
-        // refusal of the contract, as the depth check of the schema parse is
-        let schema = definition
-            .to_schema(platform_version)
-            .map_err(refusal_of_the_contract)?;
-        let schema_defs = schema_definitions
-            .map(|definitions| definitions.to_schema_defs(platform_version))
-            .transpose()
-            .map_err(refusal_of_the_contract)?;
+        // refusal of the contract, as the depth check of the schema parse is. Registration
+        // records the size of the definition it was given all the same, as that depth check
+        // records the size it measured before it refuses
+        let written = definition.to_schema(platform_version).and_then(|schema| {
+            let schema_defs = schema_definitions
+                .map(|definitions| definitions.to_schema_defs(platform_version))
+                .transpose()?;
+            Ok((schema, schema_defs))
+        });
+        let (schema, schema_defs) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                if full_validation {
+                    // A definition too deep to encode has no size to record
+                    if let Ok(size) = registered_size(definition, schema_definitions) {
+                        validation_operations.extend(std::iter::once(
+                            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                        ));
+                    }
+                }
+                return Err(refusal_of_the_contract(error));
+            }
+        };
         // Only registration records the size it read
         let size = if full_validation {
-            encoded_size(definition)?.saturating_add(
-                schema_definitions
-                    .map(encoded_size)
-                    .transpose()?
-                    .unwrap_or_default(),
-            )
+            registered_size(definition, schema_definitions)?
         } else {
             0
         };
@@ -135,6 +145,20 @@ impl DocumentType {
             platform_version,
         )
     }
+}
+
+/// The size registration records for `definition` and the contract's `schema_definitions`:
+/// the bytes the two encode to.
+fn registered_size(
+    definition: &DocumentTypeDefinition,
+    schema_definitions: Option<&SchemaDefinitions>,
+) -> Result<u64, ProtocolError> {
+    Ok(encoded_size(definition)?.saturating_add(
+        schema_definitions
+            .map(encoded_size)
+            .transpose()?
+            .unwrap_or_default(),
+    ))
 }
 
 /// The bytes `value` encodes to, counted without writing them.

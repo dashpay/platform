@@ -99,13 +99,13 @@ keywords! {
 }
 
 /// What a `$ref` of a definition starts with: it names a definition of the contract.
-pub const DEFINITIONS_POINTER: &str = "#/$defs/";
+pub(crate) const DEFINITIONS_POINTER: &str = "#/$defs/";
 
 /// The name of the contract's definition the `$ref` `reference` of a document type definition
 /// names: `#/$defs/<name>`, `<name>` of 1 to 64 ASCII letters, digits and underscores. `None`
 /// for any other `$ref`, which a definition may not hold: a `$ref` of a definition names one of
 /// the contract's definitions and nothing else.
-pub fn referred_definition_name(reference: &str) -> Option<&str> {
+pub(crate) fn referred_definition_name(reference: &str) -> Option<&str> {
     reference.strip_prefix(DEFINITIONS_POINTER).filter(|name| {
         (1..=64).contains(&name.len())
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')

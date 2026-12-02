@@ -168,6 +168,38 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
             definition
                 .to_schema(platform_version)
                 .expect_err("expected the definition not to write as a schema");
+            // Registration records the size of the definition it refuses, the bytes it
+            // encodes to, as the depth check of a schema records the size it measured; a
+            // parse that does not validate records none
+            let config = DataContractConfig::default_for_version(platform_version)
+                .expect("expected a config");
+            let recorded = |full_validation: bool| {
+                let mut operations = vec![];
+                DocumentType::try_from_definition(
+                    Identifier::new([1; 32]),
+                    1,
+                    config.version(),
+                    "note",
+                    &definition,
+                    None,
+                    &BTreeMap::new(),
+                    &config,
+                    full_validation,
+                    &mut operations,
+                    platform_version,
+                )
+                .expect_err("expected the definition to be refused");
+                operations
+            };
+            let encoded = definition
+                .serialize_to_bytes()
+                .expect("expected the definition to encode")
+                .len() as u64;
+            assert_eq!(
+                recorded(true),
+                vec![ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(encoded)]
+            );
+            assert!(recorded(false).is_empty());
             from_definition(&definition, platform_version)
                 .expect_err("expected the definition to be refused")
         })
