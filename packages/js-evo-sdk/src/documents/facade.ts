@@ -184,11 +184,13 @@ export class DocumentsFacade {
 
   /**
    * Transfers a document to `options.recipientId` and resolves once Platform confirms it.
-   * Every transfer clears the document's price. Transferring a document to its
-   * current owner keeps the owner and only clears the price, which takes a
-   * listed document off sale. Platform refuses that transfer with a
-   * duplicate unique index error when the document type has a unique index
-   * that includes `$ownerId`.
+   * Every transfer clears the document's price. A transfer to the document's
+   * current owner keeps the owner, clears the price, increases the revision and
+   * records the transfer in any `$transferredAt*` field the type requires, which
+   * takes a listed document off sale. The document type must be
+   * transferable (`transferable: 1`). Platform refuses the transfer with a
+   * duplicate unique index error if the type has a unique index that includes
+   * `$ownerId` and the document has a value for every property of that index.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this transfer writes is the stored revision + 1, and the SDK
@@ -229,7 +231,7 @@ export class DocumentsFacade {
    * Sets the sale price of a document and resolves once Platform confirms it.
    * A price of 0 does not take the document off sale: it stays listed, and
    * anyone may buy it for 0 credits. To take it off sale, {@link transfer} it
-   * to its current owner, which clears the price.
+   * to its current owner, which clears the price, if its type is transferable.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this price update writes is the stored revision + 1, and the SDK

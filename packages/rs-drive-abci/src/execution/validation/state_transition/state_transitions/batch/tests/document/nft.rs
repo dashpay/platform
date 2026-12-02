@@ -2298,6 +2298,7 @@ mod nft_tests {
         run_document_set_price_then_transfer_to_owner_at_protocol_version(
             PlatformVersion::latest().protocol_version,
             "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase.json",
+            false,
         )
         .await;
     }
@@ -2307,6 +2308,7 @@ mod nft_tests {
         run_document_set_price_then_transfer_to_owner_at_protocol_version(
             14,
             "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase.json",
+            false,
         )
         .await;
     }
@@ -2320,6 +2322,7 @@ mod nft_tests {
         run_document_set_price_then_transfer_to_owner_at_protocol_version(
             PlatformVersion::latest().protocol_version,
             "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase-unique-creator-id-with-owner-id-index.json",
+            true,
         )
         .await;
     }
@@ -2330,6 +2333,7 @@ mod nft_tests {
         run_document_set_price_then_transfer_to_owner_at_protocol_version(
             14,
             "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase-unique-creator-id-with-owner-id-index.json",
+            true,
         )
         .await;
     }
@@ -2337,6 +2341,7 @@ mod nft_tests {
     async fn run_document_set_price_then_transfer_to_owner_at_protocol_version(
         protocol_version: dpp::version::ProtocolVersion,
         card_game_path: &str,
+        expect_refusal: bool,
     ) {
         let platform_version = PlatformVersion::get(protocol_version)
             .expect("expected platform version for the requested protocol_version");
@@ -2382,6 +2387,13 @@ mod nft_tests {
                     .iter()
                     .any(|property| property.name == "$ownerId")
         });
+
+        // The refusal comes from a unique index that includes $ownerId, so the fixture must
+        // have one exactly when a refusal is expected
+        assert_eq!(
+            has_unique_owner_index, expect_refusal,
+            "fixture {card_game_path} must have a unique index including $ownerId exactly when the transfer is expected to be refused",
+        );
 
         let entropy = Bytes32::random_with_rng(&mut rng);
 
@@ -2587,7 +2599,7 @@ mod nft_tests {
             .unwrap()
             .expect("expected to commit transaction");
 
-        if has_unique_owner_index {
+        if expect_refusal {
             assert_eq!(processing_result.invalid_paid_count(), 1);
 
             let result = processing_result.into_execution_results().remove(0);
@@ -2719,9 +2731,10 @@ mod nft_tests {
         else {
             panic!("expected a paid consensus error");
         };
-        assert_eq!(
-            consensus_error.to_string(),
-            format!("{} document not for sale", document.id())
+        assert_matches!(
+            consensus_error,
+            ConsensusError::StateError(StateError::DocumentNotForSaleError(error))
+                if error.document_id() == &document.id()
         );
 
         let query_owner_results = platform
