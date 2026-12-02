@@ -16,7 +16,7 @@ final class TokenConfigUpdateDecodingTests: XCTestCase {
     /// tag is refused there.
     func testShouldEncodeTheChangeItemsAsTheFFITags() {
         XCTAssertEqual(TokenConfigChange.maxSupply(newValue: 1).ffiTag, 0)
-        XCTAssertEqual(TokenConfigChange.marketplaceTradeMode(.tradeable).ffiTag, 1)
+        XCTAssertEqual(TokenConfigChange.marketplaceTradeMode(.tradeable(minFill: 1)).ffiTag, 1)
         XCTAssertEqual(TokenConfigChange.newTokensDestinationIdentity(nil).ffiTag, 2)
         XCTAssertEqual(TokenConfigChange.mintingAllowChoosingDestination(true).ffiTag, 3)
         XCTAssertEqual(TokenConfigChange.mainControlGroup(position: nil).ffiTag, 4)
@@ -82,12 +82,18 @@ final class TokenConfigUpdateDecodingTests: XCTestCase {
         )
     }
 
-    /// The names are the ones rs-dpp gives the modes in a contract's JSON,
-    /// which the FFI decodes with rs-dpp's own type.
+    /// The forms are the ones rs-dpp gives the modes in a contract's JSON,
+    /// which the FFI decodes with rs-dpp's own type. The minimum fill is a
+    /// JSON number, which the FFI reads exactly across the whole u64 range;
+    /// the FFI refuses a bare `"Tradeable"`.
     func testShouldRenderTheMarketplaceTradeModePayload() {
         XCTAssertEqual(
-            TokenConfigChange.marketplaceTradeMode(.tradeable).payloadJSON(),
-            #"{"tradeMode":"Tradeable"}"#
+            TokenConfigChange.marketplaceTradeMode(.tradeable(minFill: 1000)).payloadJSON(),
+            #"{"tradeMode":{"Tradeable":{"minFill":1000}}}"#
+        )
+        XCTAssertEqual(
+            TokenConfigChange.marketplaceTradeMode(.tradeable(minFill: .max)).payloadJSON(),
+            #"{"tradeMode":{"Tradeable":{"minFill":18446744073709551615}}}"#
         )
         XCTAssertEqual(
             TokenConfigChange.marketplaceTradeMode(.notTradeable).payloadJSON(),
