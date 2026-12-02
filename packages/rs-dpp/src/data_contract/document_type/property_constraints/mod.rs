@@ -107,6 +107,7 @@ mod aggregate;
 mod permission_condition;
 #[cfg(test)]
 mod tests;
+pub(in crate::data_contract::document_type) mod typed;
 
 pub(in crate::data_contract) use permission_condition::parse_permission_condition;
 

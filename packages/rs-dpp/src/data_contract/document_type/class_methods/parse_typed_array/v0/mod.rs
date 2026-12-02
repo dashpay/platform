@@ -6,6 +6,7 @@ use platform_version::version::PlatformVersion;
 
 use crate::data_contract::document_type::array::{ArrayItemConstraints, TypedArrayProperty};
 use crate::data_contract::document_type::class_methods::try_from_schema::apply_element_reference;
+use crate::data_contract::document_type::class_methods::try_from_schema::typed_references::apply_defined_element_reference;
 use crate::data_contract::document_type::definition::v0::property::{
     Literal as DefinedLiteral, Property as DefinedProperty, ValueType as DefinedValueType,
     ValueTypes as DefinedValueTypes,
@@ -101,13 +102,10 @@ pub(super) fn parse_typed_array_v0(
 /// `where` sides and value kinds) need other contracts and run at
 /// registration in drive-abci, which visits element references too.
 /// [`parse_typed_array_v0`] for a property of a typed definition: the same decision from the
-/// same keywords in the same order, read from the definition's typed fields.
-///
-/// `inner_properties` is the schema written back for the property. What the elements refer to
-/// (`refersTo` on `items`) is still read from it.
+/// same keywords in the same order, read from the definition's typed fields, what the
+/// elements refer to among them.
 pub(super) fn parse_typed_array_from_definition_v0(
     property: &DefinedProperty,
-    inner_properties: &BTreeMap<String, &Value>,
     options: &DocumentPropertyTypeParsingOptions,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPropertyType>, DataContractError> {
@@ -132,8 +130,7 @@ pub(super) fn parse_typed_array_from_definition_v0(
         ));
     }
 
-    let item_type =
-        element_type_from_definition(items, inner_properties, options, platform_version)?;
+    let item_type = element_type_from_definition(items, options, platform_version)?;
     let declared_enum = items
         .allowed_values
         .as_ref()
@@ -172,7 +169,6 @@ pub(super) fn parse_typed_array_from_definition_v0(
 /// [`parse_element_type`] for the `items` of a typed definition.
 fn element_type_from_definition(
     items: &DefinedProperty,
-    inner_properties: &BTreeMap<String, &Value>,
     options: &DocumentPropertyTypeParsingOptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentPropertyType, DataContractError> {
@@ -200,21 +196,7 @@ fn element_type_from_definition(
     }
 
     let element_type = DocumentPropertyType::try_from_definition(items, options)?;
-    // What the elements refer to is read from the schema written back for `items`
-    let written_items = inner_properties
-        .get(property_names::ITEMS)
-        .ok_or_else(|| {
-            DataContractError::InvalidContractStructure(
-                "the schema written from a definition holds no items for a typed array".to_string(),
-            )
-        })?
-        .to_btree_ref_string_map()
-        .map_err(|_| {
-            DataContractError::InvalidContractStructure(
-                "the items of a typed array must be one element schema (an object)".to_string(),
-            )
-        })?;
-    let element_type = apply_element_reference(&written_items, element_type, platform_version)?;
+    let element_type = apply_defined_element_reference(items, element_type, platform_version)?;
     scalar_element_type(element_type)
 }
 
