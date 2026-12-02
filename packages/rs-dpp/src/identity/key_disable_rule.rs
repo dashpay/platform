@@ -25,10 +25,11 @@ use crate::version::PlatformVersion;
 ///
 /// Only a key of the same security level stands in for the disabled one, as DIP-11 words it: a
 /// CRITICAL key does not keep the last HIGH key disableable.
+/// A key of a type unsupported by the protocol version cannot stand in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "cannot disable authentication key {key_id}: no other enabled, unexpired authentication key \
-     at security level {security_level} would remain"
+     of a type supported by the protocol version would remain at security level {security_level}"
 )]
 pub struct LastAuthenticationKeyError {
     /// The key the update would disable.

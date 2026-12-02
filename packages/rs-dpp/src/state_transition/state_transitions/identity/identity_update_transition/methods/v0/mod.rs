@@ -23,6 +23,7 @@ pub trait IdentityUpdateTransitionMethodsV0 {
     /// (DIP-11 signing-side policy; see
     /// [`check_keys_can_be_disabled`](crate::identity::key_disable_rule::check_keys_can_be_disabled)).
     /// The builder has no clock, so a key with any expiry does not count as remaining.
+    /// Keys of types unsupported by `platform_version` are ignored.
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn try_from_identity_with_signer<S: Signer<IdentityPublicKey>>(

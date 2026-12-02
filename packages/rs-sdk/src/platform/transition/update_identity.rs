@@ -17,6 +17,9 @@ impl Sdk {
     /// refused first and reserves no nonce, so the nonce cache does not advance for an update
     /// that is never broadcast.
     ///
+    /// The check uses the SDK's current protocol version. An unpinned SDK at its starting
+    /// version ignores ML-DSA-65 replacements until a proof-checked read advances its version.
+    ///
     /// # Errors
     ///
     /// [`Error::Protocol`] holding [`ProtocolError::LastAuthenticationKey`] for a refused

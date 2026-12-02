@@ -179,6 +179,7 @@ impl IdentityUpdateTransitionAccessorsV0 for IdentityUpdateTransitionV0 {
 mod tests {
     use crate::address_funds::AddressWitness;
     use crate::identity::accessors::IdentityGettersV0;
+    use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use crate::identity::key_disable_rule::tests::{authentication_key, key, one_key_per_level};
     use crate::identity::key_disable_rule::LastAuthenticationKeyError;
     use crate::identity::signer::Signer;
@@ -189,6 +190,7 @@ mod tests {
     use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
     use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use crate::state_transition::StateTransition;
+    use crate::util::ml_dsa_65;
     use crate::ProtocolError;
     use assert_matches::assert_matches;
     use async_trait::async_trait;
@@ -338,6 +340,42 @@ mod tests {
         )
         .await
         .expect("an ECDSA_HASH160 CRITICAL key keeps the CRITICAL level valid");
+        assert_matches!(transition, StateTransition::IdentityUpdate(_));
+    }
+
+    #[tokio::test]
+    async fn should_count_an_added_ml_dsa_65_key_in_the_builder_only_at_a_supported_version() {
+        let identity = one_key_per_level();
+        let signer = CountingSigner::default();
+        let mut replacement = key(
+            4,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            KeyType::ML_DSA_65,
+        );
+        replacement.set_data(ml_dsa_65::public_key_from_seed(&[7; 32]).to_vec().into());
+        let update = |version| {
+            build(
+                &identity,
+                vec![replacement.clone()],
+                vec![1],
+                &signer,
+                version,
+            )
+        };
+
+        assert_matches!(
+            update(PlatformVersion::get(15).unwrap()).await,
+            Err(ProtocolError::LastAuthenticationKey(
+                LastAuthenticationKeyError {
+                    key_id: 1,
+                    security_level: SecurityLevel::CRITICAL,
+                }
+            ))
+        );
+        let transition = update(PlatformVersion::latest())
+            .await
+            .expect("an ML-DSA-65 CRITICAL key can replace the disabled key");
         assert_matches!(transition, StateTransition::IdentityUpdate(_));
     }
 

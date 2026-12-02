@@ -83,8 +83,8 @@ pub mod ffi {
         /// no usable endpoint, or the client is shut down.
         Unavailable = 2,
         /// A response failed verification (proof, quorum, staleness), a
-        /// node refused the request, or the SDK refused it against proved
-        /// state (a contact request naming a key no longer valid).
+        /// node refused the request, or the SDK refused a contact request naming a key
+        /// absent or disabled in the identity checked (from the caller or Platform).
         Rejected = 3,
         /// Platform rejected a state transition; see `consensus_code`.
         Consensus = 4,

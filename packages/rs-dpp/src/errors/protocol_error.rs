@@ -352,6 +352,7 @@ pub enum ProtocolError {
     /// An identity update would disable the last valid authentication key of a security
     /// level (DIP-11). Refused by the signing builder before anything is signed; this is
     /// client-side policy, not a consensus rule, so it is never a `ConsensusError`.
+    /// Keys of types unsupported by the protocol version are ignored.
     #[error(transparent)]
     LastAuthenticationKey(#[from] LastAuthenticationKeyError),
 }

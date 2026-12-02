@@ -281,8 +281,8 @@ impl From<FFIError> for DashSDKError {
                 } else if matches!(sdk_err, dash_sdk::Error::ContactRequestIdentityNotFound(_)) {
                     (DashSDKErrorCode::NotFound, error_str)
                 } else if matches!(sdk_err, dash_sdk::Error::ContactRequestKeyNotValid { .. }) {
-                    // The request names a key Platform holds absent or disabled: the caller
-                    // has to name another key.
+                    // The key is absent or disabled in the identity checked, whether from the
+                    // caller or Platform.
                     (DashSDKErrorCode::InvalidParameter, error_str)
                 } else if matches!(sdk_err, dash_sdk::Error::ProtocolVersionNotActive { .. }) {
                     // The SDK refused a request the network cannot serve yet, without

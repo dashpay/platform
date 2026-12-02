@@ -382,17 +382,14 @@ impl Sdk {
             }
         }
 
-        // Fetch recipient identity if only ID was provided; the fetched identity
-        // is Platform's, so its key is judged as Platform holds it.
+        // Fetch the recipient identity if only its ID was provided.
         let recipient_identity = match input.recipient {
             RecipientIdentity::Identity(identity) => identity,
             RecipientIdentity::Identifier(id) => {
                 use crate::platform::Fetch;
-                let recipient = Identity::fetch(self, id)
+                Identity::fetch(self, id)
                     .await?
-                    .ok_or(Error::ContactRequestIdentityNotFound(id))?;
-                refuse_key_not_current(&recipient, input.recipient_key_index)?;
-                recipient
+                    .ok_or(Error::ContactRequestIdentityNotFound(id))?
             }
         };
 
