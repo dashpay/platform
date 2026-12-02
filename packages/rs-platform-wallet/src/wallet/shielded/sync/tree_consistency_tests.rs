@@ -251,9 +251,8 @@ async fn should_rescan_empty_tree_despite_restored_watermark() {
     let keys = OrchardKeySet::from_seed(&[42; 32], Network::Testnet, 0).unwrap();
     let id = SubwalletId::new([42; 32], 0);
     let (note, wire) = owned_note(&keys, 0);
-    store.save_note(id, &note).unwrap();
     // A host can restore its old watermark after a rebuild and process restart.
-    store.set_last_synced_note_index(id, 4096).unwrap();
+    store.set_last_synced_note_index(id, 1).unwrap();
     let store = Arc::new(RwLock::new(store));
     sync_notes_across(
         &sdk_with_notes(vec![wire]).await,
@@ -266,8 +265,16 @@ async fn should_rescan_empty_tree_despite_restored_watermark() {
     )
     .await
     .unwrap();
-    assert_eq!(store.read().await.tree_size().unwrap(), 1);
-    assert_eq!(store.read().await.get_all_notes(id).unwrap().len(), 1);
+    let store = store.read().await;
+    assert_eq!(store.tree_size().unwrap(), 1);
+    let restored: Vec<_> = store
+        .get_all_notes(id)
+        .unwrap()
+        .iter()
+        .map(|note| note.nullifier)
+        .collect();
+    assert_eq!(restored, [note.nullifier]);
+    assert!(store.witness(note.position).unwrap().is_some());
 }
 
 #[tokio::test]
