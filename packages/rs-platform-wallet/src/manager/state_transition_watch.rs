@@ -252,8 +252,9 @@ impl StateTransitionWatch {
 
     /// Stream the wallets' platform addresses too, so platform address sync runs on a match
     /// and polls only as a backstop. Off by default. A change is taken up at once: a
-    /// subscription being opened or running with the old setting is dropped, and the next
-    /// request is built with the new one.
+    /// subscription being opened or running with the old setting is dropped, a wait between
+    /// attempts ends, and the next request is built with the new one. A request the watch is
+    /// sending at the very moment of the change can still go out; none after it.
     ///
     /// **What it reveals:** the subscription names every address a wallet has derived, used or
     /// not, in one request to each node it streams from (two by default), for as long as it
@@ -359,6 +360,17 @@ impl StateTransitionWatch {
         watched
     }
 
+    /// Wait `delay`, or less when address streaming is turned on or off, so the next attempt
+    /// uses the new setting at once; `true` when `cancel` fired first.
+    async fn waited_out(&self, cancel: &CancellationToken, delay: Duration) -> bool {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => true,
+            _ = self.stream_addresses_changed.notified() => false,
+            _ = tokio::time::sleep(delay) => false,
+        }
+    }
+
     /// Keep a subscription on what the running coordinators sync until `cancel`, then leave
     /// every coordinator to its own pace.
     async fn run(&self, cancel: CancellationToken) {
@@ -380,7 +392,7 @@ impl StateTransitionWatch {
             if sent.is_empty() {
                 self.set_streamed(&none);
                 resume_from = None;
-                if waited_out(cancel, RECHECK_INTERVAL).await {
+                if self.waited_out(cancel, RECHECK_INTERVAL).await {
                     return;
                 }
                 continue;
@@ -394,7 +406,7 @@ impl StateTransitionWatch {
                 Err(error) => {
                     tracing::debug!(%error, "cannot resolve the stream's filters; polling");
                     self.set_streamed(&none);
-                    if waited_out(cancel, delay).await {
+                    if self.waited_out(cancel, delay).await {
                         return;
                     }
                     delay = delay.saturating_mul(2).min(MAX_RESUBSCRIBE_DELAY);
@@ -421,7 +433,7 @@ impl StateTransitionWatch {
                 Err(error) => {
                     tracing::debug!(%error, "cannot subscribe to state transitions; polling");
                     self.set_streamed(&none);
-                    if waited_out(cancel, delay).await {
+                    if self.waited_out(cancel, delay).await {
                         return;
                     }
                     delay = delay.saturating_mul(2).min(MAX_RESUBSCRIBE_DELAY);
@@ -475,7 +487,7 @@ impl StateTransitionWatch {
                         Err(error) => {
                             tracing::debug!(%error, "state transition subscription ended; polling");
                             self.set_streamed(&none);
-                            if waited_out(cancel, delay).await {
+                            if self.waited_out(cancel, delay).await {
                                 return;
                             }
                             delay = delay.saturating_mul(2).min(MAX_RESUBSCRIBE_DELAY);
@@ -521,14 +533,6 @@ fn woken(
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Wait `delay`; `true` when `cancel` fired first.
-async fn waited_out(cancel: &CancellationToken, delay: Duration) -> bool {
-    tokio::select! {
-        _ = cancel.cancelled() => true,
-        _ = tokio::time::sleep(delay) => false,
-    }
 }
 
 #[cfg(test)]
@@ -741,6 +745,27 @@ mod tests {
         assert!(told().await.is_ok(), "turned on");
         watch.set_stream_platform_addresses(false);
         assert!(told().await.is_ok(), "turned off");
+        let _ = manager.shutdown().await;
+    }
+
+    /// Turning address streaming on or off ends a wait between attempts, so the next attempt
+    /// uses the new setting at once rather than after the wait.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_end_a_wait_when_address_streaming_changes() {
+        let (manager, _) = test_platform_wallet_manager().await;
+        let watch = manager.state_transition_watch();
+        let cancel = CancellationToken::new();
+        let waiting = watch.waited_out(&cancel, Duration::from_secs(3600));
+        let change = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            watch.set_stream_platform_addresses(true);
+        };
+        let (cancelled, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(waiting, change)
+        })
+        .await
+        .expect("the change ended the hour's wait");
+        assert!(!cancelled);
         let _ = manager.shutdown().await;
     }
 
