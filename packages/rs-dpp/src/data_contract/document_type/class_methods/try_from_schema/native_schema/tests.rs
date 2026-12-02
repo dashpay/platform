@@ -2531,7 +2531,14 @@ fn reads_a_ref_naming_no_definition(case: &Case, by_the_validator: bool) -> bool
         }
         let mut found = false;
         if let Some(definition) = entered {
-            found = read(definition, defs, by_the_validator, followed);
+            // The validator builds the schema a `$ref` names as a schema, a `$ref` of its own
+            // included. The walk of the properties resolves the one `$ref` of a property: it
+            // reads the members of the schema it names, and not a `$ref` that schema holds
+            found = if by_the_validator {
+                read(definition, defs, by_the_validator, followed)
+            } else {
+                read_members(definition, defs, by_the_validator, followed)
+            };
             followed.pop();
             if !by_the_validator {
                 return found;
@@ -2544,12 +2551,19 @@ fn reads_a_ref_naming_no_definition(case: &Case, by_the_validator: bool) -> bool
                         && read(&property[below], defs, by_the_validator, followed));
             }
         }
-        found
-            || property["properties"]
-                .as_object()
-                .into_iter()
-                .flat_map(|members| members.values())
-                .any(|member| read(member, defs, by_the_validator, followed))
+        found || read_members(property, defs, by_the_validator, followed)
+    }
+    fn read_members(
+        schema: &JsonValue,
+        defs: &JsonValue,
+        by_the_validator: bool,
+        followed: &mut Vec<String>,
+    ) -> bool {
+        schema["properties"]
+            .as_object()
+            .into_iter()
+            .flat_map(|members| members.values())
+            .any(|member| read(member, defs, by_the_validator, followed))
     }
     let defs = case.defs.clone().unwrap_or(JsonValue::Null);
     case.schema["properties"]
@@ -5130,17 +5144,24 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 reads_a_ref_naming_no_definition(case, false)
             };
             if names_no_definition {
-                let Some(refused) = refused_from_its_definition(case, full_validation) else {
-                    continue;
-                };
-                read += 1;
-                match refused {
-                    Ok(refusal) => {
-                        refused_for_a_ref.push((case.origin.clone(), full_validation, refusal))
+                match refused_from_its_definition(case, full_validation) {
+                    None => continue,
+                    Some(Err(difference)) => {
+                        read += 1;
+                        differences.push(difference);
+                        continue;
                     }
-                    Err(difference) => differences.push(difference),
+                    Some(Ok(refusal))
+                        if refused_for_a_ref_naming_no_definition(&refusal, full_validation) =>
+                    {
+                        read += 1;
+                        refused_for_a_ref.push((case.origin.clone(), full_validation, refusal));
+                        continue;
+                    }
+                    // Refused by a rule that comes before the `$ref` is read: compared as
+                    // every other case is, with the schema the definition writes back to
+                    Some(Ok(_)) => {}
                 }
-                continue;
             }
             let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
                 continue;
@@ -5209,7 +5230,31 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         "written constrained (referring to a property)",
         "written profile (a ref into a const)",
     ] {
+        let case = cases
+            .iter()
+            .find(|case| case.origin == origin)
+            .unwrap_or_else(|| panic!("{origin} is not among the cases"));
         for full_validation in [true, false] {
+            let from_schema = DocumentType::try_from_schema(
+                case.contract_id,
+                1,
+                case.config.version(),
+                &case.name,
+                Value::from(case.schema.clone()),
+                case.schema_defs()
+                    .expect("expected the definitions of the case")
+                    .as_ref(),
+                &case.tokens,
+                &case.config,
+                full_validation,
+                &mut vec![],
+                PlatformVersion::latest(),
+            );
+            assert!(
+                from_schema.is_ok(),
+                "{origin}: refused from its schema: {:?} (full validation: {full_validation})",
+                from_schema.err()
+            );
             let refusal = refused_for_a_ref
                 .iter()
                 .find(|(seen, full, _)| seen == origin && *full == full_validation)
@@ -5293,13 +5338,20 @@ fn validation_schema_both_ways(case: &Case) -> Option<ValidationSchemaVerdict> {
         }
     };
     if reads_a_ref_naming_no_definition(case, true) {
-        return Some(match typed {
-            Err(_) => ValidationSchemaVerdict::RefusedForItsRef,
-            Ok(_) => ValidationSchemaVerdict::Differs(format!(
-                "{origin}: the typed builder builds a definition holding a `$ref` that names no \
-                 definition of the contract"
-            )),
-        });
+        match &typed {
+            Err(refusal) if refusal.contains("does not name a definition of the contract") => {
+                return Some(ValidationSchemaVerdict::RefusedForItsRef)
+            }
+            // Refused by a rule that comes before the `$ref` is read: compared as every other
+            // case is, with the schema the definition writes back to
+            Err(_) => {}
+            Ok(_) => {
+                return Some(ValidationSchemaVerdict::Differs(format!(
+                    "{origin}: the typed builder builds a definition holding a `$ref` that names \
+                     no definition of the contract"
+                )))
+            }
+        }
     }
     let written = ValidationSchema::try_from_root(&root).map_err(|refusal| refusal.to_string());
     Some(match (typed, written) {

@@ -212,6 +212,23 @@ fn should_refuse_with_the_definition_error_at_the_keywords_an_author_writes() {
     };
     assert_eq!(error.document_type_name(), NAME);
     assert_eq!(error.path(), "properties.body.maxBytes");
+
+    // A comparison of a `where` is refused at its operator
+    let error = checked_both_ways(
+        with_reference(json!({
+            "type": "permanentDocument",
+            "documentType": "a",
+            "findBy": { "a": "." },
+            "where": { "a": { "lessThan": "$revision" } },
+        })),
+        None,
+    )
+    .expect_err("expected a bound that is no timestamp to be refused")
+    .to_string();
+    assert!(
+        error.contains("`properties.r.refersTo.where.a.lessThan`"),
+        "{error}"
+    );
 }
 
 #[test]

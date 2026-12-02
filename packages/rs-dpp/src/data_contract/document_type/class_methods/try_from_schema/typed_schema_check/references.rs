@@ -510,15 +510,23 @@ fn where_comparison(place: &Place<'_>, comparison: &WhereComparison) -> Checked 
         WhereComparison::GreaterThan(bound)
         | WhereComparison::GreaterThanOrEqual(bound)
         | WhereComparison::LessThan(bound)
-        | WhereComparison::LessThanOrEqual(bound) => match bound {
-            NameOrConstant::Name(text) => place.ensure(
-                short_text_admitted(text, |text| {
-                    TIMESTAMP_PROPERTIES.contains(&text) || is_path(text)
-                }),
-                || format!("\"{text}\" is not a timestamp or a property path"),
-            ),
-            NameOrConstant::Constant(_) => Ok(()),
-        },
+        | WhereComparison::LessThanOrEqual(bound) => {
+            let operator = match comparison {
+                WhereComparison::GreaterThan(_) => "greaterThan",
+                WhereComparison::GreaterThanOrEqual(_) => "greaterThanOrEqual",
+                WhereComparison::LessThan(_) => "lessThan",
+                _ => "lessThanOrEqual",
+            };
+            place.at(operator, |place| match bound {
+                NameOrConstant::Name(text) => place.ensure(
+                    short_text_admitted(text, |text| {
+                        TIMESTAMP_PROPERTIES.contains(&text) || is_path(text)
+                    }),
+                    || format!("\"{text}\" is not a timestamp or a property path"),
+                ),
+                NameOrConstant::Constant(_) => Ok(()),
+            })
+        }
         WhereComparison::Contains(text) => place.at("contains", |place| {
             place.ensure(
                 short_text_admitted(text, |text| text == "$ownerId" || is_path(text)),
