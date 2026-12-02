@@ -885,6 +885,10 @@ struct EraseDocumentView: View {
     /// another chain than the one just read.
     @State private var openingAbsentNetworkRaw: UInt32?
     @State private var localCopyRemoved = false
+    /// An erase whose outcome is unknown (it may have executed) holds this
+    /// sheet: no further erase until it is reopened, whose opening read
+    /// observes the lifecycle again.
+    @State private var eraseOutcomeUnconfirmed = false
 
     // This hides a button for presentation; Rust re-decides eligibility on every call.
     private var canSubmitAnother: Bool {
@@ -963,7 +967,7 @@ struct EraseDocumentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("documentErase.submitButton")
-                        .disabled(isSubmitting)
+                        .disabled(isSubmitting || eraseOutcomeUnconfirmed)
                     }
                     if submissions > 0 {
                         Button("Done") { dismiss() }
@@ -1025,6 +1029,7 @@ struct EraseDocumentView: View {
     }
 
     private func submit() {
+        guard !eraseOutcomeUnconfirmed else { return }
         guard let owner = ownerIdentity() else {
             actionError = .init(message: DocumentActionError.identityNotFound.localizedDescription)
             return
@@ -1079,7 +1084,10 @@ struct EraseDocumentView: View {
                 }
             } catch let error where PaymentFailure.holdsSubmission(after: error) {
                 await MainActor.run {
-                    actionError = .init(message: "Erase outcome unknown; do not resubmit automatically; read history first.")
+                    // The erase may have executed: hold the sheet until the
+                    // lifecycle is read again on reopening it.
+                    eraseOutcomeUnconfirmed = true
+                    actionError = .init(message: "Erase outcome unknown; do not resubmit automatically. Close and reopen this sheet to read the document's lifecycle before erasing again.")
                     isSubmitting = false
                 }
             } catch {
