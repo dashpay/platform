@@ -246,11 +246,18 @@ struct CreateDecisionProposalView: View {
 
         isSubmitting = true
         Task {
+            // Rust moves an end of exactly one or four weeks inside the
+            // window Platform measures from the block, which comes seconds
+            // after now. A read: its failure leaves the form editable.
+            let proposalEndDate: Date
             do {
-                // Rust moves an end of exactly one or four weeks inside the
-                // window Platform measures from the block, which comes
-                // seconds after now.
-                let proposalEndDate = try await sdk.decisionProposalEndDate(requested: requestedEndDate)
+                proposalEndDate = try await sdk.decisionProposalEndDate(requested: requestedEndDate)
+            } catch {
+                submitError = error.localizedDescription
+                isSubmitting = false
+                return
+            }
+            do {
                 let params = DecisionProposalParams(
                     title: title,
                     description: description,

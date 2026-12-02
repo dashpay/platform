@@ -798,22 +798,32 @@ class SendViewModel: ObservableObject {
                 // broadcast releases its UTXO reservation for retry. The
                 // builder validates addresses against `self.network`, which
                 // the Rust side re-checks against the wallet's own network.
-                let builder = try CoreTransactionBuilder(network: network)
-                for recipient in recipients {
-                    try builder.addOutput(
-                        address: recipient.address,
-                        amountDuffs: recipient.amountDuffs
+                // Building and signing send nothing, so their failure leaves
+                // the form editable; only the broadcast's failure is a
+                // payment failure.
+                let signedTx: FinalizedCoreTransaction
+                let coreWallet: ManagedCoreWallet
+                do {
+                    let builder = try CoreTransactionBuilder(network: network)
+                    for recipient in recipients {
+                        try builder.addOutput(
+                            address: recipient.address,
+                            amountDuffs: recipient.amountDuffs
+                        )
+                    }
+                    signedTx = try builder.finalizeAtomic(
+                        wallet: platformWallet,
+                        accountType: .bip44,
+                        accountIndex: senderAccountIndex
                     )
+                    coreWallet = try platformWallet.coreWallet()
+                } catch {
+                    self.error = error.localizedDescription
+                    return
                 }
-                let signedTx = try builder.finalizeAtomic(
-                    wallet: platformWallet,
-                    accountType: .bip44,
-                    accountIndex: senderAccountIndex
-                )
                 // Core acceptance, rather than a successful peer socket write,
                 // is the boundary for showing payment success.
-                let outcome = try platformWallet.coreWallet()
-                    .broadcastTransactionWithOutcome(signedTx)
+                let outcome = try coreWallet.broadcastTransactionWithOutcome(signedTx)
                 applyCoreBroadcastOutcome(outcome, recipientCount: recipients.count)
 
             case .platformToPlatform:

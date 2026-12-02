@@ -393,10 +393,15 @@ final class ErrorHandlingTests: XCTestCase {
         ]
         // The C header's codes, listed here rather than read back from the
         // Swift mapping: one that starts folding into `errorUnknown` fails.
-        let known = Set(
-            Array(1...27) + [29, 31] + Array(34...42) + Array(46...61)
-                + Array(63...66) + Array(68...81) + Array(83...88) + [92, 98, 99]
-        )
+        // Built in separate statements: one chained `+` expression is too
+        // slow for the type checker on CI.
+        var known: Set<Int> = [29, 31, 92, 98, 99]
+        known.formUnion(1...27)
+        known.formUnion(34...42)
+        known.formUnion(46...61)
+        known.formUnion(63...66)
+        known.formUnion(68...81)
+        known.formUnion(83...88)
         for raw in 1...127 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99

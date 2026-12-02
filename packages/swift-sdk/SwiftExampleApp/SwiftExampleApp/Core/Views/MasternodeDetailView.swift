@@ -462,8 +462,8 @@ struct MasternodeDetailView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Confirm") { Task { await submitClaim() } }
-                        .disabled(claiming || claimOutcomeUnconfirmed || parsedClaimCredits == nil
-                            || claimSigningKey == nil)
+                        .disabled(claiming || claimOutcomeUnconfirmed || balanceLoading
+                            || parsedClaimCredits == nil || claimSigningKey == nil)
                         .accessibilityIdentifier("masternode.claim.confirm")
                 }
             }
@@ -472,7 +472,7 @@ struct MasternodeDetailView: View {
 
     @MainActor
     private func submitClaim() async {
-        guard !claimOutcomeUnconfirmed,
+        guard !claimOutcomeUnconfirmed, !balanceLoading,
               let credits = parsedClaimCredits, let signingKey = claimSigningKey else { return }
         claiming = true
         claimError = nil
@@ -528,6 +528,10 @@ struct MasternodeDetailView: View {
         let identityId = Data(masternode.proTxHash.reversed())
         balanceLoading = true
         balanceError = nil
+        // Only a read that starts after a claim went unconfirmed can release
+        // that claim's hold; one already running when the hold was set may
+        // return the balance from before the withdrawal.
+        let readStartedAfterHold = claimOutcomeUnconfirmed
         do {
             let credits = try await Task.detached(priority: .userInitiated) {
                 try sdk.identities.getBalance(id: identityId)
@@ -535,7 +539,7 @@ struct MasternodeDetailView: View {
             claimableCredits = credits
             // A balance read that succeeded is the reconciliation an
             // ambiguous claim waits for; a started or failed one is not.
-            claimOutcomeUnconfirmed = false
+            if readStartedAfterHold { claimOutcomeUnconfirmed = false }
         } catch {
             claimableCredits = nil
             // Distinguish "no identity registered" from a transport failure
