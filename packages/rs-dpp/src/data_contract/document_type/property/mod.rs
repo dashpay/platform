@@ -5106,10 +5106,11 @@ impl DocumentPropertyType {
     ) -> Result<Self, DataContractError> {
         let value_type = match &property.value_type {
             Some(DefinedValueTypes::One(value_type)) => *value_type,
-            // A schema's reader takes one type, by name
+            // A schema's reader takes one type, by name, and refuses a list of them as a
+            // value that is no string
             Some(DefinedValueTypes::AnyOf(_)) => {
                 return Err(platform_value::Error::StructureError(
-                    "type must be a string, found a list of types".to_string(),
+                    "type must be a string".to_string(),
                 )
                 .into())
             }
