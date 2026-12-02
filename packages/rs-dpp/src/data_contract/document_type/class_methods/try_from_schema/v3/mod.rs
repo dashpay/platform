@@ -30,7 +30,6 @@ use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_value_error,
 };
-use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
     parse_derived_index_property_name, referenced_value_kept_on_removal, DerivedIndexField,
     DerivedIndexProperty, DerivedIndexPropertyName, Index, IndexGrammarAdmissions,
@@ -76,6 +75,7 @@ use super::common;
 use super::dynamic_reference::validate_dynamic_reference_sources;
 use super::schema_at_path;
 use super::typed_keywords;
+use super::typed_properties::TypedSource;
 use super::{
     apply_property_constraints, parse_doctype_reference, validate_encrypted_for_declarations,
     validate_generated_from_declarations, validate_list_element_sources,
@@ -418,7 +418,7 @@ pub(super) fn try_from_schema_generation_3(
 
 /// The generation-3 parse of `schema`, from a schema or from a typed definition.
 ///
-/// `definition` is `None` for a document type registered or loaded from its schema, which is
+/// `typed` is `None` for a document type registered or loaded from its schema, which is
 /// every one before protocol version 16: each stage then reads `schema` exactly as it did
 /// before this parameter existed. With a definition, `schema` is the schema that definition
 /// writes back, and a stage that has a typed reader takes its keyword from the definition's
@@ -431,7 +431,7 @@ pub(super) fn build_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -451,7 +451,7 @@ pub(super) fn build_generation_3(
         name,
         schema,
         schema_defs,
-        definition,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -521,7 +521,7 @@ fn parse_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -529,6 +529,7 @@ fn parse_generation_3(
     generation: &common::ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    let definition = typed.map(|typed| typed.definition);
     // Generation 3 refuses `-` in a document type name, as meta-schema v3
     // refuses it in a property name: the path syntax was written for word
     // characters, and no contract on mainnet or testnet ever used one. A
@@ -639,7 +640,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
-        definition,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
