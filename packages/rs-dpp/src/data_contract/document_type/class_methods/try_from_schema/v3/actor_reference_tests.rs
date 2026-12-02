@@ -42,27 +42,32 @@ fn refused_with_the_actor(contract: serde_json::Value, fragment: &str) {
     }
 }
 
-/// Refused by protocol version 16, which selects `apply_property_reference` 1: under full
-/// validation by the schema check, at `$actorId`, and as a stored contract is read by the
-/// parser, with `fragment`.
+/// Refused by every shipped protocol version, whose `apply_property_reference` is 0 (14) or 1
+/// (15, 16): under full validation by the schema check, at `$actorId`, and as a stored contract
+/// is read by the parser, with `fragment`.
 fn refused_below_the_actor(contract: serde_json::Value, fragment: &str) {
-    let platform_version = PlatformVersion::get(16).expect("protocol version 16");
-    assert_eq!(
-        platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .schema
-            .apply_property_reference,
-        Some(1)
-    );
-    for (full_validation, fragment) in [(true, ACTOR_ID), (false, fragment)] {
-        let error = contract_on(contract.clone(), full_validation, platform_version)
-            .expect_err("expected protocol version 16 to refuse $actorId");
-        assert!(
-            error.to_string().contains(fragment),
-            "full validation {full_validation}: expected {fragment:?} in: {error}"
+    for (protocol_version, slot) in [(14, 0), (15, 1), (16, 1)] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("a shipped protocol version");
+        assert_eq!(
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .apply_property_reference,
+            Some(slot),
+            "protocol version {protocol_version}"
         );
+        for (full_validation, fragment) in [(true, ACTOR_ID), (false, fragment)] {
+            let error = contract_on(contract.clone(), full_validation, platform_version)
+                .expect_err("expected a shipped protocol version to refuse $actorId");
+            assert!(
+                error.to_string().contains(fragment),
+                "protocol version {protocol_version}, full validation {full_validation}: \
+                 expected {fragment:?} in: {error}"
+            );
+        }
     }
 }
 
@@ -214,6 +219,8 @@ fn should_admit_consuming_a_document_the_actor_owns() {
     );
 }
 
+/// Protocol versions 14, 15 and 16, whose reference parse is generation 0 or 1, refuse
+/// `$actorId` in every place generation 2 reads it, as a system property no reference reads.
 #[test]
 fn should_refuse_the_actor_below_apply_property_reference_2() {
     let not_a_writer = "must name a property of the referring document type or its $ownerId";
