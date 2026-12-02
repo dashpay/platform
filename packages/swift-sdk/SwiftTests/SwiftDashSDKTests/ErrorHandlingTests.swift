@@ -266,7 +266,10 @@ final class ErrorHandlingTests: XCTestCase {
                 code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
                 message: nil,
                 consensus_code: 40722,
-                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE
+                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
+                payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                held_asset_lock: OutPointFFI(),
+                retryable: false
             )
         )
         XCTAssertEqual(
@@ -763,6 +766,23 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .shieldedWithdrawalAmountOutOfRange(let message) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed withdrawal-out-of-range error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A Platform-address withdrawal amount outside what the account can
+    /// withdraw keeps its own code and typed case, apart from the shielded
+    /// pool's range error (79).
+    func testShouldReportAPlatformAddressWithdrawalAmountOutOfRangeByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE
+        )
+        XCTAssertEqual(code, .errorWithdrawalAmountOutOfRange)
+        XCTAssertEqual(code.rawValue, 92)
+        let detail = "Cannot withdraw 1 credits: the amount must be between 380000 and 700000000000 credits"
+        guard case .withdrawalAmountOutOfRange(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed withdrawal-amount-out-of-range error")
         }
         XCTAssertEqual(message, detail)
     }
