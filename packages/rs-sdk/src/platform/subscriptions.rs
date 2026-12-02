@@ -13,12 +13,12 @@
 //! of its own: once for each distinct node that refused that place, and not after 4 refusals
 //! of it, repeats included, half the refusals that end the subscription. A probe that reaches
 //! a node of its own reads from it, and the held stream is dropped once that node moves the
-//! place. A probe refused by a node that had not refused the place before gives one more
-//! probe, as above; one refused by a node that had, one that fails or ends without moving the
-//! place, or one landing on a taken node spends a probe and gives none. When a probe gives no
-//! node of its own and no probe is left, or the held node is no longer read by another source,
-//! the source reads the held stream at once rather than open it again: a node near the edge
-//! of its replay window may not admit the place a second time. A probe that reaches a node of
+//! place. A probe that gives no node of its own (refused, failing or ending without moving
+//! the place, or landing on a taken node) has the source read the held stream at once, rather
+//! than open it again, once no other source reads from the held node, without spending a
+//! probe. Otherwise the source probes again while a probe is left, a node refusing the place
+//! for the first time giving one more, and reads the held stream when none is: a node near the
+//! edge of its replay window may not admit the place a second time. A probe that reaches a node of
 //! its own is read even when the held node is free, as that node is distinct from the one the
 //! other source scanned. The waits between probes start from the first, so a held stream is
 //! read well within the time a node keeps it open unread. The nodes come from
@@ -1163,8 +1163,7 @@ impl Source {
             .is_some_and(|(_, address)| !self.read_by_another(address))
     }
 
-    /// Read the held stream, if any: its node, which another source reads from, admitted the
-    /// place to resume from.
+    /// Read the held stream, if any: its node admitted the place to resume from.
     fn read_held(&mut self) {
         if let Some((messages, address)) = self.held.take() {
             self.read_stream(messages, address);
