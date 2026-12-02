@@ -17,6 +17,7 @@ use crate::changeset::{
     PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
 };
 use crate::error::PlatformWalletError;
+use crate::manager::BlockingPersisterReads;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::prelude::Identifier;
 
@@ -78,6 +79,7 @@ impl Drop for TransientMissTally {
 pub struct WalletPersister {
     wallet_id: WalletId,
     inner: Arc<dyn PlatformWalletPersistence>,
+    pub(crate) blocking_reads: BlockingPersisterReads,
     contact_payment_gate: Arc<tokio::sync::Mutex<()>>,
     /// Orders the raising of the hold on unrestored private payments
     /// ([`Self::hold_until_private_payments_restored`]) against a held
@@ -291,12 +293,21 @@ impl WalletPersister {
     /// the same backend instance for the id counts in: whichever manager, or
     /// no manager, made it, and for as long as the backend lives.
     pub fn new(wallet_id: WalletId, inner: Arc<dyn PlatformWalletPersistence>) -> Self {
+        Self::with_blocking_reads(wallet_id, inner, Default::default())
+    }
+
+    pub(crate) fn with_blocking_reads(
+        wallet_id: WalletId,
+        inner: Arc<dyn PlatformWalletPersistence>,
+        blocking_reads: BlockingPersisterReads,
+    ) -> Self {
         let flush_ledger = FlushLedgers::of_backend(&inner).of(wallet_id);
         #[cfg(feature = "shielded")]
         let flush_losses_at_start = losses_of(&flush_ledger, inner.as_ref(), wallet_id);
         Self {
             wallet_id,
             inner,
+            blocking_reads,
             contact_payment_gate: Arc::new(tokio::sync::Mutex::new(())),
             held_request_dispatch: Arc::default(),
             #[cfg(feature = "shielded")]
