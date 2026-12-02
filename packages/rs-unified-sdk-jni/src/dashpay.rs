@@ -21,7 +21,7 @@
 
 use crate::identity::ManagedIdentityHandleGuard;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{guard, take_pwffi_error, throw_pwffi_result, throw_sdk_exception};
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{
     jboolean, jbooleanArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE, JNI_TRUE,
@@ -1156,7 +1156,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createI
                 PlatformWalletFFIResultCode::ErrorNullPointer,
                 "create succeeded but returned no link; the voucher is recorded and reclaimable",
             );
-            crate::support::throw_pwffi_result(env, &failure);
+            throw_pwffi_result(env, &failure);
             return ptr::null_mut();
         };
         new_jstring(env, value)

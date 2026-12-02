@@ -36,9 +36,12 @@ class PaymentRecoveryTest {
             PaymentRecovery.Resume(AssetLockBuiltOutPoint.fromRawBytes(held)),
             PaymentRecovery.of(native(6, 3, false, held)),
         )
-        // Unknown class (4) and rs-sdk-ffi errors carry none.
+        // Unknown class (4) and rs-sdk-ffi errors carry none. A network
+        // error or timeout is retryable as a category (a read), yet never
+        // offers a payment's retry.
         assertEquals(PaymentRecovery.Unconfirmed, PaymentRecovery.of(native(6, 4, false)))
         assertEquals(PaymentRecovery.Unconfirmed, PaymentRecovery.of(DashSdkError.Timeout("x")))
+        assertEquals(PaymentRecovery.Unconfirmed, PaymentRecovery.of(DashSdkError.NetworkError("x")))
         assertEquals(PaymentRecovery.Unconfirmed, PaymentRecovery.of(IllegalStateException("x")))
     }
 

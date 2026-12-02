@@ -101,14 +101,28 @@ class WalletDrainTest {
                 hasOutpoint = true,
                 errorCode = 1006,
                 paymentDelivery = 3,
-                retryable = true,
                 heldAssetLock = held,
                 message = "proof wait timed out",
             ),
         ).error!!
         assertEquals(PaymentDelivery.LOCK_HELD, lockHeld.delivery)
-        assertTrue(lockHeld.isRetryable)
+        assertFalse(lockHeld.isRetryable)
         assertEquals(AssetLockBuiltOutPoint.fromRawBytes(held), lockHeld.heldAssetLock)
+
+        // delivery 1: NotSent, with the wallet's retry (the only class Rust
+        // sends it with).
+        val notSent = WalletDrainOutcome.decode(
+            packedOutcome(
+                state = 1,
+                hasOutpoint = true,
+                errorCode = 1006,
+                paymentDelivery = 1,
+                retryable = true,
+            ),
+        ).error!!
+        assertEquals(PaymentDelivery.NOT_SENT, notSent.delivery)
+        assertTrue(notSent.isRetryable)
+        assertNull(notSent.heldAssetLock)
 
         // delivery 2: MaybeSent; no held lock, no retry.
         val maybeSent = WalletDrainOutcome.decode(

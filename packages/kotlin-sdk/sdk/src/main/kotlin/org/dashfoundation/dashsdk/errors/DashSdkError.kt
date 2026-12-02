@@ -15,6 +15,11 @@ import kotlinx.serialization.json.jsonPrimitive
 // distinguish; a failed read and a failed write must not describe each other.
 // The busy text invites a retry only where the native wallet allowed one
 // (`isRetryable`); see [busyUserMessage].
+// How deep [DashSdkError]'s cause walk looks for the native exception: the
+// mapping puts it first, a coroutine's recovered copy one level further, and
+// the bound only guards against a cyclic chain.
+private const val MAX_CAUSE_DEPTH = 8
+
 private const val PERSISTER_BUSY_USER_MESSAGE = "The wallet database is busy."
 private const val PERSISTER_BUSY_RETRY_USER_MESSAGE =
     "The wallet database is busy. Try again in a moment."
@@ -61,7 +66,20 @@ sealed class DashSdkError(
      * its code instead of matching [message].
      */
     val consensusError: PlatformConsensusError?
-        get() = (cause as? DashSDKException)?.consensusError
+        get() = native?.consensusError
+
+    /**
+     * The native exception this error was mapped from, found anywhere in the
+     * cause chain: kotlinx.coroutines' stack-trace recovery (on whenever
+     * assertions are, as in tests and debug builds) rethrows a copy of this
+     * error across a suspension with the original as its cause, so the
+     * native exception is then the cause's cause.
+     */
+    internal val native: DashSDKException?
+        get() = generateSequence(cause) { it.cause }
+            .take(MAX_CAUSE_DEPTH)
+            .filterIsInstance<DashSDKException>()
+            .firstOrNull()
 
     /**
      * Whether the failed payment may have left the wallet, as the native
@@ -71,7 +89,7 @@ sealed class DashSdkError(
      * from the error's type.
      */
     val delivery: PaymentDelivery?
-        get() = (cause as? DashSDKException)?.paymentDelivery
+        get() = native?.paymentDelivery
 
     /**
      * The tracked asset lock the failed payment holds when [delivery] is
@@ -80,7 +98,7 @@ sealed class DashSdkError(
      * native wallet names it; it is never parsed from the message.
      */
     val heldAssetLock: AssetLockBuiltOutPoint?
-        get() = (cause as? DashSDKException)?.heldAssetLock
+        get() = native?.heldAssetLock
 
     class InvalidParameter(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -89,12 +107,15 @@ sealed class DashSdkError(
         DashSdkError(message, cause)
 
     /**
-     * Not retryable by itself: an rs-sdk-ffi error carries no payment class,
-     * so nothing proves the request did not reach the network. Retry only
-     * where a class allows it ([delivery], [isRetryable]).
+     * Retryable as a category, as on Swift (`SDKError.networkError`): right
+     * for a read. A payment never decides from it: an rs-sdk-ffi error
+     * carries no payment class ([delivery] is `null`), so a payment screen
+     * treats it as unconfirmed and offers no retry.
      */
     class NetworkError(message: String, cause: Throwable? = null) :
-        DashSdkError(message, cause)
+        DashSdkError(message, cause) {
+        override val isRetryable: Boolean get() = true
+    }
 
     class SerializationError(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -108,9 +129,11 @@ sealed class DashSdkError(
     class NotFound(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
 
-    /** Not retryable by itself, for the reason [NetworkError] gives. */
+    /** Retryable as a category, for a read only, as [NetworkError] says. */
     class Timeout(message: String, cause: Throwable? = null) :
-        DashSdkError(message, cause)
+        DashSdkError(message, cause) {
+        override val isRetryable: Boolean get() = true
+    }
 
     class NotImplemented(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -155,7 +178,7 @@ sealed class DashSdkError(
          * second payment. `false` when the native layer reported no retry.
          */
         final override val isRetryable: Boolean
-            get() = (cause as? DashSDKException)?.retryable ?: false
+            get() = native?.retryable ?: false
 
         /** `ErrorInvalidHandle` (native code 1). A stale/closed wallet handle. */
         class InvalidHandle(message: String, cause: Throwable? = null) :
@@ -1151,6 +1174,10 @@ sealed class DashSdkError(
                 } else {
                     PlatformWallet.WalletOperation(message, cause)
                 }
+            // Top-level NotFound, outside the PlatformWallet family: its
+            // isRetryable is always false and does not read the native
+            // retry. Correct while Rust never marks these lookups
+            // retryable; move them into PlatformWallet if it starts to.
             7, // ErrorIdentityNotFound
             8, // ErrorContactNotFound
             -> NotFound(message, cause)

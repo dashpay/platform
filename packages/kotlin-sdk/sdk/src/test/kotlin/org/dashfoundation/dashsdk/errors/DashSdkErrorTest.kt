@@ -202,9 +202,12 @@ class DashSdkErrorTest {
 
     @Test
     fun retryabilityFollowsErrorClass() {
-        // No payment class, so nothing proves the request never left.
-        assertFalse(DashSdkError.NetworkError("x").isRetryable)
-        assertFalse(DashSdkError.Timeout("x").isRetryable)
+        // Retryable as a category (a read), as Swift's `SDKError` is; they
+        // carry no payment class, so a payment never reads this as a retry.
+        assertTrue(DashSdkError.NetworkError("x").isRetryable)
+        assertTrue(DashSdkError.Timeout("x").isRetryable)
+        assertNull(DashSdkError.NetworkError("x").delivery)
+        assertNull(DashSdkError.Timeout("x").delivery)
         assertFalse(DashSdkError.InvalidParameter("x").isRetryable)
     }
 
@@ -1039,8 +1042,26 @@ class DashSdkErrorTest {
         )
         assertEquals("The wallet database is busy.", native(51, 1, false).userMessage)
 
-        assertFalse(DashSdkError.NetworkError("x").isRetryable)
-        assertFalse(DashSdkError.Timeout("x").isRetryable)
+        // Retryable as a category (a read) with no class: a payment reads
+        // the class, never this (see retryabilityFollowsErrorClass).
+        assertNull(DashSdkError.NetworkError("x").delivery)
+        assertNull(DashSdkError.Timeout("x").delivery)
         assertTrue(native(19, 1, true).isRetryable)
+    }
+
+    /**
+     * A coroutine's stack-trace recovery rethrows a copy of the error with
+     * the original as its cause: the copy still reads the native class.
+     */
+    @Test
+    fun shouldReadTheNativeClassThroughARecoveredCopy() {
+        val original = native(80, 1, true)
+        val copy = DashSdkError.PlatformWallet.IdentityLookupFailed("detail", original)
+        assertTrue(copy.isRetryable)
+        assertEquals(PaymentDelivery.NOT_SENT, copy.delivery)
+
+        val maybeSent = DashSdkError.PlatformWallet.Generic(6, "detail", native(6, 2, false))
+        assertEquals(PaymentDelivery.MAYBE_SENT, maybeSent.delivery)
+        assertFalse(maybeSent.isRetryable)
     }
 }

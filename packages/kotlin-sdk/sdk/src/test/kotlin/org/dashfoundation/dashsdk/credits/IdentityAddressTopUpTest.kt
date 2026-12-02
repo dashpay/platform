@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.TeardownGate
 import org.junit.Assert.assertArrayEquals
@@ -141,7 +142,8 @@ class IdentityAddressTopUpTest {
         val unknown = failureFor(TopUpRoute.ANY_IDENTITY, 7) // ErrorIdentityNotFound
         assertTrue("7: got $unknown", unknown is DashSdkError.NotFound)
 
-        val lookup = failureFor(TopUpRoute.ANY_IDENTITY, 80) // ErrorIdentityLookupFailed
+        // ErrorIdentityLookupFailed, with the class Rust sends it with: NotSent, retryable.
+        val lookup = failureFor(TopUpRoute.ANY_IDENTITY, 80, retryable = true)
         assertTrue("80: got $lookup", lookup is DashSdkError.PlatformWallet.IdentityLookupFailed)
         assertTrue("80 must be retryable", (lookup as DashSdkError).isRetryable)
 
@@ -162,7 +164,8 @@ class IdentityAddressTopUpTest {
      */
     @Test
     fun `the deprecated managed top-up reports an unavailable balance as retryable`() = runTest {
-        val failure = failureFor(TopUpRoute.MANAGED_DEPRECATED, 58) // ErrorIdentityBalanceUnavailable
+        // ErrorIdentityBalanceUnavailable, with the class Rust sends it with: NotSent, retryable.
+        val failure = failureFor(TopUpRoute.MANAGED_DEPRECATED, 58, retryable = true)
 
         assertTrue("58: got $failure", failure is DashSdkError.PlatformWallet.IdentityBalanceUnavailable)
         assertTrue("58 must be retryable", (failure as DashSdkError).isRetryable)
@@ -185,11 +188,23 @@ class IdentityAddressTopUpTest {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun failureFor(route: TopUpRoute, platformWalletCode: Int): Throwable? {
+    /**
+     * The failure `route` reports for a native `platformWalletCode`. With
+     * [retryable] the exception carries the class Rust sends a retryable
+     * refusal with (NotSent, retryable): the retry is Rust's, never the type's.
+     */
+    private suspend fun failureFor(
+        route: TopUpRoute,
+        platformWalletCode: Int,
+        retryable: Boolean = false,
+    ): Throwable? {
         val failing = AddressTopUpNativeCall { _, _, _, _ ->
             throw DashSDKException(
-                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + platformWalletCode,
-                "native failure $platformWalletCode",
+                code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + platformWalletCode,
+                message = "native failure $platformWalletCode",
+                consensusError = null,
+                paymentDelivery = if (retryable) PaymentDelivery.NOT_SENT else null,
+                retryable = retryable,
             )
         }
         val unused = AddressTopUpNativeCall { _, _, _, _ -> error("wrong bridge") }
