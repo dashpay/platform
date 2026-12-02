@@ -33,7 +33,7 @@ use dash_sdk::drive::query::{WhereClause, WhereOperator};
 use dash_sdk::platform::subscriptions::{
     StateTransitionSubscription, SubscriptionConfig, SubscriptionEvent,
 };
-use dash_sdk::{Error, Sdk};
+use dash_sdk::{Error, RequestSettings, Sdk};
 use dpp::data_contracts::SystemDataContract;
 use dpp::prelude::Identifier;
 use tokio::sync::watch;
@@ -90,8 +90,16 @@ impl TransitionSource for SdkTransitions {
         // One stream: a match a node leaves out is read at the loop's
         // interval, and every further stream shows one more node which
         // identities belong together.
+        //
+        // A node that fails the stream is only moved out of the rotation,
+        // not banned: the wallet's other requests share the address list,
+        // and the node may serve those well.
         let config = SubscriptionConfig {
             sources: 1,
+            request_settings: RequestSettings {
+                ban_failed_address: Some(false),
+                ..RequestSettings::default()
+            },
             ..SubscriptionConfig::default()
         };
         self.0
@@ -175,6 +183,14 @@ pub(crate) async fn watch_contact_requests<S: TransitionSource>(
         let opened = tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
+            // An open still in progress is for identities no longer
+            // watched: drop it before it sends their filters.
+            changed = identities.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                continue;
+            }
             opened = source.open(filters) => opened,
         };
         let failure = match opened {
@@ -204,7 +220,11 @@ pub(crate) async fn watch_contact_requests<S: TransitionSource>(
             Err(error) => error,
         };
 
-        let wait = if matches!(failure, Error::ProtocolVersionNotActive { .. }) {
+        // A refusal the SDK could not settle (it failed to read the
+        // network's version) is retried like any other failure.
+        let unserved = matches!(failure, Error::ProtocolVersionNotActive { .. })
+            && !failure.is_transient_protocol_version_refusal();
+        let wait = if unserved {
             tracing::debug!(error = %failure, "the network does not serve the contact request subscription yet");
             UNSERVED_RETRY_INTERVAL
         } else {
@@ -372,13 +392,22 @@ mod tests {
     }
 
     fn not_served() -> Error {
+        refused(None)
+    }
+
+    /// The refusal of an SDK that could not read the network's version.
+    fn version_unknown() -> Error {
+        refused(Some(Error::Generic("no node answered".to_string())))
+    }
+
+    fn refused(cause: Option<Error>) -> Error {
         Error::ProtocolVersionNotActive {
             method: "subscribe_to_state_transitions",
             required: 16,
             feature: None,
             network: 15,
             pinned: false,
-            cause: None,
+            cause: cause.map(Box::new),
         }
     }
 
@@ -448,6 +477,47 @@ mod tests {
 
         assert_eq!(source.times_asked(), 0);
         assert_eq!(wakes.get(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_ask_again_soon_when_the_network_version_could_not_be_read() {
+        let source =
+            ScriptedSource::new(vec![Open::Refused(version_unknown()), Open::Feed(vec![])]);
+        let identities = watching(&[identity(1)]);
+        let mut watcher = pin!(watch_contact_requests(
+            source.clone(),
+            identities.subscribe(),
+            || {},
+            CancellationToken::new(),
+        ));
+
+        assert!(!run_for(&mut watcher, FIRST_REOPEN_DELAY + A_MOMENT).await);
+
+        assert_eq!(source.times_asked(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_drop_an_open_in_progress_when_the_watched_identities_change() {
+        let source = ScriptedSource::new(vec![Open::Hangs, Open::Feed(vec![])]);
+        let identities = watching(&[identity(1)]);
+        let mut watcher = pin!(watch_contact_requests(
+            source.clone(),
+            identities.subscribe(),
+            || {},
+            CancellationToken::new(),
+        ));
+        assert!(!run_for(&mut watcher, A_MOMENT).await);
+        assert_eq!(source.times_asked(), 1);
+
+        identities.send_replace([identity(2)].into_iter().collect());
+        assert!(!run_for(&mut watcher, A_MOMENT).await);
+
+        let asked = source.asked.borrow();
+        assert_eq!(asked.len(), 2, "the hanging open was dropped");
+        assert_eq!(
+            asked[1],
+            contact_request_filters(&[identity(2)].into_iter().collect())
+        );
     }
 
     #[tokio::test(start_paused = true)]

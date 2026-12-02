@@ -61,6 +61,15 @@ pub(crate) struct SyncLoop {
 /// due while a woken pass ran starts as soon as that pass ends.
 pub(crate) const WOKEN_PASS_SPACING: Duration = Duration::from_secs(1);
 
+/// Stands in for a deadline past what an [`Instant`] can hold.
+const NEVER: Duration = Duration::from_secs(86_400 * 365 * 30);
+
+/// The instant `wait` after `now`. An interval may be set as long as
+/// `u64::MAX` seconds, which a plain addition overflows on.
+fn deadline_after(now: Instant, wait: Duration) -> Instant {
+    now.checked_add(wait).unwrap_or_else(|| now + NEVER)
+}
+
 /// How soon a woken loop tries again when no pass started after the wake:
 /// the slot was held by a pass that began before it, which may have read
 /// the network before the change the wake announces.
@@ -356,10 +365,11 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                 // A woken pass leaves the interval's pass where it was due: one
                 // that read the network too early is followed up on time. It
                 // is only brought forward when the interval got shorter.
+                let after_interval = deadline_after(now, interval);
                 next_poll = if woken {
-                    next_poll.min(now + interval)
+                    next_poll.min(after_interval)
                 } else {
-                    now + interval
+                    after_interval
                 };
                 // No pass started after the wake: the slot was held by one that
                 // began before it. Try again soon, and keep trying after the
@@ -696,6 +706,23 @@ mod tests {
                 .reaches(2, WOKEN_PASS_RETRY_INTERVAL + SETTLE * 2)
                 .await,
             "the wake was dropped when the interval's attempt found the slot held"
+        );
+        coordinator.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_keep_running_with_the_longest_interval() {
+        let coordinator = CountingCoordinator::idle();
+        coordinator.sync.set_interval(Duration::from_secs(u64::MAX));
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(coordinator.reaches(1, Duration::from_secs(5)).await);
+
+        // The loop is still there to answer a wake.
+        coordinator.sync.wake();
+
+        assert!(
+            coordinator.reaches(2, WOKEN_PASS_SPACING * 3).await,
+            "the loop did not outlive setting its next deadline"
         );
         coordinator.stop().await;
     }

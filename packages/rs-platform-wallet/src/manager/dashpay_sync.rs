@@ -46,7 +46,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -150,6 +150,11 @@ pub struct DashPaySyncManager {
     /// The identities of every wallet as the latest pass found them: the
     /// ones the contact request watcher subscribes for.
     watched_identities: watch::Sender<BTreeSet<Identifier>>,
+    /// Held by [`start`](Self::start) and [`stop`](Self::stop), so the
+    /// loop and the watcher are started and cancelled as a pair: an
+    /// overlapping start and stop cannot leave one running without the
+    /// other.
+    lifecycle: Mutex<()>,
 }
 
 impl DashPaySyncManager {
@@ -168,6 +173,7 @@ impl DashPaySyncManager {
             sdk,
             registry,
             watched_identities: watch::Sender::new(BTreeSet::new()),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -223,6 +229,7 @@ impl DashPaySyncManager {
     /// registry reap backstop (default 1 s) before returning. Call it from
     /// the FFI host thread, not an async task.
     pub fn start(self: Arc<Self>) {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         // Deep stack for the GroveDB proof descent — see
         // [`DASHPAY_SYNC_STACK_BYTES`]. The registry spawns the OS thread
         // with this size and owns the whole lifecycle: teardown latch,
@@ -236,7 +243,7 @@ impl DashPaySyncManager {
         // Only beside a running loop: a start the registry refused (teardown
         // or a clear in progress) leaves nothing to wake.
         if self.sync.is_running() {
-            self.start_contact_request_watch();
+            Arc::clone(&self).start_contact_request_watch();
         }
     }
 
@@ -264,15 +271,21 @@ impl DashPaySyncManager {
 
     /// Stop the background sync loop. No-op if not running.
     ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
+    /// **Cancel-only**: requests cancellation and returns without waiting
+    /// for the loop (a [`start`](Self::start) running at the same moment
+    /// is waited for, which is brief). A
     /// pass already inside `sync_now` keeps running to completion,
     /// including its per-wallet persister fan-out. For a real "nothing
     /// is running and nothing more will be persisted" barrier — required
     /// by manager shutdown so the host can free the persister context —
     /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         self.sync.cancel_loop();
         self.registry.cancel(WalletWorker::ContactRequestWatch);
+        // The next start subscribes for what its first pass finds, not for
+        // identities a wallet removed in between may have had.
+        self.watched_identities.send_replace(BTreeSet::new());
     }
 
     /// Cancel the background loop **and wait for any in-flight sync pass
