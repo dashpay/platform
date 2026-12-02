@@ -3,7 +3,7 @@ import { Observable } from 'rxjs';
 import path from 'path';
 import { TEMPLATES_DIR } from '../../constants.js';
 import CoreService from '../../core/CoreService.js';
-import sanitizeRemoteText from '../../util/sanitizeRemoteText.js';
+import ReindexConfigRestoreError from '../../core/ReindexConfigRestoreError.js';
 
 /**
  * @param {DockerCompose} dockerCompose
@@ -78,10 +78,7 @@ export default function reindexNodeTaskFactory(
               writeServiceConfigs(config.getName(), { [configPath]: renderTemplate(templatePath, config.options) });
               restoreRequired = false;
             } catch (restoreError) {
-              throw new AggregateError(
-                [error, restoreError],
-                `${sanitizeRemoteText(error.message)}; failed to restore ${configPath}: ${sanitizeRemoteText(restoreError.message)}`,
-              );
+              throw new ReindexConfigRestoreError(error, restoreError, configPath);
             }
           }
           throw error;
