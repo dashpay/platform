@@ -766,82 +766,6 @@ impl TrustedHttpContextProvider {
         Ok(quorums)
     }
 
-    /// Find a quorum by type and hash
-    async fn find_quorum(
-        &self,
-        quorum_type: u32,
-        quorum_hash: QuorumHash,
-    ) -> Result<QuorumData, TrustedContextProviderError> {
-        // Check current cache first
-        if let Ok(mut cache) = self.current_quorums_cache.lock() {
-            if let Some(quorum) = cache.get(&quorum_hash) {
-                debug!("Found quorum in current cache");
-                return Ok(quorum.clone());
-            }
-        }
-
-        // Check previous cache
-        if let Ok(mut cache) = self.previous_quorums_cache.lock() {
-            if let Some(quorum) = cache.get(&quorum_hash) {
-                debug!("Found quorum in previous cache");
-                return Ok(quorum.clone());
-            }
-        }
-
-        // Check if we should refetch
-        if !self.refetch_if_not_found {
-            return Err(TrustedContextProviderError::QuorumNotFound {
-                quorum_type,
-                quorum_hash: hex::encode(quorum_hash),
-            });
-        }
-
-        // Fetch fresh data
-        info!(
-            "Quorum not in cache, fetching fresh data for hash: {}",
-            hex::encode(quorum_hash)
-        );
-
-        // Try current quorums first
-        debug!("Attempting to fetch current quorums");
-        if let Ok(current) = self.fetch_current_quorums().await {
-            for quorum in &current.data {
-                let hash_bytes: Option<[u8; 32]> = hex::decode(&quorum.quorum_hash)
-                    .ok()
-                    .and_then(|bytes| bytes.try_into().ok());
-
-                if let Some(hash_bytes) = hash_bytes {
-                    if hash_bytes == quorum_hash {
-                        return Ok(quorum.clone());
-                    }
-                }
-            }
-        } else {
-            debug!("Failed to fetch current quorums");
-        }
-
-        // Try previous quorums
-        debug!("Attempting to fetch previous quorums");
-        if let Ok(previous) = self.fetch_previous_quorums().await {
-            for quorum in &previous.data.quorums {
-                let hash_bytes: Option<[u8; 32]> = hex::decode(&quorum.quorum_hash)
-                    .ok()
-                    .and_then(|bytes| bytes.try_into().ok());
-
-                if let Some(hash_bytes) = hash_bytes {
-                    if hash_bytes == quorum_hash {
-                        return Ok(quorum.clone());
-                    }
-                }
-            }
-        }
-
-        Err(TrustedContextProviderError::QuorumNotFound {
-            quorum_type,
-            quorum_hash: hex::encode(quorum_hash),
-        })
-    }
-
     /// Parse a BLS quorum public key from its hex representation.
     ///
     /// Accepts an optional `0x` prefix. An unusable key is a trusted-source
@@ -938,35 +862,47 @@ impl ContextProvider for TrustedHttpContextProvider {
         );
 
         let this = self.clone();
-        let quorum =
-            dash_async::block_on(async move { this.find_quorum(quorum_type, quorum_hash).await })
-                .map_err(|e| {
-                    tracing::warn!(
-                        quorum_type,
-                        quorum_hash = %hex::encode(quorum_hash),
-                        elapsed_ms = ?elapsed_ms(),
-                        "quorum refetch failed to execute: {}", e
-                    );
-                    e
-                })?
-                .map_err(|e| {
-                    tracing::warn!(
-                        quorum_type,
-                        quorum_hash = %hex::encode(quorum_hash),
-                        elapsed_ms = ?elapsed_ms(),
-                        "quorum refetch failed: {}", e
-                    );
-                    ContextProviderError::Generic(format!("Failed to find quorum: {}", e))
-                })?;
+        let fetched = dash_async::block_on(async move { this.fetch_quorum_lists().await })
+            .map_err(|e| {
+                tracing::warn!(
+                    quorum_type,
+                    quorum_hash = %hex::encode(quorum_hash),
+                    elapsed_ms = ?elapsed_ms(),
+                    "quorum refetch failed to execute: {}", e
+                );
+                e
+            })?;
 
-        tracing::debug!(
-            quorum_type,
-            quorum_hash = %hex::encode(quorum_hash),
-            elapsed_ms = ?elapsed_ms(),
-            "quorum refetch succeeded"
-        );
-
-        Self::parse_quorum_public_key(&quorum.key)
+        // As in `fetch_missing_quorum_key`: the quorum is absent, which bans
+        // the node that named it, only when both lists arrived without it. A
+        // list that failed, or holds a hash that cannot be read, may hold the
+        // quorum, so the trusted source is at fault and no node is banned.
+        let looked_up = match self.listed_key(&fetched, &quorum_hash) {
+            Ok(Some(key)) => Ok(key),
+            Ok(None) => Err(match fetched.incomplete() {
+                Some(reason) => ContextProviderError::QuorumSourceUnavailable(reason),
+                None => ContextProviderError::InvalidQuorum(format!(
+                    "quorum {} is in neither freshly fetched quorum list",
+                    hex::encode(quorum_hash)
+                )),
+            }),
+            Err(error) => Err(error),
+        };
+        match &looked_up {
+            Ok(_) => tracing::debug!(
+                quorum_type,
+                quorum_hash = %hex::encode(quorum_hash),
+                elapsed_ms = ?elapsed_ms(),
+                "quorum refetch succeeded"
+            ),
+            Err(error) => tracing::warn!(
+                quorum_type,
+                quorum_hash = %hex::encode(quorum_hash),
+                elapsed_ms = ?elapsed_ms(),
+                "quorum refetch failed: {}", error
+            ),
+        }
+        looked_up
     }
 
     fn fetch_quorum_public_key(
@@ -2058,6 +1994,137 @@ pub(crate) mod tests {
                 .expect("each refresh fetches both lists");
         }
         server.join().expect("mock quorum server must finish");
+    }
+
+    /// A provider that refetches the quorum lists, blocking, on a cache miss.
+    fn refetching_provider_for(base_url: String) -> TrustedHttpContextProvider {
+        TrustedHttpContextProvider::new_with_url(
+            Network::Regtest,
+            base_url,
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .expect("construct mock trusted context provider")
+    }
+
+    /// A quorum service that answers 500 cannot show that a quorum is absent:
+    /// the blocking lookup must not report the quorum invalid, which bans the
+    /// node that named it, for the service's outage.
+    #[test]
+    fn should_not_blame_the_node_when_the_quorum_service_fails_a_refetch() {
+        for failing in [
+            vec![
+                ("/quorums", 500, "{}".to_string()),
+                ("/previous", 200, empty_previous_response()),
+            ],
+            vec![
+                ("/quorums", 200, empty_current_response()),
+                ("/previous", 500, "{}".to_string()),
+            ],
+            vec![
+                ("/quorums", 500, "{}".to_string()),
+                ("/previous", 500, "{}".to_string()),
+            ],
+        ] {
+            let (base_url, server) = spawn_http_responses(failing);
+            let provider = refetching_provider_for(base_url);
+
+            let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+            assert!(
+                matches!(looked_up, Err(ContextProviderError::QuorumSourceUnavailable(ref reason)) if reason.contains("500")),
+                "got {looked_up:?}"
+            );
+            server.join().expect("mock quorum server must finish");
+        }
+    }
+
+    /// An unreachable quorum service is the source's failure too, as a timeout
+    /// or a name that does not resolve would be.
+    #[test]
+    fn should_not_blame_the_node_when_the_quorum_service_is_unreachable() {
+        let provider = refetching_provider_for("http://127.0.0.1:1".to_string());
+
+        let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+        assert!(
+            matches!(
+                looked_up,
+                Err(ContextProviderError::QuorumSourceUnavailable(_))
+            ),
+            "got {looked_up:?}"
+        );
+    }
+
+    /// Only both lists arriving without the quorum show it does not exist,
+    /// and then the node that named it is at fault.
+    #[test]
+    fn should_report_a_quorum_invalid_when_both_refetched_lists_lack_it() {
+        let (base_url, server) = spawn_http_responses(vec![
+            ("/quorums", 200, current_response(0x11, 0x41)),
+            ("/previous", 200, previous_response(0x12, 0x42)),
+        ]);
+        let provider = refetching_provider_for(base_url);
+
+        let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+        assert!(
+            matches!(looked_up, Err(ContextProviderError::InvalidQuorum(_))),
+            "got {looked_up:?}"
+        );
+        server.join().expect("mock quorum server must finish");
+    }
+
+    /// A list holding a hash that cannot be read may hold the quorum, so an
+    /// unknown quorum is the source's failure, not the node's.
+    #[test]
+    fn should_not_blame_the_node_when_a_refetched_list_has_an_unreadable_hash() {
+        let unreadable = serde_json::json!({
+            "success": true,
+            "data": [{
+                "quorum_hash": "not hex",
+                "key": hex::encode(quorum_key(0x41)),
+                "height": 1,
+                "valid_members_count": 3
+            }]
+        })
+        .to_string();
+        let (base_url, server) = spawn_http_responses(vec![
+            ("/quorums", 200, unreadable),
+            ("/previous", 200, empty_previous_response()),
+        ]);
+        let provider = refetching_provider_for(base_url);
+
+        let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+        assert!(
+            matches!(
+                looked_up,
+                Err(ContextProviderError::QuorumSourceUnavailable(_))
+            ),
+            "got {looked_up:?}"
+        );
+        server.join().expect("mock quorum server must finish");
+    }
+
+    /// A key the arrived list holds is used though the other list failed, and
+    /// it is cached for the next lookup.
+    #[test]
+    fn should_use_a_refetched_key_beside_a_failed_list() {
+        let (base_url, server) = spawn_http_responses(vec![
+            ("/quorums", 500, "{}".to_string()),
+            ("/previous", 200, previous_response(0x22, 0x42)),
+        ]);
+        let provider = refetching_provider_for(base_url);
+
+        assert_eq!(
+            provider
+                .get_quorum_public_key(1, [0x22; 32], 1)
+                .expect("the previous list holds the key"),
+            quorum_key(0x42)
+        );
+        server.join().expect("mock quorum server must finish");
+        assert_eq!(
+            provider
+                .get_quorum_public_key(1, [0x22; 32], 1)
+                .expect("now cached"),
+            quorum_key(0x42)
+        );
     }
 
     /// With synchronous refetching on, `get_quorum_public_key` has already
