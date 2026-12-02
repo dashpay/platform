@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
 use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
+use crate::PlatformWalletError;
 
 use super::PlatformWalletManager;
 
@@ -23,9 +24,20 @@ impl BlockingPersisterReads {
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    pub(super) async fn load_persisted_state(&self) -> Result<ClientStartState, PersistenceError> {
+    pub(super) async fn load_persisted_state(
+        &self,
+    ) -> Result<ClientStartState, PlatformWalletError> {
         let persister = Arc::clone(&self.persister);
-        run_blocking_load(&self.blocking_persister_reads, move || persister.load()).await
+        match run_blocking_load(&self.blocking_persister_reads, move || persister.load()).await {
+            Err(PersistenceError::Backend { source, .. })
+                if source.is::<PersisterReadAfterShutdown>() =>
+            {
+                let error = dash_sdk::Error::Cancelled(source.to_string());
+                tracing::debug!(%error, "persister load cancelled");
+                Err(PlatformWalletError::from(error).before_dispatch())
+            }
+            result => result.map_err(PlatformWalletError::from_load_failure),
+        }
     }
 }
 
@@ -78,7 +90,7 @@ mod tests {
     use crate::wallet::platform_wallet::WalletId;
     use crate::{AssetLockStatus, PlatformWalletError, PlatformWalletManager, TrackedAssetLock};
 
-    use super::{PersistenceError, PersisterReadAfterShutdown};
+    use super::{run_blocking_load, BlockingPersisterReads, PersistenceError};
 
     const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -260,11 +272,75 @@ mod tests {
         drop(release);
         drop(adapter_join);
         assert!(matches!(
-            result.unwrap(),
-            Err(PlatformWalletError::PersisterLoad(PersistenceError::Backend { source, .. }))
-                if source.is::<PersisterReadAfterShutdown>()
+            result.unwrap().as_ref().map_err(PlatformWalletError::dispatched_source),
+            Err(PlatformWalletError::Sdk(dash_sdk::Error::Cancelled(reason)))
+                if reason.contains("wallet manager shutdown")
         ));
         assert!(persister.load.lock().unwrap().is_some());
         assert!(shutdown.await.all_clean());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_cancel_a_blocking_persister_load_during_registration_after_shutdown() {
+        let persister = Arc::new(GatedPersister::default());
+        let manager = manager(Arc::clone(&persister));
+        assert!(manager.shutdown().await.all_clean());
+        let (_started, release) = arm(&persister.load);
+
+        let result = timeout(
+            DEADLINE,
+            manager.create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &[4; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            ),
+        )
+        .await;
+        drop(release);
+        assert!(matches!(
+            result.unwrap().as_ref().map_err(PlatformWalletError::dispatched_source),
+            Err(PlatformWalletError::Sdk(dash_sdk::Error::Cancelled(reason)))
+                if reason.contains("wallet manager shutdown")
+        ));
+        assert!(persister.load.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn should_release_the_count_when_a_queued_blocking_persister_read_is_aborted() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (occupied, entered) = oneshot::channel();
+            let (release, wait) = mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                occupied.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            timeout(DEADLINE, entered).await.unwrap().unwrap();
+
+            let reads = BlockingPersisterReads::default();
+            let tracker = reads.lock().clone();
+            let (started, read_entered) = oneshot::channel();
+            {
+                let read = run_blocking_load(&reads, move || {
+                    let _ = started.send(());
+                    Ok(())
+                });
+                tokio::pin!(read);
+                assert!(futures::poll!(&mut read).is_pending());
+                assert_eq!(tracker.len(), 1);
+            }
+
+            tracker.close();
+            drop(release);
+            timeout(DEADLINE, blocker).await.unwrap().unwrap();
+            assert!(timeout(DEADLINE, read_entered).await.unwrap().is_err());
+            timeout(DEADLINE, tracker.wait()).await.unwrap();
+            assert!(tracker.is_empty());
+        });
     }
 }
