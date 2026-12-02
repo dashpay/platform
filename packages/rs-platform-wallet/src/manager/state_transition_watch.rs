@@ -255,9 +255,10 @@ impl StateTransitionWatch {
     /// Stream the wallets' platform addresses too, so platform address sync runs on a match
     /// and polls only as a backstop. Off by default. A change is taken up at once: a
     /// subscription being opened or running with the old setting is dropped, a wait between
-    /// attempts ends, and the next request is built with the new one. Opens the subscription
-    /// had already started at the moment of the change, at most one per source, can still go
-    /// out; none after them.
+    /// attempts ends, and the next request is built with the new one. This call does not wait
+    /// for the watch: an open already on its way, or one the watch was starting while this call
+    /// ran, at most one per source, can still reach a node, which may be one that had not seen
+    /// the addresses. None is started after that.
     ///
     /// **What it reveals:** the subscription names every address a wallet has derived, used or
     /// not, in one request to each node it streams from (two by default), for as long as it
