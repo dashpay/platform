@@ -2049,9 +2049,9 @@ where
                 &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
             )
         };
-        env.byte_array_from_slice(&blob)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        // The funding already went through: a changeset the JVM cannot
+        // hold is a handback failure.
+        paid_byte_array(env, &blob)
     };
 
     let destroy_result =

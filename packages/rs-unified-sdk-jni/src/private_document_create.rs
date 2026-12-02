@@ -12,7 +12,7 @@
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.PrivateDocumentCreateNative`.
 
 use crate::private_documents::read_32;
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{guard, take_pwffi_error, throw_handback_failure, throw_sdk_exception};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jbyteArray, jint, jlong, jlongArray};
 use jni::JNIEnv;
@@ -303,6 +303,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
         }
         let bytes = created_bytes(&created).map(|byte| byte as i8);
         if env.set_byte_array_region(&out, 0, &bytes).is_err() {
+            // The entry was already created: a handback failure.
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                "the private document entry was created, but its result could not be returned",
+            );
             return ptr::null_mut();
         }
         out.into_raw()

@@ -26,8 +26,8 @@
 #![cfg(feature = "shielded")]
 
 use crate::support::{
-    guard, held_asset_lock_of, net_from_ord, take_pwffi_error, throw_sdk_exception,
-    PWFFI_CODE_OFFSET,
+    guard, held_asset_lock_of, net_from_ord, paid_byte_array, take_pwffi_error,
+    throw_sdk_exception, PWFFI_CODE_OFFSET,
 };
 use jni::objects::{JByteArray, JClass};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, JNI_FALSE, JNI_TRUE};
@@ -288,9 +288,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
             )
         };
         let packed = pack_outcome(&outcome, &take_outcome_error(result));
-        env.byte_array_from_slice(&packed)
-            .map(|array| array.into_raw())
-            .unwrap_or(ptr::null_mut())
+        // The drain may already have funded its lock: an outcome the JVM
+        // cannot hold is a handback failure, never a bare allocation error.
+        paid_byte_array(env, &packed)
     })
 }
 
