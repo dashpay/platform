@@ -162,11 +162,12 @@ fn market_with(
     }
 }
 
-/// The guarantee the proof of a marketplace transition gives. A placement's binds its
-/// execution: the order's document carries an id only this transition derives, and its terms,
-/// also once fills have changed what is left. A fill leaves a balance snapshot and a cancel an
-/// absence, which the order being filled entirely would leave too, so their proofs only
-/// authenticate the state.
+/// The guarantee the proof of a marketplace transition gives. A listing's binds its execution:
+/// the order's document carries an id only this transition derives, and its terms, also once
+/// fills have changed what is left. An offer's document does not carry the buyer's signed
+/// `max_total_price`, so offers signed with different limits leave the same document. A fill
+/// leaves a balance snapshot and a cancel an absence, which the order being filled entirely would
+/// leave too. Those proofs only authenticate the state.
 fn marketplace_proof_guarantee(
     transition: &StateTransition,
 ) -> Option<StateTransitionProofGuarantee> {
@@ -174,11 +175,12 @@ fn marketplace_proof_guarantee(
         return None;
     };
     match batch.first_transition()? {
+        BatchedTransitionRef::Token(TokenTransition::PlaceAsk(_)) => {
+            Some(StateTransitionProofGuarantee::ExecutionProved)
+        }
         BatchedTransitionRef::Token(
-            TokenTransition::PlaceAsk(_) | TokenTransition::PlaceBid(_),
-        ) => Some(StateTransitionProofGuarantee::ExecutionProved),
-        BatchedTransitionRef::Token(
-            TokenTransition::FillAsk(_)
+            TokenTransition::PlaceBid(_)
+            | TokenTransition::FillAsk(_)
             | TokenTransition::FillBid(_)
             | TokenTransition::CancelOrder(_),
         ) => Some(StateTransitionProofGuarantee::AffectedState),
@@ -2768,6 +2770,8 @@ mod offers {
     /// The proof of an executed offer does not prove the same offer re-signed with a limit below
     /// the escrow it took: the node would have refused that one. 1,000 base units at `PRICE`
     /// hold 10,000 credits; a claim with the limit at 10,000 verifies, one at 9,999 does not.
+    /// The one at 10,000 was never executed, which is why an offer's proof only authenticates
+    /// the state it affects (`checked_result` asserts `AffectedState`).
     #[tokio::test]
     async fn should_not_prove_an_offer_whose_signed_limit_is_below_its_escrow() {
         let mut market = tradeable_market();
