@@ -12,15 +12,18 @@ authors = [
 ]
 
 [dependencies]
-secp256k1 = { workspace = true }
-# Reach dash-pkc through rust-dashcore so its base-sdk rev is the only one in the
-# lockfile; a second rev would duplicate dash-pkc and break `cargo vendor`.
+# Reach dash-pkc through rust-dashcore so the crates.io release it requires is the
+# only one in the lockfile; a second version would duplicate dash-pkc.
 dashcore-crypto = { workspace = true, optional = true }
 # Keep downstream lockfiles from retaining blst versions without WASM aggregate verification.
 # TODO: Remove this constraint once the pinned rust-dashcore dependency graph enforces a compatible blst minimum.
 blst = { version = "0.3.17", default-features = false, optional = true }
 zeroize = { version = "1.9.0", optional = true }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"], optional = true }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which ML_DSA_65
+# signatures verify, and derives the key pair of a seed; see the pinned vectors in
+# src/util/ml_dsa_65.rs.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 anyhow = { version = "1.0.81" }
 async-trait = { version = "0.1.79" }
 base64 = "0.22.1"
@@ -101,12 +104,8 @@ tracing = { version = "0.1.41" }
 grovedb-commitment-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The test platform versions: the token marketplace is tested under one until protocol version
-# 16 has tables.
-platform-version = { path = "../rs-platform-version", features = [
-  "mock-versions",
-] }
-tokio = { version = "1.40", features = ["full"] }
+secp256k1 = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 pretty_assertions = { version = "1.4.1" }
 dpp = { path = ".", default-features = false, features = [
   "all_features_without_client",

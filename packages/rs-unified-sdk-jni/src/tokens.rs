@@ -212,6 +212,20 @@ fn checked_group_info_kind(env: &mut JNIEnv, value: jint) -> Option<u8> {
     Some(value as u8)
 }
 
+/// Range-check a `jint` change-item tag into the `u8` the FFI takes; throws +
+/// returns `None` outside `0..=255`. A raw `as u8` would wrap 257 to 1 and
+/// send a different change than the caller named. Which in-range tags are
+/// supported is the FFI decoder's decision.
+fn checked_change_item_tag(env: &mut JNIEnv, value: jint) -> Option<u8> {
+    match u8::try_from(value) {
+        Ok(tag) => Some(tag),
+        Err(_) => {
+            throw_sdk_exception(env, 1, "changeItemTag must be in 0..=255");
+            None
+        }
+    }
+}
+
 /// Consume a Rust-owned C string out-param produced by a platform-wallet
 /// entry point (freed with `platform_wallet_string_free`), copy it into a
 /// Java `String`, and free the Rust buffer. Null → null jstring.
@@ -991,12 +1005,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
 }
 
 /// Update the token configuration. `changeItemTag` selects the change
-/// variant (0 = MaxSupply — the only tag wired by the FFI in this release);
-/// `changeItemPayloadJson` is the per-tag JSON payload (e.g. for MaxSupply
-/// `{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}` to remove the cap).
+/// variant and `changeItemPayloadJson` carries its payload:
+/// - `0` (MaxSupply): `{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}` to remove the cap.
+/// - `1` (MarketplaceTradeMode): `{"tradeMode":"Tradeable"}` or `{"tradeMode":"NotTradeable"}`.
+/// - `2` (NewTokensDestinationIdentity): `{"identityId":"<base58>"}` or `{"identityId":null}` to remove it.
+/// - `3` (MintingAllowChoosingDestination): `{"allow":true}` or `{"allow":false}`.
+/// - `4` (MainControlGroup): `{"groupPosition":<u16>}` or `{"groupPosition":null}` to remove it.
+/// - `5` (MinimumPoolNotesForOutgoing): `{"minimumPoolNotes":"<u64>"}`.
+/// - `6` to `31` (the 26 items that name who may do something, in the order of
+///   `ACTION_TAKERS_ITEMS` in `rs-platform-wallet-ffi/src/tokens/update_config.rs`):
+///   `{"actionTakers":<takers>}`, where `<takers>` is one of `{"$type":"noOne"}`,
+///   `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
+///   `{"$type":"identity","identity":"<base58>"}` or `{"$type":"group","position":<u16>}`.
+///
+/// Returns the outcome JSON of `platform_wallet_token_update_config_and_refresh`
+/// (pending, applied with the refreshed contract, or applied but not
+/// refreshed), or null after throwing. Named apart from the void
+/// `tokenUpdateConfig` export it replaces, so an older native library fails to
+/// link here instead of sending the update and returning no outcome.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpdateConfig(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpdateConfigAndRefresh(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -1012,58 +1041,66 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         // Payload is required by the FFI for the supported tags; a JVM-null
         // payload becomes a null C pointer the FFI rejects with a clear error.
         let Ok(payload) = read_cstring_opt(env, &change_item_payload_json) else {
-            return;
+            return ptr::null_mut();
         };
         let Ok(note) = read_cstring_opt(env, &public_note) else {
-            return;
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
-        let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
-        };
+        // Validated like every token action's key id; Rust selects the key.
+        if checked_signing_key_id(env, signing_key_id).is_none() {
+            return ptr::null_mut();
+        }
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let Some(change_item_tag) = checked_change_item_tag(env, change_item_tag) else {
+            return ptr::null_mut();
+        };
+        let mut out_json: *mut c_char = ptr::null_mut();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_update_config(
+            platform_wallet_ffi::platform_wallet_token_update_config_and_refresh(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
                 token_position,
-                change_item_tag as u8,
+                change_item_tag,
                 opt_c_ptr(&payload),
                 opt_c_ptr(&note),
                 group_info_kind,
                 group_info_position,
                 action.as_ref().map_or(ptr::null(), |a| a.as_ptr()),
                 group_info_action_is_proposer == JNI_TRUE,
-                signing_key_id,
                 signer_handle as *mut SignerHandle,
+                &mut out_json as *mut *mut c_char,
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        unsafe { consume_pw_free_string(env, out_json) }
     })
 }
 
@@ -1583,6 +1620,31 @@ pub(crate) fn profile_to_json(profile: &DashPayProfileFFI) -> String {
             .collect();
         fields.push(format!("\"avatarFingerprint\":{}", json_string(&hex)));
     }
+    // The published payment addresses, in their stored form as lower hex;
+    // `DashpayNative.paymentAddressToString` renders them for display.
+    let addresses: [(&str, bool, &[u8]); 3] = [
+        (
+            "corePaymentAddress",
+            profile.core_payment_address_is_some,
+            &profile.core_payment_address,
+        ),
+        (
+            "platformPaymentAddress",
+            profile.platform_payment_address_is_some,
+            &profile.platform_payment_address,
+        ),
+        (
+            "shieldedAddress",
+            profile.shielded_address_is_some,
+            &profile.shielded_address,
+        ),
+    ];
+    for (name, present, bytes) in addresses {
+        if present {
+            let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+            fields.push(format!("\"{name}\":{}", json_string(&hex)));
+        }
+    }
     format!("{{{}}}", fields.join(","))
 }
 
@@ -2091,5 +2153,25 @@ mod tests {
             json.contains("\"avatarFingerprint\":\"10200000000000ff\""),
             "got {json}"
         );
+    }
+
+    #[test]
+    fn should_hex_encode_only_the_published_payment_addresses() {
+        let mut profile = DashPayProfileFFI::empty();
+        profile.core_payment_address_is_some = true;
+        profile.core_payment_address = [0x11; 21];
+        profile.platform_payment_address = [0x22; 21];
+        profile.shielded_address_is_some = true;
+        profile.shielded_address = [0x33; 43];
+        let json = profile_to_json(&profile);
+        assert!(
+            json.contains(&format!("\"corePaymentAddress\":\"{}\"", "11".repeat(21))),
+            "got {json}"
+        );
+        assert!(
+            json.contains(&format!("\"shieldedAddress\":\"{}\"", "33".repeat(43))),
+            "got {json}"
+        );
+        assert!(!json.contains("platformPaymentAddress"), "got {json}");
     }
 }

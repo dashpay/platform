@@ -166,4 +166,22 @@ pub enum BlockProofError {
         /// The transaction's place in the answer
         position: usize,
     },
+
+    /// A message of a state transition subscription comes without a proof it must carry
+    #[error("the subscription message about block {height} has no {proof}")]
+    MissingSubscriptionProof {
+        /// The height the message names
+        height: u64,
+        /// Which proof is missing
+        proof: &'static str,
+    },
+
+    /// A checkpoint carries the proof of another block than the one at its height
+    #[error("a checkpoint at height {checkpoint} carries the proof of block {proved}")]
+    CheckpointProofMismatch {
+        /// The height the checkpoint names
+        checkpoint: u64,
+        /// The height the proved header names
+        proved: u64,
+    },
 }

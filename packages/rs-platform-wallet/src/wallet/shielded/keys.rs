@@ -230,12 +230,12 @@ impl AccountViewingKeys {
     ///
     /// Returns an error when the OS CSPRNG fails.
     pub fn fresh_address(&self) -> Result<PaymentAddress, PlatformWalletError> {
-        self.fresh_address_from(&mut dpp::secp256k1::rand::rngs::OsRng)
+        self.fresh_address_from(&mut dpp::dashcore::key::rand::rngs::OsRng)
     }
 
     /// [`Self::fresh_address`] with the index drawn from `rng`, so tests can
     /// script the redraws and a randomness failure.
-    fn fresh_address_from<R: dpp::secp256k1::rand::TryRngCore>(
+    fn fresh_address_from<R: dpp::dashcore::key::rand::TryRngCore>(
         &self,
         rng: &mut R,
     ) -> Result<PaymentAddress, PlatformWalletError> {
@@ -289,10 +289,22 @@ impl AccountViewingKeys {
         to_user_id: &[u8; 32],
         account_reference: u64,
     ) -> PaymentAddress {
-        let index_key = shielded_contact_index_key(&self.to_fvk_bytes());
-        let index = shielded_contact_index(&index_key, owner_id, to_user_id, account_reference);
+        let index = self.contact_index(owner_id, to_user_id, account_reference);
         self.full_viewing_key
             .address_at(DiversifierIndex::from(index), Scope::External)
+    }
+
+    /// The diversifier index of [`Self::contact_address`] for the same request. Two
+    /// requests get the same address exactly when they get the same index, so a wallet
+    /// compares indices, which cost a hash, to check a new request against earlier ones.
+    pub fn contact_index(
+        &self,
+        owner_id: &[u8; 32],
+        to_user_id: &[u8; 32],
+        account_reference: u64,
+    ) -> [u8; SHIELDED_DIVERSIFIER_INDEX_LEN] {
+        let index_key = shielded_contact_index_key(&self.to_fvk_bytes());
+        shielded_contact_index(&index_key, owner_id, to_user_id, account_reference)
     }
 
     /// The diversifier index a payment address sits at in this account, when it lies
@@ -534,7 +546,7 @@ mod tests {
     /// A randomness source that hands out scripted 11-byte draws, then fails.
     struct ScriptedRng(Vec<[u8; 11]>);
 
-    impl dpp::secp256k1::rand::TryRngCore for ScriptedRng {
+    impl dpp::dashcore::key::rand::TryRngCore for ScriptedRng {
         type Error = &'static str;
 
         fn try_next_u32(&mut self) -> Result<u32, Self::Error> {

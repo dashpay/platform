@@ -68,6 +68,8 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         equal_ignoring_time_fields: 0,
         registration_cost: 2, // changed: charges the once-per-identity token distribution surcharge
         validate_schema_patterns: None,
+        validate_no_transient_summed_property: None,
+        validate_gained_requirements: None,
     },
     document_type_versions: DocumentTypeVersions {
         index_versions: DocumentTypeIndexVersions {
@@ -76,6 +78,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
             try_from_schema: 3, // changed: parser generation 3 — generation 2 plus the ranked index keywords
             create_document_types_from_document_schemas: 1,
+            try_from_definition: None,
         },
         structure_version: 0,
         schema: DocumentTypeSchemaVersions {

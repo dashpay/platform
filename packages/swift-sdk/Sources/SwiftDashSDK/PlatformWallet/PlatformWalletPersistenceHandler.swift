@@ -149,7 +149,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Background context for writing from callback threads.
     ///
     /// `ModelContext` is not thread-safe — touching it from the
-    /// Tokio worker threads that drive the Rust persistence
+    /// Rust-owned native threads that drive the persistence
     /// callbacks corrupts SwiftData's internal state and crashes
     /// inside `fetch`/`save`. The context is therefore confined to
     /// `serialQueue`: every public entry point wraps its body in
@@ -335,6 +335,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// like all other mutable handler state.
     private var deferredPaymentUpserts: [(ownerIdentityId: Data, payments: [DashPayPayment])] = []
 
+    /// Identities a round removed, to delete once the round has committed.
+    ///
+    /// SwiftData fatals in `save()` when deleting an identity has to null a
+    /// child's non-optional inverse (DPNS names, the DashPay rows), also when
+    /// the children are deleted in that same save; see
+    /// `PersistentIdentity.deleteChildrenWithRequiredInverse(in:)`. A round
+    /// has one save, so it cannot delete the children first, and staging only
+    /// the children's deletes in it is not safe either: SwiftData fatals when
+    /// a failed round rolls them back. So the round stages no delete for a
+    /// removed identity: it only unlinks the row from its wallet, and
+    /// `endChangeset` deletes the identity, children first
+    /// (`PersistentIdentity.deleteChildrenFirst`), right after a successful
+    /// commit.
+    ///
+    /// The unlink is what makes the removal durable with the round. A wallet
+    /// restores the identities linked to it, so if the delete after the
+    /// commit fails, or the process exits before it, the leftover row is not
+    /// loaded back into the wallet that removed it. A failed round rolls the
+    /// unlink back and drops the list. Never survives a round. Confined to
+    /// `serialQueue` like all other mutable handler state.
+    private var deferredIdentityRowDeletes: [Data] = []
+
     public convenience init(modelContainer: ModelContainer, network: Network? = nil) {
         self.init(
             modelContainer: modelContainer,
@@ -384,8 +406,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// recursive entry. The internal helpers in this file all
     /// assume they are already on the queue and call
     /// `backgroundContext` directly.
-    /// Every caller arrives from a Rust-owned tokio worker thread, and such a
-    /// thread has no autorelease pool: nothing on it ever drains, because the
+    /// Every caller arrives from a Rust-owned native thread (a tokio worker,
+    /// or the `pw-ffi-bigstack` thread some FFI calls run their work on), and
+    /// such a thread has no autorelease pool: nothing on it ever drains, because the
     /// drain is normally done by the run loop or by GCD's own worker wrapper,
     /// and `serialQueue.sync` can execute the block right on the calling
     /// thread rather than hopping to a GCD worker.
@@ -3251,18 +3274,45 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // Rust again. The same rule as the reference store's upsert valve,
         // which holds only never-materialised placeholders; here those are
         // the tombstones the drain below resolves. The one exception is a
-        // linked spender with context at or above InstantSend-locked:
-        // confirmed evidence on record is never displaced by a re-delivery
-        // (the pending-input resolve and the spend emit own that link).
+        // settled spender: confirmed evidence on record is never displaced
+        // by a re-delivery (the pending-input resolve and the spend emit
+        // own that link). A spender is settled when its context is at or
+        // above InstantSend-locked, or when it funds an asset lock that is
+        // InstantSend-locked or later. The second case is needed because
+        // SPV often never sees an asset-lock transaction (it usually has no
+        // output of ours), so its row can stay at mempool context while
+        // the lock's own status says the inputs are gone. This is the same
+        // signal the restore guard uses (#4336) and mirrors the Kotlin
+        // handler's `hasSettledSpender`. With no linked spender there is
+        // no txid to check, so the row clears.
         // The engine's verdict on this very output, if it did NOT credit
         // it (see `roundUtxoCreditVerdicts`). Any verdict vetoes the
         // recovery clear below: the wallet is not handing this coin back
         // as unspent — its record merely still names the output as ours.
         let creditVerdict = roundUtxoCreditVerdicts[outpoint]
         if creditVerdict == nil, redelivered, record.isSpent {
-            let settledSpender = record.spendingTransaction.map {
-                $0.context >= TransactionContextType.instantSend.rawValue
-            } ?? false
+            let settledSpender: Bool
+            if let spender = record.spendingTransaction {
+                if spender.context >= TransactionContextType.instantSend.rawValue {
+                    settledSpender = true
+                } else {
+                    do {
+                        settledSpender = try fundsFinalizedAssetLock(txid: spender.txid)
+                    } catch {
+                        // Fail closed: an unreadable lock table must not
+                        // resurrect a coin a finalized lock may have spent.
+                        // This round writer has no error channel, so the
+                        // row stays spent and a later re-delivery retries.
+                        NSLog(
+                            "[persistor-upsert:swift] PersistentAssetLock lookup failed; keeping re-delivered TXO spent: %@",
+                            String(describing: error)
+                        )
+                        settledSpender = true
+                    }
+                }
+            } else {
+                settledSpender = false
+            }
             if !settledSpender {
                 record.isSpent = false
                 record.supersededByTxid = nil
@@ -3840,6 +3890,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // on both paths — after the commit its entries are ordinary saved
             // rows the store fetch finds on its own, and after a rollback the
             // context has un-inserted every one of them.
+            var committed = false
             defer {
                 if self.roundUtxoCreditTally.total > 0 {
                     // Counts only: the outpoints themselves are wallet
@@ -3863,6 +3914,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 self.roundIndex = nil
                 self.roundAdvancedFinalityBoundary = false
                 self.inChangeset = false
+                self.drainDeferredIdentityRowDeletes(walletId: walletId, committed: committed)
                 self.drainDeferredBackfills()
             }
             if success {
@@ -3909,6 +3961,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
                 do {
                     try backgroundContext.save()
+                    committed = true
                     committedRoundGeneration &+= 1
                     SDKLogger.event(
                         "persistence_changeset_committed",
@@ -3970,6 +4023,39 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// Delete the identities the round parked in
+    /// `deferredIdentityRowDeletes`, each children first in saves of its own,
+    /// when the round committed; drop the list when it did not. Must be
+    /// called on `serialQueue` with `inChangeset` already cleared.
+    ///
+    /// A failure here leaves the identity's row, which the round already
+    /// unlinked from its wallet, so no wallet restores it. The round stays
+    /// committed: Rust has removed the identity already, and the host's own
+    /// row delete after the removal call takes the leftover row.
+    private func drainDeferredIdentityRowDeletes(walletId: Data, committed: Bool) {
+        guard !deferredIdentityRowDeletes.isEmpty else { return }
+        let pending = deferredIdentityRowDeletes
+        deferredIdentityRowDeletes.removeAll()
+        guard committed else { return }
+        for identityId in pending {
+            do {
+                try PersistentIdentity.deleteChildrenFirst(
+                    identityId: identityId, in: backgroundContext)
+            } catch {
+                SDKLogger.event(
+                    "persistence_identity_row_delete_failed",
+                    category: .persistence,
+                    severity: .error,
+                    fields: [
+                        "identity_reference": .reference(identityId),
+                        "wallet_reference": .reference(walletId),
+                    ],
+                    error: error
+                )
+            }
+        }
+    }
+
     // MARK: - Identity scalar persistence
 
     /// Upsert / remove rows from `PersistentIdentity` in response to
@@ -3978,7 +4064,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Mapping:
     /// - Each `upsert.identity_id` gets an upsert on
     ///   `PersistentIdentity` keyed by that unique column.
-    /// - Each `removed` id drops the matching row.
+    /// - Each `removed` id drops the matching row and its children; inside a
+    ///   round they go right after the round's save (see
+    ///   `deferredIdentityRowDeletes`).
     ///
     /// Public keys are written by `persistIdentityKeys` on a paired
     /// callback; this path only touches the identity row itself.
@@ -3989,12 +4077,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// were dropped from the Rust side — the former moved to the UI
     /// layer, the latter is now derived from
     /// `IdentityManager.highestRegistrationIndex(...)` at read time.
+    @discardableResult
     func persistIdentities(
         walletId: Data,
         upserts: [IdentityEntrySnapshot],
         removed: [Data]
-    ) {
+    ) -> Bool {
         onQueue {
+        do {
         for entry in upserts {
             let identityId = entry.identityId
             let descriptor = FetchDescriptor<PersistentIdentity>(
@@ -4088,7 +4178,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // shape: a missing snapshot leaves any existing row
             // intact.
             if let profile = entry.dashpayProfile {
-                upsertDashpayProfile(identityRow: row, profile: profile)
+                try upsertDashpayProfile(identityRow: row, profile: profile)
             }
 
             // Upsert the cached contact-profile rows for this identity.
@@ -4100,7 +4190,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // contact simply MISSING from this flush is "no update" (not a
             // delete). An empty array leaves any existing rows intact.
             if !entry.contactProfiles.isEmpty {
-                upsertDashpayContactProfiles(
+                try upsertDashpayContactProfiles(
                     identityRow: row,
                     profiles: entry.contactProfiles
                 )
@@ -4156,12 +4246,29 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let descriptor = FetchDescriptor<PersistentIdentity>(
                 predicate: #Predicate { $0.identityId == identityId }
             )
-            if let existing = try? backgroundContext.fetch(descriptor).first {
+            // A failed fetch fails the changeset rather than reading as an
+            // absent row, which would strand the identity and its sidecar.
+            if inChangeset {
+                // Unlinked in the round, deleted after its save; see
+                // `deferredIdentityRowDeletes`.
+                if let existing = try backgroundContext.fetch(descriptor).first {
+                    existing.wallet = nil
+                }
+                deferredIdentityRowDeletes.append(identityId)
+            } else if let existing = try backgroundContext.fetch(descriptor).first {
+                try PersistentDashpayPaymentAddresses.removeOwned(in: backgroundContext,
+                    networkRaw: existing.networkRaw, ownerIdentityId: identityId)
                 backgroundContext.delete(existing)
             }
         }
 
         // No save() — bracketed by changesetBegin/End.
+        return true
+        } catch {
+            SDKLogger.event("persistence_profile_addresses_failed", category: .persistence,
+                severity: .error, error: error)
+            return false
+        }
         }  // onQueue
     }
 
@@ -4348,7 +4455,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     private func upsertDashpayProfile(
         identityRow: PersistentIdentity,
         profile: DashpayProfileSnapshot
-    ) {
+    ) throws {
         if let existing = identityRow.dashpayProfile {
             // Field-level refresh. Every column is overwritten on
             // every flush — the FFI snapshot is authoritative for
@@ -4380,6 +4487,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // `PersistentIdentity.dashpayProfile`, so we don't need
             // to assign `identityRow.dashpayProfile = row` here.
         }
+        try PersistentDashpayPaymentAddresses.replace(in: backgroundContext,
+            networkRaw: identityRow.networkRaw, ownerIdentityId: identityRow.identityId,
+            profileIdentityId: identityRow.identityId, core: profile.corePaymentAddress,
+            platform: profile.platformPaymentAddress, shielded: profile.shieldedAddress, fetcher: modelFetcher)
     }
 
     /// Upsert one `PersistentDashpayContactProfile` row per cached
@@ -4409,7 +4520,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     private func upsertDashpayContactProfiles(
         identityRow: PersistentIdentity,
         profiles: [ContactProfileSnapshot]
-    ) {
+    ) throws {
         let ownerIdentityId = identityRow.identityId
         for profile in profiles {
             let contactIdentityId = profile.contactIdentityId
@@ -4420,9 +4531,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 )
             )
             guard profile.isPresent else {
+                try PersistentDashpayPaymentAddresses.replace(in: backgroundContext,
+                    networkRaw: identityRow.networkRaw, ownerIdentityId: ownerIdentityId,
+                    profileIdentityId: contactIdentityId, core: nil, platform: nil, shielded: nil, fetcher: modelFetcher)
                 // Confirmed-absent: delete the stale row if one exists; a
                 // never-persisted contact is a no-op.
-                if let existing = try? backgroundContext.fetch(descriptor).first {
+                if let existing = try modelFetcher.fetch(descriptor, in: backgroundContext).first {
                     backgroundContext.delete(existing)
                 }
                 continue
@@ -4453,6 +4567,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // collection from the `inverse:` declaration on
                 // `PersistentIdentity.contactProfiles`.
             }
+            try PersistentDashpayPaymentAddresses.replace(in: backgroundContext,
+                networkRaw: identityRow.networkRaw, ownerIdentityId: ownerIdentityId,
+                profileIdentityId: contactIdentityId, core: profile.corePaymentAddress,
+                platform: profile.platformPaymentAddress, shielded: profile.shieldedAddress, fetcher: modelFetcher)
         }
     }
 
@@ -4475,8 +4593,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         walletId: Data,
         upserts: [IdentityKeyEntrySnapshot],
         removed: [(identityId: Data, keyId: UInt32)]
-    ) {
-        onQueue {
+    ) throws {
+        try onQueue {
         for entry in upserts {
             // PersistentPublicKey is keyed on (identity, keyId) via
             // its parent relationship; fetch by keyId + identityId
@@ -4524,12 +4642,64 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
 
             let row: PersistentPublicKey
-            if let existing = try? backgroundContext.fetch(descriptor).first {
+            // Update the row linked to its identity, found through the parent
+            // whatever identity string it carries: an older refresh or Load
+            // Identity could leave an unlinked row with the same key id behind
+            // (or tag the linked one with the hex id), and updating the
+            // unlinked one would leave the row the screens and cold restore
+            // read stale. Only without a linked row fall back to the string
+            // lookup. A failed lookup is not "no row": inserting then could
+            // add a second row for the key, and skipping the upsert would let
+            // the round commit without it. Throw instead, so the callback
+            // fails the round and the changeset is rolled back.
+            let identityIdData = entry.identityId
+            let parentDescriptor = FetchDescriptor<PersistentIdentity>(
+                predicate: #Predicate { $0.identityId == identityIdData }
+            )
+            let parent = try modelFetcher.fetch(parentDescriptor, in: backgroundContext).first
+            if let linked = parent?.publicKeys.first(where: { $0.keyId == targetKeyId }) {
+                row = linked
+            } else if let existing = try modelFetcher.fetch(descriptor, in: backgroundContext).first {
                 row = existing
+                // An unlinked row for a key its identity has no row for (a
+                // reload unlinked it): attach it, so the key screens and cold
+                // restore, which read the identity's keys, see it.
+                if let parent, existing.identity == nil {
+                    existing.identity = parent
+                    parent.addPublicKey(existing)
+                }
             } else {
-                let purposeEnum = KeyPurpose(rawValue: entry.purpose) ?? .authentication
-                let levelEnum = SecurityLevel(rawValue: entry.securityLevel) ?? .high
-                let keyTypeEnum = KeyType(rawValue: entry.keyType) ?? .ecdsaSecp256k1
+                // A discriminant this SDK does not know (a key type, purpose
+                // or security level added to the protocol after this build)
+                // is skipped, not stored under a substitute: a key stored as
+                // ECDSA or as an authentication key would be shown, matched
+                // and offered to the signer as something it is not. It is
+                // skipped rather than thrown because, unlike a failed lookup,
+                // it does not go away on a retry: throwing would fail every
+                // round for this wallet until the app is updated. The key is
+                // left out, as `toIdentityPublicKey` leaves out a stored row
+                // whose type it cannot read.
+                guard
+                    let purposeEnum = KeyPurpose(rawValue: entry.purpose),
+                    let levelEnum = SecurityLevel(rawValue: entry.securityLevel),
+                    let keyTypeEnum = KeyType(rawValue: entry.keyType)
+                else {
+                    SDKLogger.event(
+                        "persistence_identity_key_skipped",
+                        category: .persistence,
+                        severity: .warning,
+                        fields: [
+                            "identity_reference": .reference(entry.identityId),
+                            "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                            "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                            "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                            "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                            "reason": .publicText("unknown_discriminant"),
+                            "wallet_reference": .reference(walletId),
+                        ]
+                    )
+                    continue
+                }
                 row = PersistentPublicKey(
                     keyId: targetKeyId,
                     purpose: purposeEnum,
@@ -4548,15 +4718,47 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // row. (We don't insert a missing parent here —
                 // Rust-side ordering guarantees identities apply
                 // before keys within the same changeset.)
-                let identityIdData = entry.identityId
-                let parentDescriptor = FetchDescriptor<PersistentIdentity>(
-                    predicate: #Predicate { $0.identityId == identityIdData }
-                )
-                if let parent = try? backgroundContext.fetch(parentDescriptor).first {
+                if let parent {
                     row.identity = parent
                     parent.addPublicKey(row)
                 }
             }
+            // Rust is the source of truth for the key's type, purpose and
+            // security level too, and they never change for an (identity,
+            // key id), so an existing row takes them from the snapshot. This
+            // repairs a row an older build stored under a substitute (an
+            // ML-DSA-65 key stored as ECDSA secp256k1), which the signer's
+            // ML-DSA-65 refusal would otherwise never see. The columns hold
+            // `String(rawValue)` of the `UInt8`, as the initializer writes
+            // them, so the raw snapshot byte is written even when this SDK
+            // cannot name it: the row then reads back as unknown (left out
+            // of `toIdentityPublicKey`, shown as "type N") and cold restore
+            // hands Rust the byte it sent, instead of keeping a wrong label.
+            row.purpose = String(entry.purpose)
+            row.securityLevel = String(entry.securityLevel)
+            row.keyType = String(entry.keyType)
+            // Only an existing row reaches here with an unknown byte: a new
+            // one was skipped above.
+            if KeyPurpose(rawValue: entry.purpose) == nil
+                || SecurityLevel(rawValue: entry.securityLevel) == nil
+                || KeyType(rawValue: entry.keyType) == nil
+            {
+                SDKLogger.event(
+                    "persistence_identity_key_unreadable",
+                    category: .persistence,
+                    severity: .warning,
+                    fields: [
+                        "identity_reference": .reference(entry.identityId),
+                        "key_id": .unsignedInteger(UInt64(entry.keyId)),
+                        "key_type": .unsignedInteger(UInt64(entry.keyType)),
+                        "purpose": .unsignedInteger(UInt64(entry.purpose)),
+                        "security_level": .unsignedInteger(UInt64(entry.securityLevel)),
+                        "reason": .publicText("unknown_discriminant_existing_row"),
+                        "wallet_reference": .reference(walletId),
+                    ]
+                )
+            }
+
             // Refresh mutable fields every upsert.
             row.publicKeyData = entry.publicKeyData
             row.readOnly = entry.readOnly
@@ -4859,6 +5061,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     existing.contactHidden = entry.contactHidden
                     existing.contactAccountLabel = entry.contactAccountLabel
                     existing.contactAcceptedAccounts = entry.contactAcceptedAccounts
+                    existing.encryptedShieldedAddress = entry.encryptedShieldedAddress
+                    existing.contactShieldedAddress = entry.contactShieldedAddress
                     if existing.owner !== owner {
                         existing.owner = owner
                     }
@@ -4883,6 +5087,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     row.contactHidden = entry.contactHidden
                     row.contactAccountLabel = entry.contactAccountLabel
                     row.contactAcceptedAccounts = entry.contactAcceptedAccounts
+                    row.encryptedShieldedAddress = entry.encryptedShieldedAddress
+                    row.contactShieldedAddress = entry.contactShieldedAddress
                     backgroundContext.insert(row)
                 }
             }
@@ -5076,6 +5282,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// acceptances. Established rows only (replicated onto both
         /// directions); empty for pending rows.
         let contactAcceptedAccounts: [UInt32]
+        /// The request's `encryptedShieldedAddress` bytes, when it carries
+        /// one. Stored as handed over; never opened here.
+        var encryptedShieldedAddress: Data? = nil
+        /// The raw 43-byte shielded address the wallet read from the
+        /// contact's request — incoming row of an established contact only.
+        var contactShieldedAddress: Data? = nil
     }
 
     /// Owned snapshot of a `ContactRequestRemovalFFI` row. Carries
@@ -5820,6 +6032,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// 8-byte DHash perceptual fingerprint. `nil` when the source
         /// `avatar_fingerprint_present == false`.
         let avatarFingerprint: Data?
+        var corePaymentAddress: Data? = nil
+        var platformPaymentAddress: Data? = nil
+        var shieldedAddress: Data? = nil
         /// Wall-clock ms of the last fetch attempt on the Rust side
         /// (`ContactProfileEntry.checked_at_ms`).
         let checkedAtMs: UInt64
@@ -5843,6 +6058,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// `avatarFingerprint`). `nil` when the source
         /// `avatar_fingerprint_present == false`.
         let avatarFingerprint: Data?
+        var corePaymentAddress: Data? = nil
+        var platformPaymentAddress: Data? = nil
+        var shieldedAddress: Data? = nil
     }
 
     /// Swift-side snapshot of `IdentityKeyEntryFFI` — public-key
@@ -5957,8 +6175,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     poolTypeTag: entry.poolTypeTag,
                     addressIndex: entry.addressIndex,
                     derivationPath: entry.derivationPath,
-                    isUsed: entry.isUsed,
-                    balance: entry.balance
+                    isUsed: entry.isUsed
                 )
                 backgroundContext.insert(row)
                 roundIndex?.coreAddressesByAddress[address] = row
@@ -5970,7 +6187,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             row.addressIndex = entry.addressIndex
             row.derivationPath = entry.derivationPath
             row.isUsed = entry.isUsed
-            row.balance = entry.balance
             row.account = account
             row.lastUpdated = Date()
 
@@ -6175,7 +6391,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     addressIndex: entry.addressIndex,
                     derivationPath: entry.derivationPath,
                     isUsed: entry.isUsed,
-                    balance: entry.balance,
+                    balance: 0,
                     nonce: 0,
                     walletId: walletId
                 )
@@ -6197,9 +6413,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 row.isUsed = true
             } else if row.balance == 0 && row.nonce == 0 {
                 row.isUsed = false
-            }
-            if row.balance == 0 && entry.balance != 0 {
-                row.balance = entry.balance
             }
             row.account = account
             row.walletId = walletId
@@ -6261,7 +6474,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let poolTypeTag: UInt8
         let addressIndex: UInt32
         let isUsed: Bool
-        let balance: UInt64
         let derivationPath: String
     }
 
@@ -6310,21 +6522,27 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     /// Upsert a batch of decrypted shielded notes by `nullifier`.
     /// Re-saves with the same nullifier overwrite the existing
-    /// row in place — Orchard nullifiers are globally unique.
-    func persistShieldedNotes(walletId: Data, snapshots: [ShieldedNoteSnapshot]) {
-        onQueue {
+    /// row in place — Orchard nullifiers are globally unique —
+    /// except that a re-save never clears `isSpent` (see
+    /// `ShieldedChangeSet::notes_saved`): a sync pass can deliver a
+    /// note unspent after a concurrent send's round marked it spent.
+    /// The existing-row read is what keeps that flag, so a read that
+    /// fails throws and fails the round rather than inserting the
+    /// incoming copy over a row it couldn't see.
+    func persistShieldedNotes(walletId: Data, snapshots: [ShieldedNoteSnapshot]) throws {
+        try onQueue {
             for snap in snapshots {
                 let nf = snap.nullifier
                 let predicate = #Predicate<PersistentShieldedNote> { $0.nullifier == nf }
                 var descriptor = FetchDescriptor<PersistentShieldedNote>(predicate: predicate)
                 descriptor.fetchLimit = 1
-                if let existing = try? backgroundContext.fetch(descriptor).first {
+                if let existing = try modelFetcher.fetch(descriptor, in: backgroundContext).first {
                     existing.walletId = snap.walletId
                     existing.accountIndex = snap.accountIndex
                     existing.position = snap.position
                     existing.cmx = snap.cmx
                     existing.blockHeight = snap.blockHeight
-                    existing.isSpent = snap.isSpent
+                    existing.isSpent = existing.isSpent || snap.isSpent
                     existing.value = snap.value
                     existing.noteData = snap.noteData
                     existing.lastUpdated = Date()
@@ -7384,24 +7602,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // and privacy-relevant ignored-sender ids on disk after
                     // a user-initiated wallet wipe.
                     for identity in identitiesToDelete {
-                        for name in Array(identity.dpnsNames) {
-                            backgroundContext.delete(name)
-                        }
-                        if let profile = identity.dashpayProfile {
-                            backgroundContext.delete(profile)
-                        }
-                        for contactProfile in Array(identity.contactProfiles) {
-                            backgroundContext.delete(contactProfile)
-                        }
-                        for cr in Array(identity.contactRequests) {
-                            backgroundContext.delete(cr)
-                        }
-                        for payment in Array(identity.dashpayPayments) {
-                            backgroundContext.delete(payment)
-                        }
-                        for ignored in Array(identity.dashpayIgnoredSenders) {
-                            backgroundContext.delete(ignored)
-                        }
+                        identity.deleteChildrenWithRequiredInverse(in: backgroundContext)
                     }
                     try backgroundContext.save()
 
@@ -7409,6 +7610,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // that their problematic cascade children are
                     // gone from the store.
                     for identity in identitiesToDelete {
+                        try PersistentDashpayPaymentAddresses.removeOwned(in: backgroundContext,
+                            networkRaw: identity.networkRaw, ownerIdentityId: identity.identityId)
                         backgroundContext.delete(identity)
                     }
                     try backgroundContext.save()
@@ -7755,6 +7958,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         return txids
     }
 
+    /// Whether the wire-order `txid` funds a persisted asset lock whose
+    /// status is `InstantSendLocked` or beyond. The single-txid form of
+    /// `finalizedAssetLockFundingTxids()`: same status threshold, same
+    /// wallet-agnostic scope, and the match is confirmed through the same
+    /// `assetLockFundingTxid` decoder. The prefix only narrows the fetch;
+    /// it relies on `PersistentAssetLock.encodeOutPoint`, the sole writer
+    /// of `outPointHex`, emitting lowercase display-order hex.
+    ///
+    /// Throws on a fetch failure; the caller decides how to fail closed.
+    private func fundsFinalizedAssetLock(txid: Data) throws -> Bool {
+        let finalized = Self.assetLockStatusInstantSendLocked
+        let prefix = txid.reversed().map { String(format: "%02x", $0) }.joined() + ":"
+        let descriptor = FetchDescriptor<PersistentAssetLock>(
+            predicate: #Predicate {
+                $0.statusRaw >= finalized && $0.outPointHex.starts(with: prefix)
+            }
+        )
+        return try modelFetcher.fetch(descriptor, in: backgroundContext).contains {
+            Self.assetLockFundingTxid(outPointHex: $0.outPointHex) == txid
+        }
+    }
+
     /// Returns `(nil, 0)` if nothing is restorable.
     func loadWalletList() -> (entries: UnsafePointer<WalletRestoreEntryFFI>?, count: Int, errored: Bool) {
         SDKLogger.event(
@@ -7954,6 +8179,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
         }
 
+        let paymentAddressRows: [PersistentDashpayPaymentAddresses]
+        do {
+            paymentAddressRows = try modelFetcher.fetch(FetchDescriptor<PersistentDashpayPaymentAddresses>(), in: backgroundContext)
+        } catch {
+            SDKLogger.event("persistence_profile_addresses_load_failed", category: .persistence,
+                severity: .error, error: error)
+            return (nil, 0, true)
+        }
+        let addressesByOwner = Dictionary(grouping: paymentAddressRows, by: \.ownerIdentityId)
+
         // Allocate `entriesPtr` and the `LoadAllocation` here — past
         // the fallible SwiftData fetch above — so an early-error path
         // doesn't leak the entries buffer (LoadAllocation only gets
@@ -8108,6 +8343,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
             let identitiesBuffer = buildIdentityRestoreBuffer(
                 identities: sortedIdentities,
+                addressesByOwner: addressesByOwner,
                 allocation: allocation
             )
 
@@ -8502,7 +8738,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 e.pool_type_tag = group.poolTypeTag
                 e.address_index = row.addressIndex
                 e.is_used = row.isUsed
-                e.balance = row.balance
                 e.address_base58 = UnsafePointer(
                     duplicateCString(row.address, allocation: allocation)
                 )
@@ -9119,6 +9354,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     private func buildIdentityRestoreBuffer(
         identities: [PersistentIdentity],
+        addressesByOwner: [Data: [PersistentDashpayPaymentAddresses]],
         allocation: LoadAllocation
     ) -> UnsafeMutablePointer<IdentityRestoreEntryFFI>? {
         if identities.isEmpty {
@@ -9334,6 +9570,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         (contact.encryptedPublicKey, \.encrypted_public_key, \.encrypted_public_key_len),
                         (contact.encryptedAccountLabel, \.encrypted_account_label, \.encrypted_account_label_len),
                         (contact.autoAcceptProof, \.auto_accept_proof, \.auto_accept_proof_len),
+                        (contact.encryptedShieldedAddress, \.encrypted_shielded_address, \.encrypted_shielded_address_len),
                     ]
                     for (data, ptrPath, lenPath) in payloads {
                         if let data, !data.isEmpty {
@@ -9355,6 +9592,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // contact's label, so this is null on outgoing rows.
                     if let label = contact.contactAccountLabel, !label.isEmpty {
                         row.contact_account_label = UnsafePointer(duplicateCString(label, allocation: allocation))
+                    }
+                    // Likewise the shielded address the wallet read from the
+                    // contact's request: handed back as stored, and Rust
+                    // decides on restore whether it is an address.
+                    if let address = contact.contactShieldedAddress, address.count == 43 {
+                        row.has_contact_shielded_address = true
+                        copyBytes(address, into: &row.contact_shielded_address)
                     }
 
                     // Relationship-wide (both directions carry it): feed the
@@ -9451,6 +9695,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // under a wrong key (matching the abort-on-corrupt convention the
             // UTXO restore uses). Filtering up front also keeps the fixed-
             // capacity buffer fully initialized so the count stays exact.
+            let addressRows = (addressesByOwner[identity.identityId] ?? []).filter { $0.networkRaw == identity.networkRaw }
             let contactProfileRows = identity.contactProfiles.filter {
                 $0.contactIdentityId.count == 32
             }
@@ -9462,6 +9707,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     capacity: contactProfileRows.count
                 )
                 for (c, profile) in contactProfileRows.enumerated() {
+                    let addresses = addressRows.first { $0.profileIdentityId == profile.contactIdentityId }
                     var row = ContactProfileRestoreEntryFFI()
                     copyBytes(profile.contactIdentityId, into: &row.contact_id)
                     if let displayName = profile.displayName, !displayName.isEmpty {
@@ -9489,6 +9735,18 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         row.avatar_hash_present = true
                     } else {
                         row.avatar_hash_present = false
+                    }
+                    if let address = addresses?.corePaymentAddress, address.count == 21 {
+                        copyBytes(address, into: &row.core_payment_address)
+                        row.core_payment_address_present = true
+                    }
+                    if let address = addresses?.platformPaymentAddress, address.count == 21 {
+                        copyBytes(address, into: &row.platform_payment_address)
+                        row.platform_payment_address_present = true
+                    }
+                    if let address = addresses?.shieldedAddress, address.count == 43 {
+                        copyBytes(address, into: &row.shielded_address)
+                        row.shielded_address_present = true
                     }
                     if let avatarFingerprint = profile.avatarFingerprint,
                        avatarFingerprint.count == 8 {
@@ -10770,7 +11028,6 @@ private func persistAccountAddressPoolsCallback(
                     poolTypeTag: entry.pool_type_tag,
                     addressIndex: entry.address_index,
                     isUsed: entry.is_used,
-                    balance: entry.balance,
                     derivationPath: derivationPath
                 ))
             }
@@ -10873,7 +11130,10 @@ private func persistIdentitiesCallback(
                     publicMessage: e.dashpay_profile_public_message.map { String(cString: $0) },
                     avatarUrl: e.dashpay_profile_avatar_url.map { String(cString: $0) },
                     avatarHash: avatarHash,
-                    avatarFingerprint: avatarFingerprint
+                    avatarFingerprint: avatarFingerprint,
+                    corePaymentAddress: e.dashpay_profile_core_payment_address_present ? Swift.withUnsafeBytes(of: e.dashpay_profile_core_payment_address) { Data($0) } : nil,
+                    platformPaymentAddress: e.dashpay_profile_platform_payment_address_present ? Swift.withUnsafeBytes(of: e.dashpay_profile_platform_payment_address) { Data($0) } : nil,
+                    shieldedAddress: e.dashpay_profile_shielded_address_present ? Swift.withUnsafeBytes(of: e.dashpay_profile_shielded_address) { Data($0) } : nil
                 )
             } else {
                 dashpayProfile = nil
@@ -10910,6 +11170,9 @@ private func persistIdentitiesCallback(
                             avatarUrl: row.avatar_url.map { String(cString: $0) },
                             avatarHash: avatarHash,
                             avatarFingerprint: avatarFingerprint,
+                            corePaymentAddress: row.core_payment_address_present ? Swift.withUnsafeBytes(of: row.core_payment_address) { Data($0) } : nil,
+                            platformPaymentAddress: row.platform_payment_address_present ? Swift.withUnsafeBytes(of: row.platform_payment_address) { Data($0) } : nil,
+                            shieldedAddress: row.shielded_address_present ? Swift.withUnsafeBytes(of: row.shielded_address) { Data($0) } : nil,
                             checkedAtMs: row.checked_at_ms
                         )
                     )
@@ -10941,12 +11204,12 @@ private func persistIdentitiesCallback(
         }
     }
 
-    handler.persistIdentities(
+    let success = handler.persistIdentities(
         walletId: walletId,
         upserts: upserts,
         removed: removed
     )
-    return 0
+    return success ? 0 : 1
 }
 
 /// C shim for `on_persist_identity_keys_fn`. Same snapshot + cast
@@ -11047,8 +11310,14 @@ private func persistIdentityKeysCallback(
         }
     }
 
-    handler.persistIdentityKeys(walletId: walletId, upserts: upserts, removed: removed)
-    return 0
+    // A key row that cannot be looked up fails the round rather than
+    // acknowledging it without the row (see `persistIdentityKeys`).
+    do {
+        try handler.persistIdentityKeys(walletId: walletId, upserts: upserts, removed: removed)
+        return 0
+    } catch {
+        return -1
+    }
 }
 
 /// C shim for `on_persist_token_balances_fn`. Same snapshot + cast
@@ -11405,6 +11674,15 @@ private func persistContactsCallback(
             } else {
                 autoAcceptProof = nil
             }
+            let encryptedShieldedAddress: Data?
+            if let addressPtr = e.encrypted_shielded_address, e.encrypted_shielded_address_len > 0 {
+                encryptedShieldedAddress = Data(
+                    bytes: addressPtr,
+                    count: Int(e.encrypted_shielded_address_len)
+                )
+            } else {
+                encryptedShieldedAddress = nil
+            }
             let acceptedAccounts: [UInt32]
             if let acceptedPtr = e.accepted_accounts, e.accepted_accounts_len > 0 {
                 acceptedAccounts = Array(
@@ -11431,7 +11709,11 @@ private func persistContactsCallback(
                 contactNote: e.note.map { String(cString: $0) },
                 contactHidden: e.is_hidden,
                 contactAccountLabel: e.contact_account_label.map { String(cString: $0) },
-                contactAcceptedAccounts: acceptedAccounts
+                contactAcceptedAccounts: acceptedAccounts,
+                encryptedShieldedAddress: encryptedShieldedAddress,
+                contactShieldedAddress: e.has_contact_shielded_address
+                    ? withUnsafeBytes(of: e.contact_shielded_address) { Data($0) }
+                    : nil
             ))
         }
     }
@@ -11574,8 +11856,12 @@ private func persistShieldedNotesCallback(
             ))
         }
     }
-    handler.persistShieldedNotes(walletId: walletId, snapshots: snapshots)
-    return 0
+    do {
+        try handler.persistShieldedNotes(walletId: walletId, snapshots: snapshots)
+        return 0
+    } catch {
+        return -1
+    }
 }
 
 private func persistShieldedNullifiersSpentCallback(

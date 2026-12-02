@@ -27,6 +27,7 @@ struct ContactDetailView: View {
     @Query private var pairRows: [PersistentDashpayContactRequest]
 
     @State private var showPaymentSheet = false
+    @State private var showTipSheet = false
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
@@ -79,6 +80,17 @@ struct ContactDetailView: View {
         pairRows.first(where: { !$0.isOutgoing })?.contactAccountLabel
     }
 
+    /// The shielded payment address the contact gave us in their contact
+    /// request (DashPay v3 `encryptedShieldedAddress`), as text. The wallet
+    /// read and checked it and stored it on the **incoming** row;
+    /// `platform-wallet` renders the bytes. Read-only.
+    private var contactShieldedAddress: String? {
+        pairRows.first(where: { !$0.isOutgoing })?.contactShieldedAddress.flatMap {
+            DashPayProfile.paymentAddressString(
+                kind: .shielded, bytes: $0, network: identity.network)
+        }
+    }
+
     private var dpnsHint: String? {
         contactMeta.dpnsHint(
             network: identity.network,
@@ -123,6 +135,13 @@ struct ContactDetailView: View {
     var body: some View {
         List {
             headerSection
+            DashPayPublishedPaymentAddressesSection(
+                profile: profile,
+                network: identity.network,
+                identifierPrefix: "dashpay.contact.paymentAddress",
+                showsUnpublished: false,
+                isLastKnown: true
+            )
             sendSection
             paymentsSection
             localSettingsSection
@@ -141,6 +160,12 @@ struct ContactDetailView: View {
                 onSent: { refreshPayments() }
             )
             .environmentObject(walletManager)
+        }
+        .sheet(isPresented: $showTipSheet) {
+            if let username = dpnsHint {
+                ShieldedTipSheet(identity: identity, username: username, contactIdentityId: contactId)
+                    .environmentObject(walletManager)
+            }
         }
         .sheet(isPresented: $showAliasEditor) {
             ContactLocalFieldEditor(
@@ -235,6 +260,23 @@ struct ContactDetailView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            // The shielded address the contact gave us in their contact
+            // request — shown only; nothing pays to it from this screen yet.
+            if let shieldedAddress = contactShieldedAddress {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Their shielded address")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Label(shieldedAddress, systemImage: "lock.shield")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("contactShieldedAddress")
+                }
+            }
         }
     }
 
@@ -258,6 +300,23 @@ struct ContactDetailView: View {
                 )
                 .font(.caption)
                 .foregroundColor(.orange)
+            }
+
+            // A shielded tip goes to a username: the wallet resolves it and
+            // pays the shielded address its profile publishes.
+            Button {
+                showTipSheet = true
+            } label: {
+                Label("Send shielded tip", systemImage: "eye.slash.fill")
+            }
+            .disabled(dpnsHint == nil)
+            .accessibilityIdentifier("dashpay.tip.contactEntry")
+
+            if dpnsHint == nil {
+                Text(ShieldedTipPresentation.noUsernameMessage)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.tip.contactNoUsername")
             }
         }
     }

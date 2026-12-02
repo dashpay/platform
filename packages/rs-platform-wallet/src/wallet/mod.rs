@@ -1,8 +1,10 @@
+pub mod address_pool_restore;
 pub mod apply;
 pub mod asset_lock;
 pub mod core;
 pub mod core_address_key;
 pub mod identity;
+pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod mnemonic;
 pub(crate) mod outpoint_locks;

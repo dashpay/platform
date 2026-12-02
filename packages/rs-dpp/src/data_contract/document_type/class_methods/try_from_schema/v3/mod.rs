@@ -46,6 +46,8 @@ use crate::data_contract::document_type::property_names;
 use crate::data_contract::document_type::reference_lookup::{
     owner_can_change, schema_property_is_fixed_once_written, why_value_can_change,
 };
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
@@ -71,8 +73,10 @@ use platform_value::btreemap_extensions::BTreeValueMapHelper;
 
 use super::common;
 use super::dynamic_reference::validate_dynamic_reference_sources;
-#[cfg(feature = "validation")]
 use super::schema_at_path;
+use super::typed_keywords;
+use super::typed_properties::TypedSource;
+use super::typed_references;
 use super::{
     apply_property_constraints, parse_doctype_reference, validate_encrypted_for_declarations,
     validate_generated_from_declarations, validate_list_element_sources,
@@ -125,11 +129,23 @@ const INDEXED_STRING_WORST_CASE_BYTES_PER_CHARACTER: u16 = 4;
 /// its own axes, so Avg, whose wider sort key leaves the least room, wins at
 /// a level that carries it, and an Avg ranking at another level of the index
 /// does not tighten this one.
+///
+/// A summing index of a type that keeps its sums in 128 bits (`big_sums`,
+/// `DocumentTypeV2Getters::uses_big_sums`) ranks its sums on the big sum axis,
+/// whose sort key is 16 bytes like Avg's, so its sum ranking takes Avg's
+/// ceiling. A `summableOffCountIndex` index sums counters and keeps the sum
+/// axis. `big_sums` is false for every type parsed before protocol version 15.
 #[cfg(feature = "validation")]
-fn ranked_level_key_length_limit(index: &Index, index_property_name: &str) -> Option<u16> {
+fn ranked_level_key_length_limit(
+    index: &Index,
+    index_property_name: &str,
+    big_sums: bool,
+) -> Option<u16> {
     let is_last = index.properties.last().map(|p| p.name.as_str()) == Some(index_property_name);
     let names_it = |at_levels: &[String]| at_levels.iter().any(|at| at == index_property_name);
-    let average = (is_last && index.ranked_averageable) || names_it(&index.ranked_averageable_at);
+    let big_sum = big_sums && is_last && index.ranked_summable && index.summable.is_some();
+    let average =
+        (is_last && index.ranked_averageable) || names_it(&index.ranked_averageable_at) || big_sum;
     let count_or_sum = (is_last && (index.ranked_countable || index.ranked_summable))
         || names_it(&index.ranked_countable_at)
         || names_it(&index.ranked_summable_at);
@@ -169,6 +185,31 @@ fn validate_ranked_index_property_key_length(
     property_type: &DocumentPropertyType,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
+    validate_ranked_index_property_key_length_at_width(
+        document_type_name,
+        index,
+        index_property_name,
+        reported_property_name,
+        property_type,
+        false,
+        platform_version,
+    )
+}
+
+/// [`validate_ranked_index_property_key_length`] for a type that keeps its sums in 128 bits
+/// when `big_sums` is set ([`ranked_level_key_length_limit`]). The shared parser runs the
+/// 64-bit form on every indexed property before the width is known;
+/// [`validate_big_sum_ranked_key_lengths`] runs this form once it is.
+#[cfg(feature = "validation")]
+fn validate_ranked_index_property_key_length_at_width(
+    document_type_name: &str,
+    index: &Index,
+    index_property_name: &str,
+    reported_property_name: &str,
+    property_type: &DocumentPropertyType,
+    big_sums: bool,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
     // Only a property whose level hosts an indexed tree gets its encoded
     // value mirrored into the ordered secondary behind the sort key — the
     // **terminal** property for the boolean axes, the **`at`** property for
@@ -176,7 +217,7 @@ fn validate_ranked_index_property_key_length(
     // that is where the tightened ceiling comes from. Every other property
     // of a ranked index is an ordinary grovedb path segment, bound by the
     // generic limits checked after this.
-    let Some(limit) = ranked_level_key_length_limit(index, index_property_name) else {
+    let Some(limit) = ranked_level_key_length_limit(index, index_property_name, big_sums) else {
         return Ok(());
     };
 
@@ -359,6 +400,46 @@ pub(super) fn try_from_schema_generation_3(
     generation: &common::ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    build_generation_3(
+        data_contract_id,
+        data_contract_system_version,
+        contract_config_version,
+        name,
+        schema,
+        schema_defs,
+        None,
+        token_configurations,
+        data_contact_config,
+        full_validation,
+        validation_operations,
+        generation,
+        platform_version,
+    )
+}
+
+/// The generation-3 parse of `schema`, from a schema or from a typed definition.
+///
+/// `typed` is `None` for a document type registered or loaded from its schema, which is
+/// every one before protocol version 16: each stage then reads `schema` exactly as it did
+/// before this parameter existed. With a definition, `schema` is the schema that definition
+/// writes back, and a stage that has a typed reader takes its keyword from the definition's
+/// field instead of reading it from the schema (`DocumentType::try_from_definition`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_generation_3(
+    data_contract_id: Identifier,
+    data_contract_system_version: u16,
+    contract_config_version: u16,
+    name: &str,
+    schema: Value,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
+    token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+    data_contact_config: &DataContractConfig,
+    full_validation: bool,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    generation: &common::ParserGeneration,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentTypeV2, ProtocolError> {
     let mut operations = SchemaReadBilling {
         operations: validation_operations,
         held_schema_size: None,
@@ -371,6 +452,7 @@ pub(super) fn try_from_schema_generation_3(
         name,
         schema,
         schema_defs,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -440,6 +522,7 @@ fn parse_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -447,6 +530,7 @@ fn parse_generation_3(
     generation: &common::ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    let definition = typed.map(|typed| typed.definition);
     // Generation 3 refuses `-` in a document type name, as meta-schema v3
     // refuses it in a property name: the path syntax was written for word
     // characters, and no contract on mainnet or testnet ever used one. A
@@ -509,22 +593,46 @@ fn parse_generation_3(
     // function's own gate, `parse_private_document`, is `None` there, so it reads nothing and
     // answers `false`.
     let declares_private_document =
-        common::declares_private_document(&schema, name, platform_version)?;
+        common::declares_private_document(&schema, definition, name, platform_version)?;
 
     // Read the doctype-level keywords before the core parser consumes
     // `schema`. Each is read wherever it appears, and its shape is enforced on
     // both paths: see "Doctype-level keywords on contracts that predate them"
     // above.
-    let aggregates = common::parse_doctype_aggregate_keywords(&schema, name)?;
-    let index_only = common::parse_index_only_keyword(&schema)?;
-    let entry_payload =
-        common::parse_property_name_list_keyword(&schema, name, property_names::ENTRY_PAYLOAD)?;
-    let action_fees = DocumentActionFees::try_from_document_schema(&schema, name)?;
-    let moderator_abilities = common::parse_moderator_abilities_keyword(&schema, name)?;
-    let documents_ttl = common::parse_seconds_keyword(&schema, property_names::TTL)?;
-    let immutable = common::parse_immutable_keyword(&schema, name)?;
-    let deleted_only_when_consumed =
-        common::parse_can_be_deleted_only_when_consumed_keyword(&schema);
+    let aggregates = match definition {
+        Some(definition) => typed_keywords::aggregates(definition, name)?,
+        None => common::parse_doctype_aggregate_keywords(&schema, name)?,
+    };
+    let index_only = match definition {
+        Some(definition) => typed_keywords::index_only(definition),
+        None => common::parse_index_only_keyword(&schema)?,
+    };
+    let entry_payload = match definition {
+        Some(definition) => typed_keywords::entry_payload(definition),
+        None => {
+            common::parse_property_name_list_keyword(&schema, name, property_names::ENTRY_PAYLOAD)?
+        }
+    };
+    let action_fees = match definition {
+        Some(definition) => typed_keywords::action_fees(definition, name)?,
+        None => DocumentActionFees::try_from_document_schema(&schema, name)?,
+    };
+    let moderator_abilities = match definition {
+        Some(definition) => typed_keywords::moderator_abilities(definition, name)?,
+        None => common::parse_moderator_abilities_keyword(&schema, name)?,
+    };
+    let documents_ttl = match definition {
+        Some(definition) => typed_keywords::ttl(definition),
+        None => common::parse_seconds_keyword(&schema, property_names::TTL)?,
+    };
+    let immutable = match definition {
+        Some(definition) => typed_keywords::immutable(definition, name)?,
+        None => common::parse_immutable_keyword(&schema, name)?,
+    };
+    let deleted_only_when_consumed = match definition {
+        Some(definition) => typed_keywords::deleted_only_when_consumed(definition),
+        None => common::parse_can_be_deleted_only_when_consumed_keyword(&schema),
+    };
 
     let v1 = common::parse_document_type_core(
         data_contract_id,
@@ -533,6 +641,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -555,7 +664,10 @@ fn parse_generation_3(
     // under full validation the native schema check there reports a malformed declaration,
     // and the flags, properties and references this reads are parsed
     let private_document = if declares_private_document {
-        common::parse_private_document_keyword(&v2.schema, name)?
+        match definition {
+            Some(definition) => typed_keywords::private_document(definition, name)?,
+            None => common::parse_private_document_keyword(&v2.schema, name)?,
+        }
     } else {
         None
     };
@@ -573,21 +685,39 @@ fn parse_generation_3(
     // Read from the stored schema once the core parse has run the meta-schema,
     // so under full validation a malformed declaration is the meta-schema's to
     // report, as a malformed `refersTo` on a property is
-    let owner_reference = parse_doctype_reference(
-        &v2.schema,
-        property_names::OWNER_REFERS_TO,
-        "the writer",
-        v2.documents_mutable,
-        platform_version,
-    )
+    let owner_reference = match definition {
+        Some(definition) => typed_references::defined_doctype_reference(
+            definition.owner_refers_to.as_ref(),
+            property_names::OWNER_REFERS_TO,
+            "the writer",
+            v2.documents_mutable,
+            platform_version,
+        ),
+        None => parse_doctype_reference(
+            &v2.schema,
+            property_names::OWNER_REFERS_TO,
+            "the writer",
+            v2.documents_mutable,
+            platform_version,
+        ),
+    }
     .map_err(consensus_or_protocol_data_contract_error)?;
-    let creator_reference = parse_doctype_reference(
-        &v2.schema,
-        property_names::CREATOR_REFERS_TO,
-        "the creator",
-        v2.documents_mutable,
-        platform_version,
-    )
+    let creator_reference = match definition {
+        Some(definition) => typed_references::defined_doctype_reference(
+            definition.creator_refers_to.as_ref(),
+            property_names::CREATOR_REFERS_TO,
+            "the creator",
+            v2.documents_mutable,
+            platform_version,
+        ),
+        None => parse_doctype_reference(
+            &v2.schema,
+            property_names::CREATOR_REFERS_TO,
+            "the creator",
+            v2.documents_mutable,
+            platform_version,
+        ),
+    }
     .map_err(consensus_or_protocol_data_contract_error)?;
     // A document that can change owner, by a transfer or a purchase, would end
     // up held by an owner the declaration never checked, since neither is a
@@ -644,6 +774,7 @@ fn parse_generation_3(
     // flag and the parsed properties the condition reads.
     common::apply_retracted_when(
         &mut v2,
+        definition,
         data_contact_config,
         schema_defs,
         name,
@@ -681,6 +812,7 @@ fn parse_generation_3(
     // stored documents declares them.
     apply_property_constraints(
         &mut v2,
+        definition,
         schema_defs,
         name,
         full_validation,
@@ -720,11 +852,23 @@ fn parse_generation_3(
     apply_derived_index_properties(&mut v2, data_contract_id, name, full_validation)?;
 
     if generation.admit_lifecycle {
-        let can_be_erased = common::parse_can_be_erased_keyword(&v2.schema)?;
+        let can_be_erased = match definition {
+            Some(definition) => typed_keywords::can_be_erased(definition),
+            None => common::parse_can_be_erased_keyword(&v2.schema)?,
+        };
         common::apply_can_be_erased(&mut v2, can_be_erased, name)?;
         if full_validation {
             common::reject_contested_keep_history(&v2, name)?;
         }
+    }
+
+    // After every aggregate declaration is applied: the width of the type's sums follows the
+    // bounds of the one property they all sum. In every build and with or without full
+    // validation, since it decides the trees Drive stores and reads.
+    apply_summed_value_width(&mut v2, schema_defs, platform_version)?;
+    #[cfg(feature = "validation")]
+    if full_validation {
+        validate_big_sum_ranked_key_lengths(&v2, name, platform_version)?;
     }
 
     // The flags are read from the parsed result (not the raw schema) so
@@ -751,6 +895,9 @@ fn parse_generation_3(
         validate_typed_array_max_items(&v2, name, platform_version)?;
         validate_contested_summed_value_bounds(&v2, schema_defs, name, platform_version)?;
         validate_expiring_summed_value_bounds(&v2, schema_defs, name, platform_version)?;
+        // Inert before protocol version 15: the limit it reads is `None` in every earlier
+        // limits table, and it returns on that before reading anything else.
+        validate_summed_value_bounds(&v2, schema_defs, name, platform_version)?;
         validate_reference_expressions(&v2, data_contract_id, name, platform_version)?;
         validate_reference_count(&v2, name, platform_version)?;
         validate_no_immutable_deletable_element_references(&v2, name)?;
@@ -1058,12 +1205,13 @@ pub(in crate::data_contract) fn resolve_derived_index_properties(
                             {
                                 return Err(refusal(reason));
                             }
-                            validate_ranked_index_property_key_length(
+                            validate_ranked_index_property_key_length_at_width(
                                 name,
                                 index,
                                 &index_property.name,
                                 &index_property.name,
                                 &property.property_type,
+                                declaring.big_sums,
                                 platform_version,
                             )?;
                             common::check_indexable_property_shape(
@@ -1509,12 +1657,6 @@ fn validate_contested_summed_value_bounds(
     name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let Some(limit) = platform_version
-        .system_limits
-        .max_contested_summed_value_magnitude
-    else {
-        return Ok(());
-    };
     let Some(contested_index) = document_type
         .indices
         .values()
@@ -1522,26 +1664,9 @@ fn validate_contested_summed_value_bounds(
     else {
         return Ok(());
     };
-    let Some((summed_property, property_schema)) =
-        summed_property_schema(document_type, schema_defs)?
-    else {
-        return Ok(());
-    };
-    let bounds = property_schema
-        .map(|property_schema| {
-            Ok::<_, DataContractError>((
-                property_schema.get_optional_integer::<i64>(property_names::MINIMUM)?,
-                property_schema.get_optional_integer::<i64>(property_names::MAXIMUM)?,
-            ))
-        })
-        .transpose()
-        .map_err(consensus_or_protocol_data_contract_error)?;
-    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let within_limit = matches!(
-        bounds,
-        Some((Some(minimum), Some(maximum))) if minimum >= -limit && maximum <= limit
-    );
-    if !within_limit {
+    if let Some((summed_property, limit)) =
+        document_type.summed_property_past_contested_limit(schema_defs, platform_version)?
+    {
         return Err(consensus_or_protocol_data_contract_error(
             DataContractError::InvalidContractStructure(format!(
                 "document type \"{}\" sums \"{}\" and has the contested index \"{}\": \
@@ -1552,6 +1677,51 @@ fn validate_contested_summed_value_bounds(
         ));
     }
     Ok(())
+}
+
+#[cfg(feature = "validation")]
+impl DocumentTypeV2 {
+    /// The property this type sums and `SystemLimits::max_contested_summed_value_magnitude`,
+    /// when the property's schema does not keep its values within that limit: it does not
+    /// declare a `maximum` of at most the limit and a `minimum` of at least its negation.
+    /// `None` when the type sums nothing, when its summed values are within the limit, and
+    /// before the limit exists (protocol version 13 and earlier).
+    ///
+    /// Registration refuses such a type with a contested index
+    /// (`validate_contested_summed_value_bounds`, from protocol version 14). A type registered
+    /// earlier may be one, so the end of a contest asks this of the stored type too, before
+    /// it writes the winner's document into the type's sums.
+    pub fn summed_property_past_contested_limit<'a>(
+        &'a self,
+        schema_defs: Option<&'a BTreeMap<String, Value>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<(&'a str, i64)>, ProtocolError> {
+        let Some(limit) = platform_version
+            .system_limits
+            .max_contested_summed_value_magnitude
+        else {
+            return Ok(None);
+        };
+        let Some((summed_property, property_schema)) = summed_property_schema(self, schema_defs)?
+        else {
+            return Ok(None);
+        };
+        let bounds = property_schema
+            .map(|property_schema| {
+                Ok::<_, DataContractError>((
+                    property_schema.get_optional_integer::<i64>(property_names::MINIMUM)?,
+                    property_schema.get_optional_integer::<i64>(property_names::MAXIMUM)?,
+                ))
+            })
+            .transpose()
+            .map_err(consensus_or_protocol_data_contract_error)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let within_limit = matches!(
+            bounds,
+            Some((Some(minimum), Some(maximum))) if minimum >= -limit && maximum <= limit
+        );
+        Ok((!within_limit).then_some((summed_property, limit)))
+    }
 }
 
 /// A document type with a `ttl` and a summed property whose values may be negative keeps them
@@ -1621,13 +1791,191 @@ fn validate_expiring_summed_value_bounds(
     Ok(())
 }
 
+/// A summed property whose values may pass `SystemLimits::max_summed_value_magnitude_without_type_total`
+/// is never negative and sits on a type that keeps its total: unless the property's schema
+/// declares a `maximum` of at most the limit and a `minimum` of at least its negation, it
+/// declares a `minimum` of at least 0 and the type declares `documentsSummable` or
+/// `documentsAverageable`. Each node of a sum tree holds the sum of its own branch, so with
+/// values of both signs a branch can leave `i64` while the totals stay in it, and nothing read
+/// before a write tells; values this small keep every sum in `i64` short of 2^36 documents.
+/// With values that are never negative no sum of the type exceeds the type's total times the
+/// entries one document adds to an index, and state validation reads that total before a
+/// create or a replace (`DocumentSumOverflowError`).
+///
+/// The bounds are compared as numbers, as `validate_expiring_summed_value_bounds` compares
+/// them. An indexOnly type keeps no total (it has no primary tree), so its summed values stay
+/// within the limit. A type whose `creationRestrictionMode` allows no creation is left alone:
+/// only the protocol writes its documents (the system contracts' history and order types).
+///
+/// Full validation only, like the contested bounds: a contract stored before the rule was
+/// checked when it was registered, and must stay readable.
+#[cfg(feature = "validation")]
+fn validate_summed_value_bounds(
+    document_type: &DocumentTypeV2,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let Some(limit) = platform_version
+        .system_limits
+        .max_summed_value_magnitude_without_type_total
+    else {
+        return Ok(());
+    };
+    // A type no transition creates documents of is written by the protocol alone, with
+    // values it computes: nothing a registration rule holds a writer to.
+    if document_type.creation_restriction_mode == CreationRestrictionMode::NoCreationAllowed {
+        return Ok(());
+    }
+    let Some((summed_property, property_schema)) =
+        summed_property_schema(document_type, schema_defs)?
+    else {
+        return Ok(());
+    };
+    let bound = |keyword: &str| {
+        property_schema
+            .as_ref()
+            .and_then(|property_schema| property_schema.get(keyword))
+            .and_then(|bound| bound.as_float())
+    };
+    let limit_value = limit as f64;
+    let minimum = bound(property_names::MINIMUM);
+    let maximum = bound(property_names::MAXIMUM);
+    if matches!(
+        (minimum, maximum),
+        (Some(minimum), Some(maximum)) if minimum >= -limit_value && maximum <= limit_value
+    ) {
+        return Ok(());
+    }
+    let never_negative = minimum.is_some_and(|minimum| minimum >= 0.0);
+    if never_negative && document_type.documents_summable.is_some() {
+        return Ok(());
+    }
+    let remedy = if never_negative {
+        format!(
+            "so the type must declare `documentsSummable` or `documentsAverageable` on it, \
+             or the property a maximum of at most {limit}"
+        )
+    } else {
+        format!(
+            "so the property must declare a minimum of at least -{limit} and a maximum of \
+             at most {limit}, or a minimum of at least 0 on a type that declares \
+             `documentsSummable` or `documentsAverageable` on it"
+        )
+    };
+    Err(consensus_or_protocol_data_contract_error(
+        DataContractError::InvalidContractStructure(format!(
+            "document type \"{name}\" sums \"{summed_property}\", whose values may pass \
+             {limit}: a write is held to what the type's sums can hold through the total of \
+             a property that is never negative, {remedy}",
+        )),
+    ))
+}
+
+/// Holds the group key of every sum ranking of a type that keeps its sums in 128 bits to the
+/// ceiling of the big sum axis it ranks on ([`ranked_level_key_length_limit`]), which is tighter
+/// than the sum axis's: a key between the two would be refused when a document is written.
+/// The shared parser checks every indexed property against the 64-bit ceilings before the
+/// width is decided, so a type that keeps big sums has its sum rankings checked again here. A
+/// derived index property is checked where it is resolved, against the declaring type's width;
+/// a system property encodes to at most 32 bytes.
+///
+/// Full validation only, like the check it repeats. Inert before protocol version 15, when no
+/// type keeps big sums.
+#[cfg(feature = "validation")]
+fn validate_big_sum_ranked_key_lengths(
+    document_type: &DocumentTypeV2,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    if !document_type.big_sums {
+        return Ok(());
+    }
+    for index in document_type.indices.values() {
+        if !index.ranked_summable || index.summable.is_none() {
+            continue;
+        }
+        let Some(group) = index.properties.last() else {
+            continue;
+        };
+        let Some(property) = document_type.flattened_properties.get(&group.name) else {
+            continue;
+        };
+        // A typed array is keyed by its elements, judged as the shared parser judges them
+        if let DocumentPropertyType::TypedArray(typed_array) = &property.property_type {
+            validate_ranked_index_property_key_length_at_width(
+                name,
+                index,
+                &group.name,
+                &format!("{}.items", group.name),
+                &typed_array.item_type,
+                true,
+                platform_version,
+            )?;
+            continue;
+        }
+        validate_ranked_index_property_key_length_at_width(
+            name,
+            index,
+            &group.name,
+            &group.name,
+            &property.property_type,
+            true,
+            platform_version,
+        )?;
+    }
+    Ok(())
+}
+
+/// Records whether `document_type` keeps its sums in 128 bits (`DocumentTypeV2::big_sums` and
+/// the `big_sums` of its summing index levels): it does when its summed property is not
+/// declared within `SystemLimits::max_summed_value_magnitude_in_64_bit_sums` on both sides.
+/// Such a property's values can take a 64-bit sum out of range, and a tree with a 128-bit total
+/// holds any number of them. A property declared within the limit keeps the 64-bit trees.
+///
+/// Does nothing before protocol version 15: the limit is `None` in every earlier limits table,
+/// and the function returns on that before reading anything else, so every type parsed under
+/// those versions keeps `big_sums` false.
+///
+/// The bounds are compared as numbers, as `validate_summed_value_bounds` compares them.
+fn apply_summed_value_width(
+    document_type: &mut DocumentTypeV2,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let Some(limit) = platform_version
+        .system_limits
+        .max_summed_value_magnitude_in_64_bit_sums
+    else {
+        return Ok(());
+    };
+    let Some((_, property_schema)) = summed_property_schema(document_type, schema_defs)? else {
+        return Ok(());
+    };
+    let bound = |keyword: &str| {
+        property_schema
+            .as_ref()
+            .and_then(|property_schema| property_schema.get(keyword))
+            .and_then(|bound| bound.as_float())
+    };
+    let limit_value = limit as f64;
+    let within_limit = matches!(
+        (bound(property_names::MINIMUM), bound(property_names::MAXIMUM)),
+        (Some(minimum), Some(maximum)) if minimum >= -limit_value && maximum <= limit_value
+    );
+    if !within_limit {
+        document_type.big_sums = true;
+        document_type.index_structure.mark_big_sums();
+    }
+    Ok(())
+}
+
 /// The property a document type sums and its schema, `None` when the type sums nothing. The
 /// schema is `None` when it is not found. Every summed declaration of a type (`summable`,
 /// `averageable`, `documentsSummable`, `documentsAverageable`) names the same property
 /// (`apply_doctype_aggregates`). The schema is followed through `$ref`s into `schema_defs`, so
 /// the bounds are read from it rather than from the inferred type, which is `i64` whatever they
 /// are without `sizedIntegerTypes`.
-#[cfg(feature = "validation")]
 #[allow(clippy::type_complexity)]
 fn summed_property_schema<'a>(
     document_type: &'a DocumentTypeV2,
@@ -2042,6 +2390,8 @@ impl DocumentType {
 }
 
 #[cfg(all(test, feature = "validation"))]
+mod array_element_aggregate_tests;
+#[cfg(all(test, feature = "validation"))]
 mod byte_array_aggregate_key_tests;
 #[cfg(all(test, feature = "validation"))]
 mod byte_array_reads_tests;
@@ -2139,6 +2489,10 @@ mod outlives_delete_tests;
 mod refusal_test_support;
 #[cfg(all(test, feature = "validation"))]
 mod summable_off_count_index_tests;
+#[cfg(all(test, feature = "validation"))]
+mod summed_value_bounds_tests;
+#[cfg(all(test, feature = "validation"))]
+mod summed_value_width_tests;
 
 #[cfg(all(test, feature = "validation"))]
 mod dynamic_reference_tests;

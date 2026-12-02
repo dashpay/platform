@@ -48,8 +48,8 @@ fn one_external_info(seed_byte: u8) -> AddressInfo {
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type == AddressPoolType::External && !pool.addresses.is_empty() {
-                return pool.addresses.values().next().cloned().unwrap();
+            if pool.pool_type() == AddressPoolType::External && !pool.addresses().is_empty() {
+                return pool.addresses().values().next().cloned().unwrap();
             }
         }
     }
@@ -336,6 +336,7 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
             auto_accept_proof: None,
             core_height_created_at: 0,
             created_at: 0,
+            encrypted_shielded_address: None,
         },
     }
 }

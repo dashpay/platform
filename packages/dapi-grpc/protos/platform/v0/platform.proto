@@ -113,6 +113,15 @@ service Platform {
   // later)
   rpc getMasternodeYesNoVote(GetMasternodeYesNoVoteRequest)
       returns (GetMasternodeYesNoVoteResponse);
+  // Where does each emergency switch stand: how many evonodes have it flipped,
+  // until when the feature it gates is paused, and whether the feature is off
+  // (protocol version 16 and later)
+  rpc getEmergencySwitches(GetEmergencySwitchesRequest)
+      returns (GetEmergencySwitchesResponse);
+  // Which evonodes voted on an emergency switch, and how? (protocol version 16
+  // and later)
+  rpc getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest)
+      returns (GetEmergencySwitchFlipsResponse);
   rpc getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest)
       returns (GetPrefundedSpecializedBalanceResponse);
   rpc getTotalCreditsInPlatform(GetTotalCreditsInPlatformRequest)
@@ -182,6 +191,12 @@ service Platform {
   // `prove` the client trusts the node. This is for looking blocks up, not for
   // syncing a chain: the gateway allows each IP very few of these requests.
   rpc getBlocks(GetBlocksRequest) returns (GetBlocksResponse);
+  // Streams every committed, successfully executed state transition that matches
+  // one of the request's filters, block by block, from a chosen height onward.
+  // Served by DAPI from the Tenderdash block store; see
+  // `SubscribeToStateTransitionsResponse` for the stream contract.
+  rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest)
+      returns (stream SubscribeToStateTransitionsResponse);
 }
 
 // Proof message includes cryptographic proofs for validating responses
@@ -2700,6 +2715,17 @@ message WaitForStateTransitionResultRequest {
     // identity updates and key limit updates, contract moderation) carries
     // the owner's balance itself.
     bool request_user_balance = 3;
+    // Flag to request, with `prove`, a proof of the transition's keys at the
+    // block before the one that executed it (`state_before_block` in the
+    // response). The node can only make it when it is asked before that block
+    // is finalized, and only for credit transfers, top-ups and credit
+    // withdrawals of an identity. When the node has it, the response's `proof`
+    // and `metadata` are of the block that executed the transition, which can
+    // be behind the node's latest block; without this flag they stay of the
+    // node's latest block. While the node keeps the pair, any caller who knows
+    // the transition's hash gets it: its presence shows that this node was
+    // asked for it before the block was finalized, though not by whom.
+    bool prove_state_before_block = 4;
   }
   oneof version { WaitForStateTransitionResultRequestV0 v0 = 1; }
 }
@@ -2722,6 +2748,20 @@ message WaitForStateTransitionResultResponse {
       SuccessWithOwnerBalance success_with_owner_balance = 4;
     }
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
+    // The state of the proof's keys at the block before the one the node
+    // reports executed the state transition. Present only when the request set
+    // `prove_state_before_block` and the node made the proof: `proof` and
+    // `metadata` are then of the block that executed the transition, so the two
+    // proofs show what that block changed. Neither proof covers the
+    // transition's inclusion in that block. Absent otherwise, and `proof` is
+    // then of whatever block the node had reached when it answered.
+    StateBeforeBlock state_before_block = 5;
+  }
+  // A proof of a state transition's keys at the block before the one that
+  // executed it, with that block's metadata
+  message StateBeforeBlock {
+    Proof proof = 1;
+    ResponseMetadata metadata = 2;
   }
   oneof version { WaitForStateTransitionResultResponseV0 v0 = 1; }
 }
@@ -3206,6 +3246,92 @@ message GetMasternodeYesNoVoteResponse {
   }
 
   oneof version { GetMasternodeYesNoVoteResponseV0 v0 = 1; }
+}
+
+message GetEmergencySwitchesRequest {
+  message GetEmergencySwitchesRequestV0 { bool prove = 1; }
+
+  oneof version { GetEmergencySwitchesRequestV0 v0 = 1; }
+}
+
+message GetEmergencySwitchesResponse {
+  message GetEmergencySwitchesResponseV0 {
+    message EmergencySwitchStatus {
+      // The switch's id: its position in the EmergencySwitch enum
+      uint32 switch_id = 1;
+      // The evonodes that were not banned and had the switch flipped when a
+      // block last advanced it
+      uint32 flipped_evonodes = 2;
+      // The evonodes that were not banned at that block
+      uint32 total_evonodes = 3;
+      // How many of the pause tiers have fired; a fired tier never fires again
+      uint32 pause_tiers_fired = 4;
+      // The block time the current or last pause ends at, in milliseconds. Not
+      // set when no pause ever fired
+      optional uint64 paused_until_ms = 5 [ jstype = JS_STRING ];
+      // The time of the block that turned the feature off, in milliseconds.
+      // Not set while the feature is not off
+      optional uint64 off_since_ms = 6 [ jstype = JS_STRING ];
+    }
+
+    message EmergencySwitchStatuses {
+      // The switches that have a stored status. A switch nobody has voted on
+      // has none and is not listed: nobody has it flipped and nothing fired
+      repeated EmergencySwitchStatus statuses = 1;
+    }
+
+    oneof result {
+      EmergencySwitchStatuses statuses = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetEmergencySwitchesResponseV0 v0 = 1; }
+}
+
+message GetEmergencySwitchFlipsRequest {
+  message GetEmergencySwitchFlipsRequestV0 {
+    // The switch's id: its position in the EmergencySwitch enum
+    uint32 switch_id = 1;
+    // The pro tx hash (32 bytes) to start at. Not set starts at the first
+    optional bytes start_at_pro_tx_hash = 2;
+    // Whether the flip of start_at_pro_tx_hash itself is returned
+    bool start_at_included = 3;
+    // The most flips to return. Not set returns the node's default query
+    // limit; 0, or more than that limit, is refused
+    optional uint32 limit = 4;
+    bool prove = 5;
+  }
+
+  oneof version { GetEmergencySwitchFlipsRequestV0 v0 = 1; }
+}
+
+message GetEmergencySwitchFlipsResponse {
+  message GetEmergencySwitchFlipsResponseV0 {
+    message EmergencySwitchFlip {
+      // The evonode's pro tx hash (32 bytes)
+      bytes pro_tx_hash = 1;
+      // Whether the evonode has the switch flipped. An evonode that withdrew
+      // its flip is still listed, with false
+      bool flipped = 2;
+      // How many times the evonode changed its flip, its first flip included
+      uint32 changes = 3;
+    }
+
+    message EmergencySwitchFlips {
+      // In pro tx hash order
+      repeated EmergencySwitchFlip flips = 1;
+    }
+
+    oneof result {
+      EmergencySwitchFlips flips = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetEmergencySwitchFlipsResponseV0 v0 = 1; }
 }
 
 // What's the state of a contested resource vote? (ie who is winning?)
@@ -4712,4 +4838,184 @@ message GetBlocksResponse {
     repeated Block blocks = 1;
   }
   oneof version { GetBlocksResponseV0 v0 = 1; }
+}
+
+// Subscription to committed state transitions.
+//
+// A transition is delivered when it executed successfully and ANY of the
+// filters matches it; within one filter every given constraint must hold.
+// Matching reads only the transition itself: what it names, not state it
+// changed. Nothing is known about a document before the transition changed it
+// beyond its `$id`. A transition that failed is never delivered, even one that
+// was charged for and still changed the balance of an address it names.
+message SubscribeToStateTransitionsRequest {
+  // Which side of a transition a watched address must be on.
+  enum Role {
+    // Either side.
+    ANY = 0;
+    // An address input the transition spends from.
+    SENDER = 1;
+    // An address the transition names as an output or change output. It is
+    // credited what execution leaves for it, which can be nothing: a shield
+    // from an asset lock names where its surplus goes and may leave none.
+    RECIPIENT = 2;
+  }
+
+  // Document transitions, in batch transitions, on one data contract.
+  message DocumentFilter {
+    enum Action {
+      CREATE = 0;
+      REPLACE = 1;
+      // Also matches the delete of an indexOnly document.
+      DELETE = 2;
+      TRANSFER = 3;
+      UPDATE_PRICE = 4;
+      PURCHASE = 5;
+    }
+
+    // Constraint on the new price of an UPDATE_PRICE.
+    message PriceClause {
+      GetDocumentsRequest.WhereOperator operator = 1;
+      GetDocumentsRequest.DocumentFieldValue value = 2;
+    }
+
+    // One action, optionally narrowed by clauses (ANDed together). The clause
+    // values follow the getDocuments typing rules; the document type's schema
+    // decides each field's type.
+    message ActionMatch {
+      // Required; `optional` so a missing action is rejected rather than read
+      // as CREATE.
+      optional Action action = 1;
+      // CREATE and REPLACE: clauses on the document data the transition
+      // carries.
+      repeated GetDocumentsRequest.WhereClause new_document_where = 2;
+      // Clauses on the document as it was before the transition: only `$id`,
+      // except for DELETE on an indexOnly document type, whose delete carries
+      // the document's values.
+      repeated GetDocumentsRequest.WhereClause original_document_where = 3;
+      // TRANSFER: the recipient, PURCHASE: the buyer, must be one of these
+      // identities.
+      repeated bytes owner_ids = 4;
+      // UPDATE_PRICE only.
+      PriceClause price = 5;
+    }
+
+    bytes data_contract_id = 1;
+    // Unset: every document type of the contract; `actions` must then carry
+    // no clauses.
+    optional string document_type_name = 2;
+    // Empty: every document transition, including an erase (the purge of a
+    // deleted document's retained revisions). No action names an erase, so a
+    // filter that lists actions never delivers one.
+    repeated ActionMatch actions = 3;
+    // The identity that owns (signs) the batch: the document owner for every
+    // action but PURCHASE, where it is the buyer.
+    optional bytes batch_owner_id = 4;
+  }
+
+  // Transitions that name one of these platform addresses.
+  message AddressFilter {
+    // Platform addresses in their 21-byte form: a type byte (0 for P2PKH, 1 for
+    // P2SH) followed by the 20-byte hash.
+    repeated bytes addresses = 1;
+    Role role = 2;
+  }
+
+  message StateTransitionFilter {
+    oneof filter {
+      DocumentFilter documents = 1;
+      AddressFilter addresses = 2;
+    }
+  }
+
+  message SubscribeToStateTransitionsRequestV0 {
+    repeated StateTransitionFilter filters = 1;
+    // First block height to scan. Unset: start after the current tip. A node
+    // asked for a height above the block after its tip scans from that block:
+    // it says of no height it has not reached that it was scanned. Its first
+    // checkpoint is then lower than this height minus one, and matches below
+    // this height can be delivered again.
+    optional uint64 from_block_height = 2 [jstype = JS_STRING];
+  }
+
+  oneof version { SubscribeToStateTransitionsRequestV0 v0 = 1; }
+}
+
+// One message of a state transition subscription stream.
+//
+// The first message is a checkpoint at the height before the first scanned
+// block. Blocks are then scanned in height order: each matching transition is
+// sent in block order, and every block with a match ends with a checkpoint at
+// its height. While no block matches, a checkpoint at the last scanned height
+// is repeated every few seconds. A checkpoint at height `h` asserts that every
+// match from the first scanned block through `h` has been sent: resume from
+// `h + 1`. Any end of the stream, including one with status OK (for example
+// at the gateway's 600-second limit), means the same: resume from the highest
+// checkpoint received. A stream opened on a node that starts at its tip sends
+// checkpoints below the height it was asked to start at; the height to resume
+// from is the greater of the one held and the checkpoint plus one, and never
+// moves down.
+//
+// Every block the stream names comes with the quorum's signature of it
+// (`TenderdashBlockProof`, as getBlocks returns it when asked to prove). A
+// match proves that its transition is in a block the quorum committed and
+// that it executed: its Merkle paths lead to the header's `data_hash` and,
+// with result code 0, to its `results_hash`. A checkpoint proves that the
+// chain reached its height, so a client never moves the height it resumes
+// from past blocks that do not exist. A checkpoint at height 0, before every
+// block, comes without a proof, and so can the first checkpoint of a stream
+// when the node holds no block at its height (below its store's base). A
+// client takes an unproved one only at height 0, or as the start of a stream
+// it asked to open at a height, where it can never move the height to resume
+// from.
+//
+// What is not proved: which filters a transition matched and which positions
+// of a batch (the node's word; a client that relies on a filter evaluates the
+// proved transition itself), and that nothing was left out: a node can still
+// skip a match below a checkpoint. A client checks the latter by streaming
+// from more than one node, or by reading what it acts on with a proved query.
+message SubscribeToStateTransitionsResponse {
+  message SubscribeToStateTransitionsResponseV0 {
+    message StateTransitionMatch {
+      // The height, time and protocol version repeat `block_proof.header`'s
+      // `height`, time and `app_version`.
+      uint64 block_height = 1 [jstype = JS_STRING];
+      // Block time, in milliseconds since the Unix epoch.
+      uint64 block_time_ms = 2 [jstype = JS_STRING];
+      // The protocol version the block executed under.
+      uint32 protocol_version = 3;
+      // SHA-256 of `state_transition`, which is also its Tenderdash hash.
+      bytes state_transition_hash = 4;
+      // The serialized state transition, as included in the block.
+      bytes state_transition = 5;
+      // Indexes, in the request's `filters`, of the filters that matched.
+      repeated uint32 matched_filters = 6;
+      // For a batch transition: positions, in its transitions, of the
+      // document transitions that matched.
+      repeated uint32 matched_batch_positions = 7;
+      // The data and gas of the transition's execution result. With code 0
+      // they are its leaf in the block's results tree.
+      bytes result_data = 8;
+      int64 gas_used = 9 [jstype = JS_STRING];
+      // The block, signed by the quorum that committed it.
+      TenderdashBlockProof block_proof = 10;
+      // The paths of the transition and of its result to `block_proof.header`.
+      TenderdashTransactionProof transaction_proof = 11;
+    }
+
+    message Checkpoint {
+      uint64 block_height = 1 [jstype = JS_STRING];
+      // The block at `block_height`, signed by the quorum that committed it.
+      // Unset at height 0, and on the first checkpoint of a stream when the node
+      // holds no block at its height.
+      TenderdashBlockProof block_proof = 2;
+    }
+
+    oneof responses {
+      StateTransitionMatch state_transition = 1;
+      Checkpoint checkpoint = 2;
+    }
+  }
+
+  oneof version { SubscribeToStateTransitionsResponseV0 v0 = 1; }
 }

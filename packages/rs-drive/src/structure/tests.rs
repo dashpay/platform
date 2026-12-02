@@ -9,7 +9,7 @@ use crate::util::test_helpers::setup::{setup_drive, setup_drive_with_initial_sta
 use dpp::block::block_info::BlockInfo;
 use dpp::identity::Identity;
 use dpp::version::PlatformVersion;
-use platform_version::version::mocks::v5_test::TEST_PROTOCOL_VERSION_5;
+use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -283,6 +283,7 @@ mod fixtures {
     use crate::drive::document::lifecycle::DocumentLifecycleState;
     use crate::drive::system::core_fork_activations::CoreFork;
     use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
+    use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
     use crate::drive::Drive;
     use crate::fees::op::LowLevelDriveOperation;
     use crate::structure::export::{LayerShape, ShapeNode, StateShape};
@@ -307,6 +308,7 @@ mod fixtures {
     use dpp::block::block_info::BlockInfo;
     use crate::drive::credit_pools::epochs::paths::EpochProposers;
     use dpp::block::epoch::Epoch;
+    use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use dpp::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
     use dpp::contract_group::{
         generate_contract_group_id, ContractGroupMember, ContractGroupMembership,
@@ -1595,6 +1597,35 @@ mod fixtures {
         conformance_of(&drive, "yes_no_vote_polls", run);
     }
 
+    /// A flip of an emergency switch and a stored status, so every node of the emergency
+    /// switches branch is reached.
+    fn emergency_switches(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        drive
+            .register_emergency_switch_flip(
+                [1; 32],
+                ResolvedEmergencySwitchVote {
+                    switch: EmergencySwitch::StopTransfersToCore,
+                    flipped: true,
+                    previous_changes: 0,
+                },
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to register the flip");
+        drive
+            .store_emergency_switch_status(
+                EmergencySwitch::StopTransfersToCore,
+                &EmergencySwitchStatus::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to store the status");
+        conformance_of(&drive, "emergency_switches", run);
+    }
+
     fn apply_operations(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
         drive
             .apply_batch_low_level_drive_operations(
@@ -1947,11 +1978,10 @@ mod fixtures {
         conformance_of(&drive, "token_shielded_pool", run);
     }
     /// The token marketplace escrow: two listings of one token holding tokens, and two offers
-    /// holding credits. The marketplace starts with protocol version 16, which has no tables
-    /// yet, so the fixture is built under the test version that selects it.
+    /// holding credits. The marketplace starts with protocol version 16.
     fn token_order_escrow(run: &mut FixtureRun) {
-        let platform_version = PlatformVersion::get(TEST_PROTOCOL_VERSION_5)
-            .expect("expected the token marketplace test version");
+        let platform_version = PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
+            .expect("expected the token marketplace's first protocol version");
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let token_id = [7; 32];
         for (order_id, amount) in [([1; 32], 500), ([2; 32], 30)] {
@@ -2097,6 +2127,7 @@ mod fixtures {
         current_then_paid_epoch(&mut run);
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
+        emergency_switches(&mut run);
         token_distributions(&mut run);
         contract_groups_and_bound_keys(&mut run);
         spent_nullifiers(&mut run);
