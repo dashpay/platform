@@ -6,7 +6,8 @@ use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
     handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
 };
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+use std::fmt::Display;
 use std::os::raw::c_char;
 
 /// Compile-time drift guard for the signer key-unavailable machine prefix.
@@ -1271,6 +1272,57 @@ impl PlatformWalletFFIResult {
     }
 }
 
+/// `result` of handing back the output of a paid call that already
+/// succeeded (encoding its JSON, copying it into a C string): its failure is
+/// a handback failure ([`PlatformWalletFFIResult::handback_failure`],
+/// `MaybeSent`, not retryable) under `code`, never an unclassified error that
+/// would read as a refusal before any payment.
+pub(crate) fn paid_output<T, E: Display>(
+    result: Result<T, E>,
+    code: PlatformWalletFFIResultCode,
+    what: &str,
+) -> Result<T, PlatformWalletFFIResult> {
+    result.map_err(|e| PlatformWalletFFIResult::handback_failure(code, format!("{what}: {e}")))
+}
+
+/// `text`, the output of a paid call that already succeeded, as an owned C
+/// string for the caller ([`paid_output`] for an interior NUL).
+pub(crate) fn paid_output_c_string(
+    text: String,
+    what: &str,
+) -> Result<*mut c_char, PlatformWalletFFIResult> {
+    paid_output(
+        CString::new(text),
+        PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+        what,
+    )
+    .map(CString::into_raw)
+}
+
+/// The result for a failure a host detects after this crate reported a paid
+/// call as succeeded: the call handed back no output, or an output the host
+/// cannot read. It carries `code`, `message` and the wallet's class for a
+/// failed handback ([`PlatformWalletFFIResult::handback_failure`]), so the
+/// host reports the same class as a handback failure detected in Rust and
+/// never chooses one itself. A NULL `message` gives an empty message. The
+/// caller frees the result with [`platform_wallet_ffi_result_free`].
+///
+/// # Safety
+/// `message` must be NULL or point to a NUL-terminated C string valid for
+/// the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_ffi_handback_failure(
+    code: PlatformWalletFFIResultCode,
+    message: *const c_char,
+) -> PlatformWalletFFIResult {
+    let message = if message.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(message).to_string_lossy().into_owned()
+    };
+    PlatformWalletFFIResult::handback_failure(code, message)
+}
+
 /// Free the Rust-owned message held by an error result.
 ///
 /// Idempotent — the message pointer is nulled after free so a
@@ -2188,6 +2240,92 @@ pub(crate) fn catch_funding_panic(
 mod tests {
     use super::*;
     use dash_sdk::error::StateTransitionBroadcastError;
+
+    /// A failure a host detects after a reported success crosses back with
+    /// the class Rust gives its own handback failures, under the host's code
+    /// and message: the host never picks the class.
+    /// The output of a paid call that cannot be handed back carries the
+    /// handback class under the caller's code, whether encoding it failed or
+    /// its text holds a NUL.
+    #[test]
+    fn should_class_a_paid_output_that_cannot_be_handed_back_as_a_handback_failure() {
+        let expected = PlatformWalletFFIResult::handback_failure(
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            "",
+        );
+        let encoded: Result<(), PlatformWalletFFIResult> = paid_output(
+            Err::<(), _>("no encoding"),
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            "the outcome",
+        );
+        let encoded = encoded.expect_err("a failed encoding");
+        assert_eq!(
+            encoded.code,
+            PlatformWalletFFIResultCode::ErrorSerialization
+        );
+        assert_eq!(encoded.payment_delivery, expected.payment_delivery);
+        assert_eq!(encoded.retryable, expected.retryable);
+
+        let with_nul =
+            paid_output_c_string("a\0b".to_string(), "the outcome").expect_err("an interior NUL");
+        assert_eq!(
+            with_nul.code,
+            PlatformWalletFFIResultCode::ErrorUtf8Conversion
+        );
+        assert_eq!(with_nul.payment_delivery, expected.payment_delivery);
+        assert_eq!(with_nul.retryable, expected.retryable);
+
+        let written = paid_output_c_string("ok".to_string(), "the outcome").expect("no NUL");
+        let written = unsafe { CString::from_raw(written) };
+        assert_eq!(written.to_str().unwrap(), "ok");
+    }
+
+    #[test]
+    fn should_give_a_host_detected_handback_failure_the_wallets_class() {
+        let message = CString::new("output could not be decoded").unwrap();
+        let mut from_host = unsafe {
+            platform_wallet_ffi_handback_failure(
+                PlatformWalletFFIResultCode::ErrorDeserialization,
+                message.as_ptr(),
+            )
+        };
+        let from_rust = PlatformWalletFFIResult::handback_failure(
+            PlatformWalletFFIResultCode::ErrorDeserialization,
+            "output could not be decoded",
+        );
+        assert_eq!(
+            from_host.code,
+            PlatformWalletFFIResultCode::ErrorDeserialization
+        );
+        assert_eq!(from_host.payment_delivery, from_rust.payment_delivery);
+        assert_eq!(from_host.retryable, from_rust.retryable);
+        assert_eq!(
+            from_host.held_asset_lock.txid,
+            from_rust.held_asset_lock.txid
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(from_host.message) }
+                .to_str()
+                .unwrap(),
+            "output could not be decoded"
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut from_host) };
+
+        let mut without_message = unsafe {
+            platform_wallet_ffi_handback_failure(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(without_message.payment_delivery, from_rust.payment_delivery);
+        assert_eq!(
+            unsafe { CStr::from_ptr(without_message.message) }
+                .to_str()
+                .unwrap(),
+            ""
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut without_message) };
+    }
     use dash_sdk::Error as SdkError;
     use dpp::address_funds::PlatformAddress;
     use dpp::consensus::basic::{BasicError, UnsupportedVersionError};

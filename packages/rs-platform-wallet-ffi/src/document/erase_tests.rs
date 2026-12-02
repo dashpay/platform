@@ -1,5 +1,6 @@
 use super::*;
 use crate::platform_wallet_ffi_result_free;
+use std::ffi::CString;
 use std::sync::Arc;
 
 use dash_sdk::dapi_client::mock::MockResult;

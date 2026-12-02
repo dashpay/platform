@@ -240,14 +240,18 @@ fn outcome_json(
             let format: DataContractInSerializationFormat = contract
                 .try_into_platform_versioned(platform_version)
                 .map_err(|e| {
-                    PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResult::handback_failure(
                         PlatformWalletFFIResultCode::ErrorSerialization,
                         format!("Failed to convert the contract to its serialization format: {e}"),
                     )
                 })?;
             json!({
                 "outcome": "applied",
-                "contract": serde_json::to_value(&format)?,
+                "contract": paid_output(
+                    serde_json::to_value(&format),
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "Failed to write the contract as JSON",
+                )?,
                 "serializationHex": hex::encode(serialization),
             })
         }
@@ -347,10 +351,18 @@ pub unsafe extern "C" fn platform_wallet_token_update_config_and_refresh(
             .await
     });
     let outcome = unwrap_result_or_return!(result);
+    // The update already went through: every failure to hand its outcome
+    // back is a handback failure (`outcome_json` too).
     let value = unwrap_result_or_return!(outcome_json(outcome, platform_version));
-    let serialized = unwrap_result_or_return!(serde_json::to_string(&value));
-    let cstring = unwrap_result_or_return!(std::ffi::CString::new(serialized));
-    *out_json = cstring.into_raw();
+    let serialized = unwrap_result_or_return!(paid_output(
+        serde_json::to_string(&value),
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "Failed to serialize the update outcome"
+    ));
+    *out_json = unwrap_result_or_return!(paid_output_c_string(
+        serialized,
+        "The update outcome JSON contained an interior NUL"
+    ));
     PlatformWalletFFIResult::ok()
 }
 
