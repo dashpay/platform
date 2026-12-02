@@ -6,7 +6,9 @@
 //! the writer is judged by. Below version 2 it is no system property a reference reads.
 
 use super::choose_first_tests::{contract_revealing, creator_lookup, function, name_function};
-use super::commit_reveal_lookup_tests::{dpns_contract, salt_reference, salt_reveal};
+use super::commit_reveal_lookup_tests::{
+    dpns_contract, dpns_contract_with, salt_reference, salt_reveal,
+};
 use super::reference_test_helpers::{contract_on, identifier, CONTRACT_ID};
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -258,4 +260,27 @@ fn should_refuse_the_actor_where_the_writer_is_no_bound() {
         member_contract(json!({ "rank": { "greaterThan": ACTOR_ID } })),
         "$actorId",
     );
+}
+
+/// A writer gate beside a `findBy` function is judged on the create alone, and the writer of the
+/// create is exempt from "fixed once written" by either name: a consuming reveal registers on a
+/// type whose documents can be replaced with the gate written `$actorId`, as with `$ownerId`.
+#[test]
+fn should_exempt_the_actor_gate_beside_a_find_by_function_on_a_mutable_type() {
+    let with_gate = |writer: &str| {
+        dpns_contract_with(
+            salt_reveal(
+                json!({ "constraints": { "minimumAgeBlocks": 1 }, "consume": true }),
+                json!({ "$ownerId": writer }),
+            ),
+            // Replaceable, the values the reveal hashes fixed once written
+            json!({
+                "documentsMutable": true,
+                "immutable": ["normalizedLabel", "parentDomainName"]
+            }),
+            json!({}),
+        )
+    };
+    registered_with_the_actor(with_gate("$ownerId")).expect("the shipped spelling registers");
+    registered_with_the_actor(with_gate(ACTOR_ID)).expect("the actor's spelling registers alike");
 }

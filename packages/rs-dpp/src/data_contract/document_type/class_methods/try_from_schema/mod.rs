@@ -2823,7 +2823,8 @@ fn age_or_consume_error(
 /// * every `where` entry beside the function reads a referring property that
 ///   is transient or fixed once written, since no replace checks the entry
 ///   again, the property an equality compares and the one a condition is
-///   bounded by alike. `"$ownerId"` is exempt: it names the writer of the
+///   bounded by alike. The writer is exempt, by either name (`"$ownerId"`, or
+///   `"$actorId"` where the reference parse reads it): it is the writer of the
 ///   create, whose own commitment the reveal is.
 fn create_only_leaf_error(
     document_type: DocumentTypeRef,
@@ -2847,7 +2848,7 @@ fn create_only_leaf_error(
     }
     declaration
         .where_referring_properties()
-        .filter(|referring| *referring != OWNER_ID)
+        .filter(|referring| !names_the_writer(referring))
         .find(|referring| {
             !is_transient(document_type, referring)
                 && (!schema_property_is_fixed_once_written(document_type, referring)
@@ -2864,7 +2865,7 @@ fn create_only_leaf_error(
         })
         .or_else(|| {
             // A time or height a later write changes, which no replace reads
-            // again here; the writer, `$ownerId`, is admitted as above
+            // again here; the writer, by either name, is admitted as above
             declaration
                 .where_conditions
                 .values()

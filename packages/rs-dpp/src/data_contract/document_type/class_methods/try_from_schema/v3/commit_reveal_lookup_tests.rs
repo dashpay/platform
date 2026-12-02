@@ -136,7 +136,7 @@ fn domain_schema() -> serde_json::Value {
 /// A contract with `preorder` and a `domain` whose `preorderSalt` declares
 /// `salt_refers_to`, with `domain_extra` merged into the domain and
 /// `preorder_extra` into the preorder.
-fn dpns_contract_with(
+pub(super) fn dpns_contract_with(
     salt_refers_to: serde_json::Value,
     domain_extra: serde_json::Value,
     preorder_extra: serde_json::Value,
