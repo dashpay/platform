@@ -37,6 +37,9 @@ use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::schema::validation_schema::{
     equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
 };
@@ -261,16 +264,42 @@ pub(super) fn check_validation_schema(
         schema_defs.map(|defs| Value::from(defs.clone())),
         platform_version,
     )?;
+    // Document validation refuses the documents of a type whose validator does not build, a
+    // cycle of references that consumes nothing included: registration refuses the type
+    with_compiled_patterns(DocumentSchemaValidator::try_from_root(
+        &root,
+        platform_version,
+    ))
+}
+
+/// [`check_validation_schema`] for a document type registered from its typed `definition`,
+/// with the contract's typed `definitions` (protocol version 16): the native validator is
+/// built from the definition, the one built of the schema it writes back to, and its
+/// patterns compiled alike.
+pub(super) fn check_definition_validation_schema(
+    definition: &DocumentTypeDefinitionV0,
+    definitions: Option<&SortedMap<Property>>,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentSchemaValidator, ProtocolError> {
+    with_compiled_patterns(DocumentSchemaValidator::try_from_definition(
+        definition,
+        definitions,
+        platform_version,
+    ))
+}
+
+/// `built`, the native validator of a document type, with every pattern it holds compiled,
+/// each refusal of the type a consensus error.
+fn with_compiled_patterns(
+    built: Result<DocumentSchemaValidator, ProtocolError>,
+) -> Result<DocumentSchemaValidator, ProtocolError> {
     let refusal = |error| match error {
         ProtocolError::DataContractError(refusal) => {
             consensus_or_protocol_data_contract_error(refusal)
         }
         error => error,
     };
-    // Document validation refuses the documents of a type whose validator does not build, a
-    // cycle of references that consumes nothing included: registration refuses the type
-    let validator =
-        DocumentSchemaValidator::try_from_root(&root, platform_version).map_err(refusal)?;
+    let validator = built.map_err(refusal)?;
     // The validator compiles a pattern the first time a value reaches it, and refuses a value
     // reaching one that does not compile: registration refuses the type instead. The schema
     // checks above compiled the patterns they read; this reaches the rest, one only a `$ref`

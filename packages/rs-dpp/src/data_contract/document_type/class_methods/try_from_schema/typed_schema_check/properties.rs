@@ -14,7 +14,8 @@ use super::{
     MAX_PATTERNED_LENGTH, MAX_PROPERTIES,
 };
 use crate::data_contract::document_type::definition::v0::property::{
-    Literal, Property, SystemFunction, ValueType, ValueTypes,
+    referred_definition_name, Literal, Property, SystemFunction, ValueType, ValueTypes,
+    DEFINITIONS_POINTER,
 };
 use crate::data_contract::document_type::definition::v0::reference::ReferenceTarget;
 use crate::data_contract::document_type::definition::v0::support::{
@@ -24,7 +25,42 @@ use crate::data_contract::document_type::schema::validation_schema::validator_re
 
 /// Checks the contract's `definitions`, each a property a `$ref` may name.
 pub(super) fn definitions(place: &Place<'_>, definitions: &SortedMap<Property>) -> Checked {
+    for (name, property) in definitions.iter() {
+        place.at(name, |place| references_name_definitions(place, property))?;
+    }
     property_map(place, definitions.iter(), definitions.len())
+}
+
+/// The one rule of a definition that the schema check does not make of a schema: a `$ref`
+/// of `property`, or of a schema `property` holds at any depth, names one of the contract's
+/// definitions, `#/$defs/<name>`. A schema's `$ref` is a pointer into its JSON, which may
+/// lead to any value of it, a literal or a rule included; a definition is not JSON, and
+/// holds a schema a `$ref` may name nowhere else.
+fn references_name_definitions(place: &Place<'_>, property: &Property) -> Checked {
+    if let Some(reference) = &property.reference {
+        place.at("$ref", |place| {
+            place.ensure(referred_definition_name(reference).is_some(), || {
+                format!(
+                    "\"{reference}\" does not name a definition of the contract, \
+                         `{DEFINITIONS_POINTER}<name>`"
+                )
+            })
+        })?;
+    }
+    for (keyword, below) in [("items", &property.items), ("contains", &property.contains)] {
+        if let Some(below) = below {
+            place.at(keyword, |place| references_name_definitions(place, below))?;
+        }
+    }
+    if let Some(members) = &property.properties {
+        place.at("properties", |place| {
+            for (name, member) in members.iter() {
+                place.at(name, |place| references_name_definitions(place, member))?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// The document type's own `properties`: a system property with any keywords whose patterns
@@ -32,6 +68,7 @@ pub(super) fn definitions(place: &Place<'_>, definitions: &SortedMap<Property>) 
 pub(super) fn document_properties(place: &Place<'_>, properties: &OrderedMap<Property>) -> Checked {
     for (name, property) in properties.iter() {
         place.at(name, |place| {
+            references_name_definitions(place, property)?;
             if SYSTEM_PROPERTIES.contains(&name) {
                 return compiled_patterns(place, property);
             }

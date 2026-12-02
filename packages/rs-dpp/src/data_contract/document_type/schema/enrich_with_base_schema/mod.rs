@@ -42,6 +42,31 @@ impl DocumentType {
             }),
         }
     }
+
+    /// Whether the base schema [`Self::enrich_with_base_schema`] adds at `platform_version`
+    /// drops the name `field` from a document schema's `required`: the system times and
+    /// heights, which no document value holds. For a builder that reads a document type
+    /// without the schema the base schema is added to.
+    pub(in crate::data_contract::document_type) fn base_schema_drops_from_required(
+        field: &str,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .enrich_with_base_schema
+        {
+            0 => Ok(v0::SYSTEM_GENERATED_FIELDS.contains(&field)),
+            1 => Ok(v1::SYSTEM_GENERATED_FIELDS.contains(&field)),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "base_schema_drops_from_required".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
 }
 
 #[cfg(test)]

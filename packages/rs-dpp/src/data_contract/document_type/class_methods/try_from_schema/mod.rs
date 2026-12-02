@@ -244,10 +244,7 @@ fn insert_values(
             enter_ref(&mut ref_path, schema_ref, referenced_sub_schema)?;
 
             let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-            typed = typed
-                .map(|typed| typed.referred(schema_ref))
-                .transpose()?
-                .flatten();
+            typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
             inner_properties = referenced_properties;
         }
 
@@ -446,10 +443,7 @@ fn insert_values_nested(
         enter_ref(ref_path, schema_ref, referenced_sub_schema)?;
 
         let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-        typed = typed
-            .map(|typed| typed.referred(schema_ref))
-            .transpose()?
-            .flatten();
+        typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
         inner_properties = referenced_properties;
     }
 

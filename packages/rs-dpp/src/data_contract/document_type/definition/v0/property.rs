@@ -8,6 +8,7 @@ use super::nested::Nested;
 use super::reference::Reference;
 use super::shapes::{names, shapes};
 use super::support::{Always, Finite, Negative, Number, OrderedMap};
+use crate::data_contract::errors::DataContractError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::Value;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
@@ -95,6 +96,30 @@ keywords! {
         /// A name the author gives the property's schema.
         "$id" => id: String,
     }
+}
+
+/// What a `$ref` of a definition starts with: it names a definition of the contract.
+pub const DEFINITIONS_POINTER: &str = "#/$defs/";
+
+/// The name of the contract's definition the `$ref` `reference` of a document type definition
+/// names: `#/$defs/<name>`, `<name>` of 1 to 64 ASCII letters, digits and underscores. `None`
+/// for any other `$ref`, which a definition may not hold: a `$ref` of a definition names one of
+/// the contract's definitions and nothing else.
+pub fn referred_definition_name(reference: &str) -> Option<&str> {
+    reference.strip_prefix(DEFINITIONS_POINTER).filter(|name| {
+        (1..=64).contains(&name.len())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// The refusal of `reference`, a `$ref` of a document type definition that does not name a
+/// definition of the contract ([`referred_definition_name`]).
+pub(crate) fn names_no_definition(reference: &str) -> DataContractError {
+    DataContractError::InvalidContractStructure(format!(
+        "`$ref` `{reference}` does not name a definition of the contract \
+         (`{DEFINITIONS_POINTER}<name>`), the only schema a `$ref` of a document type \
+         definition may name"
+    ))
 }
 
 shapes! {

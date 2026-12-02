@@ -3236,12 +3236,107 @@ fn should_judge_every_fixture_of_the_schema_check_as_it_does() {
     assert!(checked > 0 && refused > 0);
 }
 
+/// A `$ref` of a definition names one of the contract's definitions, wherever the property
+/// holding it is. It is the one rule the schema check does not make of the schema a
+/// definition writes back to, whose `$ref` only starts with `#`.
+#[test]
+fn should_refuse_a_ref_that_does_not_name_a_definition_of_the_contract() {
+    let defs = json!({ "x": { "type": "string", "maxLength": 5 } });
+    let judged = |schema: JsonValue, defs: &JsonValue| {
+        let platform_version = PlatformVersion::latest();
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version)
+                .expect("expected the schema to read as a definition");
+        let defs: BTreeMap<String, Value> = Value::from(defs.clone())
+            .into_btree_string_map()
+            .expect("expected the definitions to be an object");
+        let definitions = SchemaDefinitions::try_from_schema_defs(&defs, platform_version)
+            .expect("expected the definitions to read as definitions");
+        verdicts(&definition, Some(&definitions))
+            .expect("expected the definition to write a schema")
+    };
+    let referring =
+        |reference: &str| with_property("meta", json!({ "$ref": reference, "position": 1 }));
+
+    let (as_schema, as_definition) = judged(referring("#/$defs/x"), &defs);
+    assert!(as_schema.is_ok() && as_definition.is_ok());
+
+    for reference in [
+        "#",
+        "#/$defs/",
+        "#/$defs/x/properties/y",
+        "#/$defs/not a word",
+        "#/properties/label",
+        "#/properties/label/const",
+        "#/indices/0",
+        "#/propertyConstraints/short",
+    ] {
+        let (as_schema, as_definition) = judged(referring(reference), &defs);
+        assert!(as_schema.is_ok(), "{reference}: {as_schema:?}");
+        let error = as_definition.expect_err("expected the definition to be refused");
+        let ProtocolError::ConsensusError(error) = error else {
+            panic!("expected a consensus error for {reference}");
+        };
+        let ConsensusError::BasicError(BasicError::InvalidDocumentTypeDefinitionError(error)) =
+            *error
+        else {
+            panic!("expected the definition error for {reference}");
+        };
+        assert_eq!(error.path(), "properties.meta.$ref", "{reference}");
+    }
+
+    // Wherever the property is: under an object's members, in what an array must contain,
+    // and in a definition of the contract
+    let places = [
+        (
+            with_property(
+                "meta",
+                json!({
+                    "type": "object",
+                    "properties": { "inner": { "$ref": "#/properties/label", "position": 0 } },
+                    "additionalProperties": false,
+                    "position": 1,
+                }),
+            ),
+            defs.clone(),
+            "properties.meta.properties.inner.$ref",
+        ),
+        (
+            with_property(
+                "meta",
+                json!({
+                    "type": "array",
+                    "byteArray": true,
+                    "maxItems": 8,
+                    "contains": { "$ref": "#/properties/label" },
+                    "position": 1,
+                }),
+            ),
+            defs.clone(),
+            "properties.meta.contains.$ref",
+        ),
+        (
+            referring("#/$defs/x"),
+            json!({ "x": { "$ref": "#/properties/label" } }),
+            "$defs.x.$ref",
+        ),
+    ];
+    for (schema, defs, path) in places {
+        let (as_schema, as_definition) = judged(schema, &defs);
+        assert!(as_schema.is_ok(), "{path}: {as_schema:?}");
+        let error = as_definition
+            .expect_err("expected the definition to be refused")
+            .to_string();
+        assert!(error.contains(&format!("`{path}`")), "{path}: {error}");
+    }
+}
+
 /// Every rule the check applies is the only one refusing some case above: with the rule left
 /// out, a test fails. A rule that no case holds this way could be dropped, or never have
 /// been needed, without a test noticing.
 #[test]
 fn should_have_a_case_each_rule_alone_refuses() {
-    let tests: [(&str, fn()); 27] = [
+    let tests: [(&str, fn()); 28] = [
         (
             "should_refuse_with_the_definition_error_at_the_keywords_an_author_writes",
             should_refuse_with_the_definition_error_at_the_keywords_an_author_writes,
@@ -3345,6 +3440,10 @@ fn should_have_a_case_each_rule_alone_refuses() {
         (
             "should_hold_the_operations_of_a_rule_to_the_rule_language",
             should_hold_the_operations_of_a_rule_to_the_rule_language,
+        ),
+        (
+            "should_refuse_a_ref_that_does_not_name_a_definition_of_the_contract",
+            should_refuse_a_ref_that_does_not_name_a_definition_of_the_contract,
         ),
         (
             "should_ask_nothing_of_a_retraction_or_an_immutable_condition",

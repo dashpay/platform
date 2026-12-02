@@ -19,6 +19,7 @@ use crate::data_contract::config::moderation::{
 };
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::definition::v0::property::referred_definition_name;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::schema::validation_schema::ValidationSchema;
 use crate::data_contract::document_type::schema::{DefinitionsRoot, MemberPositionOrder};
@@ -2462,6 +2463,163 @@ fn should_refuse_as_a_typed_definition_a_key_registration_passes_over() {
     }
 }
 
+/// Every `$ref` the properties of `case` declare, where a definition holds them: of each
+/// property of its schema and of its `$defs`, and of their members, `items` and `contains`, at
+/// any depth. A `$ref` written inside a literal is no `$ref` of a property.
+fn property_refs(case: &Case) -> Vec<String> {
+    fn of_property(property: &JsonValue, found: &mut Vec<String>) {
+        if let Some(reference) = property["$ref"].as_str() {
+            found.push(reference.to_string());
+        }
+        for below in ["items", "contains"] {
+            if property[below].is_object() {
+                of_property(&property[below], found);
+            }
+        }
+        of_properties(&property["properties"], found);
+    }
+    fn of_properties(properties: &JsonValue, found: &mut Vec<String>) {
+        for property in properties
+            .as_object()
+            .into_iter()
+            .flat_map(|properties| properties.values())
+        {
+            of_property(property, found);
+        }
+    }
+    let mut found = Vec::new();
+    of_properties(&case.schema["properties"], &mut found);
+    if let Some(defs) = &case.defs {
+        of_properties(defs, &mut found);
+    }
+    found
+}
+
+/// Whether `case` declares a `$ref` that names no definition of the contract
+/// (`#/$defs/<name>`): its schema may hold one, its definition may not. Registration refuses
+/// it wherever it is declared.
+fn holds_a_ref_naming_no_definition(case: &Case) -> bool {
+    property_refs(case)
+        .iter()
+        .any(|reference| referred_definition_name(reference).is_none())
+}
+
+/// Whether a reader of `case` meets a `$ref` that names no definition of the contract, reading
+/// the properties of its schema and following each `$ref` naming a definition into it: the
+/// builder of the validator, which reads every schema of a property (`by_the_validator`), or
+/// the walk of the properties, which reads an object's members and, beside a `$ref`, only the
+/// schema it names. A `$ref` neither reads, in a definition nothing refers to say, is read by
+/// registration alone.
+fn reads_a_ref_naming_no_definition(case: &Case, by_the_validator: bool) -> bool {
+    fn read(
+        property: &JsonValue,
+        defs: &JsonValue,
+        by_the_validator: bool,
+        followed: &mut Vec<String>,
+    ) -> bool {
+        let mut entered = None;
+        if let Some(reference) = property["$ref"].as_str() {
+            match referred_definition_name(reference) {
+                None => return true,
+                // A definition already on the way is a cycle, which both refuse alike
+                Some(name) if followed.iter().any(|on_the_way| on_the_way == name) => return false,
+                Some(name) => {
+                    followed.push(name.to_string());
+                    entered = Some(&defs[name]);
+                }
+            }
+        }
+        let mut found = false;
+        if let Some(definition) = entered {
+            found = read(definition, defs, by_the_validator, followed);
+            followed.pop();
+            if !by_the_validator {
+                return found;
+            }
+        }
+        if by_the_validator {
+            for below in ["items", "contains"] {
+                found = found
+                    || (property[below].is_object()
+                        && read(&property[below], defs, by_the_validator, followed));
+            }
+        }
+        found
+            || property["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|members| members.values())
+                .any(|member| read(member, defs, by_the_validator, followed))
+    }
+    let defs = case.defs.clone().unwrap_or(JsonValue::Null);
+    case.schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|properties| properties.values())
+        .any(|property| read(property, &defs, by_the_validator, &mut Vec::new()))
+}
+
+/// Whether `refusal`, of a definition registered with `full_validation` or without, is the
+/// refusal of a `$ref` that names no definition of the contract: the definition's error at the
+/// `$ref` under full validation, the walk of the properties' otherwise.
+fn refused_for_a_ref_naming_no_definition(refusal: &ProtocolError, full_validation: bool) -> bool {
+    if full_validation {
+        matches!(
+            consensus_error(refusal),
+            Some(ConsensusError::BasicError(BasicError::InvalidDocumentTypeDefinitionError(error)))
+                if error.path().ends_with("$ref")
+        )
+    } else {
+        refusal
+            .to_string()
+            .contains("does not name a definition of the contract")
+    }
+}
+
+/// `case`, which declares a `$ref` naming no definition of the contract, registered from its
+/// definition: `None` where its schema does not read as a definition, `Ok` with the refusal,
+/// and `Err` saying it built, which a definition holding such a `$ref` may not.
+fn refused_from_its_definition(
+    case: &Case,
+    full_validation: bool,
+) -> Option<Result<ProtocolError, String>> {
+    let platform_version = PlatformVersion::latest();
+    let schema_defs = case.schema_defs()?;
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(case.schema.clone()),
+        platform_version,
+    )
+    .ok()?;
+    let definitions = match &schema_defs {
+        Some(schema_defs) => {
+            Some(SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version).ok()?)
+        }
+        None => None,
+    };
+    Some(
+        match DocumentType::try_from_definition(
+            case.contract_id,
+            1,
+            case.config.version(),
+            &case.name,
+            &definition,
+            definitions.as_ref(),
+            &case.tokens,
+            &case.config,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        ) {
+            Ok(_) => Err(format!(
+                "{}: built from its definition, which holds a `$ref` naming no definition of \
+                 the contract (full validation: {full_validation})",
+                case.origin
+            )),
+            Err(refusal) => Ok(refusal),
+        },
+    )
+}
+
 /// How `case` builds from its typed definition against how it builds from its schema, where the
 /// schema reads as a definition: `None` where it does not, and then whether both built, with the
 /// difference between them if there is one. Built both ways, the document types compile alike;
@@ -2938,6 +3096,39 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
             required.extend([json!("stamped"), json!("boxed")]);
             target["schema"]["required"] = json!(required);
         }),
+        // The same with every `$ref` naming a definition of the contract: the one form a
+        // definition holds
+        changed(
+            named("profile"),
+            "referring to definitions alone",
+            |target| {
+                let next = target["schema"]["properties"]
+                    .as_object()
+                    .map_or(0, |properties| properties.len()) as u64;
+                if !target["defs"].is_object() {
+                    target["defs"] = json!({});
+                }
+                target["defs"]["stamp"] =
+                    json!({ "type": "string", "maxLength": 10, "requiredSince": 2 });
+                target["defs"]["box"] = json!({
+                    "type": "object",
+                    "properties": {
+                        "inner": { "type": "string", "maxLength": 10, "position": 0 },
+                    },
+                    "additionalProperties": false,
+                });
+                target["schema"]["properties"]["stamped"] =
+                    json!({ "$ref": "#/$defs/stamp", "position": next });
+                target["schema"]["properties"]["boxed"] =
+                    json!({ "$ref": "#/$defs/box", "position": next + 1 });
+                let mut required = target["schema"]["required"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                required.extend([json!("stamped"), json!("boxed")]);
+                target["schema"]["required"] = json!(required);
+            },
+        ),
         changed(named("constrained"), "referring to a property", |target| {
             let next = target["schema"]["properties"]
                 .as_object()
@@ -3778,11 +3969,8 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ("$ref, to a definition of the contract", |schema| {
             schema["properties"]["stamped"]["$ref"] == json!("#/$defs/stamp")
         }),
-        ("$ref, to a member of a definition", |schema| {
-            schema["properties"]["boxed"]["$ref"] == json!("#/$defs/box/properties/inner")
-        }),
-        ("$ref, to a property of the type", |schema| {
-            schema["properties"]["again"]["$ref"] == json!("#/properties/late")
+        ("$ref, to a definition of an object", |schema| {
+            schema["properties"]["boxed"]["$ref"] == json!("#/$defs/box")
         }),
         ("an integer with a minimum and a maximum", |schema| {
             schema["properties"].as_object().is_some_and(|properties| {
@@ -4573,15 +4761,6 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         ("a rule by const", |schema| {
             rule_keys_of(schema).contains(&"const")
         }),
-        ("a $ref into a literal", |schema| {
-            schema["properties"].as_object().is_some_and(|properties| {
-                properties.values().any(|property| {
-                    property["$ref"]
-                        .as_str()
-                        .is_some_and(|schema_ref| schema_ref.ends_with("/const"))
-                })
-            })
-        }),
         ("a reference to a token", |schema| {
             references_of(schema)
                 .iter()
@@ -4924,6 +5103,9 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
     let mut declared_and_built = vec![0usize; typed.len()];
     let (mut read, mut built) = (0, 0);
     let mut differences = Vec::new();
+    // The cases declaring a `$ref` that names no definition of the contract, by origin, with
+    // whether they were registered under full validation and the refusal of their definition
+    let mut refused_for_a_ref: Vec<(String, bool, ProtocolError)> = Vec::new();
     for case in &cases {
         let expected_refusal = refused
             .iter()
@@ -4939,6 +5121,27 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
                 &[true, false]
             };
         for &full_validation in modes {
+            // A `$ref` of a definition names a definition of the contract, and nothing else:
+            // a case declaring another is refused from its definition, whatever its schema
+            // does, and is not compared
+            let names_no_definition = if full_validation {
+                holds_a_ref_naming_no_definition(case)
+            } else {
+                reads_a_ref_naming_no_definition(case, false)
+            };
+            if names_no_definition {
+                let Some(refused) = refused_from_its_definition(case, full_validation) else {
+                    continue;
+                };
+                read += 1;
+                match refused {
+                    Ok(refusal) => {
+                        refused_for_a_ref.push((case.origin.clone(), full_validation, refusal))
+                    }
+                    Err(difference) => differences.push(difference),
+                }
+                continue;
+            }
             let Some((both_built, difference)) = built_both_ways(case, full_validation) else {
                 continue;
             };
@@ -4999,6 +5202,1018 @@ fn should_build_a_document_type_from_its_definition_as_from_its_schema() {
         never_refused.is_empty(),
         "no case read as a definition was made {never_refused:?}"
     );
+    // The written document types that point a `$ref` elsewhere than at a definition of the
+    // contract build from their schemas, and are refused from their definitions, at the `$ref`
+    for origin in [
+        "written profile (referring to definitions)",
+        "written constrained (referring to a property)",
+        "written profile (a ref into a const)",
+    ] {
+        for full_validation in [true, false] {
+            let refusal = refused_for_a_ref
+                .iter()
+                .find(|(seen, full, _)| seen == origin && *full == full_validation)
+                .map(|(_, _, refusal)| refusal)
+                .unwrap_or_else(|| {
+                    panic!("{origin} was not read (full validation: {full_validation})")
+                });
+            assert!(
+                refused_for_a_ref_naming_no_definition(refusal, full_validation),
+                "{origin}: {refusal} (full validation: {full_validation})"
+            );
+        }
+    }
+}
+
+/// What the validation schema builder of a typed definition made of a case, against the builder
+/// of the schema the definition writes back to.
+enum ValidationSchemaVerdict {
+    /// Both built the same validation schema.
+    Built,
+    /// Both refused, with this refusal.
+    Refused(String),
+    /// The case declares a `$ref` that names no definition of the contract, and the typed
+    /// builder refuses it: a definition may not hold one, so it is not compared.
+    RefusedForItsRef,
+    /// They differ, as this says.
+    Differs(String),
+}
+
+/// The validation schema of `case` read as a definition, built from the definition and of the
+/// schema registration builds it of today: the schema the definition writes back to, with the
+/// `$defs` its definitions write back to and the base schema added. `None` for a case that does
+/// not read as a definition, or whose definition does not write back.
+fn validation_schema_both_ways(case: &Case) -> Option<ValidationSchemaVerdict> {
+    let platform_version = PlatformVersion::latest();
+    let origin = &case.origin;
+    let schema_defs = case.schema_defs()?;
+    let definition = DocumentTypeDefinition::try_from_schema(
+        &Value::from(case.schema.clone()),
+        platform_version,
+    )
+    .ok()?;
+    let definitions = match &schema_defs {
+        Some(schema_defs) => {
+            Some(SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version).ok()?)
+        }
+        None => None,
+    };
+    let schema = definition.to_schema(platform_version).ok()?;
+    let written_defs = match &definitions {
+        Some(definitions) => Some(definitions.to_schema_defs(platform_version).ok()?),
+        None => None,
+    };
+    let root = match DocumentType::enrich_with_base_schema(
+        schema,
+        written_defs.map(Value::from),
+        platform_version,
+    ) {
+        Ok(root) => root,
+        Err(error) => {
+            return Some(ValidationSchemaVerdict::Differs(format!(
+                "{origin}: the base schema is not added to the written schema: {error}"
+            )))
+        }
+    };
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let typed_definitions = definitions
+        .as_ref()
+        .map(|SchemaDefinitions::V0(definitions)| definitions);
+    let typed = match ValidationSchema::try_from_definition(
+        definition,
+        typed_definitions,
+        platform_version,
+    ) {
+        Ok(built) => Ok(built),
+        Err(ProtocolError::DataContractError(refusal)) => Err(refusal.to_string()),
+        Err(error) => {
+            return Some(ValidationSchemaVerdict::Differs(format!(
+                "{origin}: the typed builder fails with no refusal: {error}"
+            )))
+        }
+    };
+    if reads_a_ref_naming_no_definition(case, true) {
+        return Some(match typed {
+            Err(_) => ValidationSchemaVerdict::RefusedForItsRef,
+            Ok(_) => ValidationSchemaVerdict::Differs(format!(
+                "{origin}: the typed builder builds a definition holding a `$ref` that names no \
+                 definition of the contract"
+            )),
+        });
+    }
+    let written = ValidationSchema::try_from_root(&root).map_err(|refusal| refusal.to_string());
+    Some(match (typed, written) {
+        (Ok(typed), Ok(written)) if typed == written => ValidationSchemaVerdict::Built,
+        (Ok(typed), Ok(written)) => ValidationSchemaVerdict::Differs(format!(
+            "{origin}: the typed builder builds\n{:#?}\n{:#?}\nwhere the written schema builds\n\
+             {:#?}\n{:#?}",
+            typed.root.to_value(),
+            typed.references.keys().collect::<Vec<_>>(),
+            written.root.to_value(),
+            written.references.keys().collect::<Vec<_>>(),
+        )),
+        (Err(typed), Err(written)) if typed == written => ValidationSchemaVerdict::Refused(typed),
+        (Err(typed), Err(written)) => ValidationSchemaVerdict::Differs(format!(
+            "{origin}: the typed builder refuses with `{typed}` where the written schema is \
+             refused with `{written}`"
+        )),
+        (Ok(_), Err(written)) => ValidationSchemaVerdict::Differs(format!(
+            "{origin}: the typed builder builds where the written schema is refused with \
+             `{written}`"
+        )),
+        (Err(typed), Ok(_)) => ValidationSchemaVerdict::Differs(format!(
+            "{origin}: the typed builder refuses with `{typed}` where the written schema builds"
+        )),
+    })
+}
+
+/// A change made to one property of a document type, knowing its name and another property's.
+type PropertyChange = (&'static str, fn(&mut JsonValue, &str, &str));
+
+/// An `encryptedFor` that reads as a definition.
+fn encrypted_for_declaration() -> JsonValue {
+    json!({
+        "recipient": "$ownerId",
+        "recipientKey": "recipientKeyId",
+        "senderKey": "senderKeyId",
+        "scheme": "ecdh-secp256k1-aes256-cbc",
+    })
+}
+
+/// Changes to one property that reach each keyword and each refusal of the validation schema's
+/// builder: a keyword where consensus does not check it, a pattern that does not parse, a
+/// `$ref` to each kind of place, an `$id`, a name listed twice.
+fn validation_schema_property_changes() -> Vec<PropertyChange> {
+    vec![
+        ("an unparsed pattern", |property, _, _| {
+            property["pattern"] = json!("(");
+        }),
+        ("a parsed pattern", |property, _, _| {
+            property["pattern"] = json!("^\\d{2}[a-z]?\\cA$");
+        }),
+        ("maxBytes inside contains", |property, _, _| {
+            property["contains"] = json!({ "maxBytes": 3 });
+        }),
+        ("byteArray inside contains", |property, _, _| {
+            property["contains"] = json!({ "type": "array", "byteArray": true });
+        }),
+        ("encryptedFor inside contains", |property, _, _| {
+            property["contains"] = json!({ "encryptedFor": encrypted_for_declaration() });
+        }),
+        ("a contains", |property, _, _| {
+            property["contains"] = json!({
+                "type": "string",
+                "pattern": "^a",
+                "contains": { "const": 1, "additionalProperties": true },
+            });
+        }),
+        ("maxBytes on items", |property, _, _| {
+            property["items"] = json!({ "type": "string", "maxBytes": 5 });
+        }),
+        ("encryptedFor on items", |property, _, _| {
+            property["items"] = json!({
+                "type": "array",
+                "byteArray": true,
+                "encryptedFor": encrypted_for_declaration(),
+            });
+        }),
+        ("maxBytes on items of items", |property, _, _| {
+            property["items"] = json!({
+                "type": "array",
+                "items": { "type": "string", "maxBytes": 2 },
+            });
+        }),
+        ("maxBytes and encryptedFor on a member", |property, _, _| {
+            property["properties"] = json!({
+                "m": { "type": "string", "maxBytes": 4, "position": 0 },
+                "n": {
+                    "type": "array",
+                    "byteArray": true,
+                    "encryptedFor": encrypted_for_declaration(),
+                    "position": 1,
+                },
+            });
+        }),
+        ("maxBytes beside a ref", |property, _, _| {
+            property["$ref"] = json!("#/$defs/label");
+            property["maxBytes"] = json!(3);
+        }),
+        ("a ref to a definition", |property, _, _| {
+            *property = json!({
+                "$ref": "#/$defs/label",
+                "position": property["position"].clone(),
+            });
+        }),
+        ("encryptedFor beside a ref", |property, _, _| {
+            property["$ref"] = json!("#/$defs/label");
+            property["encryptedFor"] = encrypted_for_declaration();
+        }),
+        ("a ref to another property", |property, _, other| {
+            *property = json!({
+                "$ref": format!("#/properties/{other}"),
+                "position": property["position"].clone(),
+            });
+        }),
+        ("a ref to the root", |property, _, _| {
+            property["$ref"] = json!("#");
+        }),
+        ("a ref to its own type", |property, name, _| {
+            property["type"] = json!("string");
+            property["$ref"] = json!(format!("#/properties/{name}/type"));
+        }),
+        ("a ref to a member of its enum", |property, name, _| {
+            property["enum"] = json!([{ "type": "string" }]);
+            property["$ref"] = json!(format!("#/properties/{name}/enum/0"));
+        }),
+        (
+            "a ref to a member of its enum as the parser writes it",
+            |property, name, _| {
+                property["enum"] = json!([{ "type": "string" }]);
+                property["$ref"] = json!(format!("#/properties/{name}/enum[0]"));
+            },
+        ),
+        ("a ref to its enum", |property, name, _| {
+            property["enum"] = json!(["a"]);
+            property["$ref"] = json!(format!("#/properties/{name}/enum"));
+        }),
+        ("a ref to the first required name", |property, _, _| {
+            property["$ref"] = json!("#/required/0");
+        }),
+        (
+            "a ref to the required names as the parser writes it",
+            |property, _, _| {
+                property["$ref"] = json!("#/required[0]");
+            },
+        ),
+        ("a ref to a missing definition", |property, _, _| {
+            property["$ref"] = json!("#/$defs/missing");
+        }),
+        ("a ref to the schema URI", |property, _, _| {
+            property["$ref"] = json!("#/$schema");
+        }),
+        ("a ref to a schema in its const", |property, name, _| {
+            property["const"] = json!({ "type": "string", "maxLength": 3, "maxBytes": 6 });
+            property["$ref"] = json!(format!("#/properties/{name}/const"));
+        }),
+        (
+            "a ref to a const another ref reaches",
+            |property, name, other| {
+                property["const"] = json!({
+                    "type": "string",
+                    "items": { "maxBytes": 6 },
+                    "properties": { "x": { "maxBytes": 1, "encryptedFor": encrypted_for_declaration() } },
+                });
+                property["items"] = json!({ "$ref": format!("#/properties/{name}/const") });
+                property["contains"] = json!({ "$ref": format!("#/properties/{other}") });
+            },
+        ),
+        (
+            "a ref to a const the validator refuses",
+            |property, name, _| {
+                property["const"] = json!({ "allOf": [], "type": "string" });
+                property["$ref"] = json!(format!("#/properties/{name}/const"));
+            },
+        ),
+        (
+            "a ref to a const of the wrong shapes",
+            |property, name, _| {
+                property["const"] = json!({ "type": 5, "minLength": -1 });
+                property["$ref"] = json!(format!("#/properties/{name}/const"));
+            },
+        ),
+        ("a ref to a list in its const", |property, name, _| {
+            property["const"] = json!([1, 2]);
+            property["$ref"] = json!(format!("#/properties/{name}/const"));
+        }),
+        ("a ref to an example", |property, name, _| {
+            property["examples"] = json!([{ "type": "integer", "maxBytes": 2 }]);
+            property["$ref"] = json!(format!("#/properties/{name}/examples/0"));
+        }),
+        (
+            "a ref in its const reached by a ref",
+            |property, name, other| {
+                property["const"] = json!({ "$ref": format!("#/properties/{other}") });
+                property["items"] = json!({ "$ref": format!("#/properties/{name}/const") });
+            },
+        ),
+        (
+            "an identifier that is not a plain name",
+            |property, _, _| {
+                property["$id"] = json!("#x");
+            },
+        ),
+        ("a plain identifier", |property, _, _| {
+            property["$id"] = json!("x.y-z$_1");
+        }),
+        ("an example naming an identifier", |property, _, _| {
+            property["examples"] = json!([{ "a": { "$id": "http://x/y" } }]);
+        }),
+        (
+            "an example naming an identifier the validator skips",
+            |property, _, _| {
+                property["examples"] =
+                    json!([{ "enum": { "$id": "#" }, "$id": 5, "const": ["#"] }]);
+                property["enum"] = json!([{ "$id": "#" }]);
+                property["const"] = json!({ "$id": "#" });
+            },
+        ),
+        (
+            "a name listed twice for dependentRequired",
+            |property, _, _| {
+                property["dependentRequired"] = json!({ "a": ["c"], "b": ["c", "c"] });
+            },
+        ),
+        ("dependentRequired", |property, _, _| {
+            property["dependentRequired"] = json!({ "a": ["b"], "c": [] });
+        }),
+        ("a list of types", |property, _, _| {
+            property["type"] = json!(["string", "null", "string"]);
+        }),
+        ("bounds", |property, _, _| {
+            property["minimum"] = json!(-1.5);
+            property["maximum"] = json!(2);
+            property["exclusiveMinimum"] = json!(-7);
+            property["exclusiveMaximum"] = json!(1e300);
+            property["multipleOf"] = json!(0.25);
+        }),
+        ("literals", |property, _, _| {
+            property["enum"] =
+                json!([1, -1, 1.5, 2.0, "a", null, true, [1, [2]], { "b": 1, "a": { "c": null } }]);
+            property["const"] = json!({ "x": -0.0, "y": 18446744073709551615u64 });
+        }),
+        ("each format", |property, _, _| {
+            property["format"] = json!("date-time");
+        }),
+        ("each object keyword", |property, _, _| {
+            property["required"] = json!(["m", "m"]);
+            property["minProperties"] = json!(1);
+            property["maxProperties"] = json!(3);
+            property["additionalProperties"] = json!(true);
+            property["uniqueItems"] = json!(false);
+            property["minItems"] = json!(0);
+            property["minLength"] = json!(2);
+        }),
+        ("a pointer with an escape", |property, name, _| {
+            property["$ref"] = json!(format!("#/properties/{name}~1x"));
+        }),
+        ("a pointer that is no plain URL", |property, _, _| {
+            property["$ref"] = json!("#/properties/%61");
+        }),
+        ("a ref to another's encryptedFor", |property, _, other| {
+            property["$ref"] = json!(format!("#/properties/{other}/encryptedFor"));
+        }),
+        ("a ref to its generatedFrom", |property, name, other| {
+            property["generatedFrom"] =
+                json!({ "function": "sys.stringTransformations.lowercase", "params": [other] });
+            property["items"] = json!({ "$ref": format!("#/properties/{name}/generatedFrom") });
+            property["contains"] =
+                json!({ "$ref": format!("#/properties/{name}/generatedFrom/params/0") });
+        }),
+        ("a ref past a scalar", |property, name, _| {
+            property["$ref"] = json!(format!("#/properties/{name}/position/x"));
+        }),
+        ("a ref to its items and contains", |property, name, _| {
+            property["items"] = json!({ "type": "string", "maxBytes": 3 });
+            property["contains"] = json!({ "type": "string", "pattern": "^b" });
+            property["properties"] = json!({
+                "i": { "$ref": format!("#/properties/{name}/items"), "position": 0 },
+                "c": { "$ref": format!("#/properties/{name}/contains"), "position": 1 },
+            });
+        }),
+    ]
+}
+
+/// Document types made to reach each keyword and each refusal of the validation schema's
+/// builder that the other cases reach rarely or never: each change of
+/// [`validation_schema_property_changes`] to each property of each written document type, then
+/// whole document types for the document schema's own keywords, `$defs`, the readings a `$ref`
+/// is built in and the `$id`s of references and rules.
+fn validation_schema_cases(written: &[Case]) -> Vec<Case> {
+    let mut cases = Vec::new();
+    let changes = validation_schema_property_changes();
+    for case in written {
+        let names: Vec<String> = case.schema["properties"]
+            .as_object()
+            .into_iter()
+            .flat_map(|properties| properties.keys().cloned())
+            .collect();
+        for (position, name) in names.iter().enumerate() {
+            let other = names
+                .get((position + 1) % names.len())
+                .cloned()
+                .unwrap_or_default();
+            for (what, change) in &changes {
+                cases.push(changed(case, &format!("{name}: {what}"), |target| {
+                    change(
+                        &mut target["schema"]["properties"][name.as_str()],
+                        name,
+                        &other,
+                    );
+                }));
+            }
+        }
+    }
+
+    let base = written
+        .iter()
+        .find(|case| case.name == "profile")
+        .expect("expected the written document type profile");
+    let with = |what: &str, schema: JsonValue, defs: JsonValue| {
+        changed(base, what, |target| {
+            target["schema"] = schema;
+            target["defs"] = defs;
+        })
+    };
+    let document = |properties: JsonValue| {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": false,
+        })
+    };
+    let label = json!({ "type": "string", "maxLength": 63, "position": 0 });
+    let mut keywords = document(json!({ "label": label }));
+    keywords["description"] = json!("every keyword of the document schema");
+    keywords["$comment"] = json!("and a comment");
+    keywords["minProperties"] = json!(1);
+    keywords["maxProperties"] = json!(2);
+    keywords["dependentRequired"] = json!({ "label": ["other"] });
+    keywords["required"] = json!(["label", "$createdAt", "$updatedAt"]);
+    let mut listed_twice = keywords.clone();
+    listed_twice["dependentRequired"] = json!({ "label": ["other", "other"] });
+    let mut required_twice = keywords.clone();
+    required_twice["required"] = json!(["label", "label"]);
+    let mut system_twice = keywords.clone();
+    system_twice["required"] = json!(["label", "$createdAt", "$createdAt"]);
+
+    let reference = |extra: JsonValue| {
+        let mut reference = json!({
+            "type": "permanentDocument",
+            "contractId": "6hVQW16jyvZyGSQk2YVty4ND6bgFXozizYWnPt753uW5",
+            "documentType": "post",
+        });
+        if let (Some(reference), Some(extra)) = (reference.as_object_mut(), extra.as_object()) {
+            reference.extend(extra.clone());
+        }
+        let mut post = identifier_property(1);
+        post["refersTo"] = reference;
+        document(json!({ "label": label, "post": post }))
+    };
+    let mut counted = document(json!({ "label": label }));
+    counted["propertyConstraints"] = json!({
+        "few": {
+            "lessThan": [
+                { "countOf": ["post", { "author": "$ownerId", "$id": "#not plain" }] },
+                3,
+            ],
+        },
+    });
+    let mut counted_plain = counted.clone();
+    counted_plain["propertyConstraints"]["few"]["lessThan"][0]["countOf"][1]["$id"] =
+        json!("label");
+    let mut retracted = counted.clone();
+    retracted["retractedWhen"] = retracted["propertyConstraints"]["few"].clone();
+    retracted["propertyConstraints"] = json!({ "const": { "present": "label" } });
+    let mut summed_when = document(json!({ "label": label }));
+    summed_when["immutable"] = json!([{
+        "property": "label",
+        "when": {
+            "not": {
+                "lessThan": [
+                    { "add": [1, { "sumOf": ["post", "amount", { "$id": "a b" }] }] },
+                    3,
+                ],
+            },
+        },
+    }]);
+
+    // Definitions that refer to each other, in each reading a `$ref` is built in
+    let definitions = json!({
+        "a": { "$ref": "#/$defs/b" },
+        "b": { "$ref": "#/$defs/a" },
+        "object": {
+            "type": "object",
+            "properties": {
+                "x": { "$ref": "#/$defs/bounded", "position": 0 },
+                "y": { "type": "string", "maxBytes": 3, "position": 1 },
+            },
+            "additionalProperties": false,
+        },
+        "bounded": { "type": "string", "maxBytes": 3 },
+        "list": { "type": "array", "items": { "$ref": "#/$defs/bounded" } },
+        "plain": { "type": "string", "maxLength": 3 },
+        "plainList": { "type": "array", "items": { "$ref": "#/$defs/plain" } },
+        "contained": { "type": "array", "contains": { "$ref": "#/$defs/bounded" } },
+        "missing": { "type": "array", "items": { "$ref": "#/$defs/nowhere" } },
+    });
+    // Definitions a `$ref` of which names no definition of the contract, each with the others
+    let pointing_elsewhere = [
+        (
+            "root",
+            json!({ "type": "object", "contains": { "$ref": "#" } }),
+        ),
+        ("uri", json!({ "items": { "$ref": "#/$schema" } })),
+        ("deep", json!({ "$ref": "#/$defs/object/properties/x" })),
+    ];
+    let refer = |to: &str| json!({ "$ref": format!("#/$defs/{to}"), "position": 1 });
+    let mut cases_of_definitions: Vec<Case> = [
+        "a",
+        "object",
+        "bounded",
+        "list",
+        "plainList",
+        "contained",
+        "missing",
+    ]
+    .iter()
+    .map(|to| {
+        with(
+            &format!("a ref to the definition {to}"),
+            document(json!({ "label": label, "referring": refer(to) })),
+            definitions.clone(),
+        )
+    })
+    .collect();
+    for (to, definition) in pointing_elsewhere {
+        let mut definitions = definitions.clone();
+        definitions[to] = definition;
+        cases_of_definitions.push(with(
+            &format!("a ref to the definition {to}"),
+            document(json!({ "label": label, "referring": refer(to) })),
+            definitions,
+        ));
+    }
+    // A name with dots, which the parser reads as a path to another property
+    cases_of_definitions.push(with(
+        "a ref the parser reads through a name with dots",
+        document(json!({
+            "x.properties.y": { "type": "string", "maxLength": 3, "position": 0 },
+            "x": {
+                "type": "object",
+                "properties": { "y": { "type": "integer", "position": 0 } },
+                "additionalProperties": false,
+                "position": 1,
+            },
+            "z": { "$ref": "#/properties/x.properties.y", "position": 2 },
+            "w": { "$ref": "#/properties/x.y", "position": 3 },
+        })),
+        JsonValue::Null,
+    ));
+    // A literal a `$ref` reaches is read as a schema: each keyword of the wrong shape there,
+    // and each the validator compiles only beside another
+    for constant in [
+        json!({ "type": 5 }),
+        json!({ "type": ["string", 1] }),
+        json!({ "type": "text" }),
+        json!({ "enum": 1 }),
+        json!({ "properties": 1 }),
+        json!({ "additionalProperties": 1 }),
+        json!({ "required": [1] }),
+        json!({ "minLength": -1 }),
+        json!({ "dependentRequired": 1 }),
+        json!({ "dependentRequired": { "a": ["b", "b"] } }),
+        json!({ "byteArray": false }),
+        json!({ "pattern": "(" }),
+        json!({ "format": "color" }),
+        json!({ "minimum": "a" }),
+        json!({ "$ref": 1 }),
+        json!({ "encryptedFor": { "recipient": 1 } }),
+        json!({ "encryptedFor": encrypted_for_declaration(), "maxBytes": 3 }),
+        json!({ "items": 1 }),
+        json!({ "then": {}, "minContains": 1, "additionalItems": false }),
+        json!({ "if": {}, "then": {} }),
+        json!({ "additionalItems": false, "items": [1] }),
+        json!({ "$id": "#inside a literal" }),
+        json!({ "properties": { "a": { "$ref": "#/properties/name" } } }),
+    ] {
+        let mut name = label.clone();
+        name["const"] = constant.clone();
+        let schema = document(json!({
+            "name": name,
+            "referring": { "$ref": "#/properties/name/const", "position": 1 },
+            "listing": {
+                "type": "array",
+                "items": { "$ref": "#/properties/name/const" },
+                "position": 2,
+            },
+        }));
+        cases_of_definitions.push(with(
+            &format!("a ref to the const {constant}"),
+            schema,
+            JsonValue::Null,
+        ));
+    }
+    // Properties named as the keywords whose values the validator's resolver skips
+    cases_of_definitions.push(with(
+        "properties named enum and const",
+        document(json!({
+            "enum": { "type": "string", "$id": "#skipped", "position": 0 },
+            "const": {
+                "type": "object",
+                "properties": { "$id": { "type": "string", "$id": "#also", "position": 0 } },
+                "position": 1,
+            },
+        })),
+        json!({ "enum": { "$id": "#skipped" } }),
+    ));
+    cases_of_definitions.push(with(
+        "a definition with an identifier that is not a plain name",
+        document(json!({ "label": label })),
+        json!({ "named": { "type": "string", "$id": "#/x" } }),
+    ));
+    // An identifier below `items` and below `contains`
+    cases_of_definitions.push(with(
+        "an element with an identifier that is not a plain name",
+        document(json!({
+            "list": {
+                "type": "array",
+                "items": { "type": "string", "maxLength": 5, "$id": "#/x" },
+                "maxItems": 3,
+                "position": 0,
+            },
+        })),
+        JsonValue::Null,
+    ));
+    cases_of_definitions.push(with(
+        "a contained schema with an identifier that is not a plain name",
+        document(json!({
+            "list": {
+                "type": "array",
+                "byteArray": true,
+                "maxItems": 8,
+                "contains": { "$id": "#/x" },
+                "position": 0,
+            },
+        })),
+        JsonValue::Null,
+    ));
+
+    cases.extend([
+        with(
+            "every keyword of the document schema",
+            keywords,
+            JsonValue::Null,
+        ),
+        with(
+            "dependentRequired listing a name twice",
+            listed_twice,
+            JsonValue::Null,
+        ),
+        with(
+            "required listing a name twice",
+            required_twice,
+            JsonValue::Null,
+        ),
+        with(
+            "required listing a system time twice",
+            system_twice,
+            JsonValue::Null,
+        ),
+        with(
+            "a findBy naming an identifier",
+            reference(json!({ "findBy": { "$id": "#not plain" } })),
+            JsonValue::Null,
+        ),
+        with(
+            "a where naming an identifier",
+            reference(json!({
+                "where": { "enum": "#skipped", "$id": "not plain" },
+                "anyOf": [{ "type": "identity" }],
+            })),
+            JsonValue::Null,
+        ),
+        with(
+            "a combined reference naming an identifier",
+            reference(json!({
+                "allOf": [{
+                    "type": "permanentDocument",
+                    "documentType": "post",
+                    "findBy": { "$id": "label", "author": "$ownerId" },
+                    "where": { "$id": "label" },
+                }, {
+                    "type": "permanentDocument",
+                    "documentType": "post",
+                    "findBy": { "$id": "#" },
+                }],
+            })),
+            JsonValue::Null,
+        ),
+        with(
+            "a count filter naming an identifier",
+            counted,
+            JsonValue::Null,
+        ),
+        with(
+            "a count filter naming a plain identifier",
+            counted_plain,
+            JsonValue::Null,
+        ),
+        with(
+            "a retraction naming an identifier",
+            retracted,
+            JsonValue::Null,
+        ),
+        with(
+            "an immutable condition naming an identifier",
+            summed_when,
+            JsonValue::Null,
+        ),
+    ]);
+    cases.extend(cases_of_definitions);
+    cases
+}
+
+/// The validation schema of a document type built from its typed definition is the one built
+/// of the schema the definition writes back to, with the base schema added, as registration
+/// builds it today: the same schema, or the same refusal. On the written document types, the
+/// corpus, schemas generated from both, the fixtures of the index, rule and reference keywords
+/// and cases made for the builder's keywords and refusals.
+#[test]
+fn should_build_the_validation_schema_of_a_definition_as_of_the_schema_it_writes() {
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(61);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..300)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().flat_map(|case| {
+        (0..2)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    for (fixture, cases_of) in [
+        (include_str!("index_keyword_cases.json"), "index keywords"),
+        (
+            include_str!("reference_keyword_cases.json"),
+            "reference keywords",
+        ),
+    ] {
+        let fixtures: Vec<JsonValue> =
+            serde_json::from_str(fixture).expect("expected the fixture to parse");
+        for (position, fixture) in fixtures.iter().enumerate() {
+            let mut case = written[0].clone();
+            case.name = fixture["name"]
+                .as_str()
+                .expect("expected a document type name")
+                .to_string();
+            case.origin = format!("{cases_of} {position} {}", case.name);
+            case.defs = None;
+            case.schema = fixture["schema"].clone();
+            if fixture["moderated"] == json!(true) {
+                case.config = moderated_config(PlatformVersion::latest());
+            }
+            cases.push(case);
+        }
+    }
+    let rule_cases: JsonValue = serde_json::from_str(include_str!("rule_cases.json"))
+        .expect("expected the rule cases to parse");
+    let mut ruled = written[0].clone();
+    ruled.origin = "ruled".to_string();
+    ruled.defs = None;
+    ruled.schema = rule_cases["schema"].clone();
+    for (position, rule) in rule_cases["rules"]
+        .as_array()
+        .expect("expected a list of rules")
+        .iter()
+        .enumerate()
+    {
+        cases.push(changed(&ruled, &format!("rule {position}"), |target| {
+            target["schema"]["propertyConstraints"] = json!({ "rule": rule });
+            target["schema"]["immutable"] = json!([{ "property": "label", "when": rule }]);
+        }));
+    }
+    cases.extend(validation_schema_cases(&written));
+
+    let (mut compared, mut built, mut refused_for_its_ref) = (0, 0, 0);
+    let mut refusals = Vec::new();
+    let mut differences = Vec::new();
+    for case in &cases {
+        let Some(verdict) = validation_schema_both_ways(case) else {
+            continue;
+        };
+        match verdict {
+            ValidationSchemaVerdict::Built => built += 1,
+            ValidationSchemaVerdict::Refused(refusal) => refusals.push(refusal),
+            ValidationSchemaVerdict::RefusedForItsRef => {
+                refused_for_its_ref += 1;
+                continue;
+            }
+            ValidationSchemaVerdict::Differs(difference) => differences.push(difference),
+        }
+        compared += 1;
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences over {compared} definitions:\n{}",
+        differences.len(),
+        differences
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // Enough build, enough are refused and enough declare a `$ref` naming no definition for
+    // the comparison to mean something
+    assert!(built > 2000, "{built} of {compared} built");
+    assert!(
+        refusals.len() > 300,
+        "{} of {compared} refused",
+        refusals.len()
+    );
+    assert!(
+        refused_for_its_ref > 500,
+        "{refused_for_its_ref} refused for a `$ref` naming no definition"
+    );
+    // Every refusal of the builder of a schema that a definition can meet is met both ways.
+    // Those it cannot: a repeated key (a definition names none twice), the document schema's
+    // `$id` (a definition has no such keyword at its root), a key that is not text, a value
+    // JSON cannot hold, and the meta-schema's refusals of the root keys a definition writes
+    // in one fixed form (`type`, the annotations) or does not write (`$id`, `examples`, ...).
+    // Nor any refusal of a pointer other than `#/$defs/<name>`, or of a schema only such a
+    // pointer reaches (a literal, a keyword's value): a definition holds no such `$ref`
+    let never_met: Vec<&str> = [
+        "does not resolve within the document schema",
+        "is not a plain name",
+        "is read beside a property's `$ref`",
+        "is read where the document type parser does not read it",
+        "is read inside `contains`",
+        "lists a name twice",
+        "compiles no `pattern`",
+        "meta-schema refuses the document schema's `required`",
+        "(reached through `$ref`",
+    ]
+    .into_iter()
+    .filter(|met| !refusals.iter().any(|refusal| refusal.contains(met)))
+    .collect();
+    assert!(
+        never_met.is_empty(),
+        "no definition is refused with {never_met:?}"
+    );
+}
+
+/// A `$ref` of a definition names a definition of the contract, `#/$defs/<name>`, and nothing
+/// else. For each other place a schema's `$ref` may point at (a property, a member of a
+/// definition, a literal, an index, a reference, a rule, a map of names), on a property and in a
+/// `contains`, the schema registers or is refused as it is today, and the definition is refused
+/// at registration with its own error at the `$ref`. A `$ref` naming a definition builds both
+/// ways.
+#[test]
+fn should_refuse_a_definition_whose_ref_names_no_definition_of_the_contract() {
+    let platform_version = PlatformVersion::latest();
+    let config = DataContractConfig::default_for_version(platform_version)
+        .expect("expected a default config");
+    let defs = json!({
+        "label": { "type": "string", "maxLength": 10 },
+        "box": {
+            "type": "object",
+            "properties": { "inner": { "type": "string", "maxLength": 10, "position": 0 } },
+            "additionalProperties": false,
+        },
+    });
+    let schema_with = |referring: JsonValue| {
+        let mut post = identifier_property(1);
+        post["refersTo"] = json!({ "type": "identity" });
+        json!({
+            "type": "object",
+            "indices": [{ "name": "byLabel", "properties": [{ "label": "asc" }] }],
+            "propertyConstraints": { "short": { "lessThan": [{ "length": "label" }, 10] } },
+            "properties": {
+                "label": { "type": "string", "maxLength": 63, "position": 0 },
+                "post": post,
+                "title": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "examples": [{ "type": "string", "maxLength": 5 }],
+                    "position": 2,
+                },
+                "kind": {
+                    "type": "object",
+                    "properties": { "a": { "type": "string", "maxLength": 5, "position": 0 } },
+                    "additionalProperties": false,
+                    "const": { "type": "string", "maxLength": 5 },
+                    "enum": [{ "type": "string", "maxLength": 5 }],
+                    "position": 3,
+                },
+                "referring": referring,
+            },
+            "additionalProperties": false,
+        })
+    };
+    let register = |schema: &JsonValue, from_definition: bool| {
+        let schema = Value::from(schema.clone());
+        let schema_defs: BTreeMap<String, Value> = Value::from(defs.clone())
+            .into_btree_string_map()
+            .expect("expected the definitions to be an object");
+        if from_definition {
+            let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+                .expect("expected the schema to read as a definition");
+            let definitions =
+                SchemaDefinitions::try_from_schema_defs(&schema_defs, platform_version)
+                    .expect("expected the definitions to read");
+            DocumentType::try_from_definition(
+                Identifier::new([1; 32]),
+                1,
+                config.version(),
+                "referring",
+                &definition,
+                Some(&definitions),
+                &BTreeMap::new(),
+                &config,
+                true,
+                &mut vec![],
+                platform_version,
+            )
+        } else {
+            DocumentType::try_from_schema(
+                Identifier::new([1; 32]),
+                1,
+                config.version(),
+                "referring",
+                schema,
+                Some(&schema_defs),
+                &BTreeMap::new(),
+                &config,
+                true,
+                &mut vec![],
+                platform_version,
+            )
+        }
+    };
+    let on_a_property = |referred: &str| json!({ "$ref": referred, "position": 4 });
+    let in_a_contains = |referred: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "string", "maxLength": 5 },
+            "contains": { "$ref": referred },
+            "maxItems": 3,
+            "position": 4,
+        })
+    };
+
+    // Whether the schema registers, with the `$ref` on a property and in a `contains`
+    for (referred, registers_on_a_property, registers_in_a_contains) in [
+        ("#/properties/label", true, true),
+        ("#/$defs/box/properties/inner", true, true),
+        ("#/properties/kind/const", true, true),
+        ("#/properties/kind/enum/0", false, true),
+        ("#/properties/title/examples/0", false, true),
+        ("#/indices/0", false, false),
+        ("#/properties/post/refersTo", false, false),
+        ("#/propertyConstraints/short", false, true),
+        ("#/properties", false, false),
+        ("#/$defs", false, true),
+        ("#", false, false),
+    ] {
+        for (placement, referring, registers) in [
+            (
+                "on a property",
+                on_a_property(referred),
+                registers_on_a_property,
+            ),
+            (
+                "in a contains",
+                in_a_contains(referred),
+                registers_in_a_contains,
+            ),
+        ] {
+            let schema = schema_with(referring);
+            let from_schema = register(&schema, false);
+            assert_eq!(
+                from_schema.is_ok(),
+                registers,
+                "{referred} {placement}: {from_schema:?}"
+            );
+            let refusal = register(&schema, true)
+                .expect_err("expected the definition to be refused for its `$ref`");
+            // The depth check reads the written schema before the definition is checked, and
+            // refuses a `$ref` that reaches the property holding it as a cycle, both ways alike
+            let refused_alike_as_a_cycle = refusal.to_string().contains("contains cycles")
+                && from_schema
+                    .as_ref()
+                    .err()
+                    .is_some_and(|from_schema| from_schema.to_string() == refusal.to_string());
+            assert!(
+                refused_for_a_ref_naming_no_definition(&refusal, true) || refused_alike_as_a_cycle,
+                "{referred} {placement}: {refusal}"
+            );
+        }
+    }
+
+    for referred in ["#/$defs/label", "#/$defs/box"] {
+        let schema = schema_with(on_a_property(referred));
+        let from_schema = register(&schema, false);
+        let from_definition = register(&schema, true);
+        assert!(
+            from_schema.is_ok() && from_definition.is_ok(),
+            "{referred}: {from_schema:?} {from_definition:?}"
+        );
+    }
 }
 
 /// A document schema with a value at every keyword that takes one of a few names or codes.

@@ -33,10 +33,32 @@
 //! * the rule language (`property_constraints/typed.rs`): `propertyConstraints`,
 //!   `deleteConstraints`, `retractedWhen` and the conditions of `immutable`.
 //!
-//! Still read from the written-back schema: a property a `$ref` reaches through the literal
-//! of a `const` or an `enum`, which a definition holds as a literal; and, built from that
-//! schema, the depth check of registration and the validator of documents. The document
-//! type also keeps the schema, as one built from a schema does.
+//! A `$ref` of a definition names one of the contract's definitions, `#/$defs/<name>`, and
+//! nothing else. Registration refuses a definition holding any other `$ref`
+//! (`try_from_schema/typed_schema_check`), and the walk of the properties and the builder of
+//! the validator refuse one wherever they meet it, so a property a `$ref` reaches is always
+//! read from the contract's typed definition. A schema may still point a `$ref` anywhere in
+//! its JSON; its definition may not.
+//!
+//! Still read from the written-back schema, with the contract's written-back `$defs`:
+//!
+//! * the walk of the repeated keys and the depth check of registration, which also bill the
+//!   size of the schema (`refuse_a_repeated_doctype_key`,
+//!   `validate_schema_depth_and_account_for_size`);
+//! * the shape the walk of the properties follows: the written property each typed one is
+//!   paired with (`in_position_order`), an object's members, and a `$ref`, resolved in the
+//!   schema for the walk's cycle check before the definition it names is read
+//!   (`insert_values`, `insert_values_nested`);
+//! * the schemas a few checks read through `$ref`s into `$defs`: the key id properties of an
+//!   `encryptedFor` (`validate_encrypted_for_declarations`), the bounds of the property a type
+//!   sums (`apply_summed_value_width` and the summed value bound checks), and the properties a
+//!   rule or a condition of `immutable` reads (`validate_property_constraint_reads`,
+//!   `parse_replace_condition`).
+//!
+//! The validator of documents is built from the definition at registration
+//! (`ValidationSchema::try_from_definition`). The document type keeps the schema, as one built
+//! from a schema does, and a document type loaded without full validation builds its validator
+//! from that schema when a document first needs it.
 //!
 //! Registration checks a definition as a definition (`try_from_schema/typed_schema_check`),
 //! with the rules the schema check makes of the schema it writes back to and an error of its
