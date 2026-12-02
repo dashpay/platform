@@ -462,6 +462,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedPlanChanged { .. }
         | E::ShieldedSpendTooManyNotes { .. }
         | E::ShieldedWithdrawalAmountOutOfRange { .. }
+        | E::WithdrawalAmountOutOfRange { .. }
         | E::NetworkProtocolVersionUnsupported { .. }
         | E::PlatformShieldCapacityExceeded { .. }
         | E::ShieldedBuildError(..)
@@ -491,7 +492,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenConfigurationUnavailable { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
-        | E::ShieldedOperationInProgress => false,
+        | E::ShieldedOperationInProgress
+        | E::MasternodeVotingKeyNotInWallet { .. } => false,
     }
 }
 
