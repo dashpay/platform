@@ -117,6 +117,8 @@ use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::DefinitionName;
+#[cfg(feature = "json-conversion")]
+use crate::serialization::JsonSafeFields;
 use crate::serialization::PlatformDeserializableUntrusted;
 #[cfg(doc)]
 use crate::serialization::PlatformSerializable;
@@ -131,12 +133,10 @@ use platform_serialization_derive::PlatformSerialize;
 use platform_value::Value;
 #[cfg(feature = "json-conversion")]
 use platform_version::version::PlatformVersion;
-#[cfg(feature = "json-conversion")]
-use serde::{Deserialize, Serialize};
-#[cfg(feature = "json-conversion")]
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use v0::property::Property;
-use v0::support::SortedMap;
+use v0::support::{OrderedMap, SortedMap};
 pub use v0::DocumentTypeDefinitionV0;
 
 /// A document type as its author declares it. See the module documentation.
@@ -176,19 +176,31 @@ where
                     "unable to deserialize {name}: {error}"
                 ))
             })?;
+    ensure_read_from_its_own_bytes(&value, data.get(..consumed).unwrap_or_default())?;
+    Ok((value, consumed))
+}
+
+/// Refuses `value` unless `bytes`, the bytes it was decoded from, are the bytes it encodes to
+/// with the platform bincode configuration: the one form of a value [`decode_in_one_form`]
+/// holds a definition to. A format that holds definitions inside its own bytes calls this at
+/// its own boundary, with the bytes it decoded whole.
+pub(crate) fn ensure_read_from_its_own_bytes<T: Encode>(
+    value: &T,
+    bytes: &[u8],
+) -> Result<(), ProtocolError> {
     // Written again, against the bytes it was read from: nothing is sized or kept. What decoded
     // encodes, so the writing fails only where a byte differs
-    let mut read = MatchingBytes {
-        left: data.get(..consumed).unwrap_or_default(),
-    };
-    let same = bincode::encode_into_writer(&value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
+    let mut read = MatchingBytes { left: bytes };
+    let same = bincode::encode_into_writer(value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
         && read.left.is_empty();
-    if !same {
-        return Err(ProtocolError::PlatformDeserializationError(format!(
-            "unable to deserialize {name}: its bytes are not the ones it is written as"
-        )));
+    if same {
+        Ok(())
+    } else {
+        Err(ProtocolError::PlatformDeserializationError(format!(
+            "unable to deserialize {}: its bytes are not the ones it is written as",
+            std::any::type_name::<T>()
+        )))
     }
-    Ok((value, consumed))
 }
 
 /// A writer that takes the bytes it holds, in order, and nothing else.
@@ -237,6 +249,56 @@ impl PlatformDeserializableUntrusted for SchemaDefinitions {
         decode_in_one_form(data)
     }
 }
+
+/// A definition reads from and writes to `serde` as the document schema it declares: its
+/// keywords, without its generation, which only its bytes carry. Reading takes the shape of the
+/// grammar alone, as [`DocumentTypeDefinition::try_from_schema`] does once a schema's
+/// shorthands are expanded, and counts each level of nesting against
+/// [`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH).
+impl Serialize for DocumentTypeDefinition {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            DocumentTypeDefinition::V0(v0) => v0.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DocumentTypeDefinition {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        DocumentTypeDefinitionV0::deserialize(deserializer).map(DocumentTypeDefinition::V0)
+    }
+}
+
+/// The definitions read from and write to `serde` as the `$defs` they declare: a map of names,
+/// each the property schema it names. Reading refuses a name written twice.
+impl Serialize for SchemaDefinitions {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SchemaDefinitions::V0(definitions) => serializer.collect_map(definitions.iter()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaDefinitions {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let definitions: BTreeMap<String, Property> =
+            OrderedMap::<Property>::deserialize(deserializer)?
+                .into_entries()
+                .into_iter()
+                .collect();
+        Ok(SchemaDefinitions::V0(definitions.into()))
+    }
+}
+
+/// Written as the schema it declares, as format version 1 of a contract writes a schema (a
+/// `platform_value::Value`, which this trait admits): its integers are JSON numbers as a
+/// schema's are.
+#[cfg(feature = "json-conversion")]
+impl JsonSafeFields for DocumentTypeDefinition {}
+
+/// Written as the `$defs` it declares, as [`DocumentTypeDefinition`] is.
+#[cfg(feature = "json-conversion")]
+impl JsonSafeFields for SchemaDefinitions {}
 
 /// The error of a schema that does not read as a definition.
 #[cfg(feature = "json-conversion")]

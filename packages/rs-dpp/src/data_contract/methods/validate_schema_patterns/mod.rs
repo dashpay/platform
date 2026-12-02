@@ -1,5 +1,6 @@
 mod v0;
 
+use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::DocumentName;
 use crate::prelude::DataContract;
 use crate::validation::SimpleConsensusValidationResult;
@@ -51,6 +52,56 @@ impl DataContract {
             )),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_schema_patterns".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::validate_schema_patterns`] for a contract whose document types and `$defs` are
+    /// typed definitions: the patterns each definition holds bounded as the schema it declares
+    /// would be, by the same rule, so that a contract is refused from its definitions exactly
+    /// where it is refused from the schemas they declare. A definition says what its schema
+    /// says, keyword for keyword, so the patterns are found in the schema each definition
+    /// writes back to ([`DocumentTypeDefinition::to_schema`]); writing compiles no pattern.
+    ///
+    /// A definition, or the `$defs`, that does not write as a schema (one nested deeper than a
+    /// schema registers) is not counted here: building its document type refuses it before any
+    /// of its patterns is compiled, and what the others hold is bounded without it.
+    pub fn validate_definition_patterns(
+        document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
+        definitions: Option<&SchemaDefinitions>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .methods
+            .validate_schema_patterns
+        {
+            None => Ok(SimpleConsensusValidationResult::new()),
+            Some(0) => {
+                let document_schemas: BTreeMap<DocumentName, Value> = document_definitions
+                    .iter()
+                    .filter_map(|(name, definition)| {
+                        definition
+                            .to_schema(platform_version)
+                            .ok()
+                            .map(|schema| (name.clone(), schema))
+                    })
+                    .collect();
+                let schema_defs = definitions
+                    .and_then(|definitions| definitions.to_schema_defs(platform_version).ok());
+                Ok(Self::validate_schema_patterns_v0(
+                    &document_schemas,
+                    schema_defs.as_ref(),
+                    DefinitionsCount::OncePerDocumentType,
+                    false,
+                    platform_version,
+                ))
+            }
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::validate_definition_patterns".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),

@@ -3,10 +3,14 @@ use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::moderation::document_schema_grants_moderator_abilities;
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::definition::{
+    ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
+};
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::v2::DataContractInSerializationFormatV2;
+use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::v1::DataContractV1;
 use crate::data_contract::{
@@ -33,6 +37,7 @@ use std::fmt;
 pub(in crate::data_contract) mod v0;
 pub(in crate::data_contract) mod v1;
 pub(in crate::data_contract) mod v2;
+pub(in crate::data_contract) mod v3;
 
 pub mod property_names {
     pub const ID: &str = "id";
@@ -42,6 +47,9 @@ pub mod property_names {
 }
 
 pub const CONTRACT_DESERIALIZATION_LIMIT: usize = 15000;
+
+/// The document schemas of a format that holds none.
+static EMPTY_DOCUMENT_SCHEMAS: BTreeMap<DocumentName, Value> = BTreeMap::new();
 
 /// Represents a field mismatch between two `DataContractInSerializationFormat::V1`
 /// variants, or indicates a format version mismatch.
@@ -74,6 +82,10 @@ pub enum DataContractMismatch {
     FormatVersionMismatch,
     /// The two variants are different in V0.
     V0Mismatch,
+    /// The `definitions` fields of two format version 3 contracts are not equal.
+    Definitions,
+    /// The `document_definitions` fields of two format version 3 contracts are not equal.
+    DocumentDefinitions,
 }
 
 impl fmt::Display for DataContractMismatch {
@@ -94,6 +106,8 @@ impl fmt::Display for DataContractMismatch {
                 "Serialization format versions differ (e.g., V0 vs V1)"
             }
             DataContractMismatch::V0Mismatch => "V0 versions differ",
+            DataContractMismatch::Definitions => "Definitions differ",
+            DataContractMismatch::DocumentDefinitions => "Document type definitions differ",
         };
         write!(f, "{}", description)
     }
@@ -121,6 +135,10 @@ pub enum DataContractInSerializationFormat {
     /// The stored format, which only state holds: never carried by a state transition.
     #[cfg_attr(feature = "serde-conversion", serde(rename = "2"))]
     V2(DataContractInSerializationFormatV2),
+    /// The document types and `$defs` as typed definitions, where format version 1 holds JSON
+    /// schemas. No protocol version carries, stores or selects it yet.
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "3"))]
+    V3(DataContractInSerializationFormatV3),
 }
 
 /// The contract of a contract state transition as decoding reads it: the variants of
@@ -173,6 +191,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(v0) => v0.id,
             DataContractInSerializationFormat::V1(v1) => v1.id,
             DataContractInSerializationFormat::V2(v2) => v2.base.id,
+            DataContractInSerializationFormat::V3(v3) => v3.id,
         }
     }
 
@@ -182,14 +201,54 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(v0) => v0.owner_id,
             DataContractInSerializationFormat::V1(v1) => v1.owner_id,
             DataContractInSerializationFormat::V2(v2) => v2.base.owner_id,
+            DataContractInSerializationFormat::V3(v3) => v3.owner_id,
         }
     }
 
+    /// The raw document schemas, by document type name. Empty for format version 3, which
+    /// holds no schemas but the typed definitions of its document types: a caller that may be
+    /// handed one reads them with [`Self::document_definitions`], or names the document types
+    /// with [`Self::document_type_names`].
     pub fn document_schemas(&self) -> &BTreeMap<DocumentName, Value> {
         match self {
             DataContractInSerializationFormat::V0(v0) => &v0.document_schemas,
             DataContractInSerializationFormat::V1(v1) => &v1.document_schemas,
             DataContractInSerializationFormat::V2(v2) => &v2.base.document_schemas,
+            DataContractInSerializationFormat::V3(_) => &EMPTY_DOCUMENT_SCHEMAS,
+        }
+    }
+
+    /// The typed definitions of the document types, by name: `None` for every format but
+    /// version 3, which holds them in place of schemas.
+    pub fn document_definitions(&self) -> Option<&BTreeMap<DocumentName, DocumentTypeDefinition>> {
+        match self {
+            DataContractInSerializationFormat::V0(_)
+            | DataContractInSerializationFormat::V1(_)
+            | DataContractInSerializationFormat::V2(_) => None,
+            DataContractInSerializationFormat::V3(v3) => Some(&v3.document_definitions),
+        }
+    }
+
+    /// The typed `$defs` of a format version 3 contract that declares any. `None` for every
+    /// other format, and for a format version 3 contract without `$defs`: tell the two apart
+    /// with [`Self::document_definitions`].
+    pub fn definitions(&self) -> Option<&SchemaDefinitions> {
+        match self {
+            DataContractInSerializationFormat::V0(_)
+            | DataContractInSerializationFormat::V1(_)
+            | DataContractInSerializationFormat::V2(_) => None,
+            DataContractInSerializationFormat::V3(v3) => v3.definitions.as_ref(),
+        }
+    }
+
+    /// The names of the contract's document types, in order, whichever form the format holds
+    /// them in.
+    pub fn document_type_names(&self) -> Vec<&DocumentName> {
+        match self {
+            DataContractInSerializationFormat::V0(v0) => v0.document_schemas.keys().collect(),
+            DataContractInSerializationFormat::V1(v1) => v1.document_schemas.keys().collect(),
+            DataContractInSerializationFormat::V2(v2) => v2.base.document_schemas.keys().collect(),
+            DataContractInSerializationFormat::V3(v3) => v3.document_definitions.keys().collect(),
         }
     }
 
@@ -197,7 +256,8 @@ impl DataContractInSerializationFormat {
     /// (`moderatorAbilities` deleting documents or changing their fields), read from the raw
     /// schemas: a contract in this format has no parsed document types. Used where a
     /// moderation declaration is validated before the contract is parsed, since a
-    /// declaration that keeps no list is only valid with such a document type.
+    /// declaration that keeps no list is only valid with such a document type. Format version 3
+    /// holds no schemas, so this finds no such document type in it.
     pub fn has_document_type_with_moderator_abilities(&self) -> bool {
         self.document_schemas()
             .values()
@@ -209,7 +269,9 @@ impl DataContractInSerializationFormat {
     /// dropping them all would read every type, the unchanged ones included, by whatever parser
     /// a later version brings. Change its format version 1
     /// ([`Self::into_schema_form`]) and store the contract again, which compiles every type at
-    /// the storing version, or compile the types changed one by one.
+    /// the storing version, or compile the types changed one by one. Refuses format version 3,
+    /// which holds the typed definitions of its document types and no schemas: a caller that
+    /// may be handed one changes [`Self::document_definitions`] instead.
     pub fn document_schemas_mut(
         &mut self,
     ) -> Result<&mut BTreeMap<DocumentName, Value>, ProtocolError> {
@@ -221,14 +283,22 @@ impl DataContractInSerializationFormat {
                  compiled document types would no longer be theirs"
                     .to_string(),
             )),
+            DataContractInSerializationFormat::V3(_) => Err(ProtocolError::NotSupported(
+                "a contract in format version 3 holds the typed definitions of its document \
+                 types, not their schemas: change its document definitions"
+                    .to_string(),
+            )),
         }
     }
 
+    /// The raw `$defs`. `None` for format version 3, which holds its `$defs` as typed
+    /// definitions: a caller that may be handed one reads them with [`Self::definitions`].
     pub fn schema_defs(&self) -> Option<&BTreeMap<DefinitionName, Value>> {
         match self {
             DataContractInSerializationFormat::V0(v0) => v0.schema_defs.as_ref(),
             DataContractInSerializationFormat::V1(v1) => v1.schema_defs.as_ref(),
             DataContractInSerializationFormat::V2(v2) => v2.base.schema_defs.as_ref(),
+            DataContractInSerializationFormat::V3(_) => None,
         }
     }
 
@@ -237,6 +307,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(v0) => v0.version,
             DataContractInSerializationFormat::V1(v1) => v1.version,
             DataContractInSerializationFormat::V2(v2) => v2.base.version,
+            DataContractInSerializationFormat::V3(v3) => v3.version,
         }
     }
 
@@ -246,6 +317,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(v0) => &v0.config,
             DataContractInSerializationFormat::V1(v1) => &v1.config,
             DataContractInSerializationFormat::V2(v2) => &v2.base.config,
+            DataContractInSerializationFormat::V3(v3) => &v3.config,
         }
     }
 
@@ -254,6 +326,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(_) => &EMPTY_GROUPS,
             DataContractInSerializationFormat::V1(v1) => &v1.groups,
             DataContractInSerializationFormat::V2(v2) => &v2.base.groups,
+            DataContractInSerializationFormat::V3(v3) => &v3.groups,
         }
     }
     pub fn tokens(&self) -> &BTreeMap<TokenContractPosition, TokenConfiguration> {
@@ -261,6 +334,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(_) => &EMPTY_TOKENS,
             DataContractInSerializationFormat::V1(v1) => &v1.tokens,
             DataContractInSerializationFormat::V2(v2) => &v2.base.tokens,
+            DataContractInSerializationFormat::V3(v3) => &v3.tokens,
         }
     }
 
@@ -269,6 +343,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(_) => &EMPTY_KEYWORDS,
             DataContractInSerializationFormat::V1(v1) => &v1.keywords,
             DataContractInSerializationFormat::V2(v2) => &v2.base.keywords,
+            DataContractInSerializationFormat::V3(v3) => &v3.keywords,
         }
     }
 
@@ -277,6 +352,7 @@ impl DataContractInSerializationFormat {
             DataContractInSerializationFormat::V0(_) => &None,
             DataContractInSerializationFormat::V1(v1) => &v1.description,
             DataContractInSerializationFormat::V2(v2) => &v2.base.description,
+            DataContractInSerializationFormat::V3(v3) => &v3.description,
         }
     }
 
@@ -338,7 +414,79 @@ impl DataContractInSerializationFormat {
                     None
                 }
             }
+            (
+                DataContractInSerializationFormat::V3(v3_self),
+                DataContractInSerializationFormat::V3(v3_other),
+            ) => {
+                if v3_self.id != v3_other.id {
+                    Some(DataContractMismatch::Id)
+                } else if v3_self.config != v3_other.config {
+                    Some(DataContractMismatch::Config)
+                } else if v3_self.version != v3_other.version {
+                    Some(DataContractMismatch::Version)
+                } else if v3_self.owner_id != v3_other.owner_id {
+                    Some(DataContractMismatch::OwnerId)
+                } else if v3_self.definitions != v3_other.definitions {
+                    Some(DataContractMismatch::Definitions)
+                } else if v3_self.document_definitions != v3_other.document_definitions {
+                    Some(DataContractMismatch::DocumentDefinitions)
+                } else if v3_self.groups != v3_other.groups {
+                    Some(DataContractMismatch::Groups)
+                } else if v3_self.tokens != v3_other.tokens {
+                    Some(DataContractMismatch::Tokens)
+                } else if v3_self.keywords.len() != v3_other.keywords.len()
+                    || v3_self
+                        .keywords
+                        .iter()
+                        .zip(v3_other.keywords.iter())
+                        .any(|(a, b)| a.to_lowercase() != b.to_lowercase())
+                {
+                    Some(DataContractMismatch::Keywords)
+                } else if v3_self.description != v3_other.description {
+                    Some(DataContractMismatch::Description)
+                } else {
+                    None
+                }
+            }
             _ => Some(DataContractMismatch::FormatVersionMismatch),
+        }
+    }
+
+    /// `contract` in format version 3: its document types and `$defs` read from their schemas
+    /// as typed definitions ([`DocumentTypeDefinition::try_from_schema`],
+    /// [`SchemaDefinitions::try_from_schema_defs`]), and its other fields as format version 1
+    /// takes them at `platform_version`, the config lowered to what `platform_version` admits.
+    ///
+    /// Refuses a config `platform_version` does not admit, and a schema that does not read as a
+    /// definition with the [`ProtocolError`] of its reading
+    /// (`DataContractError::InvalidContractStructure`), the document type, or `$defs`, named.
+    /// That is no consensus error: this runs in clients and proof verification, never while a
+    /// block executes. No protocol version selects format version 3:
+    /// `contract_serialization_version` and `contract_storage_serialization_version` never
+    /// name it, and nothing else writes it.
+    #[cfg(feature = "json-conversion")]
+    pub fn try_from_data_contract_with_definitions(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        DataContractInSerializationFormatV3::try_from_data_contract(contract, platform_version)
+            .map(Self::V3)
+    }
+
+    /// Refuses a contract in format version 3 that `bytes`, the bytes it was decoded from, are
+    /// not the bytes of: the platform bincode configuration reads an integer from a longer form
+    /// than the one it writes, and a map of names from entries out of order or named twice,
+    /// which the definitions a format version 3 contract holds are never read from. Every other
+    /// format is passed as decoded, as it always was.
+    pub(in crate::data_contract) fn ensure_one_form(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(), ProtocolError> {
+        match self {
+            DataContractInSerializationFormat::V3(_) => ensure_read_from_its_own_bytes(self, bytes),
+            DataContractInSerializationFormat::V0(_)
+            | DataContractInSerializationFormat::V1(_)
+            | DataContractInSerializationFormat::V2(_) => Ok(()),
         }
     }
 
@@ -416,6 +564,14 @@ impl DataContractInSerializationFormat {
             },
             DataContractInSerializationFormat::V1(v1) => v1,
             DataContractInSerializationFormat::V2(v2) => v2.into(),
+            // No state holds format version 3 yet, so no stored contract reaches here in it
+            DataContractInSerializationFormat::V3(_) => {
+                return Err(ProtocolError::NotSupported(
+                    "a contract in format version 3 is not converted to the format state \
+                     transitions carry"
+                        .to_string(),
+                ))
+            }
         };
         match platform_version
             .dpp

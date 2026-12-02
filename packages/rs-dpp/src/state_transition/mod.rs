@@ -1142,11 +1142,17 @@ fn active_version_range_for_keys_in_creation(
 ///
 /// Format version 2, the stored format, is active at no protocol version, whatever its config:
 /// only state holds it, and decoding a contract transition refuses one carrying it.
+///
+/// Format version 3, which carries typed definitions, is active at no protocol version yet: no
+/// transition carries it. The change that lets transitions carry it opens it from protocol
+/// version 16.
 fn active_version_range_for_contract(
     contract: &DataContractInSerializationFormat,
 ) -> RangeInclusive<ProtocolVersion> {
     match contract {
-        DataContractInSerializationFormat::V2(_) => NO_VERSION,
+        DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V3(_) => {
+            NO_VERSION
+        }
         _ if matches!(contract.config(), DataContractConfig::V2(_)) => 14..=LATEST_VERSION,
         DataContractInSerializationFormat::V0(_) => ALL_VERSIONS,
         DataContractInSerializationFormat::V1(_) => 9..=LATEST_VERSION,

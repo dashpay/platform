@@ -86,9 +86,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
 ///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
-///    typed form of its schema, to the document type its schema builds. Nothing carries a
-///    definition yet: contract create and update still carry schemas and register through
-///    `try_from_schema` 4, so no state transition is validated differently.
+///    typed form of its schema, to the document type its schema builds, and
+///    `create_document_types_from_definitions` 0, which builds every document type of a
+///    contract from its definitions, as serialization format version 3 holds them. Nothing
+///    carries a definition yet: contract create and update still carry schemas and register
+///    through `try_from_schema` 4, so no state transition is validated differently.
 ///
 /// 4. **ML_DSA_65 identity keys**: a key type whose signatures stay secure against a quantum
 ///    computer, the ML-DSA-65 scheme of FIPS 204, exists from this version

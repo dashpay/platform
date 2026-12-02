@@ -348,14 +348,20 @@ fn decode_serialization_format_trusted<C: Config>(
 /// peer, a client, a proof or a host caller. The untrusted entry points never take a
 /// contract in the stored format at its compiled types, which nothing vouches for
 /// ([`untrusted_form`]). Proof verification, whose bytes the proof authenticates, reads
-/// them with `DataContract::try_from_platform_versioned`.
+/// them with `DataContract::try_from_platform_versioned`. A contract in format version 3 is
+/// also held to the one form it encodes to
+/// ([`DataContractInSerializationFormat::ensure_one_form`]).
 fn decode_serialization_format_untrusted<C: Config>(
     data: &[u8],
     config: C,
     what: &str,
 ) -> Result<(DataContractInSerializationFormat, usize), ProtocolError> {
-    bincode::borrow_decode_from_slice_untrusted(data, config)
-        .map_err(|e| PlatformDeserializationError(format!("unable to deserialize {}: {}", what, e)))
+    let (format, consumed): (DataContractInSerializationFormat, usize) =
+        bincode::borrow_decode_from_slice_untrusted(data, config).map_err(|e| {
+            PlatformDeserializationError(format!("unable to deserialize {}: {}", what, e))
+        })?;
+    format.ensure_one_form(data.get(..consumed).unwrap_or_default())?;
+    Ok((format, consumed))
 }
 
 /// The format an untrusted entry point reads `format` as: a contract in the stored format

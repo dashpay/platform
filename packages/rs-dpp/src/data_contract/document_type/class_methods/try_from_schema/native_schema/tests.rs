@@ -2420,6 +2420,127 @@ fn should_read_as_a_typed_definition_every_change_registration_reads() {
     assert!(unread > 20, "{unread}");
 }
 
+/// Why `read`, a definition read from a schema, is not the definition the schema it writes back
+/// to reads as: `None` when it is.
+fn definition_round_trip_difference(
+    read: &DocumentTypeDefinition,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let written = match read.to_schema(platform_version) {
+        Ok(written) => written,
+        Err(error) => return Some(format!("not written: {error}")),
+    };
+    match DocumentTypeDefinition::try_from_schema(&written, platform_version) {
+        Ok(again) if again == *read => None,
+        Ok(_) => Some("written back, and read as another definition".to_string()),
+        Err(error) => Some(format!("written back, and not read again: {error}")),
+    }
+}
+
+/// [`definition_round_trip_difference`] for a contract's `$defs`.
+fn definitions_round_trip_difference(
+    read: &SchemaDefinitions,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let written = match read.to_schema_defs(platform_version) {
+        Ok(written) => written,
+        Err(error) => return Some(format!("`$defs` not written: {error}")),
+    };
+    match SchemaDefinitions::try_from_schema_defs(&written, platform_version) {
+        Ok(again) if again == *read => None,
+        Ok(_) => Some("`$defs` written back, and read as other definitions".to_string()),
+        Err(error) => Some(format!("`$defs` written back, and not read again: {error}")),
+    }
+}
+
+/// A definition read from a schema, written back and read again, is the definition it was: on
+/// the written document types, the corpus and the changes generated on both, wherever a schema
+/// reads as a definition, registered or not. Proof verification relies on it: a contract
+/// stored from definitions keeps the schemas they write back to, and must give the same
+/// definitions back.
+#[test]
+fn should_read_the_definition_a_schema_reads_as_from_the_schema_it_writes_back() {
+    let platform_version = PlatformVersion::latest();
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(17);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..300)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().flat_map(|case| {
+        (0..2)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let (mut read, mut defs_read) = (0, 0);
+    // Each kind of difference once, with how many cases show it and the smallest of them
+    let mut differences: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
+    let mut record = |case: &Case, difference: String| {
+        let size = case.schema.to_string().len()
+            + case.defs.as_ref().map_or(0, |defs| defs.to_string().len());
+        let kind: String = difference.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let example = format!(
+            "{}: {difference}\nschema: {}\n$defs: {}",
+            case.origin,
+            case.schema,
+            case.defs.clone().unwrap_or(JsonValue::Null)
+        );
+        let entry = differences
+            .entry(kind)
+            .or_insert((0, usize::MAX, String::new()));
+        entry.0 += 1;
+        if size < entry.1 {
+            entry.1 = size;
+            entry.2 = example;
+        }
+    };
+    for case in &cases {
+        let schema = Value::from(case.schema.clone());
+        if let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version) {
+            read += 1;
+            if let Some(difference) =
+                definition_round_trip_difference(&definition, platform_version)
+            {
+                record(case, difference);
+            }
+        }
+        if let Some(Some(schema_defs)) = case.schema_defs() {
+            if let Ok(definitions) =
+                SchemaDefinitions::try_from_schema_defs(&schema_defs, platform_version)
+            {
+                defs_read += 1;
+                if let Some(difference) =
+                    definitions_round_trip_difference(&definitions, platform_version)
+                {
+                    record(case, difference);
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} kinds of difference over {read} definitions and {defs_read} `$defs` read of {} \
+         cases:\n{}",
+        differences.len(),
+        cases.len(),
+        differences
+            .values()
+            .map(|(count, _, smallest)| format!("{count} x, the smallest: {smallest}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    // The corpus reads whole, and enough of the generated changes read for the comparison to
+    // mean something
+    // 2,449 definitions and 2,390 `$defs` of 7,218 cases when this was written
+    assert!(read > corpus.len() + written.len() + 500, "{read}");
+    assert!(defs_read > 1000, "{defs_read}");
+}
+
 /// A `contains` and the schema of a system property are the two places registration reads a
 /// schema and passes over the keys it does not know. The definition has no place for them: it
 /// refuses the schema, and so reads less than registration admits there, by intent.

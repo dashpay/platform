@@ -81,6 +81,11 @@ pub struct DocumentTypeClassMethodVersions {
     /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
     /// its schema alone.
     pub try_from_definition: OptionalFeatureVersion,
+    /// Builds the document types of a contract from their typed definitions
+    /// (`DocumentType::create_document_types_from_definitions`), as
+    /// `create_document_types_from_document_schemas` builds them from schemas. `None` where a
+    /// contract's document types are built from its schemas alone.
+    pub create_document_types_from_definitions: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

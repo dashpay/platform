@@ -118,7 +118,8 @@ mod tests {
             let schema_defs = match &mut carried {
                 DataContractInSerializationFormat::V0(v0) => &mut v0.schema_defs,
                 DataContractInSerializationFormat::V1(v1) => &mut v1.schema_defs,
-                DataContractInSerializationFormat::V2(_) => {
+                DataContractInSerializationFormat::V2(_)
+                | DataContractInSerializationFormat::V3(_) => {
                     panic!("expected a transport format")
                 }
             };

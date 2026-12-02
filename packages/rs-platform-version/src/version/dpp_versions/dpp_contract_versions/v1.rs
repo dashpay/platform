@@ -41,6 +41,7 @@ pub const CONTRACT_VERSIONS_V1: DPPContractVersions = DPPContractVersions {
             try_from_schema: 0,
             create_document_types_from_document_schemas: 0,
             try_from_definition: None,
+            create_document_types_from_definitions: None,
         },
         structure_version: 0,
         schema: DocumentTypeSchemaVersions {

@@ -216,6 +216,9 @@ pub(in crate::execution) fn add_ref_dag_document_type(
         DataContractInSerializationFormat::V2(_) => {
             panic!("a state transition never carries the stored contract format")
         }
+        DataContractInSerializationFormat::V3(_) => {
+            panic!("a state transition does not carry typed definitions yet")
+        }
     };
     let defs = schema_defs.get_or_insert_with(BTreeMap::new);
     for i in 0..levels {
