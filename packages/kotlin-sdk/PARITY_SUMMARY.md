@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **62**
+Capabilities tracked: **65**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 41 | 19 | 1 | 1 |
-| Swift | Example app | 7 | 40 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 7 | 1 |
-| Kotlin | Example app | 7 | 35 | 9 | 11 |
+| Swift | SDK | 44 | 19 | 1 | 1 |
+| Swift | Example app | 8 | 42 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 10 | 1 |
+| Kotlin | Example app | 7 | 35 | 12 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 40 |
-| Kotlin | 9 | 18 | 35 |
+| Swift | 2 | 20 | 43 |
+| Kotlin | 9 | 18 | 38 |
 
 ## Capability status
 
@@ -38,6 +38,7 @@ Capabilities tracked: **62**
 | `dashpay.private_contact_request_scan_state` | partial / partial / required | partial / not-applicable / required |
 | `identity.asset_lock_resume` | supported / partial / required | partial / partial / required |
 | `core.compact_filter_rescan` | supported / partial / not_applicable | partial / partial / not_applicable |
+| `dpns.contest_fund_to_join` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
 | `dpns.contested_names_by_identity` | supported / partial / not_applicable | partial / partial / required |
 | `dpns.give_up_name` | supported / partial / required | supported / partial / required |
 | `persistence.sync_fault_latch` | supported / not-applicable / not_applicable | supported / not-applicable / not_applicable |
@@ -70,9 +71,11 @@ Capabilities tracked: **62**
 | `contracts.moderation_writes` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `system.block_and_transition_status_reads` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `voting.masternode_vote_stored_key` | supported / partial / not_applicable | partial / partial / tested |
+| `voting.masternode_vote_wallet_key` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `identity.load_masternode_voting_key` | supported / partial / not_applicable | partial / partial / tested |
 | `identity.load_shared_masternode_for_voting` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `addresses.balance_history` | supported / partial / not_applicable | supported / partial / not_applicable |
+| `addresses.withdraw_amount` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `shielded.shield_from_identity` | supported / partial / required | supported / partial / required |
 | `shielded.identity_top_up_from_pool` | supported / partial / required | supported / partial / required |
 | `shielded.token_purchase_from_pool` | partial / partial / required | partial / partial / required |

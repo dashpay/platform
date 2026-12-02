@@ -23,6 +23,8 @@ use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
@@ -86,6 +88,8 @@ use indexmap::IndexMap;
 
 #[cfg(feature = "validation")]
 use super::native_schema;
+use super::typed_keywords;
+use super::typed_properties;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -494,22 +498,26 @@ struct CoreParseContext<'a> {
     /// [`parse_can_be_deleted_only_when_consumed_keyword`]); generations 1 and 2 always pass
     /// `false`.
     deleted_only_when_consumed: bool,
+    /// The typed definition the document type is built from, when it is built from one: a
+    /// stage that has a typed reader then takes its keyword from it. `None` for a document
+    /// type registered or loaded from its schema, where every stage reads the schema.
+    definition: Option<&'a DocumentTypeDefinitionV0>,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
 
 /// The document-type level switches, each falling back to the contract-level
 /// default when the schema does not override it.
-struct DocumentTypeFlags {
-    documents_keep_history: bool,
-    documents_keep_transfer_history: bool,
-    documents_keep_purchase_history: bool,
-    documents_keep_pricing_history: bool,
-    documents_mutable: bool,
-    documents_can_be_deleted: bool,
-    documents_transferable: Transferable,
-    trade_mode: TradeMode,
-    creation_restriction_mode: CreationRestrictionMode,
+pub(super) struct DocumentTypeFlags {
+    pub(super) documents_keep_history: bool,
+    pub(super) documents_keep_transfer_history: bool,
+    pub(super) documents_keep_purchase_history: bool,
+    pub(super) documents_keep_pricing_history: bool,
+    pub(super) documents_mutable: bool,
+    pub(super) documents_can_be_deleted: bool,
+    pub(super) documents_transferable: Transferable,
+    pub(super) trade_mode: TradeMode,
+    pub(super) creation_restriction_mode: CreationRestrictionMode,
 }
 
 /// The document type's properties, in both the shapes the parse produces.
@@ -550,6 +558,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    definition: Option<&DocumentTypeDefinitionV0>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -569,6 +578,7 @@ pub(super) fn parse_document_type_core(
         full_validation,
         index_only,
         deleted_only_when_consumed,
+        definition,
         generation,
         platform_version,
     };
@@ -922,6 +932,15 @@ fn parse_document_type_flags(
     ctx: &CoreParseContext<'_>,
     schema_map: &[(Value, Value)],
 ) -> Result<DocumentTypeFlags, ProtocolError> {
+    if let Some(definition) = ctx.definition {
+        return typed_keywords::flags(
+            definition,
+            ctx.data_contact_config,
+            ctx.deleted_only_when_consumed,
+            ctx.generation.admit_history,
+        );
+    }
+
     // Do documents of this type keep history? (Overrides contract value)
     let documents_keep_history: bool =
         Value::inner_optional_bool_value(schema_map, DOCUMENTS_KEEP_HISTORY)
@@ -1004,13 +1023,32 @@ fn parse_document_properties(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<ParsedProperties, ProtocolError> {
     // Extract the properties
-    let property_values = Value::inner_optional_index_map::<u64>(
-        schema_map,
-        property_names::PROPERTIES,
-        property_names::POSITION,
-    )
-    .map_err(consensus_or_protocol_value_error)?
-    .unwrap_or_default();
+    // From a definition, the positions it declares: in the order of `property_values`
+    let (property_values, declared_positions): (IndexMap<String, &Value>, Option<Vec<u64>>) =
+        match ctx.definition {
+            Some(definition) => {
+                let ordered = typed_properties::in_position_order(definition, schema_map)?;
+                let mut positions = Vec::with_capacity(ordered.len());
+                let property_values = ordered
+                    .into_iter()
+                    .map(|(name, position, written)| {
+                        positions.push(position);
+                        (name, written)
+                    })
+                    .collect();
+                (property_values, Some(positions))
+            }
+            None => (
+                Value::inner_optional_index_map::<u64>(
+                    schema_map,
+                    property_names::PROPERTIES,
+                    property_names::POSITION,
+                )
+                .map_err(consensus_or_protocol_value_error)?
+                .unwrap_or_default(),
+                None,
+            ),
+        };
 
     #[cfg(feature = "validation")]
     if ctx.full_validation {
@@ -1022,7 +1060,16 @@ fn parse_document_properties(
 
         // We should validate that the positions are continuous
         for (pos, value) in property_values.values().enumerate() {
-            if value.get_integer::<u32>(property_names::POSITION)? != pos as u32 {
+            let declared_position = match declared_positions
+                .as_ref()
+                .and_then(|positions| positions.get(pos))
+            {
+                Some(position) => {
+                    u32::try_from(*position).map_err(|_| platform_value::Error::IntegerSizeError)?
+                }
+                None => value.get_integer::<u32>(property_names::POSITION)?,
+            };
+            if declared_position != pos as u32 {
                 return Err(ConsensusError::BasicError(
                     BasicError::MissingPositionsInDocumentTypePropertiesError(
                         MissingPositionsInDocumentTypePropertiesError::new(
@@ -1041,19 +1088,25 @@ fn parse_document_properties(
     let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
     let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
 
-    let required_fields = Value::inner_recursive_optional_array_of_strings(
-        schema_map,
-        "".to_string(),
-        property_names::PROPERTIES,
-        property_names::REQUIRED,
-    );
+    let required_fields = match ctx.definition {
+        Some(definition) => typed_properties::required_fields(definition),
+        None => Value::inner_recursive_optional_array_of_strings(
+            schema_map,
+            "".to_string(),
+            property_names::PROPERTIES,
+            property_names::REQUIRED,
+        ),
+    };
 
-    let transient_fields = Value::inner_recursive_optional_array_of_strings(
-        schema_map,
-        "".to_string(),
-        property_names::PROPERTIES,
-        property_names::TRANSIENT,
-    );
+    let transient_fields = match ctx.definition {
+        Some(definition) => typed_properties::transient_fields(definition),
+        None => Value::inner_recursive_optional_array_of_strings(
+            schema_map,
+            "".to_string(),
+            property_names::PROPERTIES,
+            property_names::TRANSIENT,
+        ),
+    };
 
     // Based on the property name, determine the type
     for (property_key, property_value) in property_values {
@@ -2128,24 +2181,37 @@ fn parse_paths_and_key_requirements(
             .document_type_versions,
     )?;
 
-    let security_level_requirement = schema
-        .get_optional_integer::<u8>(property_names::SECURITY_LEVEL_REQUIREMENT)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(SecurityLevel::try_from)
-        .transpose()?
-        .unwrap_or(SecurityLevel::HIGH);
+    let security_level_requirement = match ctx.definition {
+        Some(definition) => typed_keywords::security_level_requirement(definition)?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::SECURITY_LEVEL_REQUIREMENT)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(SecurityLevel::try_from)
+            .transpose()?
+            .unwrap_or(SecurityLevel::HIGH),
+    };
 
-    let requires_identity_encryption_bounded_key = schema
-        .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(StorageKeyRequirements::try_from)
-        .transpose()?;
+    let requires_identity_encryption_bounded_key = match ctx.definition {
+        Some(definition) => typed_keywords::bounded_key_requirement(
+            definition.requires_identity_encryption_bounded_key,
+        )?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(StorageKeyRequirements::try_from)
+            .transpose()?,
+    };
 
-    let requires_identity_decryption_bounded_key = schema
-        .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(StorageKeyRequirements::try_from)
-        .transpose()?;
+    let requires_identity_decryption_bounded_key = match ctx.definition {
+        Some(definition) => typed_keywords::bounded_key_requirement(
+            definition.requires_identity_decryption_bounded_key,
+        )?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(StorageKeyRequirements::try_from)
+            .transpose()?,
+    };
 
     Ok(PathsAndKeyRequirements {
         identifier_paths,
@@ -2156,14 +2222,171 @@ fn parse_paths_and_key_requirements(
     })
 }
 
+/// The rules of registration on what one action costs in tokens, `key` naming the action: a
+/// cost in a token of this contract names a position the contract has, and burns the token
+/// when it is not transferable; a cost in a token of another contract does not name this
+/// contract, and is not burnt.
+#[cfg(feature = "validation")]
+fn token_cost_rules(
+    ctx: &CoreParseContext<'_>,
+    key: &str,
+    target_contract_id: Option<Identifier>,
+    token_contract_position: TokenContractPosition,
+    effect: DocumentActionTokenEffect,
+) -> Result<(), ProtocolError> {
+    // contract id is none if we are on our own contract
+    if target_contract_id.is_none()
+        && !ctx
+            .token_configurations
+            .contains_key(&token_contract_position)
+    {
+        return Err(ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::InvalidTokenPositionError(
+                InvalidTokenPositionError::new(
+                    ctx.token_configurations
+                        .last_key_value()
+                        .map(|(position, _)| *position),
+                    token_contract_position,
+                ),
+            ))
+            .into(),
+        ));
+    }
+
+    // A non-transferable token pays only by burning: paying the contract
+    // owner would move it to another identity. Only a format 1 token
+    // configuration can be non-transferable, and the pre-activation gate
+    // refuses that format before protocol version 14, so no earlier version
+    // reaches this refusal.
+    if target_contract_id.is_none()
+        && effect == DocumentActionTokenEffect::TransferTokenToContractOwner
+        && ctx
+            .token_configurations
+            .get(&token_contract_position)
+            .is_some_and(|configuration| !configuration.is_transferable())
+    {
+        return Err(ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::NonTransferableTokenPaymentMustBurnError(
+                NonTransferableTokenPaymentMustBurnError::new(
+                    token_contract_position,
+                    key.to_string(),
+                ),
+            ))
+            .into(),
+        ));
+    }
+
+    // If contractId is present and user tries to burn, bail out:
+    if let Some(target_contract_id) = target_contract_id {
+        if target_contract_id == ctx.data_contract_id {
+            // we are in the same contract, but we set the data contract id
+            return Err(ProtocolError::ConsensusError(
+                ConsensusError::BasicError(
+                    BasicError::RedundantDocumentPaidForByTokenWithContractId(
+                        RedundantDocumentPaidForByTokenWithContractId::new(target_contract_id),
+                    ),
+                )
+                .into(),
+            ));
+        }
+        if effect == DocumentActionTokenEffect::BurnToken {
+            return Err(ProtocolError::ConsensusError(
+                ConsensusError::BasicError(
+                    BasicError::TokenPaymentByBurningOnlyAllowedOnInternalTokenError(
+                        TokenPaymentByBurningOnlyAllowedOnInternalTokenError::new(
+                            target_contract_id,
+                            token_contract_position,
+                            key.to_string(),
+                        ),
+                    ),
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `tokenCost` read from a typed definition, held under full validation to the rules
+/// [`parse_token_costs`] holds a schema's to ([`token_cost_rules`]), action by action in the
+/// order it reads them.
+#[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+fn token_costs_from_definition(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+) -> Result<TokenCosts, ProtocolError> {
+    let cost = |declared: Option<&definition_abilities::TokenCost>,
+                key: &str|
+     -> Result<Option<DocumentActionTokenCost>, ProtocolError> {
+        let Some(declared) = declared else {
+            return Ok(None);
+        };
+        let target_contract_id = declared
+            .contract_id
+            .map(|contract_id| Identifier::new(contract_id.0));
+        // The error the reader of a schema gives for a position past a token position's
+        let token_contract_position = TokenContractPosition::try_from(declared.token_position)
+            .map_err(|_| platform_value::Error::IntegerSizeError)?;
+        let effect = declared
+            .effect
+            .map(|effect| u64::from(effect.code()).try_into())
+            .transpose()?
+            .unwrap_or(DocumentActionTokenEffect::TransferTokenToContractOwner);
+
+        #[cfg(feature = "validation")]
+        if ctx.full_validation {
+            token_cost_rules(
+                ctx,
+                key,
+                target_contract_id,
+                token_contract_position,
+                effect,
+            )?;
+        }
+
+        let gas_fees_paid_by = declared
+            .gas_fees_paid_by
+            .map(|paid_by| u64::from(paid_by.code()).try_into())
+            .transpose()?
+            .unwrap_or(GasFeesPaidBy::DocumentOwner);
+
+        Ok(Some(DocumentActionTokenCost {
+            contract_id: target_contract_id,
+            token_contract_position,
+            token_amount: declared.amount,
+            effect,
+            gas_fees_paid_by,
+            optional: declared.optional.unwrap_or_default(),
+        }))
+    };
+    let costs = definition.token_cost.as_ref();
+    Ok(TokenCostsV0 {
+        create: cost(costs.and_then(|costs| costs.create.as_ref()), "create")?,
+        replace: cost(costs.and_then(|costs| costs.replace.as_ref()), "replace")?,
+        delete: cost(costs.and_then(|costs| costs.delete.as_ref()), "delete")?,
+        transfer: cost(costs.and_then(|costs| costs.transfer.as_ref()), "transfer")?,
+        update_price: cost(
+            costs.and_then(|costs| costs.update_price.as_ref()),
+            "update_price",
+        )?,
+        purchase: cost(costs.and_then(|costs| costs.purchase.as_ref()), "purchase")?,
+    }
+    .into())
+}
+
 /// The token costs attached to each document action.
 ///
 /// `ctx` is only read by the validation-gated checks on those costs.
+#[rustfmt::skip]
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_token_costs(
     ctx: &CoreParseContext<'_>,
     schema: &Value,
 ) -> Result<TokenCosts, ProtocolError> {
+    if let Some(definition) = ctx.definition {
+        return token_costs_from_definition(ctx, definition);
+    }
+
     let token_costs_value = schema.get_optional_value(property_names::TOKEN_COST)?;
 
     let extract_cost = |key: &str| -> Result<Option<DocumentActionTokenCost>, ProtocolError> {
@@ -2197,72 +2420,13 @@ fn parse_token_costs(
 
                     #[cfg(feature = "validation")]
                     if ctx.full_validation {
-                        // contract id is none if we are on our own contract
-                        if target_contract_id.is_none() && !ctx.token_configurations.contains_key(&token_contract_position) {
-                            return Err(ProtocolError::ConsensusError(
-                                ConsensusError::BasicError(
-                                    BasicError::InvalidTokenPositionError(
-                                        InvalidTokenPositionError::new(
-                                            ctx.token_configurations.last_key_value().map(|(position, _)| *position),
-                                            token_contract_position,
-                                        ),
-                                    ),
-                                )
-                                    .into(),
-                            ));
-                        }
-
-                        // A non-transferable token pays only by burning: paying the contract
-                        // owner would move it to another identity. Only a format 1 token
-                        // configuration can be non-transferable, and the pre-activation gate
-                        // refuses that format before protocol version 14, so no earlier version
-                        // reaches this refusal.
-                        if target_contract_id.is_none()
-                            && effect == DocumentActionTokenEffect::TransferTokenToContractOwner
-                            && ctx
-                                .token_configurations
-                                .get(&token_contract_position)
-                                .is_some_and(|configuration| !configuration.is_transferable())
-                        {
-                            return Err(ProtocolError::ConsensusError(
-                                ConsensusError::BasicError(
-                                    BasicError::NonTransferableTokenPaymentMustBurnError(
-                                        NonTransferableTokenPaymentMustBurnError::new(
-                                            token_contract_position,
-                                            key.to_string(),
-                                        ),
-                                    ),
-                                )
-                                    .into(),
-                            ));
-                        }
-
-                        // If contractId is present and user tries to burn, bail out:
-                        if let Some(target_contract_id) = target_contract_id {
-                            if target_contract_id == ctx.data_contract_id {
-                                // we are in the same contract, but we set the data contract id
-                                return Err(ProtocolError::ConsensusError(
-                                    ConsensusError::BasicError(
-                                        BasicError::RedundantDocumentPaidForByTokenWithContractId(RedundantDocumentPaidForByTokenWithContractId::new(target_contract_id))
-                                    )
-                                        .into(),
-                                ));
-                            }
-                            if effect == DocumentActionTokenEffect::BurnToken {
-                                return Err(ProtocolError::ConsensusError(
-                                    ConsensusError::BasicError(
-                                        BasicError::TokenPaymentByBurningOnlyAllowedOnInternalTokenError(
-                                            TokenPaymentByBurningOnlyAllowedOnInternalTokenError::new(
-                                                target_contract_id,
-                                                token_contract_position,
-                                                key.to_string(),
-                                            ),
-                                        ),
-                                    )
-                                        .into(),
-                                ));
-                            }
-                        }
+                        token_cost_rules(
+                            ctx,
+                            key,
+                            target_contract_id,
+                            token_contract_position,
+                            effect,
+                        )?;
                     }
 
                     // Extract an optional string and map it to the enum, defaulting if missing or unrecognized.
@@ -2328,15 +2492,14 @@ pub(super) fn parse_doctype_aggregate_keywords(
     // and the rule that follows from it.
     let schema_map_opt = schema.to_map().ok();
 
-    let documents_countable = schema_map_opt
+    let documents_countable_opt = schema_map_opt
         .as_ref()
         .and_then(|schema_map| {
             Value::inner_optional_bool_value(schema_map, DOCUMENTS_COUNTABLE)
                 .map_err(consensus_or_protocol_value_error)
                 .transpose()
         })
-        .transpose()?
-        .unwrap_or(false);
+        .transpose()?;
 
     // Keep the raw `Option<bool>` so the averageable desugar below
     // can distinguish "field absent (default false)" from
@@ -2351,7 +2514,6 @@ pub(super) fn parse_doctype_aggregate_keywords(
                 .transpose()
         })
         .transpose()?;
-    let range_countable = range_countable_opt.unwrap_or(false);
 
     // `documentsSummable` names the integer property whose values are
     // summed across all documents of this type. When set, the primary
@@ -2394,7 +2556,6 @@ pub(super) fn parse_doctype_aggregate_keywords(
                 .transpose()
         })
         .transpose()?;
-    let range_summable = range_summable_opt.unwrap_or(false);
 
     // `documentsAverageable` is syntactic sugar for
     // `documentsCountable: true` + `documentsSummable: "<prop>"`.
@@ -2436,6 +2597,55 @@ pub(super) fn parse_doctype_aggregate_keywords(
         .transpose()?
         .unwrap_or(false);
 
+    desugar_doctype_aggregates(
+        DeclaredDoctypeAggregates {
+            documents_countable: documents_countable_opt,
+            range_countable: range_countable_opt,
+            documents_summable,
+            range_summable: range_summable_opt,
+            documents_averageable,
+            range_averageable,
+        },
+        name,
+    )
+}
+
+/// The doctype-level aggregate keywords as a document type declares them, each read and none
+/// yet weighed against another: what [`parse_doctype_aggregate_keywords`] reads off a schema,
+/// and what a typed definition holds in its fields.
+pub(super) struct DeclaredDoctypeAggregates {
+    /// `documentsCountable`, `None` when left out.
+    pub(super) documents_countable: Option<bool>,
+    /// `rangeCountable`, `None` when left out.
+    pub(super) range_countable: Option<bool>,
+    /// `documentsSummable`.
+    pub(super) documents_summable: Option<String>,
+    /// `rangeSummable`, `None` when left out.
+    pub(super) range_summable: Option<bool>,
+    /// `documentsAverageable`.
+    pub(super) documents_averageable: Option<String>,
+    /// `rangeAverageable`, `false` when left out.
+    pub(super) range_averageable: bool,
+}
+
+/// Desugars the `documentsAverageable` and `rangeAverageable` shorthands into the count and
+/// sum flags they stand for, and refuses the declarations that contradict one another.
+pub(super) fn desugar_doctype_aggregates(
+    declared: DeclaredDoctypeAggregates,
+    name: &str,
+) -> Result<DoctypeAggregates, ProtocolError> {
+    let DeclaredDoctypeAggregates {
+        documents_countable: documents_countable_opt,
+        range_countable: range_countable_opt,
+        documents_summable,
+        range_summable: range_summable_opt,
+        documents_averageable,
+        range_averageable,
+    } = declared;
+    let documents_countable = documents_countable_opt.unwrap_or(false);
+    let range_countable = range_countable_opt.unwrap_or(false);
+    let range_summable = range_summable_opt.unwrap_or(false);
+
     // Desugar averageable into count + sum flags. Conflict rules
     // mirror the per-index dispatch: if both `averageable` and
     // `documentsSummable` are set, the property names must match;
@@ -2460,24 +2670,17 @@ pub(super) fn parse_doctype_aggregate_keywords(
             }
             // averageable implies countable; explicit
             // `documentsCountable: false` alongside is a contradiction.
-            if let Some(schema_map) = schema_map_opt.as_ref() {
-                if let Some(explicit_countable) =
-                    Value::inner_optional_bool_value(schema_map, DOCUMENTS_COUNTABLE)
-                        .map_err(consensus_or_protocol_value_error)?
-                {
-                    if !explicit_countable {
-                        return Err(ProtocolError::DataContractError(
-                            DataContractError::InvalidContractStructure(format!(
-                                "documentsAverageable=\"{}\" on document type \"{}\" \
-                                 implies documentsCountable: true, but the schema \
-                                 explicitly sets documentsCountable: false. Remove the \
-                                 explicit false (or drop documentsAverageable in favor \
-                                 of just documentsSummable).",
-                                avg_prop, name,
-                            )),
-                        ));
-                    }
-                }
+            if documents_countable_opt == Some(false) {
+                return Err(ProtocolError::DataContractError(
+                    DataContractError::InvalidContractStructure(format!(
+                        "documentsAverageable=\"{}\" on document type \"{}\" \
+                         implies documentsCountable: true, but the schema \
+                         explicitly sets documentsCountable: false. Remove the \
+                         explicit false (or drop documentsAverageable in favor \
+                         of just documentsSummable).",
+                        avg_prop, name,
+                    )),
+                ));
             }
             // When `rangeAverageable: true` is set, BOTH range axes
             // are promoted. Reject explicit-`false` contradictions
@@ -2918,25 +3121,20 @@ pub(super) fn parse_moderator_abilities_keyword(
                 )));
             }
             let leader = Value::inner_optional_bool_value(settled_map, delete_settled::LEADER)
-                .map_err(consensus_or_protocol_value_error)?
-                .unwrap_or(false);
+                .map_err(consensus_or_protocol_value_error)?;
             let approvals =
                 Value::inner_optional_integer_value::<u16>(settled_map, delete_settled::APPROVALS)
-                    .map_err(consensus_or_protocol_value_error)?
-                    .unwrap_or(1);
+                    .map_err(consensus_or_protocol_value_error)?;
             let approvers_predate_document = Value::inner_optional_bool_value(
                 settled_map,
                 delete_settled::APPROVERS_PREDATE_DOCUMENT,
             )
-            .map_err(consensus_or_protocol_value_error)?
-            // On by default only where it protects something: a rule one approval meets, the
-            // leader meets alone, so the members it adds give it nothing.
-            .unwrap_or(approvals > 1);
-            Some(SettledDeletionRule {
+            .map_err(consensus_or_protocol_value_error)?;
+            Some(settled_deletion_rule(
                 leader,
                 approvals,
                 approvers_predate_document,
-            })
+            ))
         }
     };
     let delete_keeps_fields = match Value::get_optional_from_map(abilities_map, DELETE_KEEPS_FIELDS)
@@ -3000,6 +3198,23 @@ pub(super) fn parse_moderator_abilities_keyword(
         delete_keeps_fields,
         change_fields,
     })
+}
+
+/// The rule of a `deleteSettled` from what it declares, each left out where `None`: the
+/// leader's approval is not asked for, one approval is, and the approvers must predate the
+/// document only where that protects something. A rule one approval meets, the leader meets
+/// alone, so the members it adds give it nothing: it is on by default from two approvals.
+pub(super) fn settled_deletion_rule(
+    leader: Option<bool>,
+    approvals: Option<u16>,
+    approvers_predate_document: Option<bool>,
+) -> SettledDeletionRule {
+    let approvals = approvals.unwrap_or(1);
+    SettledDeletionRule {
+        leader: leader.unwrap_or(false),
+        approvals,
+        approvers_predate_document: approvers_predate_document.unwrap_or(approvals > 1),
+    }
 }
 
 /// Applies the `moderatorAbilities` object and checks what each of its keys
@@ -3656,6 +3871,7 @@ pub(super) fn apply_documents_ttl(
 /// core parse ([`parse_private_document_keyword`]).
 pub(super) fn declares_private_document(
     schema: &Value,
+    definition: Option<&DocumentTypeDefinitionV0>,
     name: &str,
     platform_version: &PlatformVersion,
 ) -> Result<bool, ProtocolError> {
@@ -3667,7 +3883,10 @@ pub(super) fn declares_private_document(
         .parse_private_document
     {
         None => Ok(false),
-        Some(0) => declares_private_document_v0(schema, name),
+        Some(0) => match definition {
+            Some(definition) => typed_keywords::declares_private_document_v0(definition, name),
+            None => declares_private_document_v0(schema, name),
+        },
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::parse_private_document".to_string(),
             known_versions: vec![0],
