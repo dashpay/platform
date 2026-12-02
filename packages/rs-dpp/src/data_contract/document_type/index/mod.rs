@@ -1,3 +1,7 @@
+use crate::data_contract::document_type::definition::v0::index::{
+    Countable as DefinedCountable, CountableMode as DefinedCountableMode, Index as DefinedIndex,
+    Ranked as DefinedRanked, SkipIfAbsent as DefinedSkipIfAbsent, SortOrder as DefinedSortOrder,
+};
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
@@ -642,6 +646,15 @@ fn parse_ranked_at_levels(
         "{keyword}'s object form requires an `at` field naming the index property (or \
          properties) whose levels carry the ranking"
     )))?;
+    checked_ranked_at_levels(keyword, at_levels).map(Some)
+}
+
+/// The levels the object form of a ranked keyword names, refused when it names none or names
+/// one by an empty string.
+fn checked_ranked_at_levels(
+    keyword: &str,
+    at_levels: Vec<String>,
+) -> Result<Vec<String>, DataContractError> {
     if at_levels.is_empty() {
         return Err(DataContractError::InvalidContractStructure(format!(
             "{keyword}.at must name at least one property; an empty array names nothing"
@@ -652,7 +665,40 @@ fn parse_ranked_at_levels(
             "{keyword}.at must name a property; an empty string names nothing"
         )));
     }
-    Ok(Some(at_levels))
+    Ok(at_levels)
+}
+
+/// The refusal of a contested index resolved by a masternode vote without locking, in a grammar
+/// that does not admit that resolution.
+fn no_locking_resolution_not_admitted() -> DataContractError {
+    DataContractError::InvalidContractStructure(
+        "contested index resolution 1 (masternode vote without locking) requires document type schema generation 3 (protocol version 14)"
+            .to_string(),
+    )
+}
+
+/// The components of a `terminal`, refused when it names none, names one by an empty string
+/// or names one twice.
+fn checked_terminal(components: Vec<String>) -> Result<Vec<String>, DataContractError> {
+    if components.is_empty() {
+        return Err(DataContractError::InvalidContractStructure(
+            "terminal must name at least one property".to_string(),
+        ));
+    }
+    if components.iter().any(|component| component.is_empty()) {
+        return Err(DataContractError::InvalidContractStructure(
+            "terminal must name a property; an empty string names nothing".to_string(),
+        ));
+    }
+    for (position, component) in components.iter().enumerate() {
+        if components[..position].contains(component) {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "terminal lists property \"{}\" twice",
+                component
+            )));
+        }
+    }
+    Ok(components)
 }
 
 /// Resolves the levels a ranking keyword's `at` names against the index's
@@ -694,6 +740,38 @@ fn resolve_ranked_at_levels(
         ranks_terminal,
         at_positions.into_iter().map(|(_, at)| at).collect(),
     ))
+}
+
+/// The keywords of an index as they are read, each on its own and none yet weighed against
+/// another: what [`Index::parse_value_map`] reads off a schema, in the order the schema writes
+/// its keys, and what a typed definition holds in its fields. [`Index::from_declared`] makes
+/// the index of it.
+struct DeclaredIndex {
+    unique: bool,
+    null_searchable: bool,
+    name: Option<String>,
+    contested_index: Option<ContestedIndexInformation>,
+    index_properties: Vec<IndexProperty>,
+    countable: IndexCountability,
+    countable_was_explicit: bool,
+    range_countable: bool,
+    range_countable_was_explicit: bool,
+    summable: Option<String>,
+    range_summable: bool,
+    range_summable_was_explicit: bool,
+    averageable: Option<String>,
+    range_averageable: bool,
+    ranked_countable: Ranking,
+    ranked_summable: Ranking,
+    ranked_averageable: Ranking,
+    time_range: Option<TimeRangeTransform>,
+    integer_range: Option<IntegerRangeTransform>,
+    terminal: Option<Vec<String>>,
+    preallocated: bool,
+    outlives_delete: bool,
+    skip_if_absent: bool,
+    skip_if_absent_properties: Vec<String>,
+    summable_off_count_index: Option<String>,
 }
 
 /// One ranking keyword's declaration: its boolean form, or the levels its
@@ -2188,6 +2266,251 @@ impl Index {
 
     /// The index grammar, reading a contested index's `resolution` with
     /// `read_contested_resolution`.
+    /// The index a typed definition declares, in the grammar `admissions` admits and with a
+    /// contested index's `resolution` read as the platform version's tables say: what
+    /// [`Self::try_from_value_map_for_platform_version`] makes of the index's schema.
+    pub(crate) fn try_from_definition_for_platform_version(
+        index: &DefinedIndex,
+        admissions: IndexGrammarAdmissions,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let read_contested_resolution =
+            ContestedIndexResolution::schema_value_reader(platform_version)?;
+        let range_countable_implies_countable = admissions.range_countable_implies_countable;
+        Self::declared_from_definition(index, admissions, read_contested_resolution)
+            .and_then(|declared| Self::from_declared(declared, range_countable_implies_countable))
+            .map_err(consensus_or_protocol_data_contract_error)
+    }
+
+    /// The keywords of an index a typed definition declares, read in the order the definition
+    /// holds them, which is the order of the keys of the schema it writes back: each keyword
+    /// as [`Self::parse_value_map`] reads it off that schema, held to the rules that reader
+    /// holds a keyword to on its own. A keyword the grammar does not admit is refused as an
+    /// unexpected one, as there.
+    fn declared_from_definition(
+        index: &DefinedIndex,
+        admissions: IndexGrammarAdmissions,
+        read_contested_resolution: ContestedResolutionReader,
+    ) -> Result<DeclaredIndex, DataContractError> {
+        let IndexGrammarAdmissions {
+            ranked: ranked_aggregates_allowed,
+            time_range: time_range_allowed,
+            integer_range: integer_range_allowed,
+            terminal: terminal_allowed,
+            preallocated: preallocated_allowed,
+            outlives_delete: outlives_delete_allowed,
+            skip_if_absent: skip_if_absent_allowed,
+            summable_off_count_index: summable_off_count_index_allowed,
+            range_countable_implies_countable: _,
+            no_locking_resolution: no_locking_resolution_allowed,
+        } = admissions;
+        let admitted = |allowed: bool| {
+            if allowed {
+                Ok(())
+            } else {
+                Err(DataContractError::ValueWrongType(
+                    "unexpected property name".to_string(),
+                ))
+            }
+        };
+        let aggregated = |keyword: &str, property: &str| {
+            if property.is_empty() {
+                Err(DataContractError::ValueWrongType(format!(
+                    "{keyword} value must be a non-empty string naming an integer property, or \
+                     null"
+                )))
+            } else {
+                Ok(Some(property.to_string()))
+            }
+        };
+        let ranking = |keyword: &str, ranked: &DefinedRanked| match ranked {
+            DefinedRanked::Flag(flag) => Ok(Ranking::Flag(*flag)),
+            DefinedRanked::At(at) => {
+                checked_ranked_at_levels(keyword, at.at.as_slice().to_vec()).map(Ranking::At)
+            }
+        };
+
+        let mut declared = DeclaredIndex {
+            unique: false,
+            null_searchable: true,
+            name: Some(index.name.clone()),
+            contested_index: None,
+            index_properties: Vec::new(),
+            countable: IndexCountability::NotCountable,
+            countable_was_explicit: false,
+            range_countable: false,
+            range_countable_was_explicit: false,
+            summable: None,
+            range_summable: false,
+            range_summable_was_explicit: false,
+            averageable: None,
+            range_averageable: false,
+            ranked_countable: Ranking::Flag(false),
+            ranked_summable: Ranking::Flag(false),
+            ranked_averageable: Ranking::Flag(false),
+            time_range: None,
+            integer_range: None,
+            terminal: None,
+            preallocated: false,
+            outlives_delete: false,
+            skip_if_absent: false,
+            skip_if_absent_properties: Vec::new(),
+            summable_off_count_index: None,
+        };
+
+        if let Some(properties) = &index.properties {
+            declared.index_properties = properties
+                .iter()
+                .map(|property| IndexProperty {
+                    name: property.name.clone(),
+                    ascending: match property.value {
+                        DefinedSortOrder::Asc => true,
+                    },
+                })
+                .collect();
+        }
+        if let Some(unique) = index.unique {
+            declared.unique = unique;
+        }
+        if let Some(null_searchable) = index.null_searchable {
+            declared.null_searchable = null_searchable;
+        }
+        if let Some(contested) = &index.contested {
+            let mut contested_index_information = ContestedIndexInformation {
+                resolution: read_contested_resolution(contested.resolution.code())
+                    .map_err(|e: ProtocolError| DataContractError::ValueWrongType(e.to_string()))?,
+                ..Default::default()
+            };
+            if contested_index_information.resolution
+                == ContestedIndexResolution::MasternodeVoteNoLocking
+                && !no_locking_resolution_allowed
+            {
+                return Err(no_locking_resolution_not_admitted());
+            }
+            for field_match in contested.field_matches.iter().flatten() {
+                #[cfg(feature = "validation")]
+                Regex::new(&field_match.regex_pattern)
+                    .map_err(|e| RegexError(format!("invalid field match regex: {}", e)))?;
+                contested_index_information.field_matches.insert(
+                    field_match.field.clone(),
+                    ContestedIndexFieldMatch::Regex(LazyRegex::new(
+                        field_match.regex_pattern.clone(),
+                    )),
+                );
+            }
+            declared.contested_index = Some(contested_index_information);
+        }
+        if let Some(countable) = &index.countable {
+            declared.countable_was_explicit = true;
+            declared.countable = match countable {
+                DefinedCountable::Flag(true) => IndexCountability::Countable,
+                DefinedCountable::Flag(false) => IndexCountability::NotCountable,
+                DefinedCountable::Mode(DefinedCountableMode::NotCountable) => {
+                    IndexCountability::NotCountable
+                }
+                DefinedCountable::Mode(DefinedCountableMode::Countable) => {
+                    IndexCountability::Countable
+                }
+                DefinedCountable::Mode(DefinedCountableMode::CountableAllowingOffset) => {
+                    IndexCountability::CountableAllowingOffset
+                }
+            };
+        }
+        if let Some(range_countable) = index.range_countable {
+            declared.range_countable_was_explicit = true;
+            declared.range_countable = range_countable;
+        }
+        if let Some(summable) = &index.summable {
+            declared.summable = aggregated("summable", summable)?;
+        }
+        if let Some(range_summable) = index.range_summable {
+            declared.range_summable_was_explicit = true;
+            declared.range_summable = range_summable;
+        }
+        if let Some(averageable) = &index.averageable {
+            declared.averageable = aggregated("averageable", averageable)?;
+        }
+        if let Some(range_averageable) = index.range_averageable {
+            declared.range_averageable = range_averageable;
+        }
+        if let Some(ranked) = &index.ranked_countable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_countable = ranking(RANKED_COUNTABLE, ranked)?;
+        }
+        if let Some(ranked) = &index.ranked_summable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_summable = ranking(RANKED_SUMMABLE, ranked)?;
+        }
+        if let Some(ranked) = &index.ranked_averageable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_averageable = ranking(RANKED_AVERAGEABLE, ranked)?;
+        }
+        if let Some(time_range) = &index.time_range {
+            admitted(time_range_allowed)?;
+            declared.time_range = Some(TimeRangeTransform {
+                source: time_range.on.clone(),
+                range_seconds: time_range.range,
+                step_seconds: time_range.step,
+                phase_seconds: time_range.phase.unwrap_or(0),
+                ttl_seconds: time_range.ttl,
+            });
+        }
+        if let Some(integer_range) = &index.integer_range {
+            admitted(integer_range_allowed)?;
+            declared.integer_range = Some(IntegerRangeTransform {
+                source: integer_range.on.clone(),
+                range: integer_range.range,
+                step: integer_range.step,
+                phase: integer_range.phase.unwrap_or(0),
+                key_type: IntegerRangeKeyType::default(),
+            });
+        }
+        if let Some(terminal) = &index.terminal {
+            admitted(terminal_allowed)?;
+            declared.terminal = Some(checked_terminal(terminal.as_slice().to_vec())?);
+        }
+        if let Some(preallocated) = index.preallocated {
+            admitted(preallocated_allowed)?;
+            declared.preallocated = preallocated;
+        }
+        if let Some(outlives_delete) = index.outlives_delete {
+            admitted(outlives_delete_allowed)?;
+            declared.outlives_delete = outlives_delete;
+        }
+        match &index.skip_if_absent {
+            None => {}
+            Some(skip_if_absent) => {
+                admitted(skip_if_absent_allowed)?;
+                match skip_if_absent {
+                    DefinedSkipIfAbsent::Flag(flag) => {
+                        declared.skip_if_absent = *flag;
+                    }
+                    DefinedSkipIfAbsent::Properties(names) => {
+                        if names.is_empty() {
+                            return Err(DataContractError::InvalidContractStructure(
+                                "skipIfAbsent must name at least one property, or be a boolean"
+                                    .to_string(),
+                            ));
+                        }
+                        declared.skip_if_absent = true;
+                        declared.skip_if_absent_properties = names.clone();
+                    }
+                }
+            }
+        }
+        if let Some(source) = &index.summable_off_count_index {
+            admitted(summable_off_count_index_allowed)?;
+            if source.is_empty() {
+                return Err(DataContractError::InvalidContractStructure(
+                    "summableOffCountIndex must name an index; an empty string names nothing"
+                        .to_string(),
+                ));
+            }
+            declared.summable_off_count_index = Some(source.clone());
+        }
+        Ok(declared)
+    }
+
     fn parse_value_map(
         index_type_value_map: &[(Value, Value)],
         admissions: IndexGrammarAdmissions,
@@ -2382,9 +2705,7 @@ impl Index {
                                     == ContestedIndexResolution::MasternodeVoteNoLocking
                                     && !no_locking_resolution_allowed
                                 {
-                                    return Err(DataContractError::InvalidContractStructure(
-                                        "contested index resolution 1 (masternode vote without locking) requires document type schema generation 3 (protocol version 14)".to_string(),
-                                    ));
+                                    return Err(no_locking_resolution_not_admitted());
                                 }
                             }
                             "description" => {}
@@ -2740,25 +3061,7 @@ impl Index {
                             ))
                         }
                     };
-                    if components.is_empty() {
-                        return Err(DataContractError::InvalidContractStructure(
-                            "terminal must name at least one property".to_string(),
-                        ));
-                    }
-                    if components.iter().any(|component| component.is_empty()) {
-                        return Err(DataContractError::InvalidContractStructure(
-                            "terminal must name a property; an empty string names nothing"
-                                .to_string(),
-                        ));
-                    }
-                    for (position, component) in components.iter().enumerate() {
-                        if components[..position].contains(component) {
-                            return Err(DataContractError::InvalidContractStructure(format!(
-                                "terminal lists property \"{}\" twice",
-                                component
-                            )));
-                        }
-                    }
+                    let components = checked_terminal(components)?;
                     terminal = Some(components);
                 }
                 // `preallocated` is guarded the same way as `terminal` above:
@@ -2878,6 +3181,73 @@ impl Index {
                 }
             }
         }
+
+        Self::from_declared(
+            DeclaredIndex {
+                unique,
+                null_searchable,
+                name,
+                contested_index,
+                index_properties,
+                countable,
+                countable_was_explicit,
+                range_countable,
+                range_countable_was_explicit,
+                summable,
+                range_summable,
+                range_summable_was_explicit,
+                averageable,
+                range_averageable,
+                ranked_countable,
+                ranked_summable,
+                ranked_averageable,
+                time_range,
+                integer_range,
+                terminal,
+                preallocated,
+                outlives_delete,
+                skip_if_absent,
+                skip_if_absent_properties,
+                summable_off_count_index,
+            },
+            range_countable_implies_countable,
+        )
+    }
+
+    /// The index a document type declares, from its keywords as they were read
+    /// ([`DeclaredIndex`]): the rules on which of them go together, and the desugaring of the
+    /// shorthands among them. Reads nothing more of the declaration.
+    fn from_declared(
+        declared: DeclaredIndex,
+        range_countable_implies_countable: bool,
+    ) -> Result<Self, DataContractError> {
+        let DeclaredIndex {
+            unique,
+            null_searchable,
+            name,
+            contested_index,
+            index_properties,
+            mut countable,
+            countable_was_explicit,
+            mut range_countable,
+            range_countable_was_explicit,
+            mut summable,
+            mut range_summable,
+            range_summable_was_explicit,
+            averageable,
+            range_averageable,
+            ranked_countable,
+            ranked_summable,
+            ranked_averageable,
+            time_range,
+            integer_range,
+            terminal,
+            preallocated,
+            outlives_delete,
+            skip_if_absent,
+            mut skip_if_absent_properties,
+            summable_off_count_index,
+        } = declared;
 
         if contested_index.is_some() && !unique {
             return Err(DataContractError::InvalidContractStructure(

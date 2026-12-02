@@ -797,7 +797,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Convenience overload — uses the same `KeychainSigner` for both
     /// the identity-key role and the platform-address role. The
     /// trampoline dispatches by `key_type` byte (KeyType discriminants
-    /// 0–4 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
+    /// 0–5 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
     /// hash lookup), so a single Swift signer can serve both. This
     /// matches today's iOS wallet shape; the two-signer overload
     /// above is the building block for future watch-only / hardware
