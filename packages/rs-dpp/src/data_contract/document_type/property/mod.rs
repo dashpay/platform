@@ -513,11 +513,13 @@ pub struct ReferringWrite {
     Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
 )]
 pub enum ContractReferenceOwner {
-    /// The writer itself: the contract's owner is the `$ownerId` of the referring document,
-    /// a write gate like the `$ownerId` property agreement of a document reference.
+    /// The referring document's own: the contract's owner is the `$ownerId` of the referring
+    /// document, on a type without permissions the writer, a write gate like the `$ownerId`
+    /// property agreement of a document reference. On a type with permissions it is still the
+    /// document's owner, whoever writes.
     #[serde(rename = "self")]
     Writer,
-    /// Anyone but the writer.
+    /// Anyone but the referring document's owner.
     #[serde(rename = "other")]
     Other,
 }

@@ -66,6 +66,18 @@ pub fn membership_type(extra_properties: Value, permissions: Value) -> Value {
     })
 }
 
+/// `value`, a reference declaration, with every value naming the writer `"$ownerId"` written
+/// `"$actorId"`: on a type with permissions `$ownerId` is the document's owner. Keys stay, so a
+/// found document's own `$ownerId` is still read as one.
+pub fn with_actor_as_writer(value: &mut Value) {
+    match value {
+        Value::String(text) if text == "$ownerId" => *text = "$actorId".to_string(),
+        Value::Array(items) => items.iter_mut().for_each(with_actor_as_writer),
+        Value::Object(entries) => entries.values_mut().for_each(with_actor_as_writer),
+        _ => {}
+    }
+}
+
 /// A role leaf finding the member of `document_type` whose `identityId` is the acting identity.
 pub fn find_by_identity(document_type: &str) -> Value {
     json!({ "documentType": document_type, "findBy": { "identityId": "$actorId" } })
@@ -397,6 +409,23 @@ pub fn dpns_like() -> Value {
         "anyoneCommits": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
         "ownerDeletes":  { "roles": "$owner", "actions": ["delete"] }
     });
+    // The DPNS commitment names the writer `$ownerId`, which on a type with permissions is the
+    // document's owner: the writer is `$actorId` there
+    for schema in ["preorder", "domain"] {
+        let document = &mut documents[schema];
+        for keyword in ["ownerRefersTo", "creatorRefersTo"] {
+            if let Some(reference) = document.get_mut(keyword) {
+                with_actor_as_writer(reference);
+            }
+        }
+        if let Some(Value::Object(properties)) = document.get_mut("properties") {
+            for property in properties.values_mut() {
+                if let Some(reference) = property.get_mut("refersTo") {
+                    with_actor_as_writer(reference);
+                }
+            }
+        }
+    }
     documents["domain"]["permissions"] = json!({
         "anyoneRegisters":  { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
         "ownerDeletes":     { "roles": "$owner", "actions": ["delete"] },

@@ -317,9 +317,10 @@ names! {
     /// [`ContractReferenceOwner`](crate::data_contract::document_type::ContractReferenceOwner)
     /// names it.
     pub enum RequiredOwner {
-        /// The writer of the referring document.
+        /// The referring document's owner, `$ownerId`: on a type without permissions, the
+        /// writer.
         "self" => Writer,
-        /// Anyone but the writer.
+        /// Anyone but the referring document's owner.
         "other" => Other,
     }
 }

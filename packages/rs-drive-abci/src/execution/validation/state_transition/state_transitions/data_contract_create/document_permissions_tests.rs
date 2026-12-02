@@ -1292,7 +1292,7 @@ async fn should_refuse_a_create_carrying_a_role_bounded_by_a_float_of_2_pow_52()
 
 /// A role's condition bounded by the actor is named as the role writes it, `"$actorId"`, in the
 /// structured refusal of a where entry another contract's type cannot hold, whether a type names
-/// the role or not; a `refersTo` keeps naming the writer `$ownerId`.
+/// the role or not; so is a `refersTo`'s on a permission type.
 #[tokio::test]
 async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
@@ -1341,7 +1341,7 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
         }
     }
 
-    // A refersTo names the writer as it writes it
+    // A refersTo on a permission type names the writer `$actorId`, as it writes it
     let mut contract = club();
     let event = &mut contract["documentSchemas"]["event"];
     event["properties"]["sponsorId"] = json!({
@@ -1351,7 +1351,7 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
             "type": "deletableDocument",
             "contractId": registry.to_string(dpp::platform_value::string_encoding::Encoding::Base58),
             "documentType": "profile",
-            "where": { "ghost": { "notEqual": "$ownerId" } }
+            "where": { "ghost": { "notEqual": "$actorId" } }
         }
     });
     let (state_transition, _) =
@@ -1359,7 +1359,7 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
     assert_eq!(
         refused_referring(&outcome, "a refersTo"),
-        r#"{ "notEqual": "$ownerId" }"#
+        r#"{ "notEqual": "$actorId" }"#
     );
 }
 

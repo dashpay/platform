@@ -489,7 +489,7 @@ fn should_refuse_a_writer_reference_whose_function_reads_no_property_of_the_docu
         "type": "deletableDocument",
         "documentType": "profile",
         "findBy": {
-            "$ownerId": "$ownerId",
+            "$ownerId": "$actorId",
             "tagHash": { "function": "sys.hash.sha256d", "params": [{ "const": "member" }] }
         }
     });
@@ -515,6 +515,112 @@ fn should_keep_refusing_a_commitment_found_by_an_owner_that_may_change() {
         &contract,
         "findBy names \"$ownerId\" of \"preorder\", which a transfer or a purchase changes",
     );
+}
+
+// ---- the owner and the writer on a permission type --------------------------------------------
+
+/// The grants contract with a `profile` type holding identifiers and a list of them, and a
+/// `post` type, with its permissions or, `shortcut`, without, whose `subjectId` carries
+/// `reference`.
+fn with_subject_reference(reference: Value, shortcut: bool) -> Value {
+    let mut contract = with_owner_reference("ownerRefersTo", json!({ "type": "identity" }));
+    let post = &mut contract["documentSchemas"]["post"];
+    post.as_object_mut()
+        .expect("the post is an object")
+        .remove("ownerRefersTo");
+    post["properties"]["subjectId"] = json!({ "type": "identifier", "position": 1 });
+    post["properties"]["subjectId"]["refersTo"] = reference;
+    if shortcut {
+        post.as_object_mut()
+            .expect("the post is an object")
+            .remove("permissions");
+    }
+    let profile = &mut contract["documentSchemas"]["profile"];
+    profile["properties"]["sponsorId"] = json!({ "type": "identifier", "position": 2 });
+    profile["properties"]["delegates"] = json!({
+        "type": "array",
+        "items": { "type": "identifier" },
+        "maxItems": 4,
+        "position": 3
+    });
+    contract
+}
+
+/// The profile a post names by id, under `where_entries`.
+fn profile_by_id(where_entries: Value) -> Value {
+    json!({ "type": "deletableDocument", "documentType": "profile", "where": where_entries })
+}
+
+/// On a permission type `$ownerId` is the document's owner, and the writer is `$actorId`: a
+/// reference reading `$ownerId` where the writer stands is refused there, in every such place,
+/// and admitted written `$actorId`. A type without permissions reads it as before.
+#[test]
+fn should_refuse_the_owner_as_the_writer_of_a_reference_on_a_permission_type() {
+    let refusal = "reads \"$ownerId\" as the writer";
+    let with_writer = |writer: &str| {
+        [
+            with_subject_reference(profile_by_id(json!({ "$ownerId": writer })), false),
+            with_subject_reference(
+                profile_by_id(json!({ "sponsorId": { "notEqual": writer } })),
+                false,
+            ),
+            with_subject_reference(
+                profile_by_id(json!({ "delegates": { "contains": writer } })),
+                false,
+            ),
+            // A commitment of the writer's, found by its owner and by a function
+            with_owner_reference(
+                "ownerRefersTo",
+                json!({
+                    "type": "deletableDocument",
+                    "documentType": "profile",
+                    "findBy": {
+                        "$ownerId": writer,
+                        "tagHash": { "function": "sys.hash.sha256d", "params": ["tag"] }
+                    }
+                }),
+            ),
+            // The writer as a param of the function
+            with_owner_reference(
+                "ownerRefersTo",
+                json!({
+                    "type": "deletableDocument",
+                    "documentType": "profile",
+                    "findBy": {
+                        "$ownerId": "$actorId",
+                        "tagHash": { "function": "sys.hash.sha256d", "params": [writer, "tag"] }
+                    }
+                }),
+            ),
+        ]
+    };
+    for contract in with_writer("$ownerId") {
+        refused(&contract, refusal);
+    }
+    for contract in with_writer("$actorId") {
+        accepted(&contract);
+    }
+    // Without permissions `$ownerId` is the writer, as it always was
+    for where_entries in [
+        json!({ "$ownerId": "$ownerId" }),
+        json!({ "sponsorId": { "notEqual": "$ownerId" } }),
+        json!({ "delegates": { "contains": "$ownerId" } }),
+    ] {
+        accepted(&with_subject_reference(profile_by_id(where_entries), true));
+    }
+}
+
+/// `contractRequirements.owner` states a fact about the document, that its owner owns the
+/// contract it names, which data keywords read of the document: it stays on a permission type,
+/// read against the document's owner.
+#[test]
+fn should_keep_the_owner_requirement_of_a_contract_reference_on_a_permission_type() {
+    for owner in ["self", "other"] {
+        accepted(&with_subject_reference(
+            json!({ "type": "contract", "contractRequirements": { "owner": owner } }),
+            false,
+        ));
+    }
 }
 
 // ---- conditions --------------------------------------------------------------------------------
@@ -1003,7 +1109,7 @@ fn tag_commitment() -> Value {
         "type": "deletableDocument",
         "documentType": "profile",
         "findBy": {
-            "$ownerId": "$ownerId",
+            "$ownerId": "$actorId",
             "tagHash": { "function": "sys.hash.sha256d", "params": ["tag"] }
         }
     })
@@ -1019,7 +1125,7 @@ fn tag_commitment_by_where() -> Value {
         "findBy": {
             "tagHash": { "function": "sys.hash.sha256d", "params": ["tag"] }
         },
-        "where": { "$ownerId": "$ownerId" }
+        "where": { "$ownerId": "$actorId" }
     })
 }
 

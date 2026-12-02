@@ -26,8 +26,8 @@ use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
     is_path_listed, is_referenced_system_agreement_property,
-    is_referring_system_agreement_property, is_transient, property_at_path, property_names,
-    ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
+    is_referring_system_agreement_property, is_transient, names_the_writer, property_at_path,
+    property_names, ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
     ContractReferenceRequirements, DistinctFrom, DocumentProperty, DocumentPropertyReferenceTarget,
     DocumentPropertyType, DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration,
     DocumentReferenceKind, DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor,
@@ -2782,7 +2782,7 @@ fn choose_first_declaration_error(
         .property_agreement
         .iter()
         .find(|(referring, referenced)| {
-            referring.as_str() != OWNER_ID || referenced.as_str() != OWNER_ID
+            !names_the_writer(referring) || referenced.as_str() != OWNER_ID
         })
         .map(|(referring, referenced)| {
             format!(

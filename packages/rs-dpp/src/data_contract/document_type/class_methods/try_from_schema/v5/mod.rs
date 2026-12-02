@@ -32,7 +32,8 @@ use crate::data_contract::document_type::permissions::{
     ACTOR_ID, ALL_FIELDS, PERMISSIONS, RULE_ACTIONS, RULE_FIELDS, RULE_ROLES, RULE_WHEN,
 };
 use crate::data_contract::document_type::property::{
-    names_the_writer, DocumentPropertyReferenceTarget, LookupKeySource,
+    names_the_writer, DocumentPropertyReferenceTarget, LookupKeyParam, LookupKeySource,
+    WhereCondition, WhereContainsBound, WhereNotEqualBound,
 };
 use crate::data_contract::document_type::property_constraints::{
     is_rule_name, parse_permission_condition, stored_version_path, ConstraintComparison,
@@ -581,6 +582,8 @@ fn validate_document_type_permissions(
 ///   `$creator` only where the type records a creator, or never changes hands;
 /// * each `when` reads what a `propertyConstraints` rule may read of the type, within the
 ///   limits on rules and totals;
+/// * no reference reads `$ownerId` where the writer stands, which on a type with permissions
+///   is the document's owner: the writer is `$actorId` ([`owner_read_as_the_writer`]);
 /// * an `ownerRefersTo` or `creatorRefersTo` is in commitment form, every leaf finding a
 ///   document of the writer's by a function over the referring document; whether the found
 ///   type never changes hands is checked with the contract's other types;
@@ -769,6 +772,10 @@ fn validate_document_type_permissions_v0(
         )));
     }
 
+    if let Some(refusal) = owner_read_as_the_writer(document_type) {
+        return Err(error(refusal));
+    }
+
     for (keyword, reference) in [
         (
             property_names::OWNER_REFERS_TO,
@@ -812,6 +819,109 @@ fn validate_document_type_permissions_v0(
         }
     }
     Ok(())
+}
+
+/// Where a reference of `document_type`, a type with permissions, reads `$ownerId` where the
+/// writer stands, the rest of a refusal naming the type, `None` when none does: a `findBy`
+/// source, a param of a `findBy` or `validWhen` function, the referring side of a `where`
+/// equality, the bound of a `notEqual` or a `contains`. On a type with permissions `$ownerId`
+/// is the document's owner, and the writer is `$actorId`. `contractRequirements.owner` is no
+/// such place: it states that the document's owner owns the contract named, a fact about the
+/// document, which is read against its owner.
+fn owner_read_as_the_writer(document_type: &DocumentTypeV2) -> Option<String> {
+    for (holder, reference) in DocumentTypeRef::V2(document_type).reference_declarations() {
+        let Some(target) = reference.target() else {
+            continue;
+        };
+        for (leaf_path, leaf) in target.leaves_with_paths() {
+            let Some(place) = owner_as_writer_in_leaf(leaf) else {
+                continue;
+            };
+            let at = if leaf_path.is_empty() {
+                String::new()
+            } else {
+                format!(" {leaf_path}")
+            };
+            return Some(format!(
+                "is declared beside a reference on \"{}\"{at} that reads \"{OWNER_ID}\" as the \
+                 writer, {place}: on a type with permissions \"{OWNER_ID}\" is the document's \
+                 owner, and the writer is \"{ACTOR_ID}\"",
+                holder.path()
+            ));
+        }
+    }
+    None
+}
+
+/// Where the reference leaf `leaf` reads `$ownerId` as the writer, `None` when it does not.
+fn owner_as_writer_in_leaf(leaf: &DocumentPropertyReferenceTarget) -> Option<String> {
+    let (agreement, conditions, lookup) = match leaf {
+        DocumentPropertyReferenceTarget::PermanentDocument {
+            property_agreement,
+            where_conditions,
+            ..
+        }
+        | DocumentPropertyReferenceTarget::DeletableDocument {
+            property_agreement,
+            where_conditions,
+            ..
+        }
+        | DocumentPropertyReferenceTarget::ModeratedDocument {
+            property_agreement,
+            where_conditions,
+            ..
+        } => (property_agreement, where_conditions, None),
+        DocumentPropertyReferenceTarget::PermanentDocumentLookup {
+            property_agreement,
+            where_conditions,
+            lookup,
+            ..
+        }
+        | DocumentPropertyReferenceTarget::DeletableDocumentLookup {
+            property_agreement,
+            where_conditions,
+            lookup,
+            ..
+        } => (property_agreement, where_conditions, Some(lookup)),
+        DocumentPropertyReferenceTarget::ListElement(list) => {
+            (&list.property_agreement, &list.where_conditions, None)
+        }
+        _ => return None,
+    };
+    if let Some(referenced) = agreement.get(OWNER_ID) {
+        return Some(format!("as where \"{referenced}\" compares it"));
+    }
+    for (referenced, condition) in conditions {
+        if matches!(
+            condition,
+            WhereCondition::NotEqual(WhereNotEqualBound::Writer)
+                | WhereCondition::Contains(WhereContainsBound::Writer)
+        ) {
+            return Some(format!("as the bound of where \"{referenced}\""));
+        }
+    }
+    let lookup = lookup?;
+    for (key, source) in &lookup.keys {
+        match source {
+            LookupKeySource::OwnerId => return Some(format!("as the source of findBy \"{key}\"")),
+            LookupKeySource::Hash(function)
+                if function.params.contains(&LookupKeyParam::Writer) =>
+            {
+                return Some(format!("as a param of findBy \"{key}\""))
+            }
+            _ => {}
+        }
+    }
+    lookup
+        .choose_first
+        .as_ref()
+        .filter(|choose_first| {
+            choose_first
+                .valid_when
+                .params
+                .contains(&LookupKeyParam::Writer)
+        })
+        .map(|_| "as a param of chooseFirst validWhen".to_string())
 }
 
 /// The first leaf of the `ownerRefersTo` or `creatorRefersTo` `target` in membership form,
