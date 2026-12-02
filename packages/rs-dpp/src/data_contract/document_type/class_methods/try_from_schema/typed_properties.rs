@@ -27,11 +27,25 @@ pub(super) fn in_position_order<'a>(
     definition: &DocumentTypeDefinitionV0,
     schema_map: &'a [(Value, Value)],
 ) -> Result<Vec<PositionedProperty<'a>>, ProtocolError> {
-    let written_properties = Value::get_optional_from_map(schema_map, property_names::PROPERTIES)
-        .and_then(Value::as_map);
+    // The schema is written from the definition, property by property in the order they are
+    // declared: the two are read side by side
+    let mut written_properties =
+        Value::get_optional_from_map(schema_map, property_names::PROPERTIES)
+            .and_then(Value::as_map)
+            .into_iter()
+            .flatten();
+    let not_the_written_schema = |name: &str| {
+        ProtocolError::CorruptedCodeExecution(format!(
+            "the schema written from a definition does not hold the property \"{name}\" where \
+             the definition declares it"
+        ))
+    };
     let mut ordered = Vec::with_capacity(definition.properties.len());
     for (name, property) in definition.properties.iter() {
-        let written = written_property(written_properties, name)?;
+        let written = match written_properties.next() {
+            Some((written_name, written)) if written_name.as_text() == Some(name) => written,
+            _ => return Err(not_the_written_schema(name)),
+        };
         let position = match property.position {
             Some(position) => position,
             // The schema written back holds no position either: its reader's refusal
@@ -41,28 +55,16 @@ pub(super) fn in_position_order<'a>(
         };
         ordered.push((name.to_string(), position, written));
     }
+    if let Some((written_name, _)) = written_properties.next() {
+        return Err(not_the_written_schema(
+            written_name
+                .as_text()
+                .unwrap_or("of another kind than a name"),
+        ));
+    }
     // Stable, as the reader's sort of a schema's properties is
     ordered.sort_by_key(|(_, position, _)| *position);
     Ok(ordered)
-}
-
-/// The schema written back for the property `name`, among those of the document type.
-fn written_property<'a>(
-    written_properties: Option<&'a Vec<(Value, Value)>>,
-    name: &str,
-) -> Result<&'a Value, ProtocolError> {
-    written_properties
-        .and_then(|written| {
-            written
-                .iter()
-                .find(|(key, _)| key.as_text() == Some(name))
-                .map(|(_, schema)| schema)
-        })
-        .ok_or_else(|| {
-            ProtocolError::CorruptedCodeExecution(format!(
-                "the schema written from a definition holds no property \"{name}\""
-            ))
-        })
 }
 
 /// The properties the type requires, at any depth: the names its `required` lists, and those

@@ -1020,13 +1020,15 @@ fn parse_document_properties(
         match ctx.definition {
             Some(definition) => {
                 let ordered = typed_properties::in_position_order(definition, schema_map)?;
-                (
-                    ordered
-                        .iter()
-                        .map(|(name, _, written)| (name.clone(), *written))
-                        .collect(),
-                    Some(ordered.iter().map(|(_, position, _)| *position).collect()),
-                )
+                let mut positions = Vec::with_capacity(ordered.len());
+                let property_values = ordered
+                    .into_iter()
+                    .map(|(name, position, written)| {
+                        positions.push(position);
+                        (name, written)
+                    })
+                    .collect();
+                (property_values, Some(positions))
             }
             None => (
                 Value::inner_optional_index_map::<u64>(
