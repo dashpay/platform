@@ -13,10 +13,19 @@
 //! property no reference reads.
 //!
 //! A `where` naming the writer twice as equalities, by both names or as the actor twice, names
-//! one identity twice, and is refused. `"$actorId"` as the operand of a `containsAll` or an ordering is refused as version
-//! 1 refuses `"$ownerId"` there: the actor is one identifier, which no list holds all of and no
-//! ordering compares.
+//! one identity twice, and is refused. `"$actorId"` as the operand of a `containsAll` or an
+//! ordering is refused as version 1 refuses `"$ownerId"` there: the actor is one identifier,
+//! which no list holds all of and no ordering compares.
+//!
+//! A definition's reference is read the same way ([`defined_actor_read_as_writer`]): the typed
+//! declaration is rewritten, read by version 1's typed reader, and restored, so a document type
+//! built from its definition holds what one built from its schema does.
 
+use crate::data_contract::document_type::definition::v0::reference::{
+    LookupSource as DefinedLookupSource, Reference as DefinedReference,
+    WhereComparison as DefinedWhereComparison, WhereCondition as DefinedWhereCondition,
+};
+use crate::data_contract::document_type::definition::v0::support::{NameOrConstant, OrderedMap};
 use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, DocumentReferenceLookup, LookupKeyParam, LookupKeySource,
@@ -75,6 +84,30 @@ impl LeafActorReads {
 
 fn refused(message: String) -> DataContractError {
     DataContractError::InvalidContractStructure(message)
+}
+
+/// Two `where` equalities, keyed `first` and `key`, valued the actor.
+fn actor_named_twice(first: &str, key: &str) -> DataContractError {
+    refused(format!(
+        "refersTo where \"{first}\" and \"{key}\" both compare the found document with \
+         \"{ACTOR_ID}\", which names the writer twice: compare the writer once"
+    ))
+}
+
+/// A `where` equality keyed `key` valued the actor, beside one valued the writer's other name.
+fn actor_beside_the_owner(key: &str) -> DataContractError {
+    refused(format!(
+        "refersTo where \"{key}\" compares the found document with \"{ACTOR_ID}\" beside an \
+         equality with \"{OWNER_ID}\", which names the writer twice: compare the writer once"
+    ))
+}
+
+/// The actor as the operand of `keyword` in the `where` entry keyed `key`.
+fn no_actor_operand(key: &str, keyword: &str) -> DataContractError {
+    refused(format!(
+        "refersTo where \"{key}\" takes {keyword} of \"{ACTOR_ID}\", one identifier: a \
+         containsAll reads a typed array, and no ordering compares an identity"
+    ))
 }
 
 /// Whether `value` is the text `text`.
@@ -193,18 +226,10 @@ fn rewrite_leaf(entries: &mut [(Value, Value)]) -> Result<LeafActorReads, DataCo
             let key = key.as_text().unwrap_or_default().to_string();
             if is_text(value, ACTOR_ID) {
                 if let Some(first) = &reads.where_equality {
-                    return Err(refused(format!(
-                        "refersTo where \"{first}\" and \"{key}\" both compare the found \
-                         document with \"{ACTOR_ID}\", which names the writer twice: compare the \
-                         writer once"
-                    )));
+                    return Err(actor_named_twice(first, &key));
                 }
                 if names_the_owner_as_writer {
-                    return Err(refused(format!(
-                        "refersTo where \"{key}\" compares the found document with \
-                         \"{ACTOR_ID}\" beside an equality with \"{OWNER_ID}\", which names \
-                         the writer twice: compare the writer once"
-                    )));
+                    return Err(actor_beside_the_owner(&key));
                 }
                 *value = Value::Text(OWNER_ID.to_string());
                 reads.where_equality = Some(key);
@@ -228,16 +253,165 @@ fn rewrite_leaf(entries: &mut [(Value, Value)]) -> Result<LeafActorReads, DataCo
                         reads.where_contains.insert(key.clone());
                     }
                     keyword if NO_ACTOR_OPERAND.contains(&keyword) => {
-                        return Err(refused(format!(
-                            "refersTo where \"{key}\" takes {keyword} of \"{ACTOR_ID}\", one \
-                             identifier: a containsAll reads a typed array, and no ordering \
-                             compares an identity"
-                        )));
+                        return Err(no_actor_operand(&key, keyword));
                     }
                     _ => {}
                 }
             }
         }
+    }
+    Ok(reads)
+}
+
+/// `reference`, a definition's, with every `"$actorId"` it reads as the writer written
+/// `"$ownerId"`, with where it read each; `None` when it reads none: the typed twin of
+/// [`actor_read_as_writer`], keyed by the same leaf paths.
+pub(super) fn defined_actor_read_as_writer(
+    reference: &DefinedReference,
+) -> Result<Option<(DefinedReference, ActorReads)>, DataContractError> {
+    let mut rewritten = reference.clone();
+    let mut reads = ActorReads::default();
+    rewrite_defined_node(&mut rewritten, String::new(), &mut reads)?;
+    Ok((!reads.leaves.is_empty()).then_some((rewritten, reads)))
+}
+
+/// One node of a definition's reference at `path`: the combinator version 1 reads (`anyOf`
+/// before `allOf`), whose operands are rewritten in turn, or a leaf.
+fn rewrite_defined_node(
+    node: &mut DefinedReference,
+    path: String,
+    reads: &mut ActorReads,
+) -> Result<(), DataContractError> {
+    let operands = match (&mut node.any_of, &mut node.all_of) {
+        (Some(operands), _) => Some((ReferenceCombinator::AnyOf, operands)),
+        (None, Some(operands)) => Some((ReferenceCombinator::AllOf, operands)),
+        (None, None) => None,
+    };
+    if let Some((combinator, operands)) = operands {
+        let name = combinator.wire_name();
+        let separator = if path.is_empty() { "" } else { "." };
+        for (index, operand) in operands.iter_mut().enumerate() {
+            rewrite_defined_node(
+                &mut operand.0,
+                format!("{path}{separator}{name}[{index}]"),
+                reads,
+            )?;
+        }
+        return Ok(());
+    }
+    let leaf = rewrite_defined_leaf(node)?;
+    if !leaf.is_empty() {
+        reads.leaves.insert(path, leaf);
+    }
+    Ok(())
+}
+
+/// The params of a definition's function, each `"$actorId"` written `"$ownerId"`, with their
+/// positions.
+fn defined_params_read_as_writer(params: &mut [NameOrConstant<String>]) -> BTreeSet<usize> {
+    let mut positions = BTreeSet::new();
+    for (position, param) in params.iter_mut().enumerate() {
+        if let NameOrConstant::Name(name) = param {
+            if name == ACTOR_ID {
+                *name = OWNER_ID.to_string();
+                positions.insert(position);
+            }
+        }
+    }
+    positions
+}
+
+/// One leaf of a definition's reference, each `"$actorId"` read as the writer written
+/// `"$ownerId"`.
+fn rewrite_defined_leaf(leaf: &mut DefinedReference) -> Result<LeafActorReads, DataContractError> {
+    let mut reads = LeafActorReads::default();
+    if let Some(find_by) = leaf.find_by.take() {
+        let mut entries = find_by.into_entries();
+        for (key, source) in entries.iter_mut() {
+            match source {
+                DefinedLookupSource::Property(source) if source == ACTOR_ID => {
+                    *source = OWNER_ID.to_string();
+                    reads.find_by_sources.insert(key.clone());
+                }
+                DefinedLookupSource::Property(_) => {}
+                DefinedLookupSource::Function(function) => {
+                    let positions = defined_params_read_as_writer(&mut function.params);
+                    if !positions.is_empty() {
+                        reads.find_by_params.insert(key.clone(), positions);
+                    }
+                }
+            }
+        }
+        leaf.find_by = Some(OrderedMap::try_from_entries(entries).map_err(refused)?);
+    }
+    if let Some(choose_first) = leaf
+        .constraints
+        .as_mut()
+        .and_then(|constraints| constraints.choose_first.as_mut())
+    {
+        reads
+            .valid_when_params
+            .extend(defined_params_read_as_writer(
+                &mut choose_first.valid_when.value.params,
+            ));
+    }
+    if let Some(conditions) = leaf.conditions.take() {
+        let mut entries = conditions.into_entries();
+        let names_the_owner_as_writer = entries.iter().any(|(_, condition)| {
+            matches!(condition, DefinedWhereCondition::Property(value) if value == OWNER_ID)
+        });
+        for (key, condition) in entries.iter_mut() {
+            match condition {
+                DefinedWhereCondition::Property(value) if value == ACTOR_ID => {
+                    if let Some(first) = &reads.where_equality {
+                        return Err(actor_named_twice(first, key));
+                    }
+                    if names_the_owner_as_writer {
+                        return Err(actor_beside_the_owner(key));
+                    }
+                    *value = OWNER_ID.to_string();
+                    reads.where_equality = Some(key.clone());
+                }
+                DefinedWhereCondition::Property(_) => {}
+                DefinedWhereCondition::Comparison(comparison) => match comparison {
+                    DefinedWhereComparison::NotEqual(NameOrConstant::Name(bound))
+                        if bound == ACTOR_ID =>
+                    {
+                        *bound = OWNER_ID.to_string();
+                        reads.where_not_equal.insert(key.clone());
+                    }
+                    DefinedWhereComparison::Contains(bound) if bound == ACTOR_ID => {
+                        *bound = OWNER_ID.to_string();
+                        reads.where_contains.insert(key.clone());
+                    }
+                    DefinedWhereComparison::ContainsAll(bound) if bound == ACTOR_ID => {
+                        return Err(no_actor_operand(key, "containsAll"));
+                    }
+                    DefinedWhereComparison::GreaterThan(NameOrConstant::Name(bound))
+                        if bound == ACTOR_ID =>
+                    {
+                        return Err(no_actor_operand(key, "greaterThan"));
+                    }
+                    DefinedWhereComparison::GreaterThanOrEqual(NameOrConstant::Name(bound))
+                        if bound == ACTOR_ID =>
+                    {
+                        return Err(no_actor_operand(key, "greaterThanOrEqual"));
+                    }
+                    DefinedWhereComparison::LessThan(NameOrConstant::Name(bound))
+                        if bound == ACTOR_ID =>
+                    {
+                        return Err(no_actor_operand(key, "lessThan"));
+                    }
+                    DefinedWhereComparison::LessThanOrEqual(NameOrConstant::Name(bound))
+                        if bound == ACTOR_ID =>
+                    {
+                        return Err(no_actor_operand(key, "lessThanOrEqual"));
+                    }
+                    _ => {}
+                },
+            }
+        }
+        leaf.conditions = Some(OrderedMap::try_from_entries(entries).map_err(refused)?);
     }
     Ok(reads)
 }

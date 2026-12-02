@@ -8,11 +8,13 @@
 //! definition keeps them in. The tests that build document types both ways hold the two
 //! together, refusal for refusal.
 
+use super::actor_reference;
 use super::dynamic_reference;
 use super::{
     doctype_reference_target, expression_leaf_refusal_reason, parse_where_referring_property,
     refuse_doctype_reference_type, MAX_PROPERTY_PATH_LENGTH,
 };
+use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
 use crate::data_contract::document_type::definition::v0::reference::{
     ChooseFirst as DefinedChooseFirst, ChooseFirstOrder as DefinedChooseFirstOrder,
@@ -1311,31 +1313,68 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_defined_prop
     {
         None => Ok(property_type),
         Some(0) => apply_property_reference_v0(declared_bounds(property), reference, property_type),
-        Some(1) => {
-            if let Some(dynamic) = reference.filter(|reference| declares_dynamic_target(reference))
-            {
-                if !is_identifier(&property_type) {
-                    return Err(invalid(
-                        "a refersTo reading its contractId and documentType from the referring \
-                         document is only allowed on identifier properties: its value is the \
-                         referenced document's id",
-                    ));
-                }
-                return Ok(DocumentPropertyType::IdentifierWithReference(
-                    DocumentPropertyReferenceTarget::DynamicDocument(
-                        dynamic_reference::typed::dynamic_document_reference(
-                            dynamic,
-                            platform_version,
-                        )?,
-                    ),
-                ));
+        Some(1) => apply_defined_property_reference_v1(property, property_type, platform_version),
+        Some(2) => {
+            let read = reference
+                .map(actor_reference::defined_actor_read_as_writer)
+                .transpose()?
+                .flatten();
+            let Some((rewritten, actor_reads)) = read else {
+                return apply_defined_property_reference_v1(
+                    property,
+                    property_type,
+                    platform_version,
+                );
+            };
+            match apply_defined_property_reference_v1(
+                &with_reference(property, rewritten),
+                property_type,
+                platform_version,
+            )? {
+                DocumentPropertyType::IdentifierWithReference(target) => Ok(
+                    DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?),
+                ),
+                // A string or byte array keeps its type: its reference is the revealed one
+                property_type => Ok(property_type),
             }
-            refuse_dynamic_target(reference, "in a reference expression")?;
-            apply_property_reference_v0(declared_bounds(property), reference, property_type)
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
+    }
+}
+
+/// Version 1 of [`apply_defined_property_reference`]: version 0, plus a target the referring
+/// document names, on an identifier property alone.
+fn apply_defined_property_reference_v1(
+    property: &DefinedProperty,
+    property_type: DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
+    let reference = declared_reference(property);
+    if let Some(dynamic) = reference.filter(|reference| declares_dynamic_target(reference)) {
+        if !is_identifier(&property_type) {
+            return Err(invalid(
+                "a refersTo reading its contractId and documentType from the referring \
+                 document is only allowed on identifier properties: its value is the \
+                 referenced document's id",
+            ));
+        }
+        return Ok(DocumentPropertyType::IdentifierWithReference(
+            DocumentPropertyReferenceTarget::DynamicDocument(
+                dynamic_reference::typed::dynamic_document_reference(dynamic, platform_version)?,
+            ),
+        ));
+    }
+    refuse_dynamic_target(reference, "in a reference expression")?;
+    apply_property_reference_v0(declared_bounds(property), reference, property_type)
+}
+
+/// `property` with `reference` as its `refersTo`.
+fn with_reference(property: &DefinedProperty, reference: DefinedReference) -> DefinedProperty {
+    DefinedProperty {
+        refers_to: Some(Box::new(Nested(reference))),
+        ..property.clone()
     }
 }
 
@@ -1355,17 +1394,37 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_defined_reve
     {
         None => Ok(None),
         Some(0) => apply_revealed_reference_v0(reference, property_type),
-        Some(1) => {
-            refuse_dynamic_target(
-                reference.filter(|reference| is_revealed_declaration(property_type, reference)),
-                "on a string or byte array property",
-            )?;
-            apply_revealed_reference_v0(reference, property_type)
+        Some(1) => apply_defined_revealed_reference_v1(reference, property_type),
+        Some(2) => {
+            let read = reference
+                .filter(|reference| is_revealed_declaration(property_type, reference))
+                .map(actor_reference::defined_actor_read_as_writer)
+                .transpose()?
+                .flatten();
+            let Some((rewritten, actor_reads)) = read else {
+                return apply_defined_revealed_reference_v1(reference, property_type);
+            };
+            apply_defined_revealed_reference_v1(Some(&rewritten), property_type)?
+                .map(|target| actor_reads.restore(target))
+                .transpose()
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 of [`apply_defined_revealed_reference`]: version 0, refusing a target the
+/// referring document names.
+fn apply_defined_revealed_reference_v1(
+    reference: Option<&DefinedReference>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DocumentPropertyReferenceTarget>, DataContractError> {
+    refuse_dynamic_target(
+        reference.filter(|reference| is_revealed_declaration(property_type, reference)),
+        "on a string or byte array property",
+    )?;
+    apply_revealed_reference_v0(reference, property_type)
 }
 
 /// `apply_element_reference` of the `items` of a definition's typed array.
@@ -1383,17 +1442,42 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_defined_elem
     {
         None => Ok(element_type),
         Some(0) => apply_element_reference_v0(items, element_type),
-        Some(1) => {
-            refuse_dynamic_target(
-                declared_reference(items),
-                "on the elements of a typed array",
-            )?;
-            apply_element_reference_v0(items, element_type)
+        Some(1) => apply_defined_element_reference_v1(items, element_type),
+        Some(2) => {
+            let read = declared_reference(items)
+                .map(actor_reference::defined_actor_read_as_writer)
+                .transpose()?
+                .flatten();
+            let Some((rewritten, actor_reads)) = read else {
+                return apply_defined_element_reference_v1(items, element_type);
+            };
+            match apply_defined_element_reference_v1(
+                &with_reference(items, rewritten),
+                element_type,
+            )? {
+                DocumentPropertyType::IdentifierWithReference(target) => Ok(
+                    DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?),
+                ),
+                element_type => Ok(element_type),
+            }
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_element_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 of [`apply_defined_element_reference`]: version 0, refusing a target the
+/// referring document names.
+fn apply_defined_element_reference_v1(
+    items: &DefinedProperty,
+    element_type: DocumentPropertyType,
+) -> Result<DocumentPropertyType, DataContractError> {
+    refuse_dynamic_target(
+        declared_reference(items),
+        "on the elements of a typed array",
+    )?;
+    apply_element_reference_v0(items, element_type)
 }
 
 /// One of a document type's own `refersTo` keywords, `keyword`, of a definition
@@ -1418,7 +1502,9 @@ pub(in crate::data_contract::document_type::class_methods) fn defined_doctype_re
     let Some(declaration) = declaration else {
         return Ok(None);
     };
-    if version == 1 {
+    // Versions 1 and 2 read a target the referring document names on an identifier property
+    // alone
+    if version >= 1 {
         refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
     }
 
@@ -1434,6 +1520,23 @@ pub(in crate::data_contract::document_type::class_methods) fn defined_doctype_re
             Some(declaration),
             DocumentPropertyType::Identifier,
         )?,
+        2 => match actor_reference::defined_actor_read_as_writer(declaration)? {
+            None => apply_property_reference_v0(
+                (None, None),
+                Some(declaration),
+                DocumentPropertyType::Identifier,
+            )?,
+            Some((rewritten, actor_reads)) => match apply_property_reference_v0(
+                (None, None),
+                Some(&rewritten),
+                DocumentPropertyType::Identifier,
+            )? {
+                DocumentPropertyType::IdentifierWithReference(target) => {
+                    DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?)
+                }
+                applied => applied,
+            },
+        },
         version => {
             return Err(DataContractError::Unsupported(format!(
                 "apply_property_reference version {version} is not supported"

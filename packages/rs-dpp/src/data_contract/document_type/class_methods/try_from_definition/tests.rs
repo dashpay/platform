@@ -411,3 +411,133 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
         );
     }
 }
+
+/// References reading `$actorId` (`apply_property_reference` 2, at the mock version exercising
+/// document permissions) build from a definition as from its schema, validating or not: a
+/// where equality and a notEqual and contains bound, inside an `anyOf` and a nested `allOf`, and
+/// on the elements of a typed array. The DPNS-like worked example holds a findBy source and a
+/// validWhen param reading the actor, built both ways by
+/// `should_build_every_permission_example_from_its_definition_as_from_its_schema`. An actor read
+/// the reference grammar refuses is refused both ways.
+#[test]
+fn should_build_references_reading_the_actor_from_a_definition_as_from_a_schema() {
+    use crate::data_contract::document_type::permissions::ACTOR_ID;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    use serde_json::json;
+
+    let platform_version = &TEST_PLATFORM_V5;
+    let config = DataContractConfig::default_for_version(platform_version).expect("a config");
+    let identifier = |position: u32| json!({ "type": "identifier", "position": position });
+    let member = |where_value: serde_json::Value| json!({ "type": "permanentDocument", "documentType": "member", "where": where_value });
+    let schemas = json!({
+        "member": {
+            "type": "object",
+            "canBeDeleted": false,
+            "documentsMutable": false,
+            "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+            "properties": {
+                "identityId": identifier(0),
+                "invitedBy": identifier(1),
+                "delegates": {
+                    "type": "array",
+                    "items": { "type": "identifier" },
+                    "maxItems": 4,
+                    "position": 2
+                }
+            },
+            "required": ["identityId", "invitedBy"],
+            "additionalProperties": false
+        },
+        "post": {
+            "type": "object",
+            "documentsMutable": false,
+            "properties": {
+                "memberId": {
+                    "type": "identifier",
+                    "position": 0,
+                    "refersTo": {
+                        "anyOf": [
+                            member(json!({ "identityId": "$ownerId" })),
+                            {
+                                "allOf": [
+                                    member(json!({ "invitedBy": ACTOR_ID })),
+                                    member(json!({ "delegates": { "contains": ACTOR_ID } }))
+                                ]
+                            }
+                        ]
+                    }
+                },
+                "sponsorIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "identifier",
+                        "refersTo": member(json!({ "invitedBy": { "notEqual": ACTOR_ID } }))
+                    },
+                    "maxItems": 4,
+                    "position": 1
+                }
+            },
+            "required": ["memberId"],
+            "additionalProperties": false
+        }
+    });
+    let contract_id = Identifier::new([7; 32]);
+    let both_ways = |name: &str, schema: &serde_json::Value, full_validation: bool| {
+        let schema = Value::from(schema.clone());
+        let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+            .unwrap_or_else(|error| panic!("{name}: expected the schema to read: {error}"));
+        let from_schema = DocumentType::try_from_schema(
+            contract_id,
+            1,
+            config.version(),
+            name,
+            schema,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        );
+        let from_definition = DocumentType::try_from_definition(
+            contract_id,
+            1,
+            config.version(),
+            name,
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        );
+        (from_schema, from_definition)
+    };
+    let compiled = |document_type: &DocumentType| {
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            document_type.as_ref(),
+            None,
+            platform_version,
+        )
+        .expect("expected the document type to compile")
+    };
+    for full_validation in [true, false] {
+        for (name, schema) in schemas.as_object().expect("schemas") {
+            let (from_schema, from_definition) = both_ways(name, schema, full_validation);
+            let at = format!("{name} (full validation: {full_validation})");
+            let from_schema =
+                from_schema.unwrap_or_else(|error| panic!("{at}: from its schema: {error}"));
+            let from_definition = from_definition
+                .unwrap_or_else(|error| panic!("{at}: from its definition: {error}"));
+            assert_eq!(compiled(&from_definition), compiled(&from_schema), "{at}");
+        }
+        // Two equalities naming the actor are refused both ways
+        let mut twice = schemas["post"].clone();
+        twice["properties"]["memberId"]["refersTo"] =
+            member(json!({ "identityId": ACTOR_ID, "invitedBy": ACTOR_ID }));
+        let (from_schema, from_definition) = both_ways("post", &twice, full_validation);
+        from_schema.expect_err("expected the schema to be refused");
+        from_definition.expect_err("expected the definition to be refused");
+    }
+}
