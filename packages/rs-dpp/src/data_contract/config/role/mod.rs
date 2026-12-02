@@ -479,7 +479,7 @@ mod json_convertible_tests {
     }
 
     /// A whole float past the integers JSON writes is refused as the role is read, as a float
-    /// of magnitude 2^53 or more, which may not be the integer written; an integer past 64 bits
+    /// of magnitude 2^52 or more, which may not be the integer written; an integer past 64 bits
     /// is refused as one JSON cannot write (`role_declaration`'s tests, from a platform value's
     /// 128-bit integers): every role read writes back through JSON.
     #[test]
@@ -500,7 +500,7 @@ mod json_convertible_tests {
             assert!(
                 read.as_ref()
                     .is_err_and(|error| error.to_string().contains(&format!(
-                        "{refused}, read as a float of magnitude 2^53 or more"
+                        "{refused}, read as a float of magnitude 2^52 or more"
                     ))),
                 "{read:?}"
             );
@@ -516,7 +516,7 @@ mod json_convertible_tests {
         assert!(
             read.as_ref().is_err_and(|error| error
                 .to_string()
-                .contains("18446744073709552000, read as a float of magnitude 2^53 or more")),
+                .contains("18446744073709552000, read as a float of magnitude 2^52 or more")),
             "{read:?}"
         );
     }
@@ -530,12 +530,13 @@ mod json_convertible_tests {
 
     /// JSON reads an integer past 64 bits, or one written with an exponent, as a float, rounded:
     /// `i64::MIN - 1` becomes `i64::MIN`, `9007199254740993e0` becomes 2^53. A float of
-    /// magnitude 2^53 or more may not be the integer written, so a role refuses one; the same
+    /// magnitude 2^52 or more may not be the integer written, so a role refuses one; the same
     /// integer written as one, within 64 bits, reads exactly.
     #[test]
     fn should_refuse_a_role_integer_json_read_as_a_rounded_float() {
         // From 2^53 on a float holds every other integer at most, so one that reads as exactly
-        // 2^53 may have been written as 2^53 + 1
+        // 2^53 may have been written as 2^53 + 1; from 2^52 on, a parse a step off is another
+        // whole number
         for written in [
             "-9223372036854775809",
             "18446744073709551617",
@@ -543,13 +544,18 @@ mod json_convertible_tests {
             "9007199254740993e0",
             "-9007199254740993e0",
             "9007199254740992.0",
+            // In [2^52, 2^53) a float's step is 1, and serde_json's default parse may be a step
+            // off: this one reads as 9007199254740990
+            "9007199254740991.0",
+            "-9007199254740991.0",
+            "4503599627370496.0",
         ] {
             let text = rank_bounded_text(written);
             let read = serde_json::from_str::<ContractRole>(&text);
             assert!(
                 read.as_ref().is_err_and(|error| error
                     .to_string()
-                    .contains("read as a float of magnitude 2^53 or more")),
+                    .contains("read as a float of magnitude 2^52 or more")),
                 "{written}: {read:?}"
             );
             let json: serde_json::Value = serde_json::from_str(&text).expect("the text is JSON");
@@ -557,7 +563,7 @@ mod json_convertible_tests {
             assert!(
                 read.as_ref().is_err_and(|error| error
                     .to_string()
-                    .contains("read as a float of magnitude 2^53 or more")),
+                    .contains("read as a float of magnitude 2^52 or more")),
                 "{written}: {read:?}"
             );
         }
