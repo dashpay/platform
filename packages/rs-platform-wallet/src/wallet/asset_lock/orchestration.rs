@@ -1053,7 +1053,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         actual_funding_type,
                         actual_identity_index,
                         recorded_identity,
-                    )?;
+                    )
+                    // A row no resume takes on (recovered from the chain,
+                    // Platform may already have used it) is not held for
+                    // this payment: the refusal names no lock to resume.
+                    .map_err(|error| {
+                        if status.is_resumable() {
+                            error
+                        } else {
+                            error.without_held_lock()
+                        }
+                    })?;
                 }
                 // Checked again on the row the resume claims, under the same
                 // guard: the row read above may since have been removed by
