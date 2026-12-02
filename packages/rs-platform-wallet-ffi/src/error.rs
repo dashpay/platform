@@ -703,8 +703,8 @@ pub enum PlatformWalletFFIResultCode {
     /// commitment tree holds more leaves than a sufficiently fresh sync proves.
     /// Resyncing cannot repair it; call
     /// `platform_wallet_manager_shielded_rebuild_tree`, which keeps notes and
-    /// spent status. Also carried per wallet by the shielded sync-completed
-    /// callback.
+    /// spent status. Register `on_shielded_sync_outcomes_fn` in
+    /// `EventHandlerCallbacksExtension` to receive this code per wallet.
     ErrorShieldedTreeInconsistent = 67,
 
     /// Maps `PlatformWalletError::PrivateContactRequestNeedsPrivateReply`:

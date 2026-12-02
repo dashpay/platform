@@ -119,6 +119,10 @@ pub struct EventHandlerCallbacksExtension {
     /// each element adds the failure's result code. When set, Rust calls it
     /// instead of the legacy slot. Fires only when the `shielded` feature is
     /// enabled in the FFI.
+    ///
+    /// The results array and each `error_message` pointer are valid only
+    /// until this call returns. Copy any data you keep. This runs inside the
+    /// sync pass, so schedule a rebuild after returning to let the pass drain.
     pub on_shielded_sync_outcomes_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
