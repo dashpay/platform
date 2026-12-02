@@ -41,7 +41,7 @@ fn staff_type(creators: Value) -> Value {
 fn staff_leaf(document_type: &str) -> Value {
     json!({
         "documentType": document_type,
-        "findBy": { "repositoryId": "repositoryId", "identityId": "." }
+        "findBy": { "repositoryId": "repositoryId", "identityId": "$actorId" }
     })
 }
 
@@ -80,7 +80,7 @@ fn should_register_the_forge_with_its_scope_roles_closed() {
 #[test]
 fn should_open_staff_not_bound_to_the_scope() {
     let mut contract = forge();
-    contract["config"]["roles"]["maintainer"]["findBy"] = json!({ "identityId": "." });
+    contract["config"]["roles"]["maintainer"]["findBy"] = json!({ "identityId": "$actorId" });
     contract["documentSchemas"]["maintainer"]["indices"] = json!([
         { "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }
     ]);
@@ -112,7 +112,7 @@ fn should_open_a_scope_owner_leaf_on_a_reusable_key_or_a_scope_that_may_go() {
     let mut by_name = forge();
     by_name["config"]["roles"]["repoOwner"] = versioned_role(json!({
         "documentType": "repository",
-        "findBy": { "$ownerId": ".", "name": "repositoryName" }
+        "findBy": { "$ownerId": "$actorId", "name": "repositoryName" }
     }));
     let repository = &mut by_name["documentSchemas"]["repository"];
     repository["properties"]["name"]["maxLength"] = json!(63);
@@ -329,7 +329,7 @@ fn should_open_an_any_of_across_scopes_or_with_an_open_leaf() {
             staff_leaf("maintainer"),
             {
                 "documentType": "orgStaff",
-                "findBy": { "orgId": "orgId", "identityId": "." }
+                "findBy": { "orgId": "orgId", "identityId": "$actorId" }
             }
         ]
     }));
@@ -438,7 +438,7 @@ fn should_refuse_a_role_find_by_reading_one_property_for_two_keys() {
         contract
     };
     let mut forge_with_upstream = with_find_by(
-        json!({ "repositoryId": "repositoryId", "upstreamId": "upstreamId", "identityId": "." }),
+        json!({ "repositoryId": "repositoryId", "upstreamId": "upstreamId", "identityId": "$actorId" }),
     );
     let issue = &mut forge_with_upstream["documentSchemas"]["issue"];
     issue["properties"]["upstreamId"] = json!({ "type": "identifier", "position": 5 });
@@ -447,7 +447,7 @@ fn should_refuse_a_role_find_by_reading_one_property_for_two_keys() {
     accepted(&forge_with_upstream);
     refused(
         &with_find_by(
-            json!({ "repositoryId": "repositoryId", "upstreamId": "repositoryId", "identityId": "." }),
+            json!({ "repositoryId": "repositoryId", "upstreamId": "repositoryId", "identityId": "$actorId" }),
         ),
         "findBy reads \"repositoryId\" for both \"repositoryId\" and \"upstreamId\"",
     );

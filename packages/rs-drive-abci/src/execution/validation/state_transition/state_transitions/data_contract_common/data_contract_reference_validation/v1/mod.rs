@@ -5,12 +5,12 @@ use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::array::TypedArrayProperty;
 use dpp::data_contract::document_type::class_methods::{
-    referenced_peer_kind_mismatch, referenced_reads_error, role_source_error,
+    compile_role, referenced_peer_kind_mismatch, referenced_reads_error, role_source_error,
     role_where_referenced_side_error, where_condition_literal_error,
     where_referenced_side_unread_error,
 };
 use dpp::data_contract::document_type::permissions::{
-    DocumentTypePermissionsGetters, RoleDocumentById, RoleLeaf, ACTOR_ID,
+    DocumentTypePermissionsGetters, RoleDocumentById, RoleLeaf,
 };
 use dpp::data_contract::document_type::property_constraints::referenced_fields;
 use dpp::data_contract::document_type::{
@@ -527,7 +527,6 @@ pub(super) fn validate_data_contract_references_v1(
                     reference_property,
                     target,
                     true,
-                    OWNER_ID,
                     target_path,
                     &mut fetched_contracts,
                     drive,
@@ -694,7 +693,15 @@ fn validate_role_leaves_v1(
         return Ok(SimpleConsensusValidationResult::new());
     };
     for (role, declaration) in declared {
-        let target = declaration.target();
+        // The contract parse compiled every role it admitted, so one that does not compile
+        // here is an inconsistency of this node, never a refusal of the contract
+        let target = compile_role(declaration.declaration(), platform_version)
+            .map_err(Error::Protocol)?
+            .map_err(|_| {
+                Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "a shared role the contract parse admitted does not compile",
+                ))
+            })?;
         let naming_types: Vec<DocumentTypeRef> = contract
             .document_types()
             .values()
@@ -726,7 +733,6 @@ fn validate_role_leaves_v1(
                     None,
                     &as_reference,
                     check_kind,
-                    ACTOR_ID,
                     declaration_path.clone(),
                     fetched_contracts,
                     drive,
@@ -879,9 +885,7 @@ fn referenced_where_error_v1(
 /// are shared through `fetched_contracts`. Without `check_kind` the kind the
 /// declaration states is not compared with the referenced type's: for a role
 /// leaf in another contract judged again on an update, whose type may since
-/// have withdrawn deletion. `writer` is how the declaration names the writer the errors report
-/// on the referring side of an equality or in a condition's bound: `$ownerId` in a `refersTo`,
-/// `$actorId` in a role, which keeps the acting identity in the `$ownerId` slot.
+/// have withdrawn deletion.
 #[allow(clippy::too_many_arguments)]
 fn validate_reference_target_declaration_v1(
     contract: &DataContract,
@@ -889,7 +893,6 @@ fn validate_reference_target_declaration_v1(
     reference_property: Option<&str>,
     reference_target: &DocumentPropertyReferenceTarget,
     check_kind: bool,
-    writer: &str,
     declaration_path: String,
     fetched_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
     drive: &Drive,
@@ -1191,11 +1194,7 @@ fn validate_reference_target_declaration_v1(
     // write gate.
     let writer_identifier_type = DocumentPropertyType::Identifier;
     for (referring_property, referenced_property) in property_agreement {
-        let referring_name = if referring_property == OWNER_ID {
-            writer
-        } else {
-            referring_property.as_str()
-        };
+        let referring_name = referring_property.as_str();
         let invalid = |reason: &str| {
             SimpleConsensusValidationResult::new_with_error(
                 ReferencedDocumentPropertyAgreementInvalidError::new(
@@ -1381,7 +1380,7 @@ fn validate_reference_target_declaration_v1(
             SimpleConsensusValidationResult::new_with_error(
                 ReferencedDocumentPropertyAgreementInvalidError::new(
                     declaration_path.clone(),
-                    condition.to_string_naming_writer(writer),
+                    condition.to_string(),
                     referenced_property.clone(),
                     reason.to_string(),
                 )

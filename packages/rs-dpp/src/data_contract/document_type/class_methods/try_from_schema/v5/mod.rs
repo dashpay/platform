@@ -19,7 +19,7 @@ pub use contract::{
     role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
     RoleWhereEntry, RoleWhereRefusal,
 };
-pub(crate) use roles::{read_role_declaration, wide_integer_refusal};
+pub use roles::compile_role;
 
 use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;
@@ -325,7 +325,14 @@ pub(super) fn parse_permissions(
 
     let mut parsed_roles = BTreeMap::new();
     for (role, declaration) in named_roles {
-        let target = roles::parse_role(document_type, type_name, &role, declaration.target())?;
+        let target = roles::compile_role(declaration.declaration(), platform_version)
+            .map_err(|error| PermissionsError::Internal(Box::new(error)))?
+            .map_err(|refusal| {
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{type_name}\" names the role \"@{role}\", which {refusal}"
+                ))
+            })?;
+        let target = roles::parse_role(document_type, type_name, &role, &target)?;
         parsed_roles.insert(role, target);
     }
     Ok(Some(DocumentPermissions {

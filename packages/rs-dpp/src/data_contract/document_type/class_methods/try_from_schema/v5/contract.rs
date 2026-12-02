@@ -28,7 +28,7 @@ use super::super::{
     validate_property_constraint_aggregates_with, where_condition_literal_error,
     AggregateKeyGrammar, AggregateRules, AGGREGATE_KEY_GRAMMAR_V0, AGGREGATE_KEY_GRAMMAR_V1,
 };
-use super::roles::{is_role_name, role_target_refusal};
+use super::roles::{compile_role, is_role_name, role_target_refusal};
 use super::{
     carries_owner_check, changes_hands, is_frozen, shortcut_creation_is_contract_owners,
     system_value_is_frozen,
@@ -82,16 +82,20 @@ pub(in crate::data_contract) fn validate_contract_permissions(
         .validate_permissions
     {
         None => Ok(()),
-        Some(0) => validate_contract_permissions_v0(
-            document_types,
-            config,
-            data_contract_id,
-            data_contract_system_version,
-            schema_defs,
-            permission_aggregate_grammar(platform_version)?,
-            platform_version,
-        )
-        .map_err(consensus_or_protocol_data_contract_error),
+        Some(0) => {
+            let compiled_roles = compiled_roles(config, platform_version)?;
+            validate_contract_permissions_v0(
+                document_types,
+                config,
+                &compiled_roles,
+                data_contract_id,
+                data_contract_system_version,
+                schema_defs,
+                permission_aggregate_grammar(platform_version)?,
+                platform_version,
+            )
+            .map_err(consensus_or_protocol_data_contract_error)
+        }
         // Only a mis-built table selects an unknown generation: an internal error
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "validate_contract_permissions".to_string(),
@@ -101,9 +105,32 @@ pub(in crate::data_contract) fn validate_contract_permissions(
     }
 }
 
+/// Each role `config` declares, compiled ([`compile_role`]), or the refusal of its declaration.
+/// The outer error is an internal one, a table that compiles no role.
+type CompiledRoles = BTreeMap<String, Result<RoleTarget, String>>;
+
+fn compiled_roles(
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<CompiledRoles, ProtocolError> {
+    let declared = config.roles().into_iter().flatten();
+    // More roles than a contract may declare are refused by their count, none compiled
+    let max_roles = usize::from(platform_version.system_limits.max_contract_roles);
+    if config.roles().is_some_and(|roles| roles.len() > max_roles) {
+        return Ok(CompiledRoles::new());
+    }
+    declared
+        .map(|(name, role)| {
+            compile_role(role.declaration(), platform_version).map(|target| (name.clone(), target))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn validate_contract_permissions_v0(
     document_types: &BTreeMap<String, DocumentType>,
     config: &DataContractConfig,
+    compiled_roles: &CompiledRoles,
     data_contract_id: Identifier,
     data_contract_system_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
@@ -132,14 +159,16 @@ fn validate_contract_permissions_v0(
                 declared.len()
             )));
         }
-        for (name, declaration) in declared {
+        for (name, compiled) in compiled_roles {
             if !is_role_name(name) {
                 return Err(structure(format!(
                     "config.roles names a role \"{name}\", but a role name is a letter, then up \
                      to 63 letters, digits, underscores or hyphens"
                 )));
             }
-            let target = declaration.target();
+            let target = compiled
+                .as_ref()
+                .map_err(|refusal| structure(format!("config.roles role \"{name}\" {refusal}")))?;
             if let Some(refusal) = role_target_refusal(target) {
                 return Err(structure(format!("config.roles role \"{name}\" {refusal}")));
             }
@@ -422,8 +451,7 @@ pub struct RoleWhereRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleWhereEntry {
     /// An equality, by the value it compares the found document's property with, as the role
-    /// writes it: a property of the acted-on document, or `$actorId`, the acting identity (which
-    /// the role keeps in the slot a `refersTo` keeps for the writer, `$ownerId`).
+    /// writes it: a property of the acted-on document, or `$actorId`, the acting identity.
     Equality(String),
     /// Any other condition, as the role writes it: `$actorId` for the acting identity.
     Condition(String),
@@ -474,12 +502,7 @@ pub fn role_where_referenced_side_error(
         })
     };
     for (referring, referenced) in leaf.property_agreement().into_iter().flatten() {
-        let written = if referring == OWNER_ID {
-            ACTOR_ID
-        } else {
-            referring.as_str()
-        };
-        let entry = RoleWhereEntry::Equality(written.to_string());
+        let entry = RoleWhereEntry::Equality(referring.to_string());
         if referenced.starts_with('$') && !is_referenced_system_agreement_property(referenced) {
             return Ok(refusal(
                 entry,
@@ -514,7 +537,7 @@ pub fn role_where_referenced_side_error(
         }
     }
     for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
-        let entry = RoleWhereEntry::Condition(condition.to_string_naming_writer(ACTOR_ID));
+        let entry = RoleWhereEntry::Condition(condition.to_string());
         if let Some(reason) =
             where_referenced_side_unread_error(source, referenced, source_records_creator_id)
         {
@@ -676,7 +699,7 @@ fn actor_comparison_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Str
     };
     if let Some(referenced) = leaf
         .property_agreement()
-        .and_then(|pairs| pairs.get(OWNER_ID))
+        .and_then(|pairs| pairs.get(ACTOR_ID))
     {
         if referenced != OWNER_ID && referenced != CREATOR_ID && !identifier(referenced) {
             return Some(format!(
@@ -688,14 +711,14 @@ fn actor_comparison_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Str
     }
     for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
         match condition {
-            WhereCondition::NotEqual(WhereNotEqualBound::Writer) if !identifier(referenced) => {
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor) if !identifier(referenced) => {
                 return Some(format!(
                     "bounds where \"{referenced}\" by \"{ACTOR_ID}\", but \"{referenced}\" is no \
                      identifier property of \"{source_name}\": a notEqual across kinds always \
                      holds"
                 ));
             }
-            WhereCondition::Contains(WhereContainsBound::Writer) => {
+            WhereCondition::Contains(WhereContainsBound::Actor) => {
                 let holds_identifiers = typed_array_property(
                     source.flattened_properties(),
                     referenced,
@@ -997,7 +1020,7 @@ impl<'a> Classifier<'a> {
         }
         let actor_owns = by_id
             .property_agreement
-            .get(OWNER_ID)
+            .get(ACTOR_ID)
             .is_some_and(|referenced| referenced == OWNER_ID);
         actor_owns.then_some(by_id.id_property.as_str())
     }

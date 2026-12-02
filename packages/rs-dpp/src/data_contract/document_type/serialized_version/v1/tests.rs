@@ -164,7 +164,7 @@ mod stored_form {
         assert_eq!(bytes.len(), 393);
         assert_eq!(
             hex::encode(hash_single(&bytes)),
-            "b71ff49e12a19427071ac4ced6bbeab08401718a543f230f5be7a8fda3525081"
+            "997e2cc4972e1bcbd89870ea4e2b7eefef2eb55ff7ff3ca149bd66d25a3c4fcc"
         );
         // Read as state reads it: the untrusted decoder, nothing left over
         let decoded = DocumentTypeInSerializationFormat::deserialize_from_bytes_untrusted(&bytes)

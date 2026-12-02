@@ -6,17 +6,18 @@
 //! take ([`RoleTarget::ById`]: a document found by the id a property of the acted-on document
 //! holds).
 //!
-//! **The writer of a role is the actor.** A role's `where` names the acting identity as
-//! `"$actorId"`. It is stored in the slot the shipped grammar keeps for the writer: `"$ownerId"`
-//! on the referring side of an equality, and the `Writer` bounds of `notEqual` and `contains`.
-//! Inside a role nothing else can fill that slot, since `"$ownerId"` and `"$creatorId"` are
-//! refused as values there, so the slot always reads the identity signing the transition, never
-//! the acted-on document's owner.
+//! **The writer of a role is the actor.** A role names the acting identity, the identity that
+//! signs the transition, as `"$actorId"`, compiled to the actor variants of the reference
+//! grammar: [`LookupKeySource::ActorId`] as a `findBy` source, `"$actorId"` on the referring
+//! side of a `where` equality, and the `Actor` bounds of `notEqual` and `contains`. A role never
+//! reads the acted-on document's owner as a value.
+//!
+//! [`LookupKeySource::ActorId`]: crate::data_contract::document_type::property::LookupKeySource::ActorId
 
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, ReferenceCombinator, WhereCondition,
 };
-use crate::document::property_names::OWNER_ID;
 use bincode::de::{BorrowDecoder, BorrowUntrustedDecoder, Decoder, UntrustedDecoder};
 use bincode::error::DecodeError;
 use bincode::{BorrowDecode, BorrowDecodeUntrusted, Decode, DecodeUntrusted, Encode};
@@ -49,9 +50,9 @@ pub enum RoleTarget {
     ById(RoleDocumentById),
 }
 
-/// A by-id role leaf: `findBy` exactly `{ "$id": "<id_property>" }`, with no `"."` and no
-/// `inList`. Its `where` names the actor by exactly one equality valued `"$actorId"`, kept in
-/// `property_agreement` under `"$ownerId"` (see the module documentation).
+/// A by-id role leaf: `findBy` exactly `{ "$id": "<id_property>" }`, with no `inList`. Its
+/// `where` names the actor by exactly one equality valued `"$actorId"`, kept in
+/// `property_agreement` under `"$actorId"`.
 // Consensus-encoded in the compiled document type form 1: fields are appended, never inserted.
 // @append_only
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
@@ -226,7 +227,7 @@ impl<'a> RoleLeaf<'a> {
     /// Whether the leaf's `where` names the actor by an equality (`{ key: "$actorId" }`).
     pub fn names_the_actor_by_equality(self) -> bool {
         self.property_agreement()
-            .is_some_and(|pairs| pairs.contains_key(OWNER_ID))
+            .is_some_and(|pairs| pairs.contains_key(ACTOR_ID))
     }
 
     /// The properties the leaf reads of the document it finds: its `findBy` keys, the

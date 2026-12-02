@@ -443,9 +443,11 @@ fn should_accept_the_dpns_commitment_beside_permissions() {
 /// The `refersTo` finding the profile whose `identityId` is the referring value: a role leaf's
 /// lookup, with the `type` a reference declares.
 fn profile_reference() -> Value {
-    let mut reference = find_by_identity("profile");
-    reference["type"] = json!("deletableDocument");
-    reference
+    json!({
+        "type": "deletableDocument",
+        "documentType": "profile",
+        "findBy": { "identityId": "." }
+    })
 }
 
 #[test]
@@ -629,7 +631,7 @@ fn should_refuse_a_role_outside_the_role_grammar() {
     // The document's owner as the source of the key
     let mut contract = tasks();
     contract["config"]["roles"]["teamMember"]["findBy"] =
-        json!({ "teamId": "$ownerId", "memberId": "." });
+        json!({ "teamId": "$ownerId", "memberId": "$actorId" });
     refused(&contract, "takes findBy \"teamId\" from \"$ownerId\"");
 }
 
@@ -778,7 +780,7 @@ fn should_take_the_transfer_and_purchase_rows_of_the_owner_check() {
     let mut contract = dpns_like();
     contract["config"]["roles"]["hasPreorder"] = versioned_role(json!({
         "documentType": "preorder",
-        "findBy": { "$ownerId": ".", "nameHash": "nameHash" }
+        "findBy": { "$ownerId": "$actorId", "nameHash": "nameHash" }
     }));
     let with_rule = |rule: Value| {
         let mut contract = contract.clone();
@@ -1191,7 +1193,7 @@ fn should_hold_every_declared_role_to_the_limits_of_a_reference_expression() {
     let leaf = |seed: u16| {
         json!({
             "documentType": "admin",
-            "findBy": { "identityId": "." },
+            "findBy": { "identityId": "$actorId" },
             "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
         })
     };
@@ -1380,7 +1382,7 @@ fn should_trust_the_owner_of_a_source_only_the_contract_owner_creates() {
         let mut contract = club();
         contract["config"]["roles"]["champion"] = versioned_role(json!({
             "documentType": "badge",
-            "findBy": { "identityId": "." },
+            "findBy": { "identityId": "$actorId" },
             "where": { "level": { "const": "gold" } }
         }));
         contract["documentSchemas"]["badge"] = json!({

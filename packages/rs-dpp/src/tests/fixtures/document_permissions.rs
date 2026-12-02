@@ -68,7 +68,7 @@ pub fn membership_type(extra_properties: Value, permissions: Value) -> Value {
 
 /// A role leaf finding the member of `document_type` whose `identityId` is the acting identity.
 pub fn find_by_identity(document_type: &str) -> Value {
-    json!({ "documentType": document_type, "findBy": { "identityId": "." } })
+    json!({ "documentType": document_type, "findBy": { "identityId": "$actorId" } })
 }
 
 /// The community forum: closed member and tag editor roles, a moderated post type, and a
@@ -80,7 +80,7 @@ pub fn forum() -> Value {
             "tagEditor": {
                 "$formatVersion": "0",
                 "documentType": "members",
-                "findBy": { "identityId": "." },
+                "findBy": { "identityId": "$actorId" },
                 "where": { "tagEditor": { "const": true } }
             }
         }),
@@ -198,7 +198,7 @@ pub fn tasks() -> Value {
             "teamMember": {
                 "$formatVersion": "0",
                 "documentType": "membership",
-                "findBy": { "teamId": "teamId", "memberId": "." }
+                "findBy": { "teamId": "teamId", "memberId": "$actorId" }
             }
         }),
         Value::Null,
@@ -322,7 +322,7 @@ pub fn forge() -> Value {
             "maintainer": {
                 "$formatVersion": "0",
                 "documentType": "maintainer",
-                "findBy": { "repositoryId": "repositoryId", "identityId": "." }
+                "findBy": { "repositoryId": "repositoryId", "identityId": "$actorId" }
             }
         }),
         Value::Null,

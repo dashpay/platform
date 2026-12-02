@@ -1,12 +1,9 @@
 use crate::data_contract::config;
 use crate::data_contract::config::moderation::ContractModerationConfig;
-use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v2::{DataContractConfigGettersV2, DataContractConfigV2};
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::class_methods::{
-    consensus_or_protocol_data_contract_error, wide_integer_refusal,
-};
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 #[cfg(feature = "json-conversion")]
@@ -149,24 +146,6 @@ pub(in crate::data_contract) fn refuse_unread_tagged_roles(
     }
 }
 
-/// Refuses `config` when one of its roles compares with an integer JSON cannot write
-/// ([`wide_integer_refusal`]), with the error registration gives a role the role grammar
-/// refuses ([`unread_role_error`]). Every read of a contract calls it, from JSON, a platform
-/// value or bytes, a node's stored bytes included, which are read without registering the
-/// contract again: so no role reads from one form that would not from another.
-pub(in crate::data_contract) fn refuse_role_integers_json_cannot_write(
-    config: &DataContractConfig,
-) -> Result<(), ProtocolError> {
-    for (name, role) in config.roles().into_iter().flatten() {
-        if let Some(refusal) = wide_integer_refusal(role.target()) {
-            return Err(unread_role_error(format!(
-                "config.roles role \"{name}\" {refusal}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Trait representing getters for `DataContractConfigV3`
 pub trait DataContractConfigGettersV3: DataContractConfigGettersV2 {
     /// The contract's shared roles, by name: `None` for every config below V3, which cannot
@@ -264,7 +243,7 @@ mod tests {
                 platform_value::from_value::<ContractRole>(platform_value!({
                     "$formatVersion": "0",
                     "documentType": "member",
-                    "findBy": { "identityId": "." },
+                    "findBy": { "identityId": "$actorId" },
                 }))
                 .expect("the role reads"),
             )]),
@@ -322,18 +301,18 @@ mod tests {
         );
     }
 
-    /// A role refused as it is read names itself, whichever way the config is read; the reads
-    /// of a contract's config refuse it as registration refuses a role the grammar refuses,
-    /// `InvalidContractStructure` (10231).
+    /// A role refused as it is read, one of a shape the reference grammar does not have, names
+    /// itself, whichever way the config is read; the reads of a contract's config refuse it as
+    /// registration refuses a role, `InvalidContractStructure` (10231).
     #[test]
     fn should_name_the_role_a_config_read_refuses() {
         use crate::consensus::codes::ErrorWithCode;
 
-        let refusal = "config.roles role \"member\" takes findBy \"identityId\" from \"$ownerId\"";
+        let refusal = "config.roles role \"member\" at `findBy`";
         let declaration = platform_value!({
             "$formatVersion": "0",
             "documentType": "member",
-            "findBy": { "identityId": "$ownerId" },
+            "findBy": { "identityId": 3 },
         });
         let config = platform_value!({
             "$formatVersion": "3",

@@ -12,7 +12,7 @@ fn layered_contract() -> Value {
     let leaf = |source: &str, seed: u16| {
         json!({
             "documentType": source,
-            "findBy": { "identityId": "." },
+            "findBy": { "identityId": "$actorId" },
             "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
         })
     };
@@ -133,7 +133,7 @@ fn panel_named_by(types: usize) -> Value {
     let leaf = |seed: u16| {
         json!({
             "documentType": "membership",
-            "findBy": { "teamId": "teamId", "memberId": "." },
+            "findBy": { "teamId": "teamId", "memberId": "$actorId" },
             "where": { "memberId": { "notEqual": { "const": base58_of(seed) } } }
         })
     };

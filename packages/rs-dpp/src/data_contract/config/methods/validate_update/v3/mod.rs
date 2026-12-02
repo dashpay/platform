@@ -40,9 +40,11 @@ impl DataContractConfig {
             return v2_result;
         }
 
-        // A config below V3 declares no roles, as a V3 with none does. A role is held as the
-        // role grammar reads its declaration, so the same declaration written in another key
-        // order or with another integer type is the same role
+        // A config below V3 declares no roles, as a V3 with none does. A role is held as declared,
+        // in the typed reference grammar: one field per keyword, so the order its keywords are
+        // written in is no part of it, while the entries of its findBy and where keep the order
+        // they are written in, as every map of names in the grammar does. A role resent with them
+        // in another order is a changed role
         let no_roles = BTreeMap::new();
         if self.roles().unwrap_or(&no_roles) != new_config.roles().unwrap_or(&no_roles) {
             return SimpleConsensusValidationResult::new_with_error(
@@ -71,7 +73,7 @@ mod tests {
         platform_value!({
             "$formatVersion": "0",
             "documentType": "member",
-            "findBy": { "identityId": "." },
+            "findBy": { "identityId": "$actorId" },
         })
     }
 
@@ -116,16 +118,17 @@ mod tests {
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
-    /// The same roles, each declaration written with its keys in another order and its
-    /// integers in another type, are the same roles.
+    /// The same roles, each declaration written with its keywords in another order and its
+    /// integers in another type, are the same roles: the typed grammar holds one field per
+    /// keyword and one integer per value.
     #[test]
-    fn should_accept_the_same_roles_written_in_another_key_order() {
+    fn should_accept_the_same_roles_written_with_their_keywords_in_another_order() {
         let contract_id = Identifier::new([1u8; 32]);
         let written = |rank: Value| {
             platform_value!({
                 "$formatVersion": "0",
                 "documentType": "member",
-                "findBy": { "identityId": "." },
+                "findBy": { "identityId": "$actorId" },
                 "where": { "rank": { "greaterThan": { "const": rank } } },
             })
         };
@@ -134,7 +137,7 @@ mod tests {
             "member",
             platform_value!({
                 "where": { "rank": { "greaterThan": { "const": Value::I8(2) } } },
-                "findBy": { "identityId": "." },
+                "findBy": { "identityId": "$actorId" },
                 "documentType": "member",
                 "$formatVersion": "0",
             }),
@@ -149,6 +152,43 @@ mod tests {
         );
     }
 
+    /// A role is frozen as written: its findBy or where entries resent in another order are a
+    /// changed role, as the order of every map of names is part of a definition.
+    #[test]
+    fn should_refuse_a_role_resent_with_its_entries_in_another_order() {
+        let contract_id = Identifier::new([1u8; 32]);
+        let team_member = |find_by: Value, where_entries: Value| {
+            with_declared(vec![(
+                "teamMember",
+                platform_value!({
+                    "$formatVersion": "0",
+                    "documentType": "membership",
+                    "findBy": find_by,
+                    "where": where_entries,
+                }),
+            )])
+        };
+        let stored = team_member(
+            platform_value!({ "teamId": "teamId", "memberId": "$actorId" }),
+            platform_value!({ "active": { "const": true }, "level": { "const": 2 } }),
+        );
+        for changed in [
+            team_member(
+                platform_value!({ "memberId": "$actorId", "teamId": "teamId" }),
+                platform_value!({ "active": { "const": true }, "level": { "const": 2 } }),
+            ),
+            team_member(
+                platform_value!({ "teamId": "teamId", "memberId": "$actorId" }),
+                platform_value!({ "level": { "const": 2 }, "active": { "const": true } }),
+            ),
+        ] {
+            assert_refused(
+                stored.validate_update_v3(&changed, contract_id, &TEST_PLATFORM_V5),
+                ROLE_CHANGE,
+            );
+        }
+    }
+
     #[test]
     fn should_refuse_adding_removing_or_changing_a_role() {
         let contract_id = Identifier::new([1u8; 32]);
@@ -157,7 +197,7 @@ mod tests {
             platform_value!({
                 "$formatVersion": "0",
                 "documentType": "member",
-                "findBy": { "memberId": "." },
+                "findBy": { "memberId": "$actorId" },
             }),
         )]);
         for (old, new) in [

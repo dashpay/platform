@@ -464,7 +464,7 @@ async fn register_registry(owner: &Owner) -> Identifier {
 }
 
 fn profile_by_owner() -> Value {
-    json!({ "documentType": "profile", "findBy": { "$ownerId": "." } })
+    json!({ "documentType": "profile", "findBy": { "$ownerId": "$actorId" } })
 }
 
 /// A role found in another contract is checked against that contract at the create: it
@@ -492,7 +492,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
             "a type the registry does not define",
             club_naming(
                 registry,
-                json!({ "documentType": "ghost", "findBy": { "$ownerId": "." } }),
+                json!({ "documentType": "ghost", "findBy": { "$ownerId": "$actorId" } }),
             ),
             40121,
         ),
@@ -510,7 +510,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
             "a findBy no unique index answers",
             club_naming(
                 registry,
-                json!({ "documentType": "profile", "findBy": { "name": "." } }),
+                json!({ "documentType": "profile", "findBy": { "name": "$actorId" } }),
             ),
             40137,
         ),
@@ -518,7 +518,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
             "a findBy key the found documents may change",
             club_naming(
                 registry,
-                json!({ "documentType": "badge", "findBy": { "holderId": "." } }),
+                json!({ "documentType": "badge", "findBy": { "holderId": "$actorId" } }),
             ),
             40137,
         ),
@@ -572,7 +572,7 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
 async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() {
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
     let registry = register_registry(&owner).await;
-    let card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "." } });
+    let card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "$actorId" } });
     let club_with_card = club_naming(registry, card_by_owner.clone());
     let (state_transition, club_id) =
         create_transition_with_nonce(&owner, parsed(&club_with_card), 2).await;
@@ -646,17 +646,17 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
     for (nonce, (what, contract, code)) in (2u64..).zip([
         (
             "a type the registry does not define",
-            unnamed(json!({ "documentType": "ghost", "findBy": { "$ownerId": "." } })),
+            unnamed(json!({ "documentType": "ghost", "findBy": { "$ownerId": "$actorId" } })),
             40121,
         ),
         (
             "a findBy no unique index answers",
-            unnamed(json!({ "documentType": "profile", "findBy": { "name": "." } })),
+            unnamed(json!({ "documentType": "profile", "findBy": { "name": "$actorId" } })),
             40137,
         ),
         (
             "a findBy key the found documents may change",
-            unnamed(json!({ "documentType": "badge", "findBy": { "holderId": "." } })),
+            unnamed(json!({ "documentType": "badge", "findBy": { "holderId": "$actorId" } })),
             40137,
         ),
         (
@@ -696,7 +696,7 @@ fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
     let mut contract = club();
     contract["config"]["roles"]["senior"] = versioned_role(json!({
         "documentType": "member",
-        "findBy": { "identityId": "." },
+        "findBy": { "identityId": "$actorId" },
         "where": where_entries
     }));
     let event = &mut contract["documentSchemas"]["event"];
@@ -858,7 +858,7 @@ async fn should_bill_one_fetch_of_another_contract_role_leaves_name() {
         "one leaf"
     );
 
-    let mut card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "." } });
+    let mut card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "$actorId" } });
     card_by_owner["contractId"] = json!(registry_text);
     let mut two_leaves = club_naming(registry, profile_by_owner());
     let profile = as_operand(two_leaves["config"]["roles"]["registered"].clone());
@@ -1103,9 +1103,7 @@ async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_
 }
 
 /// A role's writer gate is named as the role writes it, `$actorId`, in the structured refusal of
-/// a where entry another contract's type cannot hold, whether a type names the role or not: the
-/// role keeps the actor in the slot a `refersTo` keeps for the writer, `$ownerId`, which the
-/// author never wrote.
+/// a where entry another contract's type cannot hold, whether a type names the role or not.
 #[tokio::test]
 async fn should_name_a_role_s_actor_as_written_in_a_refused_where_entry() {
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
@@ -1153,19 +1151,18 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_entry() {
 
 // ---- roles in a form no declaration writes, carried by a transition's bytes --------------------
 
-/// `contract` with its role `role` held as an `anyOf` of `operand`'s target alone, a form no
-/// declaration writes: a transition's bytes can carry it, but no JSON reads as it.
+/// `contract` with its role `role` declared as an `anyOf` of `operand`'s declaration alone, which
+/// the grammar's shape holds and registration refuses.
 fn with_one_operand_role(contract: &mut DataContract, role: &str, operand: &str) {
     let DataContractConfig::V3(mut config) = contract.config().clone() else {
         panic!("the contract's config is a V3");
     };
-    let target = config.roles[operand].target().clone();
-    config.roles.insert(
-        role.to_string(),
-        ContractRole::V0(ContractRoleV0 {
-            target: RoleTarget::AnyOf(RoleOperands::new(vec![target])),
-        }),
-    );
+    let operand =
+        serde_json::to_value(config.roles[operand].declaration()).expect("the declaration writes");
+    let one_operand: ContractRole =
+        serde_json::from_value(json!({ "$formatVersion": "0", "anyOf": [operand] }))
+            .expect("the grammar's shape holds one operand");
+    config.roles.insert(role.to_string(), one_operand);
     contract.set_config(DataContractConfig::V3(config));
 }
 
@@ -1246,42 +1243,48 @@ fn assert_structure_error_code(outcome: &Outcome) {
     assert_eq!(error.code(), 10231, "block: {error:?}");
 }
 
-/// A role integer JSON cannot write, which only bytes can carry, is refused when the transition's
-/// contract is read, in `check_tx` and in the block: `InvalidContractStructure` (10231), paid, as
-/// every read of a contract refuses it.
+/// A role bounded by a number written as a float of magnitude 2^52 or more, which bytes carry
+/// as the grammar holds it, is refused when the transition's contract is read, in `check_tx` and
+/// in the block: `InvalidContractStructure` (10231), paid.
 #[tokio::test]
-async fn should_refuse_a_create_carrying_a_role_integer_json_cannot_write() {
+async fn should_refuse_a_create_carrying_a_role_bounded_by_a_float_of_2_pow_52() {
+    use dpp::data_contract::document_type::definition::v0::reference::{
+        WhereComparison, WhereCondition as DeclaredWhere,
+    };
+    use dpp::data_contract::document_type::definition::v0::support::{
+        Constant, Integer, NameOrConstant, OrderedMap, Whole,
+    };
+
     let owner = owner_at(TEST_PROTOCOL_VERSION_5);
     let mut contract = parsed(&club());
     let DataContractConfig::V3(mut config) = contract.config().clone() else {
         panic!("the club's config is a V3");
     };
-    let mut target = config.roles["admin"].target().clone();
-    let RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
-        where_conditions,
-        ..
-    }) = &mut target
-    else {
-        panic!("the admin role is a lookup: {target:?}");
-    };
-    where_conditions.insert(
+    let ContractRole::V0(ContractRoleV0 { mut declaration }) = config.roles["admin"].clone();
+    let bound = Integer::Whole(Whole::new(4_503_599_627_370_496.0).expect("a whole number"));
+    let mut entries = declaration
+        .conditions
+        .take()
+        .map(OrderedMap::into_entries)
+        .unwrap_or_default();
+    entries.push((
         "rank".to_string(),
-        WhereCondition::Ordering {
-            ordering: WhereOrdering::GreaterThan,
-            bound: WhereOrderingBound::Constant(i128::from(u64::MAX) + 1),
-        },
-    );
+        DeclaredWhere::Comparison(WhereComparison::GreaterThan(NameOrConstant::Constant(
+            Constant { constant: bound },
+        ))),
+    ));
+    declaration.conditions = Some(OrderedMap::try_from_entries(entries).expect("one rank"));
     config.roles.insert(
         "admin".to_string(),
-        ContractRole::V0(ContractRoleV0 { target }),
+        ContractRole::V0(ContractRoleV0 { declaration }),
     );
     contract.set_config(DataContractConfig::V3(config));
     let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
     assert_paid_contract_structure_error(
         &outcome,
-        "config.roles role \"admin\" compares where \"rank\" with 18446744073709551616, outside \
-         the integers JSON writes",
+        "document type \"event\" names the role \"@admin\", which compares where \"rank\" with \
+         4503599627370496, read as a float of magnitude 2^52 or more",
         1,
     );
     assert_structure_error_code(&outcome);
@@ -1409,7 +1412,7 @@ async fn should_refuse_a_role_finding_a_moderated_only_type_in_another_contract(
     );
     let sealed = club_naming(
         registry_id,
-        json!({ "documentType": "seal", "findBy": { "holderId": "." } }),
+        json!({ "documentType": "seal", "findBy": { "holderId": "$actorId" } }),
     );
     let (state_transition, _) = create_transition_with_nonce(&owner, parsed(&sealed), 2).await;
     let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);

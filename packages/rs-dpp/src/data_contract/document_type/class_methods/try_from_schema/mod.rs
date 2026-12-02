@@ -79,10 +79,9 @@ pub(in crate::data_contract) use v3::{
     validate_summable_off_count_indexes_lossless,
 };
 pub(in crate::data_contract) use v5::contract::validate_contract_permissions;
-pub(crate) use v5::{read_role_declaration, wide_integer_refusal};
 pub use v5::{
-    role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
-    RoleWhereEntry, RoleWhereRefusal,
+    compile_role, role_source_error, role_where_referenced_side_error,
+    where_referenced_side_unread_error, RoleWhereEntry, RoleWhereRefusal,
 };
 
 const NOT_ALLOWED_SYSTEM_PROPERTIES: [&str; 1] = ["$id"];

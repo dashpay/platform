@@ -475,20 +475,6 @@ impl WhereCondition {
         }
     }
 
-    /// The condition as [`fmt::Display`] writes it, the writer named
-    /// `writer`: `$ownerId` in a `refersTo`, as `Display` names it, and
-    /// `$actorId` in a role, which keeps the acting identity in the writer's
-    /// slot.
-    pub fn to_string_naming_writer(&self, writer: &str) -> String {
-        match self {
-            WhereCondition::NotEqual(WhereNotEqualBound::Writer)
-            | WhereCondition::Contains(WhereContainsBound::Writer) => {
-                format!("{{ \"{}\": \"{writer}\" }}", self.wire_name())
-            }
-            condition => condition.to_string(),
-        }
-    }
-
     /// The property of the referring document the condition reads, `None`
     /// when it reads none.
     pub fn referring_property(&self) -> Option<&str> {

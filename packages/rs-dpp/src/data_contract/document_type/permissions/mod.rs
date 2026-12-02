@@ -37,13 +37,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 mod role;
-mod role_declaration;
 
 pub use role::{
     RoleDocumentById, RoleLeaf, RoleOperands, RoleTarget, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
-};
-pub(crate) use role_declaration::{
-    find_by_function_refusal, CONSUMES_OR_CONSTRAINS, NOT_A_ROLE_LEAF,
 };
 
 /// The doctype-level keyword declaring a document type's permission rules.

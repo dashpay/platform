@@ -3,6 +3,7 @@
 //! `where` may bound by, and the by-id leaf only roles take.
 
 use super::*;
+use crate::data_contract::document_type::definition::v0::nested::MAX_DEFINITION_DEPTH;
 use crate::data_contract::document_type::permissions::MAX_ROLE_EXPRESSION_DECODE_DEPTH;
 
 /// The club with its `admin` role declared as `role`.
@@ -63,7 +64,7 @@ fn should_accept_a_role_leaf_naming_another_contract() {
     contract["config"]["roles"]["hasProfile"] = versioned_role(json!({
         "contractId": base58(3),
         "documentType": "profile",
-        "findBy": { "$ownerId": "." }
+        "findBy": { "$ownerId": "$actorId" }
     }));
     contract["documentSchemas"]["event"]["permissions"]["profilesPost"] =
         json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] });
@@ -109,7 +110,7 @@ fn should_make_a_role_with_a_leaf_in_another_contract_open() {
     let foreign_admin = json!({
         "contractId": base58(3),
         "documentType": "admin",
-        "findBy": { "identityId": "." }
+        "findBy": { "identityId": "$actorId" }
     });
     // `adminsCancel` deletes others' events
     refused(
@@ -131,7 +132,7 @@ fn should_admit_a_foreign_role_in_create_and_owner_checked_rules_only() {
         contract["config"]["roles"]["hasProfile"] = versioned_role(json!({
             "contractId": base58(3),
             "documentType": "profile",
-            "findBy": { "$ownerId": "." }
+            "findBy": { "$ownerId": "$actorId" }
         }));
         contract["documentSchemas"]["event"]["permissions"]["profiles"] = rule;
         contract
@@ -170,7 +171,7 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
     let admin_with_where = |where_entries: Value| {
         let mut contract = club_with_admin_role(json!({
             "documentType": "admin",
-            "findBy": { "identityId": "." },
+            "findBy": { "identityId": "$actorId" },
             "where": where_entries
         }));
         contract["documentSchemas"]["admin"] = membership_type(
@@ -201,7 +202,7 @@ fn should_accept_the_actor_as_a_writer_gate_in_a_role_where() {
     let mut by_creator = club();
     by_creator["config"]["roles"]["badgeCreator"] = versioned_role(json!({
         "documentType": "badge",
-        "findBy": { "holderId": "." },
+        "findBy": { "holderId": "$actorId" },
         "where": { "$creatorId": "$actorId" }
     }));
     by_creator["documentSchemas"]["badge"] = json!({
@@ -258,28 +259,29 @@ fn should_refuse_the_owner_in_every_role_position() {
     for (contract, fragment) in [
         // findBy sources
         (
-            team_member_find_by(json!({ "teamId": "$ownerId", "memberId": "." })),
+            team_member_find_by(json!({ "teamId": "$ownerId", "memberId": "$actorId" })),
             "takes findBy \"teamId\" from \"$ownerId\"",
         ),
         (
-            team_member_find_by(json!({ "teamId": "$creatorId", "memberId": "." })),
+            team_member_find_by(json!({ "teamId": "$creatorId", "memberId": "$actorId" })),
             "takes findBy \"teamId\" from \"$creatorId\"",
         ),
+        // `"."` names nothing in a role: the actor is `$actorId`
         (
-            team_member_find_by(json!({ "teamId": "teamId", "memberId": "$actorId" })),
-            "takes findBy \"memberId\" from \"$actorId\", which is no findBy source",
+            team_member_find_by(json!({ "teamId": "teamId", "memberId": "." })),
+            "takes findBy \"memberId\" from \".\", which names nothing in a role",
         ),
         // A findBy function param
         (
             team_member_find_by(json!({
                 "teamId": { "function": "sys.hash.sha256d", "params": ["$ownerId"] },
-                "memberId": "."
+                "memberId": "$actorId"
             })),
             "computes findBy \"teamId\" from the document's owner or creator",
         ),
         // The found document's owner read as anything but the actor
         (
-            team_member_find_by(json!({ "$ownerId": "teamId", "memberId": "." })),
+            team_member_find_by(json!({ "$ownerId": "teamId", "memberId": "$actorId" })),
             "finds by the found document's \"$ownerId\" from \"teamId\"",
         ),
         // where values and bounds
@@ -388,7 +390,7 @@ fn should_register_a_by_id_role_leaf_naming_the_actor_by_one_equality() {
     );
 }
 
-/// With no `"."`, a by-id leaf names no actor unless its `where` does, by an equality.
+/// A by-id leaf finds by no actor, so it names none unless its `where` does, by an equality.
 #[test]
 fn should_refuse_a_by_id_role_leaf_naming_no_actor() {
     let with_project_owner = |role: Value| {
@@ -410,7 +412,7 @@ fn should_refuse_a_by_id_role_leaf_naming_no_actor() {
     }
     // findBy is exactly { "$id": property }
     let mut with_actor_key = project_owner();
-    with_actor_key["findBy"] = json!({ "$id": "projectId", "leadId": "." });
+    with_actor_key["findBy"] = json!({ "$id": "projectId", "leadId": "$actorId" });
     refused(
         &with_project_owner(with_actor_key),
         "its findBy must be exactly { \"$id\": property }",
@@ -501,7 +503,7 @@ fn should_hold_the_actor_to_identifiers_in_every_where_position() {
     let admin_with_where = |where_entries: Value| {
         let mut contract = club_with_admin_role(json!({
             "documentType": "admin",
-            "findBy": { "identityId": "." },
+            "findBy": { "identityId": "$actorId" },
             "where": where_entries
         }));
         contract["documentSchemas"]["admin"] = membership_type(
@@ -571,13 +573,39 @@ fn role_nested(levels: usize) -> Value {
     role
 }
 
-/// The read of a role is refused at the first combinator past the bound a role read back from
-/// bytes is held to, before it reads any deeper: on a thread with the default 2 MiB stack, a
-/// role nested 200 levels gets the normal refusal rather than walking all of them first.
+/// The read of a role is refused at the first combinator past the bound the typed definition
+/// holds a reference to, before it reads any deeper: on a thread with the default 2 MiB stack,
+/// a role nested 200 levels gets the normal refusal rather than walking all of them first.
+/// Within that bound, registration refuses the first combinator past the bound the compiled
+/// role is read back from bytes under, before compiling any deeper.
 #[test]
 fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
     let mut contract = club();
     contract["config"]["roles"]["deep"] = versioned_role(role_nested(200));
+    let outcome = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            register(&contract)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .expect("a test thread starts")
+        .join()
+        .expect("the read finishes on a default-sized stack");
+    let read_refusal = format!(
+        "document type definition nesting depth {} exceeds the maximum of {MAX_DEFINITION_DEPTH}",
+        MAX_DEFINITION_DEPTH + 1
+    );
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|message| message.contains("config.roles role \"deep\"")
+                && message.contains(&read_refusal)),
+        "{outcome:?}"
+    );
+
+    let mut contract = club();
+    contract["config"]["roles"]["deep"] = versioned_role(role_nested(40));
     let outcome = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
@@ -651,7 +679,7 @@ fn club_with_senior(where_entries: Value, named: bool) -> Value {
     let mut contract = club();
     contract["config"]["roles"]["senior"] = versioned_role(json!({
         "documentType": "member",
-        "findBy": { "identityId": "." },
+        "findBy": { "identityId": "$actorId" },
         "where": where_entries
     }));
     if named {
@@ -691,7 +719,7 @@ fn should_refuse_a_role_equating_an_array_of_floats() {
     let mut contract = club();
     contract["config"]["roles"]["weighted"] = versioned_role(json!({
         "documentType": "admin",
-        "findBy": { "identityId": "." },
+        "findBy": { "identityId": "$actorId" },
         "where": { "weights": "expectedWeights" }
     }));
     contract["documentSchemas"]["admin"] = membership_type(
@@ -729,17 +757,15 @@ fn should_refuse_a_role_where_reading_a_transient_property_of_its_source() {
     }
 }
 
-/// Bytes may carry a role in a form no declaration writes, here an `anyOf` of one operand:
-/// registration reads the role's declaration back and refuses it as the declaration would be,
-/// so a role is the same whichever form a contract arrives in.
+/// A role reaches registration as declared, whichever form the contract arrives in: bytes
+/// carrying an `anyOf` of one operand, which the grammar's shape holds, are refused as the same
+/// role read from JSON is, when registration compiles it.
 #[test]
-fn should_refuse_a_role_decoded_from_bytes_in_a_form_no_declaration_writes() {
+fn should_refuse_a_one_operand_role_decoded_from_bytes_as_read_from_json() {
     use crate::data_contract::accessors::v0::DataContractV0Setters;
-    use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
-    use crate::data_contract::config::role::v0::ContractRoleV0;
     use crate::data_contract::config::role::ContractRole;
     use crate::data_contract::config::DataContractConfig;
-    use crate::data_contract::document_type::permissions::{RoleOperands, RoleTarget};
+    use crate::serialization::JsonConvertible;
     use crate::serialization::{
         PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
         PlatformSerializableWithPlatformVersion,
@@ -749,13 +775,11 @@ fn should_refuse_a_role_decoded_from_bytes_in_a_form_no_declaration_writes() {
     let DataContractConfig::V3(mut config) = contract.config().clone() else {
         panic!("the club's config is a V3");
     };
-    let admin = config.roles["admin"].target().clone();
-    config.roles.insert(
-        "admin".to_string(),
-        ContractRole::V0(ContractRoleV0 {
-            target: RoleTarget::AnyOf(RoleOperands::new(vec![admin])),
-        }),
-    );
+    let one_operand = ContractRole::from_json(versioned_role(
+        json!({ "anyOf": [find_by_identity("admin")] }),
+    ))
+    .expect("the grammar's shape holds one operand");
+    config.roles.insert("admin".to_string(), one_operand);
     contract.set_config(DataContractConfig::V3(config));
     // The form a contract create transition carries: the schemas, no compiled types
     let bytes = contract
@@ -789,16 +813,23 @@ fn should_refuse_a_role_read_from_a_value_as_a_contract_structure_error() {
     named["config"]["roles"]["admin"] = one_operand(find_by_identity("admin"));
     let mut unnamed = club();
     unnamed["config"]["roles"]["spare"] = one_operand(find_by_identity("member"));
-    for (contract, role) in [(named, "admin"), (unnamed, "spare")] {
+    // A type naming the role compiles it first, and names itself and the role
+    for (contract, prefix) in [
+        (
+            named,
+            "document type \"event\" names the role \"@admin\", which",
+        ),
+        (unnamed, "config.roles role \"spare\""),
+    ] {
         let expected = format!(
-            "config.roles role \"{role}\" at anyOf must list at least two operands: a single one \
-             is declared on its own"
+            "{prefix} at anyOf must list at least two operands: a single one is declared on its \
+             own"
         );
         let from_value = register(&contract);
         let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
         for read in [from_value, from_json] {
             let Err(ProtocolError::ConsensusError(error)) = &read else {
-                panic!("expected a consensus error refusing \"{role}\": {read:?}");
+                panic!("expected a consensus error, {prefix}: {read:?}");
             };
             assert_eq!(error.code(), 10231, "{error:?}");
             assert!(
@@ -868,60 +899,64 @@ fn should_refuse_roles_in_a_config_below_version_3_whether_they_read_or_not() {
     accepted(&with_config("3", valid));
 }
 
-/// `contract` with its `admin` role also bounding the found document's `rank` by `bound`, which
-/// only bytes can carry past the integers JSON writes.
-fn with_admin_rank_bound(contract: &mut DataContract, bound: i128) {
+/// `contract` with its `admin` role also bounding the found document's `rank` by `bound`,
+/// written as a float, which bytes carry as the grammar holds it.
+fn with_admin_rank_bound(contract: &mut DataContract, bound: f64) {
     use crate::data_contract::accessors::v0::DataContractV0Setters;
-    use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
     use crate::data_contract::config::role::v0::ContractRoleV0;
     use crate::data_contract::config::role::ContractRole;
     use crate::data_contract::config::DataContractConfig;
-    use crate::data_contract::document_type::permissions::RoleTarget;
-    use crate::data_contract::document_type::{
-        DocumentPropertyReferenceTarget, WhereCondition, WhereOrdering, WhereOrderingBound,
+    use crate::data_contract::document_type::definition::v0::reference::{
+        WhereComparison, WhereCondition,
+    };
+    use crate::data_contract::document_type::definition::v0::support::{
+        Constant, Integer, NameOrConstant, OrderedMap, Whole,
     };
 
     let DataContractConfig::V3(mut config) = contract.config().clone() else {
         panic!("the club's config is a V3");
     };
-    let mut target = config.roles["admin"].target().clone();
-    let RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup {
-        where_conditions,
-        ..
-    }) = &mut target
-    else {
-        panic!("the admin role is a lookup: {target:?}");
-    };
-    where_conditions.insert(
+    let ContractRole::V0(ContractRoleV0 { mut declaration }) = config.roles["admin"].clone();
+    let bound = Integer::Whole(Whole::new(bound).expect("a whole number"));
+    let mut entries = declaration
+        .conditions
+        .take()
+        .map(OrderedMap::into_entries)
+        .unwrap_or_default();
+    entries.push((
         "rank".to_string(),
-        WhereCondition::Ordering {
-            ordering: WhereOrdering::GreaterThan,
-            bound: WhereOrderingBound::Constant(bound),
-        },
-    );
+        WhereCondition::Comparison(WhereComparison::GreaterThan(NameOrConstant::Constant(
+            Constant { constant: bound },
+        ))),
+    ));
+    declaration.conditions = Some(OrderedMap::try_from_entries(entries).expect("one rank"));
     config.roles.insert(
         "admin".to_string(),
-        ContractRole::V0(ContractRoleV0 { target }),
+        ContractRole::V0(ContractRoleV0 { declaration }),
     );
     contract.set_config(DataContractConfig::V3(config));
 }
 
-/// A role integer JSON cannot write is refused on every read of a contract, its stored bytes
-/// included, which a node reads without registering the contract again: no role reads from
-/// bytes that would not from JSON. The refusal is the contract structure error registration
-/// gives.
+/// A role bounded by a number written as a float of magnitude 2^52 or more, which bytes carry
+/// as the grammar holds it, is refused on every parse of a contract naming it, validating or
+/// not: the type naming the role compiles it whenever its schema is parsed. Just below, the
+/// contract reads.
 #[test]
-fn should_refuse_a_stored_contract_whose_role_integer_json_cannot_write() {
+fn should_refuse_a_role_bounded_by_a_float_of_2_pow_52_however_the_contract_is_read() {
     use crate::consensus::codes::ErrorWithCode;
-    use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+    use crate::serialization::{
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+        PlatformSerializableWithPlatformVersion,
+    };
 
-    let refusal = "config.roles role \"admin\" compares where \"rank\" with 18446744073709551616, \
-                   outside the integers JSON writes";
+    let refusal = "compares where \"rank\" with 4503599627370496, read as a float of magnitude \
+                   2^52 or more";
     let mut contract = accepted(&club());
-    with_admin_rank_bound(&mut contract, i128::from(u64::MAX) + 1);
+    with_admin_rank_bound(&mut contract, 4_503_599_627_370_496.0);
+    // The form a contract create transition carries: the schemas, no compiled types
     let bytes = contract
-        .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
-        .expect("the contract is stored");
+        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .expect("the contract encodes");
     let trusted = DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5);
     let untrusted = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5);
     for read in [trusted, untrusted] {
@@ -933,19 +968,17 @@ fn should_refuse_a_stored_contract_whose_role_integer_json_cannot_write() {
             read => panic!("expected the stored role to be refused: {read:?}"),
         }
     }
-    // At the bound the stored contract reads
     let mut contract = accepted(&club());
-    with_admin_rank_bound(&mut contract, i128::from(u64::MAX));
+    with_admin_rank_bound(&mut contract, 4_503_599_627_370_495.0);
     let bytes = contract
-        .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
-        .expect("the contract is stored");
+        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .expect("the contract encodes");
     assert!(DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5).is_ok());
 }
 
 /// A role's condition bounded by the actor is named as the role writes it, `"$actorId"`, in a
-/// refusal of the side it reads, named by a type or not; the role keeps the actor in the slot a
-/// `refersTo` keeps for the writer, `$ownerId`, which the author never wrote. A condition on the
-/// found document's creator or owner is no role's at all: the grammar refuses it first.
+/// refusal of the side it reads, named by a type or not. A condition on the found document's
+/// creator or owner is no role's at all: the grammar refuses it first.
 #[test]
 fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
     refused(
@@ -1001,6 +1034,7 @@ fn should_register_a_role_without_type_whatever_kind_its_type_is() {
     use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
     use crate::data_contract::config::v3::DataContractConfigGettersV3;
     use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+    use crate::data_contract::document_type::class_methods::compile_role;
     use crate::data_contract::document_type::permissions::RoleTarget;
     use crate::data_contract::document_type::{
         DocumentPropertyReferenceTarget, DocumentReferenceKind,
@@ -1009,7 +1043,7 @@ fn should_register_a_role_without_type_whatever_kind_its_type_is() {
     let mut deletable = club();
     deletable["config"]["roles"]["admin"] = versioned_role(json!({
         "documentType": "admin",
-        "findBy": { "identityId": "." }
+        "findBy": { "identityId": "$actorId" }
     }));
     let contract = accepted(&deletable);
     assert_eq!(
@@ -1020,9 +1054,12 @@ fn should_register_a_role_without_type_whatever_kind_its_type_is() {
         DocumentReferenceKind::Deletable
     );
     let roles = contract.config().roles().expect("a config V3");
+    let admin = compile_role(roles["admin"].declaration(), &TEST_PLATFORM_V5)
+        .expect("the table compiles roles")
+        .expect("the role compiles");
     assert!(
         matches!(
-            roles["admin"].target(),
+            admin,
             RoleTarget::Lookup(DocumentPropertyReferenceTarget::DeletableDocumentLookup { .. })
         ),
         "{:?}",
@@ -1053,25 +1090,25 @@ fn should_refuse_a_role_leaf_declaring_type() {
         contract["config"]["roles"]["admin"] = versioned_role(json!({
             "type": reference_type,
             "documentType": "admin",
-            "findBy": { "identityId": "." }
+            "findBy": { "identityId": "$actorId" }
         }));
         refused(
             &contract,
-            "config.roles role \"admin\" declares \"type\": a role leaf names only the document \
-             it finds",
+            "names the role \"@admin\", which declares \"type\": a role leaf names only the \
+             document it finds",
         );
     }
     // In an operand too
     let mut contract = club();
     contract["config"]["roles"]["admin"] = versioned_role(json!({
         "anyOf": [
-            { "documentType": "admin", "findBy": { "identityId": "." } },
-            { "type": "deletableDocument", "documentType": "member", "findBy": { "identityId": "." } }
+            { "documentType": "admin", "findBy": { "identityId": "$actorId" } },
+            { "type": "deletableDocument", "documentType": "member", "findBy": { "identityId": "$actorId" } }
         ]
     }));
     refused(
         &contract,
-        "config.roles role \"admin\" at anyOf[1] declares \"type\"",
+        "names the role \"@admin\", which at anyOf[1] declares \"type\"",
     );
 }
 
@@ -1092,11 +1129,133 @@ fn should_refuse_a_role_finding_a_moderated_only_type() {
     });
     contract["config"]["roles"]["badgeHolder"] = versioned_role(json!({
         "documentType": "badge",
-        "findBy": { "identityId": "." }
+        "findBy": { "identityId": "$actorId" }
     }));
     refused(
         &contract,
         "config.roles role \"badgeHolder\" finds \"badge\", whose documents leave state only \
          through a moderator's recorded removal",
     );
+}
+
+// ---- a role compiled from its declaration ----------------------------------------------------
+
+/// A role names the actor `"$actorId"` and compiles it to the actor variants of the reference
+/// grammar: the `findBy` source, a `where` equality's referring side, and the bounds of a
+/// `notEqual` and a `contains`. Nothing of the writer's own spelling, `$ownerId`, stands for it.
+#[test]
+fn should_compile_the_actor_to_its_own_variants() {
+    use crate::data_contract::config::role::ContractRole;
+    use crate::data_contract::document_type::class_methods::compile_role;
+    use crate::data_contract::document_type::permissions::{RoleLeaf, RoleTarget};
+    use crate::data_contract::document_type::{
+        LookupKeySource, WhereCondition, WhereContainsBound, WhereNotEqualBound,
+    };
+    use crate::serialization::JsonConvertible;
+
+    let compiled = |declaration: Value| -> RoleTarget {
+        let role = ContractRole::from_json(versioned_role(declaration)).expect("the role reads");
+        let ContractRole::V0(role) = role;
+        compile_role(&role.declaration, &TEST_PLATFORM_V5)
+            .expect("the table compiles roles")
+            .expect("the role compiles")
+    };
+    let lookup = compiled(json!({
+        "documentType": "member",
+        "findBy": { "teamId": "teamId", "identityId": "$actorId" },
+        "where": {
+            "sponsorId": { "notEqual": "$actorId" },
+            "deputies": { "contains": "$actorId" }
+        }
+    }));
+    let leaves = lookup.leaves_with_paths();
+    let [(_, leaf)] = leaves.as_slice() else {
+        panic!("one leaf: {lookup:?}");
+    };
+    let RoleLeaf::Lookup(target) = leaf else {
+        panic!("a lookup: {lookup:?}");
+    };
+    let declaration = target
+        .as_any_document_reference()
+        .expect("a document reference");
+    let keys = &declaration.lookup.expect("a lookup").keys;
+    assert_eq!(keys.get("identityId"), Some(&LookupKeySource::ActorId));
+    assert_eq!(
+        keys.get("teamId"),
+        Some(&LookupKeySource::Property("teamId".to_string()))
+    );
+    assert_eq!(
+        declaration.where_conditions.get("sponsorId"),
+        Some(&WhereCondition::NotEqual(WhereNotEqualBound::Actor))
+    );
+    assert_eq!(
+        declaration.where_conditions.get("deputies"),
+        Some(&WhereCondition::Contains(WhereContainsBound::Actor))
+    );
+
+    let by_id = compiled(json!({
+        "documentType": "project",
+        "findBy": { "$id": "projectId" },
+        "where": { "$ownerId": "$actorId" }
+    }));
+    let RoleTarget::ById(by_id) = by_id else {
+        panic!("found by id: {by_id:?}");
+    };
+    assert_eq!(
+        by_id.property_agreement.get("$actorId").map(String::as_str),
+        Some("$ownerId")
+    );
+    assert!(!by_id.property_agreement.contains_key("$ownerId"));
+}
+
+/// The reference grammar holds keywords no role leaf takes, and a target named from the acted-on
+/// document: registration refuses each by its field, naming it.
+#[test]
+fn should_refuse_a_reference_keyword_no_role_leaf_takes() {
+    for (keyword, value, fragment) in [
+        (
+            "contractRequirements",
+            json!({ "readonly": true }),
+            "declares \"contractRequirements\", which no role leaf takes",
+        ),
+        (
+            "keyIdProperty",
+            json!("keyId"),
+            "declares \"keyIdProperty\", which no role leaf takes",
+        ),
+        (
+            "identityProperty",
+            json!("identityId"),
+            "declares \"identityProperty\", which no role leaf takes",
+        ),
+        (
+            "keyRequirements",
+            json!({ "purpose": "authentication" }),
+            "declares \"keyRequirements\", which no role leaf takes",
+        ),
+        (
+            "documentTypeRequirements",
+            json!({ "properties": { "a": { "name": "a", "type": "string" } } }),
+            "declares \"documentTypeRequirements\", which no role leaf takes",
+        ),
+        (
+            "consume",
+            json!(true),
+            "declares consume or constraints: a role only looks up what it finds",
+        ),
+        (
+            "documentType",
+            json!("$self.kind"),
+            "names its document from the acted-on document",
+        ),
+        (
+            "contractId",
+            json!("$self.contract"),
+            "names its document from the acted-on document",
+        ),
+    ] {
+        let mut admin = find_by_identity("admin");
+        admin[keyword] = value;
+        refused(&club_with_admin_role(admin), fragment);
+    }
 }
