@@ -407,7 +407,15 @@ STORAGE_CONTAINERS = {"Array": 1, "Set": 1, "Optional": 1, "Dictionary": 2}
 STORAGE_PROTOCOLS = set("Codable Decodable Encodable Equatable Hashable Sendable CaseIterable Identifiable".split())
 
 
-def storage_tokens(lines, owner):
+STRING_LITERAL = r'"(?:\\.|[^"\\])*"'
+
+
+def storage_tokens(lines, owner, *, keep_strings=False):
+    """Declaration tokens; string literals are emptied unless `keep_strings`.
+
+    Validation never reads a literal, so it takes them emptied. The stored
+    shape keeps them: a default value is part of what a store was created with.
+    """
     tokens = []
     for line in lines:
         # The existing source copier supports ordinary single-line strings.
@@ -415,7 +423,13 @@ def storage_tokens(lines, owner):
         if re.search(r'#+"|"""|`', line.split("//", 1)[0]):
             raise SystemExit(f"{owner}: raw/multiline strings and escaped identifiers need explicit parser support")
         code = code_only(line)
-        tokens.extend(re.findall(r'[A-Za-z_][A-Za-z_0-9]*|""|[^\s]', code))
+        found = re.findall(r'[A-Za-z_][A-Za-z_0-9]*|""|[^\s]', code)
+        if keep_strings:
+            # code_only emptied each literal in order; any literal past the
+            # ones it kept sits in the trailing comment and is not consumed.
+            literals = iter(re.findall(STRING_LITERAL, line))
+            found = [next(literals) if token == '""' else token for token in found]
+        tokens.extend(found)
         tokens.append("\n")
     return tokens
 
@@ -489,10 +503,28 @@ def validate_stored_type(tokens, names, owner):
         raise SystemExit(f"{owner}: unsupported stored type expression {' '.join(tokens)}")
 
 
-def validate_storage_declaration(lines, name, names):
-    tokens = storage_tokens(lines, name)
+ACCESS_MODIFIERS = {"public", "private", "fileprivate", "internal", "package", "open", "final"}
+
+
+def validate_storage_declaration(lines, name, names, collect=None):
+    """Refuse storage this generator cannot isolate.
+
+    With `collect` (a list), also append one line per declaration SwiftData
+    stores: the type header, each stored property with its macros, type and
+    default, each #Index/#Unique and each enum case. Computed, static and
+    @Transient members, methods, comments and access modifiers are left out.
+    """
+    recording = collect is not None
+    tokens = storage_tokens(lines, name, keep_strings=recording)
+
+    def record(parts):
+        if recording:
+            collect.append(" ".join(token for token in parts
+                                    if token != "\n" and token not in ACCESS_MODIFIERS))
+
     start = tokens.index("{")
     header = [token for token in tokens[:start] if token != "\n"]
+    record(header)
     if any(header[index + 1] != "Model" for index, token in enumerate(header) if token == "@"):
         raise SystemExit(f"{name}: unsupported type declaration macro")
     kind = next(token for token in header if token in ("class", "struct", "enum"))
@@ -504,6 +536,7 @@ def validate_storage_declaration(lines, name, names):
     index = start + 1
     prefix = []
     attributes = []
+    decorations = []
     while index < end:
         token = tokens[index]
         if token in ("\n", ";"):
@@ -511,6 +544,7 @@ def validate_storage_declaration(lines, name, names):
             continue
         if token == "@":
             attribute = tokens[index + 1]
+            macro = index
             index += 2
             if index < end and tokens[index] == "(":
                 close = matching_token(tokens, index, name)
@@ -521,6 +555,7 @@ def validate_storage_declaration(lines, name, names):
             if attribute not in ("Attribute", "Relationship", "Transient"):
                 raise SystemExit(f"{name}: unsupported property macro @{attribute}")
             attributes.append(attribute)
+            decorations.extend(tokens[macro:index])
             continue
         if token in ("#", "typealias", "associatedtype"):
             if token == "#" and tokens[index + 1] in ("Index", "Unique"):
@@ -529,8 +564,10 @@ def validate_storage_declaration(lines, name, names):
                     opening += 3
                 if tokens[opening] != "(":
                     raise SystemExit(f"{name}: unsupported index/unique declaration")
-                index = matching_token(tokens, opening, name) + 1
-                prefix, attributes = [], []
+                close = matching_token(tokens, opening, name)
+                record(tokens[index:close + 1])
+                index = close + 1
+                prefix, attributes, decorations = [], [], []
                 continue
             raise SystemExit(f"{name}: conditional declarations, aliases and declaration macros need explicit isolation support")
         if token == "class" and tokens[index + 1] in ("var", "func"):
@@ -545,7 +582,7 @@ def validate_storage_declaration(lines, name, names):
             # stored reference to them is rejected by validate_stored_type.
             opening = tokens.index("{", index)
             index = matching_token(tokens, opening, name) + 1
-            prefix, attributes = [], []
+            prefix, attributes, decorations = [], [], []
             continue
         if token in ("var", "let"):
             field = tokens[index + 1]
@@ -585,11 +622,17 @@ def validate_storage_declaration(lines, name, names):
                     raise SystemExit(f"{name}.{field}: multiple property bindings need separate declarations")
                 else:
                     index += 1
+            if not (computed or "static" in prefix or "class" in prefix or "Transient" in attributes):
+                # Everything up to the end of the declaration: an observer
+                # body after the default comes along, which only over-reports.
+                record(decorations + prefix + [token, field] + expression
+                       + (tokens[cursor:index] if tokens[cursor] == "=" else []))
             if next_code < end and tokens[next_code] == "{" and cursor != next_code:
                 index = matching_token(tokens, next_code, name) + 1
-            prefix, attributes = [], []
+            prefix, attributes, decorations = [], [], []
             continue
         if token == "case" and kind == "enum":
+            declared = index
             index += 1
             while index < end and tokens[index] not in ("\n", ";"):
                 if tokens[index] == "(":
@@ -612,7 +655,8 @@ def validate_storage_declaration(lines, name, names):
                     index = close + 1
                 else:
                     index += 1
-            prefix, attributes = [], []
+            record(tokens[declared:index])
+            prefix, attributes, decorations = [], [], []
             continue
         if token in ("func", "init", "deinit", "subscript"):
             opening = index + 1
@@ -623,7 +667,7 @@ def validate_storage_declaration(lines, name, names):
             if opening == end:
                 raise SystemExit(f"{name}: declaration without a body needs explicit parser support")
             index = matching_token(tokens, opening, name) + 1
-            prefix, attributes = [], []
+            prefix, attributes, decorations = [], [], []
             continue
         if token == "(":
             if tokens[index:index + 3] != ["(", "set", ")"]:
@@ -653,6 +697,69 @@ def inventory_sources(root, inventory, commit=None):
     paths = set(inventory["models"].values()) | {group["path"] for group in inventory["value_types"]}
     return {path: git(root, "show", f"{commit}:{path}") if commit else pathlib.Path(root, path).read_text(encoding="utf-8")
             for path in sorted(paths)}
+
+
+CONTAINER_FILE = "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/DashModelContainer.swift"
+
+
+def shape_of(inventory, sources, container):
+    """What SwiftData stores for this model graph, as comparable text.
+
+    Maps each inventoried model and value type to its sorted stored
+    declarations, and each `DashSchemaVN` declared in `container` (the source
+    of DashModelContainer.swift) to its body, with the line naming the live
+    schema. Two graphs with equal shapes may still hash differently (custom
+    Codable, inherited members); two with different shapes are what
+    schema_freeze_guard.py refuses while a release is being frozen. It is not
+    a substitute for DashReleasedSchemaTests.
+    """
+    validate_inventory(inventory)
+    names = set(inventory["models"]) | {name for group in inventory["value_types"] for name in group["names"]}
+    shape = {}
+    for name, path in inventory["models"].items():
+        collected = []
+        validate_storage_declaration(extract_class(sources[path], name), name, names, collected)
+        shape[name] = sorted(collected)
+    for group in inventory["value_types"]:
+        for name in group["names"]:
+            collected = []
+            validate_storage_declaration(extract_value_type(sources[group["path"]], name), name, names, collected)
+            shape[name] = sorted(collected)
+    lines = container.splitlines()
+    for i, line in enumerate(lines):
+        declared = re.match(r"^(?:public )?enum (DashSchemaV[0-9]+)\b", line)
+        if declared:
+            shape[declared.group(1)] = [text.strip() for text in strip_comments(lines[i:block_end(lines, i) + 1])
+                                        if text.strip()]
+    shape["live schema"] = sorted(code_only(line).strip() for line in lines
+                                  if "versionedSchema:" in code_only(line))
+    return shape
+
+
+def shape_paths(inventory):
+    """The files whose contents decide `shape_of`."""
+    return ({INVENTORY_FILE, CONTAINER_FILE} | set(inventory["models"].values())
+            | {group["path"] for group in inventory["value_types"]})
+
+
+def stored_shape(root, commit):
+    inventory = read_inventory(root, commit)
+    return shape_of(inventory, inventory_sources(root, inventory, commit),
+                    git(root, "show", f"{commit}:{CONTAINER_FILE}"))
+
+
+def shape_differences(old, new):
+    """One line per stored declaration present on only one side."""
+    out = []
+    for name in sorted(set(old) | set(new)):
+        if name not in new:
+            out.append(f"{name}: removed")
+        elif name not in old:
+            out.append(f"{name}: added")
+        else:
+            out.extend(f"{name}: removed `{text}`" for text in old[name] if text not in new[name])
+            out.extend(f"{name}: added `{text}`" for text in new[name] if text not in old[name])
+    return out
 
 
 def render_snapshot(root, version, entry, *, inventory=None):

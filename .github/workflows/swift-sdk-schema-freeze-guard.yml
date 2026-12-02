@@ -1,0 +1,76 @@
+name: Swift schema freeze guard
+
+# Between an App Store publication and the merge of its schema freeze PR
+# (swift-sdk-freeze-release.yml) no test compares the live SwiftData models
+# with the released store. While such a PR is open, this fails every other
+# pull request to the same base that changes the stored model shape.
+#
+# pull_request_target, reporting through a commit status: a freeze PR opening
+# or closing has to re-evaluate pull requests whose own CI already finished,
+# and fork pull requests need a token that can write a status. The job runs
+# the guard from the base branch and reads pull request sources only as text;
+# it never checks out or executes them.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, closed]
+    branches:
+      - 'v*-dev'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print the verdicts for the open pull requests to this branch
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+# A newer event for the same pull request supersedes a pending one; each run
+# re-reads the open freeze PRs, and a status belongs to one head commit.
+concurrency:
+  group: swift-sdk-schema-freeze-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Evaluate stored model shape
+    # `edited` also fires for title and body changes; only a new base matters.
+    if: >-
+      ${{ github.repository == 'dashpay/platform'
+      && (github.event.action != 'edited' || github.event.changes.base) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the reviewed base
+        uses: actions/checkout@v4
+        with:
+          # Never the pull request's merge commit: the guard is trusted code.
+          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          # Merge bases need history; blobs are fetched as the guard reads them.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Set the guard status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$PR" ]]; then
+            args=(--pr "$PR" --action "$ACTION")
+          else
+            # A manual run may pick any ref; freeze PRs only target these.
+            if [[ "$BASE" != v*-dev ]]; then
+              echo "::error::Run this workflow on a v*-dev branch, not $BASE"
+              exit 1
+            fi
+            args=(--all-open --base "$BASE")
+            if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          fi
+          python3 -I packages/swift-sdk/scripts/schema_freeze_guard.py "${args[@]}"

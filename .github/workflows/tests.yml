@@ -390,6 +390,7 @@ jobs:
             swift-sdk-changed:
               - .github/workflows/swift-sdk-build.yml
               - .github/workflows/swift-sdk-freeze-release.yml
+              - .github/workflows/swift-sdk-schema-freeze-guard.yml
               - .github/workflows/tests.yml
               - packages/swift-sdk/**
               - packages/app-connect-contract/**

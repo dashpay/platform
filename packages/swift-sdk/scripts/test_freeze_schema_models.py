@@ -17,6 +17,7 @@ import contextlib
 import hashlib
 import json
 import plistlib
+import re
 import sqlite3
 from pathlib import Path
 from unittest import mock
@@ -181,6 +182,40 @@ public final class PersistentThing {
         inventory["value_types"][0]["names"].remove("DistributionEvent")
         with self.assertRaisesRegex(SystemExit, "TokenPreProgrammedDistribution.distributionSchedule: stored type DistributionEvent is absent"):
             gen.validate_storage_graph(inventory, sources)
+
+    def test_should_describe_only_what_the_current_models_store(self):
+        inventory = gen.validate_inventory(json.loads(Path(ROOT, gen.INVENTORY_FILE).read_text()))
+        shape = gen.shape_of(inventory, gen.inventory_sources(ROOT, inventory),
+                             Path(ROOT, gen.CONTAINER_FILE).read_text())
+        names = set(inventory["models"]) | {name for group in inventory["value_types"] for name in group["names"]}
+        self.assertLessEqual(names, set(shape))
+        self.assertEqual(len(shape["live schema"]), 1)
+        live = re.search(r"DashSchemaV[0-9]+", shape["live schema"][0]).group()
+        self.assertIn(live, shape)
+        self.assertEqual(gen.shape_paths(inventory) - set(inventory["models"].values()),
+                         {gen.INVENTORY_FILE, gen.CONTAINER_FILE, gen.TOKEN_TYPES_FILE})
+        self.assertEqual(gen.shape_differences(shape, shape), [])
+
+    def test_should_keep_string_defaults_and_drop_what_is_not_stored_from_the_shape(self):
+        self.sources[self.model_path] = """@Model
+public final class PersistentThing {
+    #Unique<PersistentThing>([\\.id])
+    @Attribute(.unique) public var id: String = "a // b" // trailing "comment"
+    @Relationship(deleteRule: .cascade) var children: [PersistentThing] = []
+    @Transient var helper: Int = 0
+    static let limit = 3
+    var computed: String { id }
+    func act() { }
+}
+"""
+        shape = gen.shape_of(gen.validate_inventory(self.inventory), self.sources, "")
+        self.assertEqual(shape["PersistentThing"], [
+            "# Unique < PersistentThing > ( [ \\ . id ] )",
+            "@ Attribute ( . unique ) var id : String = \"a // b\"",
+            "@ Model class PersistentThing",
+            "@ Relationship ( deleteRule : . cascade ) var children : [ PersistentThing ] = [ ]",
+        ])
+        self.assertEqual(shape["live schema"], [])
 
     def test_should_reject_omitted_values_before_rendering_a_snapshot(self):
         schema = {"schema_version": "2.0.0", "model_checksum": "checksum", "entity_hashes": {"PersistentThing": "ab"}, "indexes": []}
