@@ -13,15 +13,71 @@
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dash_async::{ThreadRegistry, WorkerConfig};
+use tokio::sync::Notify;
 
 use crate::manager::{
     coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
     LATCHED_RETRY_INTERVAL,
 };
+
+/// The shortest sleep between passes of a loop that a working state transition stream covers:
+/// the stream's matches wake it when something it syncs changes, so its timer is only a
+/// backstop. A longer configured interval stays.
+pub(crate) const STREAMED_SYNC_INTERVAL: Duration = Duration::from_secs(120);
+
+/// Wait before the second pass a stream wake asks for, and before trying again when another
+/// pass held the slot. The node a woken pass reads from may not have applied the matched block
+/// yet: a second pass a few seconds later gives it the time. Best effort: both passes can still
+/// be served an older state, and the backstop pass is the fallback.
+pub(crate) const STREAM_FOLLOW_UP_DELAY: Duration = Duration::from_secs(5);
+
+/// Passes a stream wake asks for: one at once and one [`STREAM_FOLLOW_UP_DELAY`] later.
+const PASSES_PER_WAKE: u8 = 2;
+
+/// What a state transition stream tells a coordinator's loop: run a pass now, and whether the
+/// stream covers what the coordinator syncs, which slows its timer to
+/// [`STREAMED_SYNC_INTERVAL`].
+#[derive(Default)]
+pub(crate) struct StreamTrigger {
+    /// Ends the loop's sleep. A wake while a pass runs is kept, so the next sleep ends at once.
+    wake: Notify,
+    streamed: AtomicBool,
+    /// Called whenever the loop is started, to start what watches the stream.
+    on_loop_start: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl StreamTrigger {
+    /// Run a pass as soon as the one in flight, if any, ends.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Record whether a working stream covers what the coordinator syncs, returning whether
+    /// one did before.
+    pub(crate) fn set_streamed(&self, streamed: bool) -> bool {
+        self.streamed.swap(streamed, Ordering::AcqRel)
+    }
+
+    /// Whether a working stream covers what the coordinator syncs.
+    pub(crate) fn is_streamed(&self) -> bool {
+        self.streamed.load(Ordering::Acquire)
+    }
+
+    /// Call `hook` whenever the loop is started. Only the first hook set is kept.
+    pub(crate) fn on_loop_start(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_loop_start.set(Box::new(hook));
+    }
+
+    fn loop_started(&self) {
+        if let Some(hook) = self.on_loop_start.get() {
+            hook();
+        }
+    }
+}
 
 /// Loop, admission and drain state of one sync coordinator.
 pub(crate) struct SyncLoop {
@@ -42,6 +98,11 @@ pub(crate) struct SyncLoop {
     gate: QuiesceGate,
     /// Unix seconds of the last completed pass. `0` = never.
     last_sync_unix: AtomicU64,
+    /// What a state transition stream tells the loop.
+    trigger: StreamTrigger,
+    /// Sweeps admitted so far, the loop's or a manual `sync_now`: tells the loop whether a
+    /// sweep ran after a stream wake. A one-wallet pass is not one.
+    sweeps: AtomicU64,
 }
 
 /// Outcome of asking to run a pass.
@@ -78,6 +139,24 @@ impl SyncLoop {
             is_syncing: AtomicBool::new(false),
             gate: QuiesceGate::default(),
             last_sync_unix: AtomicU64::new(0),
+            trigger: StreamTrigger::default(),
+            sweeps: AtomicU64::new(0),
+        }
+    }
+
+    /// What a state transition stream tells the loop.
+    pub(crate) fn trigger(&self) -> &StreamTrigger {
+        &self.trigger
+    }
+
+    /// How long the loop sleeps between passes: the interval, or at least
+    /// [`STREAMED_SYNC_INTERVAL`] while a working stream covers what it syncs.
+    pub(crate) fn pace(&self) -> Duration {
+        let interval = self.interval();
+        if self.trigger.is_streamed() {
+            interval.max(STREAMED_SYNC_INTERVAL)
+        } else {
+            interval
         }
     }
 
@@ -145,6 +224,16 @@ impl SyncLoop {
             return Admission::Closed;
         }
         Admission::Admitted(PassPermit { _slot: slot })
+    }
+
+    /// [`admit`](Self::admit) a sweep of every wallet, counted as one: a stream wake owes the
+    /// loop sweeps, which a one-wallet pass does not pay.
+    pub(crate) fn admit_sweep(&self) -> Admission<'_> {
+        let admission = self.admit();
+        if matches!(admission, Admission::Admitted(_)) {
+            self.sweeps.fetch_add(1, Ordering::AcqRel);
+        }
+        admission
     }
 
     /// Whether new sync passes are currently barred — a drain in flight, a
@@ -246,14 +335,15 @@ pub(crate) trait SyncCoordinator: Send + Sync + 'static {
 /// the platform default stack for that thread, and `label` names the
 /// coordinator in the log line below.
 ///
-/// The first pass runs immediately; later ones every
-/// [`SyncLoop::interval`].
+/// The first pass runs immediately; later ones every [`SyncLoop::pace`], or
+/// sooner when a state transition stream wakes the loop.
 pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     this: Arc<C>,
     stack_size: Option<NonZeroUsize>,
     label: &'static str,
 ) {
     let handle = tokio::runtime::Handle::current();
+    let started = Arc::clone(&this);
     let sync = this.sync_loop();
     let registry = Arc::clone(&sync.registry);
     let worker = sync.worker;
@@ -275,12 +365,19 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     registry.start_thread(worker, cfg, move |cancel| {
         handle.block_on(async move {
             let sync = this.sync_loop();
+            // Passes still owed to the last stream wake. A pass that could not run, because
+            // another held the slot, stays owed and is tried again soon.
+            let mut owed: u8 = 0;
             loop {
                 if cancel.is_cancelled() {
                     break;
                 }
 
+                let swept = sync.sweeps.load(Ordering::Acquire);
                 this.background_pass().await;
+                if sync.sweeps.load(Ordering::Acquire) != swept {
+                    owed = owed.saturating_sub(1);
+                }
 
                 // The pass clears a drained latch itself before its slot CAS.
                 // Sample the latch AFTER the pass, so a latch raised or cleared
@@ -289,18 +386,23 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                 // sleeping a full interval and passes resume promptly once that
                 // pass drains.
                 let gate_open = sync.gate.reopen_if_drained(&sync.is_syncing);
-                let interval = if gate_open {
-                    sync.interval()
-                } else {
+                let interval = if !gate_open {
                     sync.interval().min(LATCHED_RETRY_INTERVAL)
+                } else if owed > 0 {
+                    sync.interval().min(STREAM_FOLLOW_UP_DELAY)
+                } else {
+                    sync.pace()
                 };
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {}
+                    _ = sync.trigger.wake.notified() => owed = PASSES_PER_WAKE,
                     _ = cancel.cancelled() => break,
                 }
             }
         });
     });
+    // After the loop is registered, so what it starts sees the loop running.
+    started.sync_loop().trigger.loop_started();
 }
 
 #[cfg(test)]
@@ -436,7 +538,7 @@ mod tests {
         }
 
         async fn background_pass(&self) {
-            if let Admission::Admitted(_permit) = self.sync.admit() {
+            if let Admission::Admitted(_permit) = self.sync.admit_sweep() {
                 self.passes.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -478,5 +580,158 @@ mod tests {
             .await
             .is_some());
         assert!(!sync.is_running());
+    }
+
+    /// Wait until `coordinator` has run `passes` passes, failing after a few seconds.
+    async fn wait_for_passes(coordinator: &CountingCoordinator, passes: usize, why: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while coordinator.passes.load(Ordering::SeqCst) < passes {
+            assert!(tokio::time::Instant::now() < deadline, "{why}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A stream's wake runs a pass at once, though the loop would sleep an hour, and a wake
+    /// that comes while a pass runs is kept for the sleep after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_run_a_pass_when_woken_before_the_interval() {
+        let coordinator = Arc::new(CountingCoordinator {
+            sync: make_loop(),
+            passes: AtomicUsize::new(0),
+        });
+        let sync = coordinator.sync_loop();
+        sync.set_interval(Duration::from_secs(3600));
+
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        wait_for_passes(&coordinator, 1, "the first pass runs at once").await;
+        sync.trigger().wake();
+        wait_for_passes(&coordinator, 2, "the wake ended the hour's sleep").await;
+
+        assert!(sync
+            .drain(|| sync.cancel_loop(), Duration::from_secs(2))
+            .await
+            .is_some());
+    }
+
+    /// A streamed loop whose interval is 1 s, so the follow-up waits 1 s while the backstop
+    /// waits two minutes.
+    fn streamed_counting_coordinator() -> Arc<CountingCoordinator> {
+        let coordinator = Arc::new(CountingCoordinator {
+            sync: make_loop(),
+            passes: AtomicUsize::new(0),
+        });
+        coordinator.sync.set_interval(Duration::from_secs(1));
+        coordinator.sync.trigger().set_streamed(true);
+        coordinator
+    }
+
+    /// A wake asks for a pass at once and a second one shortly after, for a node that served
+    /// the first from before the matched block; then the loop is back on the backstop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_run_a_second_pass_shortly_after_a_wake() {
+        let coordinator = streamed_counting_coordinator();
+        let sync = coordinator.sync_loop();
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        wait_for_passes(&coordinator, 1, "the first pass runs at once").await;
+
+        sync.trigger().wake();
+        wait_for_passes(&coordinator, 3, "the wake's two passes ran").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            coordinator.passes.load(Ordering::SeqCst),
+            3,
+            "back on the backstop"
+        );
+
+        assert!(sync
+            .drain(|| sync.cancel_loop(), Duration::from_secs(2))
+            .await
+            .is_some());
+    }
+
+    /// A woken pass that finds the slot held by another pass, a manual sync, stays owed and
+    /// runs once the slot is free, not at the backstop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_retry_a_woken_pass_another_pass_held_off() {
+        let coordinator = streamed_counting_coordinator();
+        let sync = coordinator.sync_loop();
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        wait_for_passes(&coordinator, 1, "the first pass runs at once").await;
+
+        assert!(sync.wedge_slot_for_test());
+        sync.trigger().wake();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(coordinator.passes.load(Ordering::SeqCst), 1, "held off");
+        sync.release_slot_for_test();
+        wait_for_passes(&coordinator, 2, "the owed pass ran once the slot was free").await;
+
+        assert!(sync
+            .drain(|| sync.cancel_loop(), Duration::from_secs(2))
+            .await
+            .is_some());
+    }
+
+    /// Only a sweep pays what a stream wake owes: a one-wallet pass admitted meanwhile does not
+    /// count.
+    #[test]
+    fn should_count_sweeps_but_not_one_wallet_passes() {
+        let sync = make_loop();
+        drop(sync.admit());
+        assert_eq!(sync.sweeps.load(Ordering::Acquire), 0);
+        drop(sync.admit_sweep());
+        assert_eq!(sync.sweeps.load(Ordering::Acquire), 1);
+        let held = sync.admit();
+        assert!(matches!(sync.admit_sweep(), Admission::Busy));
+        assert_eq!(
+            sync.sweeps.load(Ordering::Acquire),
+            1,
+            "a refused sweep is not one"
+        );
+        drop(held);
+    }
+
+    /// A loop a working stream covers sleeps the backstop interval at least, and its own
+    /// interval when that is longer.
+    #[test]
+    fn should_slow_a_streamed_loop_to_the_backstop() {
+        let sync = make_loop();
+        sync.set_interval(Duration::from_secs(15));
+        assert_eq!(sync.pace(), Duration::from_secs(15));
+
+        assert!(!sync.trigger().set_streamed(true));
+        assert_eq!(sync.pace(), STREAMED_SYNC_INTERVAL);
+        sync.set_interval(Duration::from_secs(600));
+        assert_eq!(sync.pace(), Duration::from_secs(600));
+
+        assert!(sync.trigger().set_streamed(false));
+        sync.set_interval(Duration::from_secs(15));
+        assert_eq!(sync.pace(), Duration::from_secs(15));
+    }
+
+    /// The start hook runs once the loop is registered, so what it starts sees the loop run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_call_the_start_hook_once_the_loop_runs() {
+        let coordinator = Arc::new(CountingCoordinator {
+            sync: make_loop(),
+            passes: AtomicUsize::new(0),
+        });
+        let saw_running = Arc::new(AtomicBool::new(false));
+        let weak = Arc::downgrade(&coordinator);
+        let seen = Arc::clone(&saw_running);
+        coordinator.sync_loop().trigger().on_loop_start(move || {
+            let running = weak
+                .upgrade()
+                .is_some_and(|coordinator| coordinator.sync_loop().is_running());
+            seen.store(running, Ordering::SeqCst);
+        });
+
+        start_sync_loop(Arc::clone(&coordinator), None, "counting");
+        assert!(saw_running.load(Ordering::SeqCst));
+
+        let sync = coordinator.sync_loop();
+        assert!(sync
+            .drain(|| sync.cancel_loop(), Duration::from_secs(2))
+            .await
+            .is_some());
     }
 }
