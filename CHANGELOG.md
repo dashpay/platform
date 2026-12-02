@@ -9,12 +9,6 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
-- **platform-wallet (breaking):** DashPay sync opens a state transition
-  subscription for contact requests sent to the wallets' identities and runs a
-  pass as soon as one is committed, on networks that serve it (protocol version
-  16); the polling interval is unchanged. `DashPaySyncManager::new` now also
-  takes the wallet's `Arc<Sdk>`, and `WalletWorker` gains
-  `ContactRequestWatch`, which shutdown reports list like any other worker.
 
 ## [5.1.0](https://github.com/dashpay/platform/compare/v5.1.0-rc.2...v5.1.0) (2026-11-26)
 
