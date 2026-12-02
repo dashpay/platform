@@ -2,23 +2,23 @@
 # Kotlin/Swift executable parity summary
 
 Audit baseline: `PR #3999 @ 6dbc72a54df72d26eb9c4a014b425d2b95134e4e`
-Capabilities tracked: **64**
+Capabilities tracked: **66**
 
 ## Status counts
 
 | Host | Surface | Supported | Partial | Unsupported | Not applicable |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Swift | SDK | 43 | 19 | 1 | 1 |
-| Swift | Example app | 8 | 41 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 9 | 1 |
-| Kotlin | Example app | 7 | 35 | 11 | 11 |
+| Swift | SDK | 44 | 20 | 1 | 1 |
+| Swift | Example app | 8 | 43 | 5 | 10 |
+| Kotlin | SDK | 31 | 23 | 11 | 1 |
+| Kotlin | Example app | 7 | 35 | 13 | 11 |
 
 ## Restart coverage
 
 | Host | Tested | Required | Not applicable |
 | --- | ---: | ---: | ---: |
-| Swift | 2 | 20 | 42 |
-| Kotlin | 9 | 18 | 37 |
+| Swift | 2 | 21 | 43 |
+| Kotlin | 9 | 19 | 38 |
 
 ## Capability status
 
@@ -75,6 +75,7 @@ Capabilities tracked: **64**
 | `identity.load_masternode_voting_key` | supported / partial / not_applicable | partial / partial / tested |
 | `identity.load_shared_masternode_for_voting` | supported / partial / not_applicable | supported / partial / not_applicable |
 | `addresses.balance_history` | supported / partial / not_applicable | supported / partial / not_applicable |
+| `addresses.withdraw_amount` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
 | `shielded.shield_from_identity` | supported / partial / required | supported / partial / required |
 | `shielded.identity_top_up_from_pool` | supported / partial / required | supported / partial / required |
 | `shielded.token_purchase_from_pool` | partial / partial / required | partial / partial / required |
@@ -86,6 +87,7 @@ Capabilities tracked: **64**
 | `dashpay.profile_payment_addresses` | partial / partial / not_applicable | partial / partial / tested |
 | `dashpay.shielded_tips` | supported / partial / required | supported / partial / required |
 | `shielded.shield_from_identity_to_recipient` | supported / unsupported / not_applicable | supported / unsupported / not_applicable |
+| `dashpay.contact_request_shielded_address` | partial / partial / required | unsupported / unsupported / required |
 | `network.masternodes_by_voting_key` | supported / supported / not_applicable | unsupported / unsupported / not_applicable |
 | `voting.emergency_switches` | partial / unsupported / not_applicable | partial / unsupported / not_applicable |
 
