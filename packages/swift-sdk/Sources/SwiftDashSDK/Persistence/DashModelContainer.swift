@@ -413,6 +413,8 @@ public enum DashSchemaV4: VersionedSchema {
 /// published profile entities unchanged. Its complete model graph is frozen.
 public enum DashSchemaV5: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(5, 0, 0) }
+    public static var models: [any PersistentModel.Type] { DashSchemaSnapshotV5.models }
+}
 
 /// Current schema: a DashPay contact request keeps the encrypted shielded
 /// address it carries (`encryptedShieldedAddress`) and the address the wallet
@@ -420,7 +422,5 @@ public enum DashSchemaV5: VersionedSchema {
 /// lightweight migration preserves every existing row.
 public enum DashSchemaV6: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(6, 0, 0) }
-    public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }
-}
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }
 }
