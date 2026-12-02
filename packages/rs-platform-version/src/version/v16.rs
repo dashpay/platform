@@ -145,12 +145,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
 ///
-/// 5. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+/// 6. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
 ///    tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
 ///    the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
 ///    the change in the offer's running total rounded down out of the escrow); a
 ///    `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
-///    same `is_allowed` gate as the listings (note 4).
+///    same `is_allowed` gate as the listings (note 5).
 ///    - An offer's terms are checked as a listing's are, and like a listing it names no
 ///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
 ///      worked out at them (an offer worth more than an order holds bumps the nonce with
