@@ -107,9 +107,13 @@ cross-platform UAT parity.
 
 Parity status lives in `docs/sdk/sdk-parity-manifest.json`. After a
 capability changes, edit the manifest and run
-`python3 scripts/check_sdk_parity_manifest.py --write-summary`; CI rejects a
-stale `PARITY_SUMMARY.md`. Never hand-edit counts in `PARITY.md` or
-`PARITY_SUMMARY.md`. The rules the manifest encodes:
+`python3 scripts/check_sdk_parity_manifest.py`; CI runs the same check and
+rejects an invalid manifest. The rendered summary is not committed, so parallel
+PRs touch only the manifest: read it in the job summary of the "Build and test
+Kotlin SDK" CI run, or render it locally with `--print-summary` (stdout) or
+`--write-summary` (writes the git-ignored
+`packages/kotlin-sdk/PARITY_SUMMARY.md`). Never hand-edit counts in
+`PARITY.md`. The rules the manifest encodes:
 
 - A capability is `supported` only when it names an automated test or a
   recorded device or manual gate.

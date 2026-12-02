@@ -102,3 +102,7 @@ __pycache__/
 
 # Security audit reports (local-only, not committed)
 audits/
+
+# Rendered locally by scripts/check_sdk_parity_manifest.py --write-summary;
+# CI publishes it in the Kotlin SDK job summary instead.
+packages/kotlin-sdk/PARITY_SUMMARY.md
