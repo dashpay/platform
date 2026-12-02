@@ -593,6 +593,15 @@ async fn should_rescan_once_when_recorded_rebuild_coverage_is_unreadable() {
 
 #[tokio::test]
 async fn should_exclude_recorded_spends_from_a_stale_host_snapshot_after_restart() {
+    assert_recorded_spend_excluded_after_restart(false).await;
+}
+
+#[tokio::test]
+async fn should_keep_complete_recorded_spends_when_the_coverage_record_has_a_partial_tail() {
+    assert_recorded_spend_excluded_after_restart(true).await;
+}
+
+async fn assert_recorded_spend_excluded_after_restart(partial_tail: bool) {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
     let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
@@ -621,6 +630,23 @@ async fn should_exclude_recorded_spends_from_a_stale_host_snapshot_after_restart
     state.notes[0].is_spent = false;
     coordinator.rebuild_shielded_tree().await.unwrap();
     drop(coordinator);
+    if partial_tail {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut ledger: Vec<u8> = conn
+            .query_row(
+                "SELECT ledger_digest FROM shielded_rebuild_scan",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(ledger.len(), 1 + 32 + 32, "format, digest and one spend");
+        ledger.push(0);
+        conn.execute(
+            "UPDATE shielded_rebuild_scan SET ledger_digest = ?1",
+            [ledger],
+        )
+        .unwrap();
+    }
 
     let coordinator = coordinator_at(sdk, &path, &keys, host).await;
     coordinator

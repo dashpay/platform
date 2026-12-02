@@ -110,12 +110,10 @@ fn read_rebuild_scan(
     else {
         return Ok(None);
     };
+    // A partial trailing entry invalidates coverage but keeps every complete spend.
     let (spent, rest) = spent.as_chunks::<32>();
-    if !rest.is_empty() {
-        return Ok(None);
-    }
     Ok(Some(RebuildScan {
-        end_index,
+        end_index: if rest.is_empty() { end_index } else { -1 },
         digest: *digest,
         spent: spent.iter().copied().collect(),
     }))
