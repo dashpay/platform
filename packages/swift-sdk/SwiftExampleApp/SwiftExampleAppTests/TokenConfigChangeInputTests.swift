@@ -137,7 +137,7 @@ final class TokenConfigChangeInputTests: XCTestCase {
     func testShouldSubmitTheConventionsTheRowsAndTheDecimalsFieldHold() {
         let rows = [
             TokenLocalizationRow(
-                languageCode: " en ", singularForm: "Token ", pluralForm: " Tokens", shouldCapitalize: true
+                languageCode: "en", singularForm: "Token", pluralForm: "Tokens", shouldCapitalize: true
             ),
             TokenLocalizationRow(
                 languageCode: "pl", singularForm: "żeton", pluralForm: "żetony", shouldCapitalize: false
@@ -185,6 +185,31 @@ final class TokenConfigChangeInputTests: XCTestCase {
         )
     }
 
+    /// A stored name can hold whitespace; a submission that only changes
+    /// the decimals must not rewrite it.
+    func testShouldSubmitTheNamesAndLanguageCodesAsTheRowsHoldThem() {
+        let rows = [
+            TokenLocalizationRow(languageCode: "en", singularForm: "Token ", pluralForm: " Tokens"),
+            TokenLocalizationRow(languageCode: "en ", singularForm: "Coin", pluralForm: "Coins"),
+        ]
+        XCTAssertEqual(
+            TokenUpdateConventionsActionView.change(rows: rows, decimalsText: "8"),
+            .conventions(
+                TokenConventions(
+                    localizations: [
+                        "en": TokenNameLocalization(
+                            shouldCapitalize: false, singularForm: "Token ", pluralForm: " Tokens"
+                        ),
+                        "en ": TokenNameLocalization(
+                            shouldCapitalize: false, singularForm: "Coin", pluralForm: "Coins"
+                        ),
+                    ],
+                    decimals: 8
+                )
+            )
+        )
+    }
+
     func testShouldSubmitNothingWhileTheDecimalsFieldIsNotANumberFrom0To255() {
         for text in ["", "256", "-1", "eight", "1.5"] {
             XCTAssertNil(
@@ -197,7 +222,7 @@ final class TokenConfigChangeInputTests: XCTestCase {
     func testShouldSubmitNothingWhileTwoRowsNameTheSameLanguageCode() {
         let rows = [
             TokenLocalizationRow(languageCode: "en", singularForm: "Token", pluralForm: "Tokens"),
-            TokenLocalizationRow(languageCode: " en", singularForm: "Coin", pluralForm: "Coins"),
+            TokenLocalizationRow(languageCode: "en", singularForm: "Coin", pluralForm: "Coins"),
         ]
         XCTAssertNil(TokenUpdateConventionsActionView.change(rows: rows, decimalsText: "8"))
     }

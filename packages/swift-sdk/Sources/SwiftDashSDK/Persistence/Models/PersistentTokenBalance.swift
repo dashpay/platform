@@ -101,11 +101,14 @@ public final class PersistentTokenBalance {
     }
 
     public var formattedBalance: String {
+        // The linked token holds the decimals of the stored contract, which
+        // a refresh updates. The row's own copy is as old as the row, so it
+        // is used only while there is no token to ask.
         let decimals: Int
-        if let tokenDecimals {
-            decimals = Int(tokenDecimals)
-        } else if let tokenDecimals = token?.decimals {
+        if let tokenDecimals = token?.decimals {
             decimals = tokenDecimals
+        } else if let tokenDecimals {
+            decimals = Int(tokenDecimals)
         } else {
             return "\(unsignedBalance)"
         }

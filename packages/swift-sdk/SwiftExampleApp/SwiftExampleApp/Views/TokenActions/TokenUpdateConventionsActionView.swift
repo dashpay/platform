@@ -19,7 +19,9 @@ struct TokenLocalizationRow: Identifiable, Equatable {
 /// The form refuses only what it cannot send: decimals that are not a number
 /// from 0 to 255, and the same language code twice. Platform applies a
 /// conventions change without checking the names, the language codes or the
-/// decimals, so the form says so instead of checking them itself.
+/// decimals, so the form says so instead of checking them itself. It sends
+/// the names and the language codes as the fields hold them, whitespace
+/// included, so a submission never rewrites a stored name the user left alone.
 struct TokenUpdateConventionsActionView: View {
     let token: PersistentToken
     let identity: PersistentIdentity
@@ -42,7 +44,7 @@ struct TokenUpdateConventionsActionView: View {
             idPrefix: "tokenConventions",
             currentValueLabel: "Current conventions",
             currentValue: Self.summary(of: current),
-            explanation: "The update replaces all of the token's names and its decimals with what this form holds. Platform decides whether this identity may change the conventions. It applies the change without checking the names, the language codes or the decimals, so check them yourself.",
+            explanation: "The update replaces all of the token's names and its decimals with what this form holds. Platform decides whether this identity may change the conventions. It applies the change without checking the names, the language codes or the decimals, so check them yourself. An update of the whole contract does check them: conventions it would refuse can make every later update of the contract fail.",
             newValueSectionTitle: "New conventions",
             change: change
         ) {
@@ -123,10 +125,11 @@ struct TokenUpdateConventionsActionView: View {
         Self.change(rows: rows, decimalsText: decimalsText)
     }
 
-    /// The conventions the rows and the decimals field hold, with the
-    /// whitespace around each text removed. Nil while the decimals are not a
-    /// number from 0 to 255, or while two rows name the same language code:
-    /// the conventions hold one localization per code.
+    /// The conventions the rows and the decimals field hold. The names and
+    /// the language codes go as the rows hold them; only the decimals text
+    /// loses the whitespace around it, to be read as a number. Nil while the
+    /// decimals are not a number from 0 to 255, or while two rows hold the
+    /// same language code: the conventions hold one localization per code.
     nonisolated static func change(
         rows: [TokenLocalizationRow],
         decimalsText: String
@@ -136,12 +139,11 @@ struct TokenUpdateConventionsActionView: View {
         }
         var localizations: [String: TokenNameLocalization] = [:]
         for row in rows {
-            let code = row.languageCode.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard localizations[code] == nil else { return nil }
-            localizations[code] = TokenNameLocalization(
+            guard localizations[row.languageCode] == nil else { return nil }
+            localizations[row.languageCode] = TokenNameLocalization(
                 shouldCapitalize: row.shouldCapitalize,
-                singularForm: row.singularForm.trimmingCharacters(in: .whitespacesAndNewlines),
-                pluralForm: row.pluralForm.trimmingCharacters(in: .whitespacesAndNewlines)
+                singularForm: row.singularForm,
+                pluralForm: row.pluralForm
             )
         }
         return .conventions(TokenConventions(localizations: localizations, decimals: decimals))
