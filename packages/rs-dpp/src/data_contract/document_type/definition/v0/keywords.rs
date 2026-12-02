@@ -56,6 +56,22 @@ macro_rules! keywords {
             )*
         }
 
+        impl $name {
+            /// The keywords the group declares, in the order of the grammar: those it always
+            /// holds, then each optional one it holds.
+            #[allow(dead_code)]
+            pub(crate) fn declared_keywords(&self) -> Vec<&'static str> {
+                #[allow(unused_mut)]
+                let mut keywords = vec![$($( $always_key, )*)?];
+                $(
+                    if self.$field.is_some() {
+                        keywords.push($key);
+                    }
+                )*
+                keywords
+            }
+        }
+
         #[cfg(test)]
         impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
             for $name
