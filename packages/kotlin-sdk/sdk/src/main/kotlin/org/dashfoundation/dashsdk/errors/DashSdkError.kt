@@ -1118,8 +1118,56 @@ sealed class DashSdkError(
          */
         const val PLATFORM_WALLET_NOT_FOUND_CODE = 98
 
-        /** Map a native error code + message into the public hierarchy. */
-        fun fromNative(e: DashSDKException): DashSdkError {
+        /**
+         * Map a native error code + message into the public hierarchy.
+         *
+         * A failure the native wallet classed as possibly sent (MAYBE_SENT,
+         * or LOCK_HELD) keeps a no-retry class even when the heap cannot
+         * hold the new error: it is then [PREPARED_HANDBACK_FAILURE], built
+         * at class load, as the JNI layer's own prepared exception is
+         * (`support::prepare_handback_failure`). A LOCK_HELD failure
+         * degrades to it without its outpoint. Any other class has no
+         * payment to protect, so the [OutOfMemoryError] propagates.
+         */
+        fun fromNative(e: DashSDKException): DashSdkError = classedOrPrepared(e, ::mapNative)
+
+        /** [fromNative] over [build]; tests replace it to raise the OOM. */
+        internal fun classedOrPrepared(
+            e: DashSDKException,
+            build: (DashSDKException) -> DashSdkError,
+        ): DashSdkError =
+            try {
+                build(e)
+            } catch (oom: OutOfMemoryError) {
+                when (e.paymentDelivery) {
+                    PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> PREPARED_HANDBACK_FAILURE
+                    PaymentDelivery.NOT_SENT, null -> throw oom
+                }
+            }
+
+        private const val PREPARED_HANDBACK_MESSAGE =
+            "The payment may have been sent, but its result could not be reported (out of " +
+                "memory). Do not pay again: check the transaction history."
+
+        /**
+         * The error [fromNative] falls back to for a possibly sent payment it
+         * cannot allocate: MAYBE_SENT and not retryable, made once so
+         * throwing it needs no allocation.
+         */
+        internal val PREPARED_HANDBACK_FAILURE: DashSdkError =
+            PlatformWallet.TransactionBroadcastUnconfirmed(
+                PREPARED_HANDBACK_MESSAGE,
+                DashSDKException(
+                    PLATFORM_WALLET_CODE_OFFSET + 20,
+                    PREPARED_HANDBACK_MESSAGE,
+                    null,
+                    PaymentDelivery.MAYBE_SENT,
+                    null,
+                    false,
+                ),
+            )
+
+        private fun mapNative(e: DashSDKException): DashSdkError {
             val message = e.message ?: "Unknown SDK error"
             if (e.code >= PLATFORM_WALLET_CODE_OFFSET) {
                 return fromPlatformWalletNative(e.code - PLATFORM_WALLET_CODE_OFFSET, message, e)

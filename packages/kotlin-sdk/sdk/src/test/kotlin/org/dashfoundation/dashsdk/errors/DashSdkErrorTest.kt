@@ -10,6 +10,33 @@ import org.junit.Test
 
 class DashSdkErrorTest {
 
+    /**
+     * A possibly sent payment keeps a no-retry class when the heap cannot
+     * hold its mapped error: the prepared MAYBE_SENT failure, the same
+     * instance each time. A failure with no payment to protect lets the
+     * OutOfMemoryError through.
+     */
+    @Test
+    fun shouldKeepANoRetryClassWhenAPossiblySentFailureCannotBeAllocated() {
+        val outOfMemory: (DashSDKException) -> DashSdkError = { throw OutOfMemoryError("heap") }
+        for (delivery in listOf(PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD)) {
+            val native = DashSDKException(1020, "broadcast", null, delivery, null, false)
+            val mapped = DashSdkError.classedOrPrepared(native, outOfMemory)
+            assertTrue(mapped === DashSdkError.PREPARED_HANDBACK_FAILURE)
+            assertEquals(PaymentDelivery.MAYBE_SENT, mapped.delivery)
+            assertFalse(mapped.isRetryable)
+        }
+        for (delivery in listOf(PaymentDelivery.NOT_SENT, null)) {
+            val native = DashSDKException(1006, "refused", null, delivery, null, false)
+            try {
+                DashSdkError.classedOrPrepared(native, outOfMemory)
+                throw AssertionError("$delivery: the OutOfMemoryError must propagate")
+            } catch (expected: OutOfMemoryError) {
+                // No payment to protect.
+            }
+        }
+    }
+
     private companion object {
         // `PlatformWalletFFIPaymentDelivery` discriminants.
         const val NOT_SENT = 1
