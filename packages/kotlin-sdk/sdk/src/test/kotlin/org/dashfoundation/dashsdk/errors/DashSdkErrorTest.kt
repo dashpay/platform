@@ -57,6 +57,11 @@ class DashSdkErrorTest {
             }
         }
         assertFalse(DashSdkError.isPrepared(DashSdkError.fromNative(DashSDKException(3, "network"))))
+
+        // A class with no slot in Rust's table finds no fallback: the
+        // OutOfMemoryError propagates rather than an index error.
+        val unlisted = DashSDKException(1020, "unlisted", 0, 0, 9, false)
+        assertNull(DashSdkError.preparedFallback(unlisted))
     }
 
     /**

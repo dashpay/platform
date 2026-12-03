@@ -1133,6 +1133,9 @@ sealed class DashSdkError(
          * the error Rust prepared for its payment class
          * ([preparedFallback]), mapped at load: a possibly sent payment keeps
          * its no-retry class and an unclassified failure stays unclassified.
+         * A LOCK_HELD failure falls back to the handback failure, MAYBE_SENT
+         * without its [heldAssetLock] (Rust's `fallback_for`): no second
+         * payment is offered, and the lock is found again by its recovery.
          * A class Rust gives no prepared fallback has no payment to protect,
          * so the [OutOfMemoryError] propagates.
          */
@@ -1195,9 +1198,13 @@ sealed class DashSdkError(
             preparedHandbackFailure = handbackError
         }
 
+        /** How many classes Rust's fallback table holds a slot for. */
+        internal val preparedFallbackSlots: Int get() = preparedFallbacks.size
+
         /**
          * The prepared error Rust falls back to for the class of [e], `null`
-         * when it has none. Allocates nothing.
+         * when it has none, and for a class with no slot in the table.
+         * Allocates nothing.
          */
         internal fun preparedFallback(e: DashSDKException): DashSdkError? {
             val table = preparedFallbacks

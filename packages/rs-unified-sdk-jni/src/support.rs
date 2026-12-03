@@ -272,37 +272,36 @@ fn prepare(
     }
 }
 
-/// Every payment-delivery class at the index of its discriminant, the order
-/// of the table [`prepared_fallbacks`] hands to Kotlin.
-const DELIVERIES: [PlatformWalletFFIPaymentDelivery; 5] = [
-    PlatformWalletFFIPaymentDelivery::None,
-    PlatformWalletFFIPaymentDelivery::NotSent,
-    PlatformWalletFFIPaymentDelivery::MaybeSent,
-    PlatformWalletFFIPaymentDelivery::LockHeld,
-    PlatformWalletFFIPaymentDelivery::Unknown,
-];
+/// Declares [`DELIVERIES`] from one list of payment-delivery classes, and
+/// checks that list at compile time: a match over it must name every class,
+/// so a class added to the FFI fails the build here until it is listed, and
+/// each listed class must sit at the index of its discriminant, the index
+/// Kotlin reads.
+macro_rules! delivery_table {
+    ($($class:ident),+ $(,)?) => {
+        /// Every payment-delivery class at the index of its discriminant, the
+        /// order of the table [`prepared_fallbacks`] hands to Kotlin.
+        const DELIVERIES: &[PlatformWalletFFIPaymentDelivery] =
+            &[$(PlatformWalletFFIPaymentDelivery::$class),+];
 
-/// The slot of `delivery` in [`DELIVERIES`]. Exhaustive, so a class added to
-/// the FFI fails the build here until it has a slot in the table.
-const fn delivery_slot(delivery: PlatformWalletFFIPaymentDelivery) -> usize {
-    match delivery {
-        PlatformWalletFFIPaymentDelivery::None => 0,
-        PlatformWalletFFIPaymentDelivery::NotSent => 1,
-        PlatformWalletFFIPaymentDelivery::MaybeSent => 2,
-        PlatformWalletFFIPaymentDelivery::LockHeld => 3,
-        PlatformWalletFFIPaymentDelivery::Unknown => 4,
-    }
+        const _: () = {
+            // Exhaustive over the listed classes alone.
+            const fn listed(delivery: PlatformWalletFFIPaymentDelivery) {
+                match delivery {
+                    $(PlatformWalletFFIPaymentDelivery::$class => {})+
+                }
+            }
+            let mut index = 0;
+            while index < DELIVERIES.len() {
+                listed(DELIVERIES[index]);
+                assert!(DELIVERIES[index] as usize == index);
+                index += 1;
+            }
+        };
+    };
 }
 
-// Each class sits at its slot and its discriminant, the index Kotlin reads.
-const _: () = {
-    let mut index = 0;
-    while index < DELIVERIES.len() {
-        assert!(delivery_slot(DELIVERIES[index]) == index);
-        assert!(DELIVERIES[index] as usize == index);
-        index += 1;
-    }
-};
+delivery_table!(None, NotSent, MaybeSent, LockHeld, Unknown);
 
 /// Prepare whichever of the fallback exceptions [`crate::JNI_OnLoad`] could
 /// not build.
@@ -341,7 +340,7 @@ pub(crate) fn prepared_fallbacks<'local>(
         SDK_EXCEPTION_CLASS,
         JObject::null(),
     )?;
-    for delivery in DELIVERIES {
+    for &delivery in DELIVERIES {
         let slot = match fallback_for(delivery) {
             Fallback::Prepared(slot) => slot,
             Fallback::Runtime => continue,

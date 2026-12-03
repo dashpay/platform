@@ -106,8 +106,10 @@ class FfiSmokeTest {
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
         assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
         assertFalse(handback.isRetryable)
-        // `PlatformWalletFFIPaymentDelivery` discriminants.
-        for ((delivery, expected) in listOf(1 to null, 2 to handback, 3 to handback)) {
+        // One slot per `PlatformWalletFFIPaymentDelivery` class, at its
+        // discriminant (None 0 … Unknown 4).
+        assertEquals(5, DashSdkError.preparedFallbackSlots)
+        for ((delivery, expected) in listOf(0 to null, 1 to null, 2 to handback, 3 to handback)) {
             val native = DashSDKException(1006, "failure", 0, 0, delivery, false)
             assertSame("class $delivery", expected, DashSdkError.preparedFallback(native))
         }
