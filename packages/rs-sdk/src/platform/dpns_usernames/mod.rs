@@ -289,8 +289,8 @@ where
 }
 
 /// A DPNS name registration prepared by [`Sdk::prepare_dpns_name_registration`]: the preorder
-/// and domain documents, built against the DPNS contract the network stores now, and what
-/// that same contract requires of the key that signs them. A caller choosing or checking the
+/// and domain documents, built from a DPNS contract proved at the SDK's parsing version, and
+/// what that same contract requires of the key that signs them. A caller choosing or checking the
 /// key reads its requirement here, then submits through
 /// [`Sdk::submit_dpns_name_registration`], so the key is judged by the contract the
 /// documents are built against and never by another snapshot of it.
@@ -613,8 +613,9 @@ impl Sdk {
         })
     }
 
-    /// Submit a registration [`Sdk::prepare_dpns_name_registration`] prepared, signing both
-    /// documents with `identity_public_key` through `signer`, and return what
+    /// Register the domain a [`Sdk::prepare_dpns_name_registration`] registration prepared,
+    /// signing with `identity_public_key` through `signer`: a revealable pending preorder is
+    /// reused, otherwise a new preorder is submitted first. Return what
     /// [`Sdk::register_dpns_name_with_owner_balance_and_metadata`] returns. `preorder_callback`
     /// and `contest_fund` are those of [`RegisterDpnsNameInput`].
     pub async fn submit_dpns_name_registration<S: Signer<IdentityPublicKey>>(

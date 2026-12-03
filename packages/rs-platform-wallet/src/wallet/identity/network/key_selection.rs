@@ -455,20 +455,22 @@ fn first_signable_key<'a>(
 /// Check a key the caller chose to sign in `scope` against the rules [`usable_signing_key`]
 /// applies, so an explicit choice is refused before anything is built or signed.
 ///
-/// Each refusal carries the consensus signature error type Platform uses for that rule,
-/// checked in Drive's order: a key type outside `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`],
-/// a purpose outside `purposes`, a security level outside the batch signature levels (or
-/// `security_levels` for non-batches), a disabled key (identity-signed validation); then the
-/// batch operation `security_levels` and contract bounds that do not cover `scope` (structure
-/// validation); then an expired key (fee validation). `key_types`, `purposes` and
-/// `security_levels` are the caller's policy: narrowing them refuses keys Platform would
-/// accept, with the same error types. In a batch scope a key bound to a contract group is
-/// accepted, since only Platform can read the group's memberships; outside a batch a
-/// contract-bound AUTHENTICATION key is refused with `ContractBoundedKeyNonBatchError`.
-/// Platform still checks the remaining budget and the memberships. A key `signer` cannot sign
-/// with is refused with the signer-unavailable error. A key with an
-/// expiry is refused with [`dash_sdk::Error::Config`] when the system clock reads before the
-/// Unix epoch, since its expiry cannot be checked.
+/// Type, purpose, level, disabled, bounds and expiry failures are reported with the consensus
+/// signature error types Platform uses, checked in Drive's order: a key type outside
+/// `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose outside `purposes`, a security
+/// level outside the batch signature levels (or `security_levels` for non-batches), a disabled
+/// key, and outside a batch a contract-bound AUTHENTICATION key (identity-signed validation);
+/// then the batch operation `security_levels` and contract bounds that do not cover `scope`
+/// (batch structure validation); then an expired key (fee validation). `key_types`, `purposes`
+/// and `security_levels` are the caller's policy: narrowing them refuses keys Platform would
+/// accept, with the same error types. In a batch scope the bounds step defers a key bound to a
+/// contract group to Platform, which alone can read the group's memberships; the key still
+/// goes through the expiry and signer checks. Platform also checks the remaining budget.
+///
+/// An otherwise eligible key with an expiry needs a readable clock: when the system clock
+/// reads before the Unix epoch it is refused with [`dash_sdk::Error::Config`]. After these
+/// checks, a key `signer` cannot sign with is refused with the signer-unavailable protocol
+/// error.
 pub fn check_signing_key(
     key: &IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
