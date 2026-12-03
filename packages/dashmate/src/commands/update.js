@@ -243,12 +243,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const previousVersion = versionHint && !semver.eq(versionHint, DASHMATE_VERSION)
         ? versionHint
         : null;
+      const packageUpgraded = this.parsedFlags.apply
+        && (Boolean(previousVersion) || isEnvironmentFlagSet(process.env.DASHMATE_PACKAGE_UPGRADED));
       this.log(JSON.stringify({
         ok,
         dashmate: {
           version: DASHMATE_VERSION,
           previousVersion,
-          package: this.packageOutcome ?? (previousVersion ? 'upgraded' : 'not-requested'),
+          package: this.packageOutcome ?? (packageUpgraded ? 'upgraded' : 'not-requested'),
         },
         images: this.appliedImages ?? [],
         node,
@@ -380,7 +382,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
       exitCode = await new Promise((resolve, reject) => {
         const child = childProcess.spawn(process.execPath, argv, {
           stdio: 'inherit',
-          env: { ...this.handoffEnvironment, DASHMATE_UPDATED_FROM: DASHMATE_VERSION },
+          env: {
+            ...this.handoffEnvironment,
+            DASHMATE_HOME_DIR: path.resolve(this.container.resolve('homeDir').getPath()),
+            DASHMATE_UPDATED_FROM: DASHMATE_VERSION,
+            DASHMATE_PACKAGE_UPGRADED: '1',
+          },
         });
         this.applyChild = child;
         child.once('error', reject);

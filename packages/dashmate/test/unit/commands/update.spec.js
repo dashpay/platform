@@ -277,7 +277,9 @@ describe('Update command', () => {
     let duringDkgWait;
 
     beforeEach(function it() {
-      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_UPDATED_FROM: '' });
+      this.sinon.stub(process, 'env').value({
+        ...process.env, DASHMATE_UPDATED_FROM: '', DASHMATE_PACKAGE_UPGRADED: '',
+      });
       sandbox = this.sinon;
       command = new UpdateCommand();
       masternodeStatus = sandbox.stub().rejects(Object.assign(
@@ -671,6 +673,16 @@ describe('Update command', () => {
       });
     });
 
+    it('should report package upgraded for a same-version apt rebuild handed off from upgrade', async () => {
+      process.env.DASHMATE_UPDATED_FROM = DASHMATE_VERSION;
+      process.env.DASHMATE_PACKAGE_UPGRADED = '1';
+      dockerCompose.getContainersList.resolves(current);
+
+      expect((await apply()).dashmate).to.deep.equal({
+        version: DASHMATE_VERSION, previousVersion: null, package: 'upgraded',
+      });
+    });
+
     it('should use the running Core service after the saved RPC port and masternode mode change', async () => {
       config.set('core.masternode.enable', false);
       config.set('core.rpc.port', 31998);
@@ -917,7 +929,11 @@ describe('Update command', () => {
         return [stream, descriptor];
       });
       this.sinon.stub(process, 'env').value({
-        ...process.env, CI: '0', DASHMATE_NON_INTERACTIVE: '0', DASHMATE_UPDATED_FROM: '',
+        ...process.env,
+        CI: '0',
+        DASHMATE_NON_INTERACTIVE: '0',
+        DASHMATE_UPDATED_FROM: '',
+        DASHMATE_PACKAGE_UPGRADED: '',
       });
       command = new UpdateCommand();
       command.handoffEnvironment = { ...process.env };
@@ -1274,10 +1290,12 @@ describe('Update command', () => {
     });
 
     it('should hand off the environment captured before dotenv could add settings', async () => {
+      delete process.env.DASHMATE_HOME_DIR;
       process.env.DASHMATE_TRUSTED_SETTING = 'original';
       sandbox.stub(command, 'parse').resolves({ flags: { format: 'json' } });
       sandbox.stub(BaseCommand.prototype, 'init').callsFake(async () => {
         process.env.DASHMATE_DOTENV_ONLY = 'workspace';
+        process.env.DASHMATE_HOME_DIR = '/changed/by/dotenv';
       });
       await command.init();
 
@@ -1285,7 +1303,24 @@ describe('Update command', () => {
 
       const { env } = spawn.firstCall.args[2];
       expect(env.DASHMATE_TRUSTED_SETTING).to.equal('original');
+      expect(env.DASHMATE_HOME_DIR).to.equal(homeDir.getPath());
       expect(env).not.to.have.property('DASHMATE_DOTENV_ONLY');
+    });
+
+    it('should signal a package upgrade on handoff when an apt rebuild keeps the same application version', async () => {
+      selectDeb();
+      updater.resolveUpdateCandidate.resolves({
+        state: 'update-available',
+        installableVersion: DASHMATE_VERSION,
+        packageVersion: `${DASHMATE_VERSION}-2`,
+      });
+      updater.upgradePackage.resolves({ version: DASHMATE_VERSION });
+
+      await run({ upgrade: true });
+
+      const { env } = spawn.firstCall.args[2];
+      expect(env.DASHMATE_UPDATED_FROM).to.equal(DASHMATE_VERSION);
+      expect(env.DASHMATE_PACKAGE_UPGRADED).to.equal('1');
     });
 
     it('should ignore cancellation during package replacement and forward it during apply', async () => {
@@ -1332,7 +1367,15 @@ describe('Update command', () => {
       expect(spawn).to.have.been.calledOnceWithExactly(process.execPath, [
         process.argv[1], 'update', '--apply', '--config', config.getName(), '--format', 'json',
         '--verbose', '--non-interactive', '--skip-certificate-check',
-      ], { stdio: 'inherit', env: { ...process.env, DASHMATE_UPDATED_FROM: DASHMATE_VERSION } });
+      ], {
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          DASHMATE_HOME_DIR: homeDir.getPath(),
+          DASHMATE_UPDATED_FROM: DASHMATE_VERSION,
+          DASHMATE_PACKAGE_UPGRADED: '1',
+        },
+      });
       expect(stdout).not.to.have.been.called();
       expect(exit).to.have.been.calledOnceWithExactly(42);
       sandbox.assert.callOrder(
