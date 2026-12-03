@@ -176,6 +176,19 @@ macro_rules! codes {
                             ))),
                         }
                     }
+
+                    // A source that holds integers signed, as a `platform_value::Value` read
+                    // from a JavaScript number does, hands a code over as an `i64`: the same
+                    // code, read as JSON reads it
+                    fn visit_i64<E: serde::de::Error>(self, code: i64) -> Result<$name, E> {
+                        match u64::try_from(code) {
+                            Ok(code) => self.visit_u64(code),
+                            Err(_) => Err(E::custom(format!(
+                                concat!("{} is not one of", $(" ", stringify!($code),)+),
+                                code
+                            ))),
+                        }
+                    }
                 }
 
                 deserializer.deserialize_u64(CodeVisitor)
