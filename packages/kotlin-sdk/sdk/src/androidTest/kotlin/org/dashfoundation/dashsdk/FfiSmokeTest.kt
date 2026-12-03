@@ -7,6 +7,8 @@ import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.AssetLockOperationNative
+import org.dashfoundation.dashsdk.ffi.AssetLockOperationRow
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
@@ -743,8 +745,9 @@ class FfiSmokeTest {
      * The asset-lock operation ids need every override they depend on. JNI
      * wires the two slots only for a bridge that overrides the operation id
      * store, the operation id load and the asset lock upsert (the row an id
-     * is stored on), and Rust then attests the capability only when the
-     * bridge declares it. A wallet drain reads "no lock carries this id" as
+     * is stored on), the ordered write and revision read only for one that
+     * overrides those three callbacks, and Rust then attests the capability
+     * only when all four slots are wired and the bridge declares it. A wallet drain reads "no lock carries this id" as
      * "not sent", so a bridge that inherits any of the three no-ops, or does
      * not declare the bit, must not have it; one implementing all three and
      * declaring it has it, and the Room handler has everything a wallet
@@ -761,6 +764,7 @@ class FfiSmokeTest {
         assertFalse("no operation id store", effective(OperationIdBridge.WithoutStore()))
         assertFalse("no operation id load", effective(OperationIdBridge.WithoutLoad()))
         assertFalse("no asset lock upsert", effective(OperationIdBridge.WithoutUpsert()))
+        assertFalse("no ordered write", effective(OperationIdBridge.WithoutOrderedWrite()))
         assertFalse(
             "every override, not declared",
             effective(object : OperationIdBridge.Full() {
@@ -781,6 +785,46 @@ class FfiSmokeTest {
         } finally {
             db.close()
         }
+    }
+
+    /**
+     * The ordered write's rules read every `AssetLockOperationRow` field the
+     * JNI export names: a recipient-only funding conflict follows its stored
+     * row, while its stale replay, a conflict with no stored row and a
+     * malformed binding are refused. A dispatched conflict is never removed.
+     */
+    @Test
+    fun assetLockOperationRulesReadTheRowsTheStoreHandsThem() {
+        NativeLoader.ensureLoaded()
+        fun row(status: Int, revision: Long, expected: Long?, recipient: ByteArray?) = AssetLockOperationRow(
+            outPoint = ByteArray(36) { 7 },
+            // A version-3 transaction with no inputs or outputs, as dashcore encodes it.
+            transactionBytes = byteArrayOf(3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
+            accountIndex = 0,
+            fundingType = 5,
+            identityIndex = 0,
+            amountDuffs = 123,
+            status = status.toByte(),
+            proofBytes = null,
+            operationId = null,
+            operationRevision = revision,
+            hasExpectedRevision = expected != null,
+            expectedRevision = expected ?: 0,
+            shieldedRecipientRaw43 = recipient,
+        )
+        val recipient = ByteArray(43) { 0x71 }
+        val stored = row(status = 1, revision = 0, expected = null, recipient = recipient)
+        val conflict = row(status = 7, revision = 1, expected = 0, recipient = recipient)
+
+        assertEquals("an ordinary first write", 1, AssetLockOperationNative.persistenceAction(stored, null))
+        assertEquals("the conflict follows", 1, AssetLockOperationNative.persistenceAction(conflict, stored))
+        assertEquals("the stale replay", 0, AssetLockOperationNative.persistenceAction(stored, conflict))
+        assertEquals("a conflict needs its row", 0, AssetLockOperationNative.persistenceAction(conflict, null))
+        val malformed = row(status = 7, revision = 1, expected = 0, recipient = ByteArray(42))
+        assertEquals("a malformed binding", 0, AssetLockOperationNative.persistenceAction(malformed, stored))
+        assertFalse(AssetLockOperationNative.permitsRemoval(7, false, true, 1))
+        assertTrue(AssetLockOperationNative.permitsRemoval(1, false, false, 0))
+        assertFalse("a negative revision", AssetLockOperationNative.permitsRemoval(1, false, false, -1))
     }
 
     /**
@@ -916,7 +960,31 @@ private abstract class OperationIdBridge : NativePersistenceBridge() {
     override fun persistenceCapabilitiesBits(): Long =
         CAPABILITY_ASSET_LOCK_OPERATION_IDS or TRACKED_ASSET_LOCKS or WALLET_RESTORE
 
-    open class Full : OperationIdBridge() {
+    open class Full : WithoutOrderedWrite() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockOperation(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+            operationId: ByteArray?,
+            operationRevision: Long,
+            hasExpectedRevision: Boolean,
+            expectedRevision: Long,
+            shieldedRecipientRaw43: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockOperationRemoval(walletId: ByteArray, outPoint: ByteArray): Int = 0
+
+        override fun onLoadAssetLockOperationRevision(walletId: ByteArray, outPoint: ByteArray): Long = 0
+    }
+
+    open class WithoutOrderedWrite : OperationIdBridge() {
         @Suppress("LongParameterList")
         override fun onPersistAssetLockUpsert(
             walletId: ByteArray,

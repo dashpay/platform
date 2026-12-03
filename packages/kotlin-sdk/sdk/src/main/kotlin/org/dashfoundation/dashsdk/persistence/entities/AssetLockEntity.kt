@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.persistence.entities
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -92,4 +93,12 @@ data class AssetLockEntity(
      * pass the timestamps keep compiling.
      */
     val shieldedRecipientRaw43: ByteArray? = null,
+    /**
+     * The generation of the row's funding-conflict and recovery evidence
+     * (Swift `PersistentAssetLock.operationRevision`), written by
+     * `onPersistAssetLockOperation` and read back by
+     * `onLoadAssetLockOperationRevision`. 0 for every row stored before it.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val operationRevision: Long = 0,
 )

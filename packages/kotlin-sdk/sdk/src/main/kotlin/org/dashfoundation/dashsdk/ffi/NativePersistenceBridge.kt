@@ -112,8 +112,10 @@ abstract class NativePersistenceBridge {
          * load, on the terminal row too, and missing or malformed data fails
          * the load instead of reading as empty. Rust requires it before a
          * wallet drain may read "no lock carries this id" as "not sent". A
-         * store declaring it implements [onPersistAssetLockOperationId] and
-         * [onLoadAssetLockOperationId]. The one Kotlin home of this bit,
+         * store declaring it implements [onPersistAssetLockOperationId],
+         * [onLoadAssetLockOperationId], [onPersistAssetLockOperation],
+         * [onPersistAssetLockOperationRemoval] and
+         * [onLoadAssetLockOperationRevision]. The one Kotlin home of this bit,
          * aliased by the public diagnostic mirror.
          */
         const val CAPABILITY_ASSET_LOCK_OPERATION_IDS: Long = 1L shl 13
@@ -943,6 +945,57 @@ abstract class NativePersistenceBridge {
      */
     open fun onLoadAssetLockShieldedRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
+
+    /**
+     * `on_persist_asset_lock_operations_fn`, one row: the
+     * [onPersistAssetLockUpsert] fields, then the row's [operationId] (null
+     * when none), [operationRevision], [expectedRevision] (meaningful only
+     * when [hasExpectedRevision]) and [shieldedRecipientRaw43] (null when
+     * none). Descriptor `([B[B[BIBIJB[B[BJZJ[B)I`. Replaces
+     * [onPersistAssetLockUpsert] and [onPersistAssetLockOperationId] for every
+     * row of the round. The store asks `AssetLockOperationNative.persistenceAction`
+     * against the row it holds, inside the round's transaction: apply (keeping
+     * stored bindings the row omits), keep the stored row, or fail the round.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onPersistAssetLockOperationRemoval] and [onLoadAssetLockOperationRevision];
+     * without them Rust withholds [CAPABILITY_ASSET_LOCK_OPERATION_IDS]. Port of
+     * `persistAssetLocks(revisionAware: true)` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletPersistenceHandler.swift`.
+     */
+    @Suppress("LongParameterList")
+    open fun onPersistAssetLockOperation(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        transactionBytes: ByteArray,
+        accountIndex: Int,
+        fundingType: Byte,
+        identityIndex: Int,
+        amountDuffs: Long,
+        status: Byte,
+        proofBytes: ByteArray?,
+        operationId: ByteArray?,
+        operationRevision: Long,
+        hasExpectedRevision: Boolean,
+        expectedRevision: Long,
+        shieldedRecipientRaw43: ByteArray?,
+    ): Int = 0
+
+    /**
+     * `on_persist_asset_lock_operations_fn`, one 36-byte outpoint removal.
+     * Descriptor `([B[B)I`. The stored row is deleted only where
+     * `AssetLockOperationNative.permitsRemoval` allows; otherwise it stays.
+     */
+    open fun onPersistAssetLockOperationRemoval(walletId: ByteArray, outPoint: ByteArray): Int = 0
+
+    /**
+     * `on_load_asset_lock_operation_revision_fn`: the operation revision
+     * stored for the restored lock at [outPoint]. Descriptor `([B[B)J`.
+     * Throw on a store that cannot be read and on a lock that is not there;
+     * a negative value fails the load too.
+     */
+    open fun onLoadAssetLockOperationRevision(walletId: ByteArray, outPoint: ByteArray): Long =
+        throw UnsupportedOperationException("asset-lock operation revisions are not stored")
 
     // ── Invitations (DIP-13) ──────────────────────────────────────────
 

@@ -18,6 +18,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.AccountSpecData
+import org.dashfoundation.dashsdk.ffi.AssetLockOperationNative
+import org.dashfoundation.dashsdk.ffi.AssetLockOperationRow
 import org.dashfoundation.dashsdk.ffi.ContactProfileRestoreData
 import org.dashfoundation.dashsdk.ffi.ContactRequestRestoreData
 import org.dashfoundation.dashsdk.ffi.CoreAddressPoolRestoreData
@@ -174,6 +176,13 @@ class PlatformWalletPersistenceHandler(
      * Robolectric.
      */
     private val canonicalTokenIds: CanonicalTokenIds = NativeCanonicalTokenIds,
+    /**
+     * The wallet's rules the ordered asset-lock write asks before it changes
+     * or removes a row. The production default calls the native rules; tests
+     * inject a fake, since the native library is not loadable under
+     * Robolectric.
+     */
+    private val assetLockOperationRules: AssetLockOperationRules = NativeAssetLockOperationRules,
 ) : NativePersistenceBridge(), AutoCloseable {
 
     override fun persistenceCapabilitiesVersion(): Int = PERSISTENCE_CAPABILITIES_VERSION
@@ -3923,43 +3932,60 @@ class PlatformWalletPersistenceHandler(
             ) {
                 return@stage
             }
-            db.assetLockDao().upsert(
-                AssetLockEntity(
-                    outPointHex = outPointHex,
-                    walletId = walletId,
-                    transactionBytes = transactionBytes,
-                    fundingTypeRaw = fundingType.toInt() and 0xFF,
-                    identityIndexRaw = identityIndex,
-                    accountIndexRaw = accountIndex,
-                    amountDuffs = amountDuffs,
-                    statusRaw = incomingStatus,
-                    proofBytes = proofBytes,
-                    // The id and the shielded recipient arrive through their
-                    // own callbacks, after this one; a later status upsert
-                    // must not erase them.
-                    operationId = existing?.operationId,
-                    shieldedRecipientRaw43 = existing?.shieldedRecipientRaw43,
-                    createdAt = existing?.createdAt ?: java.util.Date(),
-                    updatedAt = now(),
-                ),
+            // The id and the shielded recipient arrive through their own
+            // callbacks, after this one; a later status upsert must not erase
+            // them, nor the revision only the ordered write sets.
+            val row = AssetLockOperationRow(
+                outPoint, transactionBytes, accountIndex, fundingType, identityIndex, amountDuffs,
+                status, proofBytes, null, existing?.operationRevision ?: 0, false, 0, null,
             )
-            // Spend-visibility reconcile: an asset-lock tx burns its value
-            // into the special-tx PAYLOAD and often has no wallet-owned
-            // standard output, so SPV block matching can miss it entirely —
-            // the spender's transaction row then never leaves mempool
-            // context and onWalletChangesetTransaction's in-block flip never
-            // runs, leaving the funding TXOs isSpent=0 (spendingTxid set)
-            // FOREVER. The lock's own STATUS is a signal that provably
-            // does arrive (the proof wait drives it): once it reaches
-            // InstantSendLocked (2) the network has locked the inputs, so
-            // flip the linked TXOs here. Monotonic, and keyed strictly to
-            // TXOs already linked to THIS lock's funding txid.
-            if (incomingStatus in ASSET_LOCK_STATUS_INSTANT_SEND_LOCKED..6) {
-                val fundingTxid = outpointTxid(outPoint)
-                db.txoDao().markSpentBySpendingTxid(fundingTxid, now())
-            }
+            writeAssetLockRow(db, walletId, row, existing)
         }
         0
+    }
+
+    /**
+     * Upsert [row] over [existing], keeping the stored bindings [row] omits.
+     *
+     * Then the spend-visibility reconcile: an asset-lock tx burns its value
+     * into the special-tx PAYLOAD and often has no wallet-owned standard
+     * output, so SPV block matching can miss it entirely — the spender's
+     * transaction row then never leaves mempool context and
+     * onWalletChangesetTransaction's in-block flip never runs, leaving the
+     * funding TXOs isSpent=0 (spendingTxid set) FOREVER. The lock's own
+     * STATUS is a signal that provably does arrive (the proof wait drives
+     * it): once it reaches InstantSendLocked (2) the network has locked the
+     * inputs, so flip the linked TXOs here. Monotonic, and keyed strictly to
+     * TXOs already linked to THIS lock's funding txid.
+     */
+    private suspend fun writeAssetLockRow(
+        db: DashDatabase,
+        walletId: ByteArray,
+        row: AssetLockOperationRow,
+        existing: AssetLockEntity?,
+    ) {
+        val status = row.status.toInt() and 0xFF
+        db.assetLockDao().upsert(
+            AssetLockEntity(
+                outPointHex = encodeOutPointHex(row.outPoint),
+                walletId = walletId,
+                transactionBytes = row.transactionBytes,
+                fundingTypeRaw = row.fundingType.toInt() and 0xFF,
+                identityIndexRaw = row.identityIndex,
+                accountIndexRaw = row.accountIndex,
+                amountDuffs = row.amountDuffs,
+                statusRaw = status,
+                proofBytes = row.proofBytes,
+                operationId = row.operationId ?: existing?.operationId,
+                shieldedRecipientRaw43 = row.shieldedRecipientRaw43 ?: existing?.shieldedRecipientRaw43,
+                createdAt = existing?.createdAt ?: java.util.Date(),
+                updatedAt = now(),
+                operationRevision = row.operationRevision,
+            ),
+        )
+        if (status in ASSET_LOCK_STATUS_INSTANT_SEND_LOCKED..6) {
+            db.txoDao().markSpentBySpendingTxid(outpointTxid(row.outPoint), now())
+        }
     }
 
     /**
@@ -4105,6 +4131,117 @@ class PlatformWalletPersistenceHandler(
             db.assetLockDao().deleteByOutPointHex(encodeOutPointHex(outPoint))
         }
         0
+    }
+
+    /**
+     * Port of `persistAssetLocks(revisionAware: true)` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletPersistenceHandler.swift`.
+     * Staged into the round and decided when it commits, against the row the
+     * transaction then holds: [assetLockOperationRules] answers apply, keep
+     * the stored row, or reject, and a rejection fails the commit, so the
+     * whole round rolls back. Refused outside a round.
+     */
+    @Suppress("LongParameterList")
+    override fun onPersistAssetLockOperation(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        transactionBytes: ByteArray,
+        accountIndex: Int,
+        fundingType: Byte,
+        identityIndex: Int,
+        amountDuffs: Long,
+        status: Byte,
+        proofBytes: ByteArray?,
+        operationId: ByteArray?,
+        operationRevision: Long,
+        hasExpectedRevision: Boolean,
+        expectedRevision: Long,
+        shieldedRecipientRaw43: ByteArray?,
+    ): Int = guarded {
+        val outPointHex = encodeOutPointHex(outPoint)
+        val round = checkNotNull(openRound(walletId)) {
+            "an ordered asset-lock write is stored only inside a changeset round"
+        }
+        val incoming = AssetLockOperationRow(
+            outPoint, transactionBytes, accountIndex, fundingType, identityIndex, amountDuffs, status,
+            proofBytes, operationId, operationRevision, hasExpectedRevision, expectedRevision,
+            shieldedRecipientRaw43,
+        )
+        round.ops.add { db ->
+            val existing = db.assetLockDao().getByOutPointHex(outPointHex)
+            check(existing == null || existing.walletId.contentEquals(walletId)) {
+                "asset lock $outPointHex is stored for another wallet"
+            }
+            // Checked here: `@Upsert` would turn the unique-index violation
+            // of a new row into an update of nothing.
+            check(
+                operationId == null ||
+                    db.assetLockDao().countOtherLocksWithOperationId(walletId, operationId, outPointHex) == 0,
+            ) { "another asset lock of this wallet already carries this operation id" }
+            val stored = existing?.let { storedOperationRow(it, outPoint) }
+            when (val action = assetLockOperationRules.persistenceAction(incoming, stored)) {
+                ASSET_LOCK_ACTION_APPLY -> writeAssetLockRow(db, walletId, incoming, existing)
+                ASSET_LOCK_ACTION_KEEP_STORED -> Unit
+                else -> error(
+                    "the wallet refused the asset-lock write for $outPointHex (action $action): " +
+                        "a stale revision or a changed binding",
+                )
+            }
+        }
+        0
+    }
+
+    /**
+     * Ordered removal, staged into the round and decided when it commits:
+     * the stored row is deleted only where [assetLockOperationRules] permits,
+     * so a dispatched lock keeps its bindings through a delayed removal.
+     */
+    override fun onPersistAssetLockOperationRemoval(walletId: ByteArray, outPoint: ByteArray): Int =
+        guarded {
+            val outPointHex = encodeOutPointHex(outPoint)
+            val round = checkNotNull(openRound(walletId)) {
+                "an ordered asset-lock removal is stored only inside a changeset round"
+            }
+            round.ops.add { db ->
+                val row = db.assetLockDao().getByOutPointHex(outPointHex)
+                    ?.takeIf { it.walletId.contentEquals(walletId) }
+                if (row != null &&
+                    assetLockOperationRules.permitsRemoval(
+                        row.statusRaw,
+                        row.operationId != null,
+                        row.shieldedRecipientRaw43 != null,
+                        row.operationRevision,
+                    )
+                ) {
+                    db.assetLockDao().deleteByOutPointHex(outPointHex)
+                }
+            }
+            0
+        }
+
+    /**
+     * Port of `loadAssetLockOperationRevision` in the same Swift file. A lock
+     * that is not stored throws, failing the native load.
+     */
+    override fun onLoadAssetLockOperationRevision(walletId: ByteArray, outPoint: ByteArray): Long =
+        loadOrThrow {
+            val outPointHex = encodeOutPointHex(outPoint)
+            val row = runBlockingResult { database.assetLockDao().getByOutPointHex(outPointHex) }
+                ?.takeIf { it.walletId.contentEquals(walletId) }
+                ?: error("asset lock $outPointHex is not stored; cannot read its operation revision")
+            row.operationRevision
+        }
+
+    /** The stored [row] at raw [outPoint], as the wallet's rules read it. */
+    private fun storedOperationRow(row: AssetLockEntity, outPoint: ByteArray): AssetLockOperationRow {
+        check(row.fundingTypeRaw in 0..255 && row.statusRaw in 0..255) {
+            "asset-lock row ${row.outPointHex} has a discriminant out of u8 range"
+        }
+        return AssetLockOperationRow(
+            outPoint, row.transactionBytes, row.accountIndexRaw, row.fundingTypeRaw.toByte(),
+            row.identityIndexRaw, row.amountDuffs, row.statusRaw.toByte(), row.proofBytes,
+            row.operationId, row.operationRevision, false, 0, row.shieldedRecipientRaw43,
+        )
     }
 
     // ── Invitations (DIP-13) ──────────────────────────────────────────
@@ -6066,6 +6203,12 @@ class PlatformWalletPersistenceHandler(
         /** DIP-13 IdentityInvitation account type tag (`AccountTypeTagFFI` 5). */
         private const val ACCOUNT_TYPE_IDENTITY_INVITATION = 5
 
+        /** `asset_lock_operation_persistence_action`: write the row. */
+        private const val ASSET_LOCK_ACTION_APPLY = 1
+
+        /** `asset_lock_operation_persistence_action`: keep the stored row. */
+        private const val ASSET_LOCK_ACTION_KEEP_STORED = 2
+
         /** `AssetLockStatus::Consumed` — the terminal lifecycle state. */
         private const val ASSET_LOCK_STATUS_CONSUMED = 4
 
@@ -6210,6 +6353,31 @@ object NativeCanonicalTokenIds : CanonicalTokenIds {
             contractId.toBase58String(),
             position,
         )
+}
+
+/** The wallet's asset-lock persistence rules (see [AssetLockOperationNative]). */
+interface AssetLockOperationRules {
+    /** 1 write [incoming], 2 keep [stored], 0 reject; [stored] null: no row. */
+    fun persistenceAction(incoming: AssetLockOperationRow, stored: AssetLockOperationRow?): Int
+
+    /** Whether a removal may delete a stored row with these fields. */
+    fun permitsRemoval(status: Int, hasOperationId: Boolean, hasShieldedRecipient: Boolean, revision: Long): Boolean
+}
+
+/**
+ * Production [AssetLockOperationRules]: the Rust owner's, pure computations
+ * that take no wallet-manager lock (as [NativeCanonicalTokenIds]).
+ */
+object NativeAssetLockOperationRules : AssetLockOperationRules {
+    override fun persistenceAction(incoming: AssetLockOperationRow, stored: AssetLockOperationRow?): Int =
+        AssetLockOperationNative.persistenceAction(incoming, stored)
+
+    override fun permitsRemoval(
+        status: Int,
+        hasOperationId: Boolean,
+        hasShieldedRecipient: Boolean,
+        revision: Long,
+    ): Boolean = AssetLockOperationNative.permitsRemoval(status, hasOperationId, hasShieldedRecipient, revision)
 }
 
 fun interface StoredTransactionInputs {

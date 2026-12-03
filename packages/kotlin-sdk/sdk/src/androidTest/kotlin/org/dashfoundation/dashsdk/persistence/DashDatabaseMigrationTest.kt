@@ -969,13 +969,46 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v21 -> v22 (asset-lock funding conflicts): the
+     * `asset_locks.operationRevision` column. A lock stored before the
+     * migration, its operation id and recipient included, reads revision
+     * zero, the revision of a lock that never recorded a conflict.
+     */
+    @Test
+    fun migrate21To22AddsTheAssetLockOperationRevisionColumn() {
+        helper.createDatabase(dbName, 21).apply {
+            execSQL(
+                "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
+                    "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
+                    "shieldedRecipientRaw43, createdAt, updatedAt) " +
+                    "VALUES ('aa:0', x'01', x'0102', 5, 0, 0, 100000, 1, x'0A', x'09', 0, 0)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 22, true, DashDatabase.MIGRATION_21_22)
+
+        db.query(
+            "SELECT statusRaw, operationId, shieldedRecipientRaw43, operationRevision FROM asset_locks " +
+                "WHERE outPointHex = 'aa:0'",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1, c.getInt(0))
+            assertTrue(byteArrayOf(0x0A).contentEquals(c.getBlob(1)))
+            assertTrue(byteArrayOf(9).contentEquals(c.getBlob(2)))
+            assertEquals("a pre-existing lock reads revision zero", 0L, c.getLong(3))
+        }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            21,
+            22,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -994,16 +1027,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_18_19,
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
+            DashDatabase.MIGRATION_21_22,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v21 schema. */
+    /** The full chain from v1 must also land on a valid v22 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            21,
+            22,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1025,6 +1059,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_18_19,
             DashDatabase.MIGRATION_19_20,
             DashDatabase.MIGRATION_20_21,
+            DashDatabase.MIGRATION_21_22,
         ).close()
     }
 }

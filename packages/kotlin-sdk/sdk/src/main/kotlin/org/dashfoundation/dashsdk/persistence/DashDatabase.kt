@@ -240,9 +240,17 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * rewrites it. Each cached contact profile's `checkedAtMs` is reset to 0, so
  * that sync fetches every contact profile again instead of treating a row
  * that never stored addresses as fresh for up to an hour.
+ *
+ * Version 22 (asset-lock funding conflicts): adds the
+ * `asset_locks.operationRevision` column, the generation of a lock's
+ * conflict and recovery evidence, which native writes through
+ * `onPersistAssetLockOperation` and reads back through
+ * `onLoadAssetLockOperationRevision` (Swift
+ * `PersistentAssetLock.operationRevision`). 0 for every pre-existing lock:
+ * none of them has recorded a conflict.
  */
 @Database(
-    version = 21,
+    version = 22,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -884,6 +892,18 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v21 -> v22: the `asset_locks.operationRevision` column, see the
+         * version-22 class doc above. 0 for every pre-existing lock.
+         */
+        val MIGRATION_21_22: Migration = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `asset_locks` ADD COLUMN `operationRevision` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        /**
          * Build the on-disk database. WAL is Room's default journal mode on
          * API 16+; writes go through the persistence handler inside
          * `withTransaction`, mirroring the changeset bracketing contract of
@@ -919,6 +939,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 .build()
 
