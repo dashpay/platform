@@ -1016,6 +1016,15 @@ pub enum PlatformWalletError {
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
 
+    /// An identity update would disable the last enabled key able to sign of
+    /// a purpose the wallet keeps one of (TRANSFER), refused before reserving
+    /// a nonce or signing. Wallet policy, not consensus; the DIP-11
+    /// last-authentication-key refusal travels as
+    /// `Sdk(Protocol(LastAuthenticationKey))` instead. FFI maps it to the
+    /// invalid-parameter code.
+    #[error(transparent)]
+    LastEnabledKey(#[from] crate::wallet::identity::LastEnabledKeyError),
+
     /// The SPV masternode list has not been synced yet, so a
     /// masternode-list-dependent action (locating an entry, re-asserting its
     /// service values) cannot proceed. FFI maps it to the same
@@ -1685,6 +1694,21 @@ impl From<PrivateDocumentSealError> for PlatformWalletError {
     }
 }
 
+impl From<crate::wallet::identity::KeyDisableRefusal> for PlatformWalletError {
+    /// The DIP-11 refusal keeps the shape dpp's identity update builder gives
+    /// it, `Sdk(Protocol(LastAuthenticationKey))`, so callers see one error
+    /// whichever of the two refuses first.
+    fn from(refusal: crate::wallet::identity::KeyDisableRefusal) -> Self {
+        use crate::wallet::identity::KeyDisableRefusal;
+        match refusal {
+            KeyDisableRefusal::LastAuthenticationKey(refusal) => Self::Sdk(
+                dash_sdk::Error::Protocol(dpp::ProtocolError::LastAuthenticationKey(refusal)),
+            ),
+            KeyDisableRefusal::LastEnabledKey(refusal) => Self::LastEnabledKey(refusal),
+        }
+    }
+}
+
 impl PlatformWalletError {
     /// A persister `load` failed.
     ///
@@ -1857,6 +1881,7 @@ impl PlatformWalletError {
             | Self::MessageSigningKeyUnavailable { .. }
             | Self::MessageSigningFailed { .. }
             | Self::InvalidParameter(_)
+            | Self::LastEnabledKey(_)
             | Self::MasternodeListUnavailable
             | Self::MasternodeVotingKeyNotInWallet { .. }
             | Self::AddressNotFound(_)
@@ -2247,6 +2272,7 @@ impl PlatformWalletError {
                 | Self::MessageSigningKeyUnavailable { .. }
                 | Self::MessageSigningFailed { .. }
                 | Self::InvalidParameter(_)
+                | Self::LastEnabledKey(_)
                 | Self::MasternodeListUnavailable
                 | Self::MasternodeVotingKeyNotInWallet { .. }
                 | Self::AddressNotFound(_)
@@ -3387,7 +3413,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3528,6 +3554,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::LastEnabledKey(_) => 132,
         }
     }
 
@@ -3845,6 +3872,13 @@ mod payment_delivery_tests {
             (E::AddressSync(s()), MaybeSent),
             (E::AddressOperation(s()), MaybeSent),
             (E::InvalidParameter(s()), NotSent),
+            (
+                E::LastEnabledKey(crate::wallet::identity::LastEnabledKeyError {
+                    key_id: 1,
+                    purpose: dpp::identity::Purpose::TRANSFER,
+                }),
+                NotSent,
+            ),
             (E::MasternodeListUnavailable, NotSent),
             (
                 E::OnlyOutputAddressesFunded {
