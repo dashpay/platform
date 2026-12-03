@@ -279,8 +279,11 @@ property, its type, default or macros, an `#Index`/`#Unique`, a stored value
 type, the model inventory, the models `modelTypes` registers, or a
 `DashSchemaVN` declaration. Comments, methods,
 computed and `@Transient` members do not count. The status says to merge the
-freeze PR first; do that, then update the refused pull request from its base
-and give it the next version and its migration. The guard compares declarations as text
+freeze PR first; do that, then update the refused pull request from its base.
+If the live schema there is still the released version, the pull request needs
+the next version and its migration. If the freeze PR already introduced an
+unreleased live version, change that version and its migration instead of
+adding another stage. The guard compares declarations as text
 (`schema_freeze_guard.py`); it narrows the window and does not replace the
 native hash and index checks. Opening, reopening or closing a freeze PR
 re-evaluates every open pull request to that base, so a build that was green

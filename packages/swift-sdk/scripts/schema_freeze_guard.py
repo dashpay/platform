@@ -177,10 +177,11 @@ def settle(root, api, repo, base, event, action, everyone, dry_run):
     A freeze PR can open between this run's listing and its status write, and
     that PR's own run may already have refused the same head; a success posted
     after it would stand. So list again after writing, and judge again if the
-    set of freeze PRs changed.
+    set of freeze PRs changed. If it is still changing after three rounds the
+    run fails instead of leaving a verdict it could not confirm.
     """
     seen, refused = None, 0
-    for _ in range(3):
+    for attempt in range(4):
         opened = api.open_pull_requests(base)
         freezes = [pr for pr in opened if is_freeze(pr, repo)
                    # The listing can lag the event that closed it.
@@ -188,6 +189,8 @@ def settle(root, api, repo, base, event, action, everyone, dry_run):
         numbers = sorted(pr["number"] for pr in freezes)
         if numbers == seen:
             break
+        if attempt == 3:
+            raise SystemExit(f"the freeze PRs targeting {base} kept changing; run this workflow again")
         seen = numbers
         refused = evaluate(root, api, repo, base, opened if everyone else [event], freezes, dry_run)
         if dry_run:

@@ -288,6 +288,20 @@ class EventTests(Repository):
         self.assertEqual(self.api.posted, ["success", "failure"])
         self.assertEqual((refused, statuses), (1, {self.changed: "failure"}))
 
+    def test_should_fail_the_run_when_the_freeze_prs_keep_changing(self):
+        api = FakeGitHub([pull(1)])
+        listings = iter([[pull(1)], [pull(1), FREEZE], [pull(1)], [pull(1), FREEZE]])
+        api.open_pull_requests = lambda base: next(listings)
+
+        def fetch(root, base, numbers):
+            self.git("update-ref", "refs/schema-freeze-guard/1", self.changed)
+            self.git("update-ref", f"refs/remotes/origin/{base}", self.base)
+
+        with mock.patch.object(guard, "fetch", side_effect=fetch), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(SystemExit, "kept changing"):
+                guard.run(self.root, api, REPO, number=1, action="synchronize")
+        self.assertEqual(api.posted, ["success", "failure", "success"])
+
     def test_should_re_evaluate_both_bases_when_a_freeze_pr_moves(self):
         moved = pull(9, guard.FREEZE_PREFIX + "5.0.0")
         moved["base"] = {"ref": "v2-dev"}
