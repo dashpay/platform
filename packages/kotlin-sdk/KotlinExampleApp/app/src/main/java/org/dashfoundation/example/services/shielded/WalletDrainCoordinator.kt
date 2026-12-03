@@ -185,6 +185,11 @@ class WalletDrainCoordinator(
             override val text = "Unfinished, but the status named no asset lock yet: check again."
         }
 
+        data object Conflicted : RowStatus {
+            override val text = "Funding conflicted with another Core transaction: check again. " +
+                "A new Max cannot start until it resolves."
+        }
+
         data object Checking : RowStatus {
             override val text = "Checking status…"
         }
@@ -287,6 +292,7 @@ class WalletDrainCoordinator(
                 WalletDrainOutcome.State.Pending ->
                     if (entry.outpoint == null) RowStatus.UnfinishedLockUnknown else RowStatus.Unfinished
                 WalletDrainOutcome.State.Completed -> RowStatus.FinishedNotCleared(entry.removalError)
+                WalletDrainOutcome.State.Conflicted -> RowStatus.Conflicted
                 WalletDrainOutcome.State.NotSent ->
                     entry.removalError?.let { RowStatus.NotSentNotCleared(it) }
                         ?: RowStatus.NotSentWhileAttemptStarted
@@ -306,6 +312,11 @@ class WalletDrainCoordinator(
         return when (outcome.state) {
             WalletDrainOutcome.State.NotSent ->
                 WalletDrainAttemptException(rustText ?: "Nothing was sent.")
+            WalletDrainOutcome.State.Conflicted -> {
+                val notice = "Its funding conflicted: check its status again from the wallet " +
+                    "screen and do not start a new Max."
+                WalletDrainAttemptException(rustText?.let { "$it $notice" } ?: notice)
+            }
             else -> {
                 val notice = "This transfer is not finished: resume it from the wallet screen " +
                     "and do not start a new Max."

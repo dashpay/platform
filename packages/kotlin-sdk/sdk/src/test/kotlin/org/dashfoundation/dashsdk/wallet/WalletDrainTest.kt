@@ -89,6 +89,16 @@ class WalletDrainTest {
     }
 
     @Test
+    fun shouldDecodeAConflictedOutcomeWithItsOutpointAndNoError() {
+        val txid = ByteArray(32) { 9 }
+        val outcome = WalletDrainOutcome.decode(packedOutcome(state = 3, hasOutpoint = true, txid = txid, vout = 2))
+
+        assertEquals(WalletDrainOutcome.State.Conflicted, outcome.state)
+        assertEquals(WalletDrainOutpoint(txid, 2), outcome.outpoint)
+        assertNull(outcome.error)
+    }
+
+    @Test
     fun shouldDecodeASuccessfulOutcomeWithNoOutpointAndNoError() {
         val outcome = WalletDrainOutcome.decode(packedOutcome(state = 0, hasOutpoint = false))
 

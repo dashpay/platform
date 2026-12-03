@@ -54,7 +54,7 @@ class WalletDrainCoordinatorTest {
                 is WalletDrainStatusRead.Reported -> when (read.state) {
                     State.Completed -> false
                     State.NotSent -> attemptOverlappedRead
-                    State.Pending -> true
+                    State.Pending, State.Conflicted -> true
                 }
             }
 
@@ -247,6 +247,20 @@ class WalletDrainCoordinatorTest {
         assertEquals(RowStatus.Unfinished, f.coordinator.rowStatus(false, entry))
         assertEquals(RowAction.InProgress, f.coordinator.rowAction(true, entry))
         assertEquals(setOf(UUID(0, 1)), f.coordinator.markedOperationIds.value)
+    }
+
+    @Test
+    fun `a conflicted drain offers only check again and never asks to resume`() = runTest {
+        val f = fixture()
+        val entry = WalletDrainCoordinator.Entry.unread(record(1)).copy(
+            lastRead = WalletDrainStatusRead.Reported(State.Conflicted),
+            outpoint = outpoint,
+        )
+        assertEquals(RowAction.CheckAgain, f.coordinator.rowAction(false, entry))
+        assertEquals(RowStatus.Conflicted, f.coordinator.rowStatus(false, entry))
+        val error = f.coordinator.attemptError(WalletDrainOutcome(State.Conflicted, outpoint))!!
+        assertTrue(error.message!!.contains("conflicted"))
+        assertFalse(error.message!!.contains("resume"))
     }
 
     @Test

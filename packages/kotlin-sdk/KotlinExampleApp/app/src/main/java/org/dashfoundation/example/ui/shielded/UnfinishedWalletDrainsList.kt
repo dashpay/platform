@@ -267,7 +267,8 @@ private fun DrainRow(
                     is RowStatus.FinishedNotCleared,
                     is RowStatus.NotSentNotCleared,
                     -> MaterialTheme.colorScheme.error
-                    RowStatus.Unfinished, RowStatus.UnfinishedLockUnknown -> WARNING
+                    RowStatus.Unfinished, RowStatus.UnfinishedLockUnknown, RowStatus.Conflicted ->
+                        WARNING
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 // Before the first read the row offers no Resume. Check again

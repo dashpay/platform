@@ -117,6 +117,9 @@ class WalletDrainOutcome(
         NotSent(0),
         Pending(1),
         Completed(2),
+
+        /** The funding lost a Core input conflict; it may still be restored. */
+        Conflicted(3),
     }
 
     internal companion object {
