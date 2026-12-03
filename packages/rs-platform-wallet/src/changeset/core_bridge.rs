@@ -1173,6 +1173,22 @@ fn commit_wallet<P>(
         advance_epoch: _,
     } = wallet_batch;
     {
+        // The tracked-asset-lock rows this drain reconstructed, enriched or
+        // swept mirror what the records imply; the wallet rebuilds them from
+        // the chain. They reach only a backend that keeps such rows
+        // (`TRACKED_ASSET_LOCKS`): one without a row writer would refuse
+        // them, rolling back the Core records they ride with and latching
+        // the fault below, which freezes the durable watermark. The rows a
+        // payment needs are never sent here; each payment path requires the
+        // capability before it writes one.
+        let asset_locks = if persister
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::TRACKED_ASSET_LOCKS)
+        {
+            asset_locks
+        } else {
+            AssetLockChangeSet::default()
+        };
         // Sent-payment verdicts reach a host only through the payment-overlay
         // slot, which a persister advertises with `DASHPAY_PAYMENTS`. A host
         // without it would take the round, return `Ok`, and drop the verdict
@@ -8007,7 +8023,10 @@ mod tests {
         );
 
         let (obs_tx, mut obs_rx) = unbounded_channel();
-        let persister = Arc::new(ProbePersister::new(obs_tx));
+        let persister = Arc::new(ProbePersister::with_capabilities(
+            obs_tx,
+            crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS,
+        ));
         let (event_tx, event_rx) = unbounded_channel();
         let cancel = CancellationToken::new();
         let sync_fault = Arc::new(AtomicBool::new(false));
@@ -8140,7 +8159,8 @@ mod tests {
             obs_tx,
             crate::changeset::PersistenceCapabilities::CORE_SWEEP_REMOVAL
                 .union(crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS)
-                .union(crate::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS),
+                .union(crate::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS)
+                .union(crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS),
         ));
         let (event_tx, event_rx) = unbounded_channel();
         let cancel = CancellationToken::new();
@@ -8410,7 +8430,10 @@ mod tests {
         };
 
         let (obs_tx, mut obs_rx) = unbounded_channel();
-        let persister = Arc::new(ProbePersister::new(obs_tx));
+        let persister = Arc::new(ProbePersister::with_capabilities(
+            obs_tx,
+            crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS,
+        ));
         let (event_tx, event_rx) = unbounded_channel();
         let cancel = CancellationToken::new();
         let sync_fault = Arc::new(AtomicBool::new(false));
@@ -8533,7 +8556,10 @@ mod tests {
         );
 
         let (obs_tx, mut obs_rx) = unbounded_channel();
-        let persister = ProbePersister::new(obs_tx);
+        let persister = ProbePersister::with_capabilities(
+            obs_tx,
+            crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS,
+        );
         let sync_fault = AtomicBool::new(false);
         let mut fault = AdapterFaultState::default();
         let freeze_logged = AtomicBool::new(false);
@@ -8563,6 +8589,92 @@ mod tests {
             .expect("an asset-locks-only batch must not be skipped");
         assert_eq!(observed.n_asset_locks, 1);
         assert!(!observed.rejected);
+    }
+
+    /// A backend that keeps Core history but no tracked-asset-lock rows (an
+    /// FFI host without the optional row writer cannot attest
+    /// `TRACKED_ASSET_LOCKS`) is never handed the rows a scan reconstructs:
+    /// the Core records and the watermark of the same drain commit, and the
+    /// wallet is not faulted, so its durable sync height keeps advancing.
+    #[test]
+    fn should_commit_core_history_without_mirror_rows_on_a_backend_without_asset_lock_rows() {
+        use dashcore::OutPoint;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+
+        use crate::changeset::changeset::AssetLockEntry;
+        use crate::wallet::asset_lock::tracked::AssetLockStatus;
+
+        let wallet_id = [4u8; 32];
+        let out_point = OutPoint::new(dashcore::Txid::all_zeros(), 0);
+        let batch_at = |height: u32| {
+            let mut asset_locks = super::AssetLockChangeSet::default();
+            asset_locks.asset_locks.insert(
+                out_point,
+                AssetLockEntry {
+                    operation_id: None,
+                    shielded_recipient: None,
+                    identity_recipient: None,
+                    platform_address_recipients: None,
+                    out_point,
+                    transaction: dashcore::Transaction {
+                        version: 3,
+                        lock_time: 0,
+                        input: vec![],
+                        output: vec![],
+                        special_transaction_payload: None,
+                    },
+                    account_index: 0,
+                    funding_type: AssetLockFundingType::IdentityRegistration,
+                    identity_index: 0,
+                    amount_duffs: 1,
+                    status: AssetLockStatus::RecoveredFromChain,
+                    proof: None,
+                },
+            );
+            BTreeMap::from([(
+                wallet_id,
+                super::WalletBatch {
+                    core: CoreChangeSet {
+                        synced_height: Some(height),
+                        ..Default::default()
+                    },
+                    asset_locks,
+                    payments: super::PaymentOverlay::default(),
+                    advance_epoch: None,
+                },
+            )])
+        };
+
+        let (obs_tx, mut obs_rx) = unbounded_channel();
+        let persister = ProbePersister::with_capabilities(
+            obs_tx,
+            crate::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS,
+        );
+        let sync_fault = AtomicBool::new(false);
+        let mut fault = AdapterFaultState::default();
+        let freeze_logged = AtomicBool::new(false);
+
+        for height in [100, 101] {
+            commit_batch(
+                &persister,
+                batch_at(height),
+                1,
+                &mut fault,
+                &sync_fault,
+                &freeze_logged,
+                &mut Vec::new(),
+            );
+            let observed = obs_rx.try_recv().expect("the Core round is stored");
+            assert_eq!(observed.n_asset_locks, 0, "no mirror row is sent");
+            assert_eq!(
+                observed.synced_height,
+                Some(height),
+                "the watermark advances"
+            );
+            assert!(!observed.rejected);
+        }
+        assert!(!fault.is_faulted(&wallet_id));
+        assert!(!sync_fault.load(Ordering::SeqCst));
     }
 
     // ── Batch-diagnostic reporting ──
