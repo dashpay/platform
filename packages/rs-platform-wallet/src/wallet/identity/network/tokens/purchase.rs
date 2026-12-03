@@ -14,7 +14,9 @@ use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
+use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
@@ -37,6 +39,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::DirectPurchaseResult, dash_sdk::Error>
     {
         use dash_sdk::platform::tokens::builders::purchase::TokenDirectPurchaseTransitionBuilder;
+
+        check_token_signing_key(
+            signing_key,
+            signer,
+            &data_contract,
+            token_position,
+            TokenTransitionActionType::DirectPurchase,
+        )?;
 
         let mut builder = TokenDirectPurchaseTransitionBuilder::new(
             data_contract,
@@ -65,8 +75,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::DirectPurchaseResult, PlatformWalletError>
     {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;
+        let signing_key = self
+            .token_resolve_signing_key(
+                &identity_id,
+                token_contract_id,
+                token_position,
+                signer,
+                TokenTransitionActionType::DirectPurchase,
+            )
+            .await?;
 
+        let signer = &KeyCheckWitness::new(signer);
         self.token_purchase_with_signer(
             data_contract,
             token_position,
@@ -80,6 +99,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         .await
         // Keeps the SDK error, so a consensus rejection reaches the FFI
         // boundary with its code instead of as rendered text.
-        .map_err(|e| PlatformWalletError::token_operation_failed("purchase", e))
+        .map_err(|e| signer.failure("purchase", e))
     }
 }

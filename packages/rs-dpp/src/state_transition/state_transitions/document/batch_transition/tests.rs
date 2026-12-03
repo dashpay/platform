@@ -783,6 +783,99 @@ mod batch_transition_tests {
         assert_eq!(purposes, vec![Purpose::AUTHENTICATION]);
     }
 
+    /// Every token action, alone in a batch: only a transfer or a claim may also be signed by a
+    /// TRANSFER key. Any other batch, `None`, takes AUTHENTICATION only.
+    #[test]
+    fn v1_signing_key_purposes_pin_every_lone_token_action_and_any_other_batch() {
+        use crate::identity::Purpose;
+        use TokenTransitionActionType::*;
+
+        let authentication_or_transfer = [Purpose::AUTHENTICATION, Purpose::TRANSFER];
+        let authentication = [Purpose::AUTHENTICATION];
+        let expected: [(TokenTransitionActionType, &[Purpose]); 18] = [
+            (Burn, &authentication),
+            (Mint, &authentication),
+            (Transfer, &authentication_or_transfer),
+            (Freeze, &authentication),
+            (Unfreeze, &authentication),
+            (DestroyFrozenFunds, &authentication),
+            (Claim, &authentication_or_transfer),
+            (EmergencyAction, &authentication),
+            (ConfigUpdate, &authentication),
+            (DirectPurchase, &authentication),
+            (SetPriceForDirectPurchase, &authentication),
+            (Shield, &authentication),
+            (MintToPool, &authentication),
+            (BurnFromPool, &authentication),
+            (ClaimToPool, &authentication),
+            (DirectPurchaseToPool, &authentication),
+            (Unshield, &authentication),
+            (ShieldedTransfer, &authentication),
+        ];
+        for (action, purposes) in expected {
+            assert_eq!(
+                BatchTransitionV1::signing_key_purposes(Some(action)),
+                purposes,
+                "a batch holding only a {action} transition"
+            );
+        }
+        assert_eq!(
+            BatchTransitionV1::signing_key_purposes(None),
+            authentication
+        );
+    }
+
+    /// `purpose_requirement` (consensus, protocol 9 onwards) and `signing_key_purposes` (the
+    /// wallet's pre-build rule) are separate code; they must agree on every batch shape: each
+    /// token action and document action alone, several transitions, and none.
+    #[test]
+    fn should_agree_v1_purpose_requirement_with_signing_key_purposes_for_every_batch() {
+        use crate::identity::identity_public_key::contract_bounds::batched_transition_tests::{
+            documents, tokens,
+        };
+        use crate::state_transition::StateTransitionIdentitySigned;
+
+        let mut cases: Vec<(Vec<BatchedTransition>, Option<TokenTransitionActionType>)> = tokens()
+            .into_iter()
+            .map(|token| {
+                let action = token.action_type();
+                (vec![BatchedTransition::Token(token)], Some(action))
+            })
+            .collect();
+        assert_eq!(cases.len(), 18);
+        cases.extend(
+            documents()
+                .into_iter()
+                .map(|document| (vec![BatchedTransition::Document(document)], None)),
+        );
+        cases.push((vec![], None));
+        for token in tokens() {
+            cases.push((
+                vec![
+                    BatchedTransition::Token(token.clone()),
+                    BatchedTransition::Token(token.clone()),
+                ],
+                None,
+            ));
+            cases.push((
+                vec![
+                    BatchedTransition::Token(token),
+                    BatchedTransition::Document(make_delete_transition(2)),
+                ],
+                None,
+            ));
+        }
+
+        for (transitions, lone_token_action) in cases {
+            let description = format!("{transitions:?}");
+            assert_eq!(
+                make_batch_v1(transitions).purpose_requirement(),
+                BatchTransitionV1::signing_key_purposes(lone_token_action).to_vec(),
+                "{description}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn signing_single_token_transfer_accepts_critical_authentication_key() {
         let platform_version = PlatformVersion::latest();

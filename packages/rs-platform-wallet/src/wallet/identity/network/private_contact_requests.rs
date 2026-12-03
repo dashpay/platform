@@ -6769,6 +6769,102 @@ mod tests {
         );
     }
 
+    /// The DashPay contract read that prepares a public request fails before a
+    /// key is chosen or anything is signed, so the request was not sent.
+    #[tokio::test]
+    async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
+        /// Holds DashPay for the private store read, the first lookup, and
+        /// fails every lookup after it.
+        struct FailsAfterTheStoreRead {
+            dashpay: Arc<DataContract>,
+            answered: AtomicBool,
+        }
+        impl ContextProvider for FailsAfterTheStoreRead {
+            fn get_data_contract(
+                &self,
+                _id: &Identifier,
+                _platform_version: &PlatformVersion,
+            ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+                if self.answered.swap(true, Ordering::SeqCst) {
+                    Err(ContextProviderError::Generic(
+                        "contract store offline".into(),
+                    ))
+                } else {
+                    Ok(Some(Arc::clone(&self.dashpay)))
+                }
+            }
+
+            fn get_token_configuration(
+                &self,
+                _token_id: &Identifier,
+            ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+                Ok(None)
+            }
+
+            fn get_quorum_public_key(
+                &self,
+                _quorum_type: u32,
+                _quorum_hash: [u8; 32],
+                _core_chain_locked_height: u32,
+            ) -> Result<[u8; 48], ContextProviderError> {
+                Err(ContextProviderError::Config(
+                    "no quorum keys in this test".into(),
+                ))
+            }
+
+            fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+                Ok(1)
+            }
+        }
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let signed = Arc::new(AtomicUsize::new(0));
+        let alice_signer = CountingSigner {
+            inner: signer(ALICE_PHRASE, &alice),
+            signed: Arc::clone(&signed),
+        };
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        alice_wallet
+            .identity()
+            .sdk
+            .set_context_provider(FailsAfterTheStoreRead {
+                dashpay: dashpay_contract().expect("bundled DashPay"),
+                answered: AtomicBool::new(false),
+            })
+            .expect("a mock SDK takes any provider");
+
+        let error = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Sdk(dash_sdk::Error::ContextProviderError(
+                    ContextProviderError::Generic(_)
+                ))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            crate::PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert_eq!(signed.load(Ordering::SeqCst), 0, "nothing is signed");
+    }
+
     /// A send retried after an unconfirmed outcome, once its request is on
     /// Platform, records that request and returns it as the one sent, with
     /// nothing signed or broadcast: it does not build a request past the one
