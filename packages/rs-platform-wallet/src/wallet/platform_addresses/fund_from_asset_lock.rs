@@ -2485,16 +2485,22 @@ mod tests {
 
     /// Records asset-lock rounds and attests `capabilities`.
     struct RecipientRecordingPersister {
-        capabilities: crate::changeset::PersistenceCapabilities,
+        capabilities: Mutex<crate::changeset::PersistenceCapabilities>,
         events: Mutex<Vec<Recorded>>,
     }
 
     impl RecipientRecordingPersister {
         fn new(capabilities: crate::changeset::PersistenceCapabilities) -> Self {
             Self {
-                capabilities,
+                capabilities: Mutex::new(capabilities),
                 events: Mutex::new(Vec::new()),
             }
+        }
+
+        /// Attest `capabilities` from now on, as a host that changed its
+        /// declaration across a restart would.
+        fn set_capabilities(&self, capabilities: crate::changeset::PersistenceCapabilities) {
+            *self.capabilities.lock().unwrap() = capabilities;
         }
 
         /// The first stored row for `out_point`, and whether a flush
@@ -2526,7 +2532,7 @@ mod tests {
 
     impl crate::changeset::PlatformWalletPersistence for RecipientRecordingPersister {
         fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
-            self.capabilities
+            *self.capabilities.lock().unwrap()
         }
 
         fn store(
@@ -2591,15 +2597,8 @@ mod tests {
         (manager, wallet, signer)
     }
 
-    /// The capabilities of a backend that keeps an external payment's
-    /// recipients and writes its row: what every in-tree backend attests.
-    fn external_payment_backend() -> crate::changeset::PersistenceCapabilities {
-        crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING
-            .union(crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS)
-    }
-
     /// Builds an external payment on a backend attesting
-    /// `external_payment_backend()`, with an `on_asset_lock_built`
+    /// `EXTERNAL_PLATFORM_ADDRESS_FUNDING`, with an `on_asset_lock_built`
     /// observer that records nothing (as a host callback that threw would).
     /// Returns the wallet, the backend, the recipients and the row the
     /// backend stored for the built lock.
@@ -2611,22 +2610,9 @@ mod tests {
         crate::changeset::AssetLockEntry,
         crate::test_support::WalletSigner,
     ) {
-        external_payment_with_recorded_row_over(external_payment_backend()).await
-    }
-
-    /// [`external_payment_with_recorded_row`] on a backend attesting
-    /// `capabilities`.
-    async fn external_payment_with_recorded_row_over(
-        capabilities: crate::changeset::PersistenceCapabilities,
-    ) -> (
-        Arc<crate::PlatformWalletManager<RecipientRecordingPersister>>,
-        Arc<crate::wallet::PlatformWallet>,
-        Arc<RecipientRecordingPersister>,
-        BTreeMap<PlatformAddress, Option<Credits>>,
-        crate::changeset::AssetLockEntry,
-        crate::test_support::WalletSigner,
-    ) {
-        let persister = Arc::new(RecipientRecordingPersister::new(capabilities));
+        let persister = Arc::new(RecipientRecordingPersister::new(
+            crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
+        ));
         let (manager, wallet, signer) = funded_wallet_over(persister.clone()).await;
         let (recipients, row) = record_external_payment(&wallet, &persister, &signer).await;
         (manager, wallet, persister, recipients, row, signer)
@@ -2740,6 +2726,10 @@ mod tests {
                 "asset_lock_platform_address_recipients",
             ),
             (without(C::ATOMIC_CHANGESETS), "atomic_changesets"),
+            // Every backend allowed to fund an external payment can also
+            // finish it: write its row's status and restore it.
+            (without(C::TRACKED_ASSET_LOCKS), "tracked_asset_locks"),
+            (without(C::WALLET_RESTORE), "wallet_restore"),
             (
                 without(C::ASSET_LOCK_FUNDING_INDICES),
                 "asset_lock_funding_indices",
@@ -3268,7 +3258,9 @@ mod tests {
     /// remainder no account holds.
     #[tokio::test]
     async fn should_hold_the_lock_when_a_resume_names_the_wrong_account() {
-        let persister = Arc::new(RecipientRecordingPersister::new(external_payment_backend()));
+        let persister = Arc::new(RecipientRecordingPersister::new(
+            crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
+        ));
         let (_manager, wallet, signer) = funded_two_account_wallet_over(persister.clone()).await;
         let (recipients, row) = record_external_payment(&wallet, &persister, &signer).await;
         restart_with_failed_submit(&wallet, &chain_locked(row.clone())).await;
@@ -3404,16 +3396,19 @@ mod tests {
 
     /// A resumed external payment is submitted only on a backend that can
     /// write the lock's row: one that reads the recipients back but drops the
-    /// row's writes would report the paid lock pending after a restart. The
+    /// row's writes would report the paid lock pending after a restart. A
+    /// backend allowed to fund one has the row writer (it is in the
+    /// composite), so this is a host that dropped it across a restart. The
     /// refusal comes before anything is submitted, names what is missing and
     /// holds the lock; the lock stays tracked and unconsumed.
     #[tokio::test]
     async fn should_refuse_to_resume_an_external_payment_on_a_backend_without_a_row_writer() {
-        let (_manager, wallet, _persister, recipients, row, signer) =
-            external_payment_with_recorded_row_over(
-                crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
-            )
-            .await;
+        use crate::changeset::PersistenceCapabilities as C;
+        let (_manager, wallet, persister, recipients, row, signer) =
+            external_payment_with_recorded_row().await;
+        persister.set_capabilities(C::from_bits_retain(
+            C::EXTERNAL_PLATFORM_ADDRESS_FUNDING.bits() & !C::TRACKED_ASSET_LOCKS.bits(),
+        ));
         restart_with_failed_submit(&wallet, &chain_locked(row.clone())).await;
         let assert_refused = |refused: &PlatformWalletError| {
             assert!(

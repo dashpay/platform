@@ -232,9 +232,17 @@ impl PersistenceCapabilities {
     /// recipients themselves, atomic changesets (they reach an FFI host in a
     /// callback of their own beside the lock's row) and the funding indices
     /// (the only record of the credit output's key a resume signs with).
+    /// And whatever finishing the payment needs, so a backend allowed to
+    /// fund one can also complete it: the lock's row with its status updates
+    /// ([`Self::TRACKED_ASSET_LOCKS`], which every resume of an external
+    /// funding requires and without which a `Consumed` status is lost), and
+    /// the restore that hands the row back after a restart
+    /// ([`Self::WALLET_RESTORE`]).
     pub const EXTERNAL_PLATFORM_ADDRESS_FUNDING: Self = Self(
         Self::ATOMIC_CHANGESETS.0
             | Self::ASSET_LOCK_FUNDING_INDICES.0
+            | Self::WALLET_RESTORE.0
+            | Self::TRACKED_ASSET_LOCKS.0
             | Self::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS.0,
     );
 
