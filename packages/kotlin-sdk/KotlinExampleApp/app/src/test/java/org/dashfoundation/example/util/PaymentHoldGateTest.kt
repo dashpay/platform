@@ -2,6 +2,7 @@ package org.dashfoundation.example.util
 
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.example.ui.credits.topUpPendingAfter
 import org.dashfoundation.example.ui.credits.topUpPermittedAfter
 import org.dashfoundation.example.ui.dashpay.invitationCreatePermittedAfter
 import org.dashfoundation.example.ui.identity.dpnsTradePermittedAfter
@@ -58,6 +59,19 @@ class PaymentHoldGateTest {
             cases.forEach { (failure, permitted) ->
                 assertEquals("$site: $failure", permitted, gate(failure))
             }
+        }
+    }
+
+    /**
+     * The top-up screen explains every hold it keeps, a failure with no class
+     * included: it shows the pending warning exactly when it refuses a fresh
+     * top-up.
+     */
+    @Test
+    fun shouldShowTheTopUpAsPendingWheneverItHoldsTheSlot() {
+        assertFalse(topUpPendingAfter(null))
+        cases.forEach { (failure, permitted) ->
+            assertEquals(failure.toString(), !permitted, topUpPendingAfter(failure))
         }
     }
 
