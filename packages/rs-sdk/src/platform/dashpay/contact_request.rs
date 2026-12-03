@@ -952,6 +952,7 @@ mod tests {
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
     use platform_encryption::decrypt_shielded_address;
+    #[cfg(feature = "mocks")]
     use std::sync::Arc;
 
     fn dashpay(platform_version: &PlatformVersion) -> DataContract {
@@ -1222,6 +1223,7 @@ mod tests {
 
     /// A context provider holding `contract`, if any, for every id and for protocol versions
     /// from `resolves_from`, and otherwise the contract last registered with it.
+    #[cfg(feature = "mocks")]
     #[derive(Default)]
     struct DashPayProvider {
         contract: Option<Arc<DataContract>>,
@@ -1229,6 +1231,7 @@ mod tests {
         registered: std::sync::Mutex<Option<Arc<DataContract>>>,
     }
 
+    #[cfg(feature = "mocks")]
     impl dash_context_provider::ContextProvider for DashPayProvider {
         fn get_data_contract(
             &self,
@@ -1280,6 +1283,7 @@ mod tests {
 
     /// The latest DashPay contract with its `contactRequest` type requiring a CRITICAL key,
     /// where the bundled one requires HIGH.
+    #[cfg(feature = "mocks")]
     fn dashpay_with_critical_contact_request() -> DataContract {
         use crate::platform::system_data_contract::tests::with_document_security_level;
         use dpp::identity::SecurityLevel;
@@ -1294,6 +1298,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_prepare_the_signing_requirement_from_the_dashpay_contract_the_provider_holds() {
         use dpp::identity::SecurityLevel;
