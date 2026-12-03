@@ -50,6 +50,8 @@ import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.mayHaveGoneThroughMessage
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.truncateMiddle
 
@@ -359,12 +361,20 @@ internal fun submitDocumentTransaction(
 ) {
     begin()
     scope.launch {
+        // A failure that may have gone through keeps the form busy, so it
+        // offers no second submit while this screen is open.
+        var held = false
         try {
             body()
         } catch (e: Exception) {
-            fail(e.message ?: "Transaction failed")
+            if (paymentMayHaveGoneThrough(e)) {
+                held = true
+                fail(mayHaveGoneThroughMessage(e))
+            } else {
+                fail(e.message ?: "Transaction failed")
+            }
         } finally {
-            end()
+            if (!held) end()
         }
     }
 }

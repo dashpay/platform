@@ -41,7 +41,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.dashfoundation.dashsdk.documents.DocumentEraseOutcome
 import org.dashfoundation.dashsdk.documents.DocumentEraseNotSubmittedReason
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.queries.describeEraseProgress
 import org.dashfoundation.example.di.LocalAppContainer
@@ -678,20 +677,17 @@ fun DocumentActionsScreen(
                                 ?: throw IllegalStateException("Wallet manager not active")
                             val wallet = signer.walletId?.toHex()?.let { mgr.wallets.value[it] }
                                 ?: throw IllegalStateException("Identity has no loaded wallet linkage; cannot erase document history")
-                            val outcome = try {
-                                mgr.documentTransactions.eraseAndObserve(
-                                    walletHandle = wallet.handle,
-                                    submittingIdentityId = signer.identityId,
-                                    contractId = contractIdBytes,
-                                    documentType = typeName,
-                                    documentId = docIdBytes,
-                                    signerHandle = mgr.signerHandle,
-                                )
-                            } catch (e: DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed) {
-                                throw IllegalStateException(
-                                    "Erase outcome unknown; do not resubmit automatically; read history first.", e,
-                                )
-                            }
+                            // An erase that may have gone through is held by
+                            // submitDocumentTransaction, which reads the
+                            // wallet's class: no second erase is offered.
+                            val outcome = mgr.documentTransactions.eraseAndObserve(
+                                walletHandle = wallet.handle,
+                                submittingIdentityId = signer.identityId,
+                                contractId = contractIdBytes,
+                                documentType = typeName,
+                                documentId = docIdBytes,
+                                signerHandle = mgr.signerHandle,
+                            )
                             eraseSuccess = describeEraseOutcome(outcome)
                         }
                     },

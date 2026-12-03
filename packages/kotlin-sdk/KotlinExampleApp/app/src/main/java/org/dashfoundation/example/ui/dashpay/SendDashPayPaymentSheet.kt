@@ -32,7 +32,9 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.theme.appStatusColors
 import org.dashfoundation.example.util.formatDuffs
+import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.parseDashToDuffs
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 /**
  * Send-a-Dash-payment sheet content — port of `SendDashPayPaymentSheet.swift`,
@@ -62,6 +64,8 @@ fun SendDashPayPaymentSheet(
     var amountText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    // Set once a send may have gone through: no second send from this sheet.
+    var held by remember { mutableStateOf(false) }
     var successTxidHex by remember { mutableStateOf<String?>(null) }
     var recipientProfile by remember { mutableStateOf<DashPayProfile?>(null) }
     var senderBalanceDuffs by remember { mutableStateOf<Long?>(null) }
@@ -87,7 +91,7 @@ fun SendDashPayPaymentSheet(
         ?: contactDpnsName?.takeIf { it.isNotBlank() }
         ?: contactDisplayName
     val canSend = amountDuffs != null && amountDuffs > 0 && !exceedsBalance &&
-        senderBalanceDuffs != 0L && !isSending
+        senderBalanceDuffs != 0L && !isSending && !held
 
     fun send() {
         val w = wallet ?: run { errorMessage = "No wallet available for this identity"; return }
@@ -108,6 +112,11 @@ fun SendDashPayPaymentSheet(
                 },
                 onSuccessTxid = { successTxidHex = it },
                 onError = { errorMessage = it },
+                onMayHaveGoneThrough = {
+                    // Held first: the message is text the heap may not hold.
+                    held = true
+                    errorMessage = mayHaveGoneThroughMessage(it)
+                },
                 onSent = onSent,
                 settle = {
                     // Best-effort tail (kick a sweep + settle before auto-close).
@@ -241,6 +250,7 @@ internal suspend fun performDashPaySend(
     sender: PaymentSender,
     onSuccessTxid: (String?) -> Unit,
     onError: (String) -> Unit,
+    onMayHaveGoneThrough: (Throwable) -> Unit,
     onSent: () -> Unit,
     settle: suspend () -> Unit,
     onClose: () -> Unit,
@@ -257,7 +267,11 @@ internal suspend fun performDashPaySend(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        onError(e.message ?: "Send failed")
+        if (paymentMayHaveGoneThrough(e)) {
+            onMayHaveGoneThrough(e)
+        } else {
+            onError(e.message ?: "Send failed")
+        }
     } finally {
         onSendingDone()
     }

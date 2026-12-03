@@ -86,3 +86,37 @@ sealed class PaymentRecovery {
                 ?: Unconfirmed
     }
 }
+
+/**
+ * Whether a failed payment may already have gone through, so the screen
+ * offers no second one. Reads the native wallet's class first
+ * ([DashSdkError.delivery]): MAYBE_SENT or LOCK_HELD may have gone through,
+ * whatever the error's type (Rust's prepared low-memory fallback is a
+ * `PlatformWallet.Generic` with MAYBE_SENT), and NOT_SENT did not. Only a
+ * failure with no class keeps a typed check: the errors that reached no
+ * verdict (rs-sdk-ffi's unconfirmed transition, a timeout, a network error,
+ * and a wallet broadcast-unconfirmed result some exports still return
+ * without a class) may have gone through, as [PaymentRecovery.Unconfirmed]
+ * says. Every payment screen decides "may have gone through" here.
+ * ← Swift `SendViewModel.mayHaveGoneThrough`, which reads only the wallet's
+ * own errors.
+ */
+fun paymentMayHaveGoneThrough(error: Throwable): Boolean =
+    when ((error as? DashSdkError)?.delivery) {
+        PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> true
+        PaymentDelivery.NOT_SENT -> false
+        null -> error is DashSdkError.StateTransitionResultUnconfirmed ||
+            error is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed ||
+            error is DashSdkError.Timeout ||
+            error is DashSdkError.NetworkError
+    }
+
+/**
+ * What a form shows for a failure [paymentMayHaveGoneThrough] says may have
+ * gone through: the error's own text, then why nothing is offered again.
+ */
+fun mayHaveGoneThroughMessage(error: Throwable): String =
+    listOfNotNull(
+        error.message,
+        "It may have gone through. Do not submit it again until you know its outcome.",
+    ).joinToString("\n")
