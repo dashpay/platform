@@ -164,7 +164,7 @@ describe('resolveUpdateCandidate', () => {
    */
   function resolveNpm(overrides = {}) {
     return resolveUpdateCandidate({
-      installMethod: detection(INSTALL_METHODS.NPM),
+      installMethod: detection(INSTALL_METHODS.NPM, { npmGlobalPrefix: '/usr/local' }),
       currentVersion: CURRENT_VERSION,
       platform: 'linux',
       env: {},
@@ -240,6 +240,27 @@ describe('resolveUpdateCandidate', () => {
       expect(candidate.state).to.equal(CANDIDATE_STATE.UPDATE_AVAILABLE);
     });
 
+    it('should reject a Debian candidate shared by Dash and a second repository', async () => {
+      runCommand.withArgs(APT_CACHE_PATH).resolves(policyOutput('4.2.0-1')
+        .replace(' ***', '        500 https://mirror.example.com/apt stable/main amd64 Packages\n ***'));
+
+      const candidate = await resolveDeb();
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(candidate.installableVersion).to.be.null();
+    });
+
+    it('should offer the first Debian beta to an operator running a dev build', async () => {
+      aptOffers('5.1.0~beta.1-1', '5.1.0~~dev.11-1');
+
+      const candidate = await resolveDeb({ currentVersion: '5.1.0-dev.11' });
+
+      expect(candidate.installableVersion).to.equal('5.1.0-beta.1');
+      expect(candidate.packageVersion).to.equal('5.1.0~beta.1-1');
+      expect(runCommand.withArgs(DPKG_PATH).firstCall.args[1])
+        .to.deep.equal(['--compare-versions', '5.1.0~beta.1-1', 'gt', '5.1.0~~dev.11-1']);
+    });
+
     it('should report up to date when apt offers the running version', async () => {
       aptOffers('4.1.0-1');
 
@@ -253,6 +274,7 @@ describe('resolveUpdateCandidate', () => {
 
     it('should refuse a downgrade when apt offers an older version', async () => {
       aptOffers('4.0.0-1');
+      runCommand.withArgs(DPKG_PATH).rejects(execError(1));
 
       const candidate = await resolveDeb();
 
@@ -290,6 +312,7 @@ describe('resolveUpdateCandidate', () => {
       // The tilde sorts below the release for apt too, so both orderings agree here; what must
       // not happen is the tilde being dropped and 4.1.0~rc.4 reading as 4.1.0
       aptOffers('4.1.0~rc.4-1');
+      runCommand.withArgs(DPKG_PATH).rejects(execError(1));
 
       const candidate = await resolveDeb();
 
@@ -489,10 +512,13 @@ describe('resolveUpdateCandidate', () => {
       expect(runCommand.withArgs(DPKG_PATH)).to.have.not.been.called();
     });
 
-    it('should not look for a rebuild when the application versions differ', async () => {
-      await resolveDeb();
+    it('should report unknown when dpkg cannot order distinct application releases', async () => {
+      runCommand.withArgs(DPKG_PATH).rejects(execError(2));
 
-      expect(runCommand.withArgs(DPKG_PATH)).to.have.not.been.called();
+      const candidate = await resolveDeb();
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(candidate.installableVersion).to.be.null();
     });
   });
 
@@ -717,6 +743,27 @@ describe('resolveUpdateCandidate', () => {
   });
 
   describe('npm registry selection', () => {
+    it('should decline automatic replacement when detection has no npm global prefix', async () => {
+      const candidate = await resolveNpm({ installMethod: detection(INSTALL_METHODS.NPM) });
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(candidate.updateInstructions).to.include('the package manager that installed it');
+      expect(fetchJson).to.have.not.been.called();
+    });
+
+    it('should keep a fixed diagnostic for a rejected registry from any configuration source', async () => {
+      const explicit = await resolveNpm({ registryUrl: 'https://user:example@mirror.example.com' });
+      const configured = await resolveNpm({
+        registryUrl: null,
+        env: { npm_config_registry: 'invalid URL text' },
+      });
+
+      expect(explicit.details.registryUrlIgnored).to.equal('invalid-registry-url');
+      expect(configured.details.registryUrlIgnored).to.equal('invalid-registry-url');
+      expect(explicit.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(configured.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(fetchJson).to.have.not.been.called();
+    });
     it('should ask the registry npm itself would install from', async () => {
       const candidate = await resolveNpm({
         registryUrl: null,
@@ -741,6 +788,7 @@ describe('resolveUpdateCandidate', () => {
 
       expect(fetchJson).to.have.been.calledOnceWith(`${REGISTRY_URL}/dashmate/latest`);
       expect(candidate.details.registryUrlSource).to.equal('default');
+      expect(candidate.details.registryUrl).to.equal(`${REGISTRY_URL}/`);
     });
 
     [
@@ -751,15 +799,16 @@ describe('resolveUpdateCandidate', () => {
       // eslint-disable-next-line no-script-url
       'javascript:alert(1)',
     ].forEach((configured) => {
-      it(`should ignore ${JSON.stringify(configured)} as a registry`, async () => {
+      it(`should refuse lookup with ${JSON.stringify(configured)} as a registry`, async () => {
         const candidate = await resolveNpm({
           registryUrl: null,
           env: { npm_config_registry: configured },
         });
 
-        expect(fetchJson).to.have.been.calledOnceWith(`${REGISTRY_URL}/dashmate/latest`);
-        expect(candidate.details.registryUrlSource).to.equal('default');
-        expect(candidate.details.registryUrlIgnored).to.equal(configured);
+        expect(fetchJson).to.have.not.been.called();
+        expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+        expect(candidate.details.registryUrlSource).to.equal('environment');
+        expect(candidate.details.registryUrlIgnored).to.equal('invalid-registry-url');
       });
     });
   });
@@ -909,7 +958,7 @@ describe('resolveUpdateCandidate', () => {
 
   describe('install method detection', () => {
     it('should detect the install method when a caller does not supply one', async function it() {
-      const detect = this.sinon.stub().resolves(detection(INSTALL_METHODS.NPM));
+      const detect = this.sinon.stub().resolves(detection(INSTALL_METHODS.NPM, { npmGlobalPrefix: '/usr/local' }));
 
       const candidate = await resolveUpdateCandidate({
         currentVersion: CURRENT_VERSION,
