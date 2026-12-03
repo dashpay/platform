@@ -1122,10 +1122,14 @@ async fn should_prefer_durable_conflict_over_stale_live_lock_and_operation_conte
             .register_wallet_drain_operation(other.clone());
         wallet.asset_locks.begin_wallet_drain(&other).await
     };
-    assert!(matches!(
-        begin_other().await,
-        Err(PlatformWalletError::AssetLockTransaction(_))
-    ));
+    let refused = begin_other().await;
+    let Err(PlatformWalletError::AssetLockTransaction(reason)) = &refused else {
+        panic!("a conflicted drain must refuse another UUID: {refused:?}");
+    };
+    assert!(
+        reason.contains("check that transfer's status") && !reason.contains("resume"),
+        "a conflicted transfer cannot be resumed, so the refusal must not ask for it: {reason}"
+    );
     assert_eq!(other.snapshot().state, AssetLockOperationState::NotSent);
 
     // Only a newer, durably authenticated return re-enables this same outpoint.

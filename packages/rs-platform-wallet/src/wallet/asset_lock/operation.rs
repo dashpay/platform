@@ -616,7 +616,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // operation, whose own status/outpoint must be resolved first.
             operation.set(AssetLockOperationState::NotSent, None);
             return Err(PlatformWalletError::AssetLockTransaction(
-                "another wallet drain is pending; resume that transfer before starting a new one"
+                "another wallet drain is pending; check that transfer's status before starting a new one"
                     .into(),
             ));
         }
