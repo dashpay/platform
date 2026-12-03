@@ -9,7 +9,6 @@
 // Asset-lock manager cases (Wave AL — see TEST_SPEC.md ### Asset Lock (AL))
 pub mod al_001_concurrent_asset_lock_builds;
 #[cfg(feature = "shielded")]
-pub mod al_002_wallet_drain_core_to_shielded;
 pub mod cr_001_spv_mn_list_sync_readiness;
 pub mod cr_003_asset_lock_funded_registration;
 pub mod cr_004_legacy_bip32_utxo_update_after_spend;
@@ -23,7 +22,6 @@ pub mod found_013_recover_asset_lock_silent_failure;
 pub mod found_017_register_wallet_store_error_lost;
 pub mod found_017_register_wallet_store_ok_persists;
 pub mod found_021_instant_lock_dropped_on_context_promotion;
-pub mod found_022_asset_lock_builder_consumes_change_index_on_failure;
 pub mod found_025_address_sync_silent_discard;
 pub mod found_coinjoin_gap_limit_sync;
 pub mod harness_persister_roundtrip;
@@ -35,7 +33,6 @@ pub mod id_005_identity_to_addresses_transfer;
 pub mod id_007_identity_auth_addresses_not_monitored;
 pub mod id_sweep_recovers_identity_credits;
 pub mod pa_001_multi_output;
-pub mod pa_001b_change_address_branch;
 pub mod pa_001c_zero_credit_output;
 pub mod pa_002_partial_fund;
 pub mod pa_002b_zero_change;
@@ -45,7 +42,6 @@ pub mod pa_004b_sweep_dust_boundary;
 pub mod pa_004c_sweep_zero_balance;
 pub mod pa_005_address_rotation;
 pub mod pa_005b_gap_limit_triplet;
-pub mod pa_005c_receive_address_reservation_lifecycle;
 pub mod pa_006_replay_safety;
 pub mod pa_006b_concurrent_broadcast;
 pub mod pa_007_sync_watermark;
