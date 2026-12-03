@@ -16,6 +16,10 @@ const APT_GET_PATH = '/usr/bin/apt-get';
 const APT_CACHE_PATH = '/usr/bin/apt-cache';
 const DPKG_PATH = '/usr/bin/dpkg';
 const DPKG_QUERY_PATH = '/usr/bin/dpkg-query';
+const NPM_PREFIX = '/usr/local';
+const NPM_PATH = `${NPM_PREFIX}/bin/npm`;
+const NODE_EXEC_PATH = '/opt/node/bin/node';
+const NODE_NPM_PATH = '/opt/node/bin/npm';
 const REGISTRY_URL = 'https://registry.npmjs.org';
 
 /**
@@ -132,6 +136,7 @@ function streamingResponse({ chunkSize = 64 * 1024, chunkCount = 64, init = {} }
 
 describe('resolveUpdateCandidate', () => {
   let runCommand;
+  let pathExists;
   let fetchJson;
 
   /**
@@ -164,11 +169,13 @@ describe('resolveUpdateCandidate', () => {
    */
   function resolveNpm(overrides = {}) {
     return resolveUpdateCandidate({
-      installMethod: detection(INSTALL_METHODS.NPM, { npmGlobalPrefix: '/usr/local' }),
+      installMethod: detection(INSTALL_METHODS.NPM, { npmGlobalPrefix: NPM_PREFIX }),
       currentVersion: CURRENT_VERSION,
       platform: 'linux',
       env: {},
+      nodeExecPath: NODE_EXEC_PATH,
       runCommand,
+      pathExists,
       fetchJson,
       registryUrl: REGISTRY_URL,
       ...overrides,
@@ -181,6 +188,10 @@ describe('resolveUpdateCandidate', () => {
     // dpkg reports the package as wanted-installed and not held
     runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
     runCommand.withArgs(DPKG_PATH).resolves('');
+    runCommand.withArgs(NPM_PATH).resolves(`${REGISTRY_URL}/\n`);
+
+    pathExists = this.sinon.stub().resolves(false);
+    pathExists.withArgs(NPM_PATH).resolves(true);
 
     fetchJson = this.sinon.stub().resolves({
       status: FETCH_STATUS.OK,
@@ -783,11 +794,101 @@ describe('resolveUpdateCandidate', () => {
       expect(fetchJson).to.have.been.calledOnceWith('https://npm.internal.example.com/dashmate/latest');
     });
 
-    it('should default to the public registry when nothing configures one', async () => {
+    it('should read the effective registry from npm config when caller and environment do not set one', async () => {
+      runCommand.withArgs(NPM_PATH).resolves('https://mirror.internal.example.com/npm\n');
+
+      const candidate = await resolveNpm({
+        registryUrl: null,
+        env: {
+          HOME: '/home/dash',
+          NODE_OPTIONS: '--require /tmp/evil.js',
+          PATH: '/tmp/evil:/usr/bin',
+        },
+      });
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UPDATE_AVAILABLE);
+      expect(candidate.details.registryUrlSource).to.equal('npm-config');
+      expect(candidate.details.registryUrl).to.equal('https://mirror.internal.example.com/npm/');
+      expect(fetchJson).to.have.been.calledOnceWith('https://mirror.internal.example.com/npm/dashmate/latest');
+
+      const [file, args, options] = runCommand.withArgs(NPM_PATH).firstCall.args;
+
+      expect(file).to.equal(NPM_PATH);
+      expect(args).to.deep.equal(['config', 'get', 'registry', '--global', '--prefix', NPM_PREFIX]);
+      expect(options.env).to.deep.equal({
+        PATH: '/opt/node/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        LANG: 'C',
+        LC_ALL: 'C',
+        HOME: '/home/dash',
+      });
+    });
+
+    it('should fall back to npm beside node when the global prefix has no npm binary', async () => {
+      pathExists.withArgs(NPM_PATH).resolves(false);
+      pathExists.withArgs(NODE_NPM_PATH).resolves(true);
+      runCommand.withArgs(NODE_NPM_PATH).resolves('https://mirror.internal.example.com/\n');
+
+      const candidate = await resolveNpm({ registryUrl: null, env: {} });
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UPDATE_AVAILABLE);
+      expect(candidate.details.registryUrl).to.equal('https://mirror.internal.example.com/');
+      expect(runCommand.withArgs(NODE_NPM_PATH)).to.have.been.calledOnce();
+    });
+
+    it('should decline automatic replacement when npm cannot be located to read its registry', async () => {
+      pathExists.withArgs(NPM_PATH).resolves(false);
+
+      const candidate = await resolveNpm({ registryUrl: null, env: {} });
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(candidate.reason).to.equal(CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE);
+      expect(candidate.installableVersion).to.be.null();
+      expect(candidate.details.registryUrl).to.be.null();
+      expect(candidate.details.registryUrlSource).to.equal('npm-config');
+      expect(fetchJson).to.have.not.been.called();
+    });
+
+    it('should decline automatic replacement when npm config get registry fails', async () => {
+      runCommand.withArgs(NPM_PATH).rejects(new Error('npm failed with https://user:secret@mirror.example.com'));
+
+      const candidate = await resolveNpm({ registryUrl: null, env: {} });
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(candidate.reason).to.equal(CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE);
+      expect(candidate.installableVersion).to.be.null();
+      expect(candidate.message).to.not.include('secret');
+      expect(fetchJson).to.have.not.been.called();
+    });
+
+    [
+      'http://mirror.internal.example.com/',
+      'https://user:secret@mirror.internal.example.com/',
+      'https://mirror.internal.example.com/?token=secret',
+      'https://mirror.internal.example.com/#frag',
+      'https://mirror.internal.example.com/\nextra',
+      '',
+    ].forEach((npmOutput) => {
+      it(`should reject invalid npm config registry ${JSON.stringify(npmOutput)} without falling back to public npm`, async () => {
+        runCommand.withArgs(NPM_PATH).resolves(`${npmOutput}\n`);
+
+        const candidate = await resolveNpm({ registryUrl: null, env: {} });
+
+        expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+        expect(candidate.reason).to.equal(CANDIDATE_REASON.REGISTRY_INVALID);
+        expect(candidate.installableVersion).to.be.null();
+        expect(candidate.details.registryUrl).to.be.null();
+        expect(candidate.details.registryUrlSource).to.equal('npm-config');
+        expect(candidate.details.registryUrlIgnored).to.equal('invalid-registry-url');
+        expect(candidate.message).to.not.include('secret');
+        expect(fetchJson).to.have.not.been.called();
+      });
+    });
+
+    it('should use the public registry when npm config reports it', async () => {
       const candidate = await resolveNpm({ registryUrl: null, env: {} });
 
       expect(fetchJson).to.have.been.calledOnceWith(`${REGISTRY_URL}/dashmate/latest`);
-      expect(candidate.details.registryUrlSource).to.equal('default');
+      expect(candidate.details.registryUrlSource).to.equal('npm-config');
       expect(candidate.details.registryUrl).to.equal(`${REGISTRY_URL}/`);
     });
 
@@ -1106,6 +1207,30 @@ describe('resolveUpdateCandidate', () => {
         expect(file).to.equal('/usr/bin/apt-cache');
         expect(args).to.deep.equal(['policy']);
         expect(options).to.deep.equal(commandOptions(4321));
+      });
+
+      it('should pass an explicit allowlisted env through defaultRunCommand when supplied', async function it() {
+        const execFile = this.sinon.stub().resolves({ stdout: 'https://registry.npmjs.org/\n', stderr: '' });
+        const customEnv = {
+          PATH: '/opt/node/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+          LANG: 'C',
+          LC_ALL: 'C',
+          HOME: '/home/dash',
+        };
+
+        await defaultRunCommand(NPM_PATH, ['config', 'get', 'registry'], {
+          timeout: 5000,
+          env: customEnv,
+          execFile,
+        });
+
+        const [, , options] = execFile.firstCall.args;
+
+        expect(options).to.deep.equal({
+          ...commandOptions(5000),
+          env: customEnv,
+        });
+        expect(options.env).to.not.equal(customEnv);
       });
     });
 
