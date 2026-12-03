@@ -29,15 +29,20 @@ permissions:
 
 # A newer event for the same pull request supersedes a pending one; each run
 # re-reads the open freeze PRs, and a status belongs to one head commit.
-# On a freeze PR, pushes queue apart from the other events: those re-evaluate
-# every pull request, and a pending push must not take such a run's place. An
-# ordinary pull request keeps one queue, so a push run that read its old base
-# cannot finish after the run for a base change.
+# On a freeze PR (this repository's branch, as the guard itself decides),
+# pushes queue apart from the other events: those re-evaluate every pull
+# request, and a pending push must not take such a run's place. Any other pull
+# request keeps one queue, so a push run that read its old base cannot finish
+# after the run for a base change. Title and description edits are skipped by
+# the job; they get a queue of their own so they cannot displace a pending run.
 concurrency:
   group: >-
     swift-sdk-schema-freeze-guard-${{ github.event.pull_request.number || github.ref }}-${{
-    startsWith(github.head_ref, 'codex/freeze-swift-schema-v')
-    && github.event.action == 'synchronize' && 'push' || 'state' }}
+    github.event.action == 'edited' && !github.event.changes.base && 'ignored'
+    || github.event.pull_request.head.repo.full_name == github.repository
+    && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')
+    && github.event.action == 'synchronize' && 'push'
+    || 'state' }}
   cancel-in-progress: false
 
 jobs:
