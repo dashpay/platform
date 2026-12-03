@@ -95,6 +95,8 @@ use super::native_schema;
 use super::typed_keywords;
 use super::typed_properties;
 use super::typed_properties::TypedSource;
+#[cfg(feature = "validation")]
+use super::typed_schema_check;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -869,21 +871,46 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
 /// the enriched schema against the document meta-schema through the `jsonschema` crate and
 /// compiles it; 1 (protocol version 15) checks it natively ([`native_schema`]), with the
 /// rules of document meta-schema v3, once [`refuse_a_repeated_doctype_key`] has run on it
-/// as sent.
+/// as sent; 2 makes the rules of 1 with `permissions` among the keys a schema may hold. A type
+/// built from its typed definition is checked as that definition ([`typed_schema_check`]),
+/// with the rules of the generation the version selects.
 #[cfg(feature = "validation")]
 fn check_document_type_schema(
     ctx: &CoreParseContext<'_>,
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
-    match ctx
+    let version = ctx
         .platform_version
         .dpp
         .contract_versions
         .document_type_versions
         .schema
-        .check_document_type_schema
-    {
+        .check_document_type_schema;
+    // A definition is checked as one, with the rules the native check of the same generation
+    // makes of the schema it writes back to
+    if let Some(definition) = ctx.definition {
+        return match version {
+            0 | 1 => typed_schema_check::check_document_type_definition(
+                ctx.name,
+                definition,
+                ctx.definitions,
+                ctx.platform_version,
+            ),
+            2 => typed_schema_check::check_document_type_definition_admitting_permissions(
+                ctx.name,
+                definition,
+                ctx.definitions,
+                ctx.platform_version,
+            ),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::check_document_type_schema".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            }),
+        };
+    }
+    match version {
         0 => validate_against_meta_schema_and_compile(
             root_schema,
             ctx.generation.document_type_schema_version,
@@ -909,11 +936,13 @@ fn check_document_type_schema(
 /// the contract's expanded `$defs`, must have a typed validation schema, which its documents
 /// are checked against natively. Version 0 requires nothing. Run last, so that a schema the
 /// parser refuses is refused with the parser's error. Returns the native validator version 1
-/// built, for the type to keep.
+/// built, for the type to keep. A type built from its typed definition, `typed`, has its
+/// validator built from the definition; `typed` is `None` for every type built from its schema.
 #[cfg(feature = "validation")]
 pub(super) fn require_validation_schema(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentSchemaValidator>, ProtocolError> {
     match platform_version
@@ -925,9 +954,16 @@ pub(super) fn require_validation_schema(
     {
         // Generation 2 requires what generation 1 does
         0 => Ok(None),
-        1 | 2 => {
-            native_schema::check_validation_schema(schema, schema_defs, platform_version).map(Some)
-        }
+        1 | 2 => match typed {
+            Some(typed) => native_schema::check_definition_validation_schema(
+                typed.definition,
+                typed.definitions,
+                platform_version,
+            )
+            .map(Some),
+            None => native_schema::check_validation_schema(schema, schema_defs, platform_version)
+                .map(Some),
+        },
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
             known_versions: vec![0, 1, 2],

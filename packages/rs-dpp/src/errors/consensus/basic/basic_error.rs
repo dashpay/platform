@@ -29,10 +29,11 @@ use crate::consensus::basic::data_contract::{
     GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
     IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
     IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
-    InvalidDataContractVersionError, InvalidDocumentTypeNameError,
-    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
-    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
-    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
+    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
+    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
+    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
+    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
+    InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
@@ -908,6 +909,11 @@ pub enum BasicError {
     // A key registered for a purpose its key type cannot serve (protocol version 16).
     #[error(transparent)]
     IdentityPublicKeyTypeNotAllowedForPurposeError(IdentityPublicKeyTypeNotAllowedForPurposeError),
+
+    // A document type's typed definition that breaks a rule of registration (protocol
+    // version 16).
+    #[error(transparent)]
+    InvalidDocumentTypeDefinitionError(InvalidDocumentTypeDefinitionError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1175,8 +1181,7 @@ mod tests {
             )),
             213
         );
-        // A key registered for a purpose its key type cannot serve (protocol version 16):
-        // the tail of the enum.
+        // A key registered for a purpose its key type cannot serve (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(
                 IdentityPublicKeyTypeNotAllowedForPurposeError::new(
@@ -1186,6 +1191,18 @@ mod tests {
                 )
             )),
             214
+        );
+        // A document type's typed definition that breaks a rule of registration (protocol
+        // version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidDocumentTypeDefinitionError(
+                InvalidDocumentTypeDefinitionError::new(
+                    "note".to_string(),
+                    "indices".to_string(),
+                    "reason".to_string()
+                )
+            )),
+            215
         );
     }
 

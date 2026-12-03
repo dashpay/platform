@@ -69,6 +69,8 @@ mod native_schema;
 mod typed_keywords;
 pub(in crate::data_contract::document_type::class_methods) mod typed_properties;
 pub(in crate::data_contract::document_type::class_methods) mod typed_references;
+#[cfg(feature = "validation")]
+mod typed_schema_check;
 mod v0;
 mod v1;
 mod v2;
@@ -264,10 +266,7 @@ fn insert_values(
             enter_ref(&mut ref_path, schema_ref, referenced_sub_schema)?;
 
             let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-            typed = typed
-                .map(|typed| typed.referred(schema_ref))
-                .transpose()?
-                .flatten();
+            typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
             inner_properties = referenced_properties;
         }
 
@@ -466,10 +465,7 @@ fn insert_values_nested(
         enter_ref(ref_path, schema_ref, referenced_sub_schema)?;
 
         let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-        typed = typed
-            .map(|typed| typed.referred(schema_ref))
-            .transpose()?
-            .flatten();
+        typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
         inner_properties = referenced_properties;
     }
 

@@ -2,9 +2,11 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::OrderedMap;
-use crate::data_contract::document_type::definition::DocumentTypeDefinition;
+use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::DocumentType;
+use crate::serialization::PlatformSerializable;
+use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{platform_value, Identifier, Value};
@@ -166,6 +168,38 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
             definition
                 .to_schema(platform_version)
                 .expect_err("expected the definition not to write as a schema");
+            // Registration records the size of the definition it refuses, the bytes it
+            // encodes to, as the depth check of a schema records the size it measured; a
+            // parse that does not validate records none
+            let config = DataContractConfig::default_for_version(platform_version)
+                .expect("expected a config");
+            let recorded = |full_validation: bool| {
+                let mut operations = vec![];
+                DocumentType::try_from_definition(
+                    Identifier::new([1; 32]),
+                    1,
+                    config.version(),
+                    "note",
+                    &definition,
+                    None,
+                    &BTreeMap::new(),
+                    &config,
+                    full_validation,
+                    &mut operations,
+                    platform_version,
+                )
+                .expect_err("expected the definition to be refused");
+                operations
+            };
+            let encoded = definition
+                .serialize_to_bytes()
+                .expect("expected the definition to encode")
+                .len() as u64;
+            assert_eq!(
+                recorded(true),
+                vec![ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(encoded)]
+            );
+            assert!(recorded(false).is_empty());
             from_definition(&definition, platform_version)
                 .expect_err("expected the definition to be refused")
         })
@@ -361,7 +395,9 @@ fn should_refuse_as_an_internal_error_a_schema_generation_it_does_not_build_thro
 /// Parser generation 4, which protocol version 16 registers schemas with, reads no
 /// `permissions`. A definition declaring them is refused there on every read, validating or
 /// not, as registration refuses the schema it writes back: it never builds a document type
-/// without the rules it holds. Under the rules of registration both entry points refuse.
+/// without the rules it holds. Under the rules of registration both entry points refuse, each
+/// billing the size of what it was given first, as the depth check bills a schema before the
+/// schema check refuses the keyword; a read of a contract already held bills nothing.
 #[test]
 fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
     let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
@@ -385,10 +421,40 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
         .expect("sets");
     let definition =
         DocumentTypeDefinition::try_from_schema(&schema, version_16).expect("the schema reads");
-    from_schema(&schema, version_16).expect_err("registration refuses the keyword");
+    let sizes = |operations: &[ProtocolValidationOperation]| -> Vec<u64> {
+        operations
+            .iter()
+            .filter_map(|operation| match operation {
+                ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size) => {
+                    Some(*size)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let config = DataContractConfig::default_for_version(version_16).expect("expected a config");
+    let mut of_the_schema = vec![];
+    DocumentType::try_from_schema(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "note",
+        schema.clone(),
+        None,
+        &BTreeMap::new(),
+        &config,
+        true,
+        &mut of_the_schema,
+        version_16,
+    )
+    .expect_err("registration refuses the keyword");
+    assert_eq!(sizes(&of_the_schema).len(), 1);
+    let definition_bytes = definition
+        .serialize_to_bytes()
+        .expect("expected the definition to encode")
+        .len() as u64;
     for full_validation in [true, false] {
-        let config =
-            DataContractConfig::default_for_version(version_16).expect("expected a config");
+        let mut operations = vec![];
         let built = DocumentType::try_from_definition(
             Identifier::new([1; 32]),
             1,
@@ -399,7 +465,7 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
             &BTreeMap::new(),
             &config,
             full_validation,
-            &mut vec![],
+            &mut operations,
             version_16,
         );
         let error = built.expect_err(&format!(
@@ -408,6 +474,16 @@ fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
         assert!(
             matches!(error, ProtocolError::ConsensusError(_)),
             "full validation {full_validation}: {error}"
+        );
+        let billed = if full_validation {
+            vec![definition_bytes]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            sizes(&operations),
+            billed,
+            "full validation {full_validation}"
         );
     }
 }
@@ -540,4 +616,113 @@ fn should_build_references_reading_the_actor_from_a_definition_as_from_a_schema(
         from_schema.expect_err("expected the schema to be refused");
         from_definition.expect_err("expected the definition to be refused");
     }
+}
+
+/// Registration bills a definition the size of what it was given: the bytes the definition
+/// and the contract's definitions encode to, where it bills a schema the values it holds.
+/// Every other operation it records is the one the schema records. A parse that does not
+/// validate records no size.
+#[test]
+fn should_bill_a_definition_the_bytes_it_and_the_definitions_encode_to() {
+    let platform_version = PlatformVersion::latest();
+    let config =
+        DataContractConfig::default_for_version(platform_version).expect("expected a config");
+    let schema = note_schema(platform_value!({ "$ref": "#/$defs/label", "position": 1 }));
+    let schema_defs: BTreeMap<String, Value> = BTreeMap::from([(
+        "label".to_string(),
+        platform_value!({ "type": "string", "maxLength": 5 }),
+    )]);
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+        .expect("expected the schema to read as a definition");
+    let definitions = SchemaDefinitions::try_from_schema_defs(&schema_defs, platform_version)
+        .expect("expected the definitions to read");
+    let sizes = |operations: &[ProtocolValidationOperation]| -> Vec<u64> {
+        operations
+            .iter()
+            .filter_map(|operation| match operation {
+                ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size) => {
+                    Some(*size)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let others = |operations: &[ProtocolValidationOperation]| -> Vec<ProtocolValidationOperation> {
+        operations
+            .iter()
+            .filter(|operation| {
+                !matches!(
+                    operation,
+                    ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(_)
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    let from_definition =
+        |definitions: Option<&SchemaDefinitions>, schema: &Value, full_validation: bool| {
+            let definition = DocumentTypeDefinition::try_from_schema(schema, platform_version)
+                .expect("expected the schema to read as a definition");
+            let mut operations = vec![];
+            DocumentType::try_from_definition(
+                Identifier::new([1; 32]),
+                1,
+                config.version(),
+                "note",
+                &definition,
+                definitions,
+                &BTreeMap::new(),
+                &config,
+                full_validation,
+                &mut operations,
+                platform_version,
+            )
+            .expect("expected the definition to build");
+            operations
+        };
+
+    let mut of_the_schema = vec![];
+    DocumentType::try_from_schema(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "note",
+        schema.clone(),
+        Some(&schema_defs),
+        &BTreeMap::new(),
+        &config,
+        true,
+        &mut of_the_schema,
+        platform_version,
+    )
+    .expect("expected the schema to build");
+    let of_the_definition = from_definition(Some(&definitions), &schema, true);
+
+    let encoded =
+        |bytes: Result<Vec<u8>, ProtocolError>| bytes.expect("expected to encode").len() as u64;
+    let definition_bytes = encoded(definition.serialize_to_bytes());
+    let definitions_bytes = encoded(definitions.serialize_to_bytes());
+    assert_eq!(
+        sizes(&of_the_definition),
+        vec![definition_bytes + definitions_bytes]
+    );
+    assert_eq!(sizes(&of_the_schema).len(), 1);
+    assert_ne!(sizes(&of_the_schema), sizes(&of_the_definition));
+    assert!(!others(&of_the_schema).is_empty());
+    assert_eq!(others(&of_the_schema), others(&of_the_definition));
+
+    // Without definitions, the definition's bytes alone
+    let plain = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let plain_bytes = encoded(
+        DocumentTypeDefinition::try_from_schema(&plain, platform_version)
+            .expect("expected the schema to read as a definition")
+            .serialize_to_bytes(),
+    );
+    assert_eq!(
+        sizes(&from_definition(None, &plain, true)),
+        vec![plain_bytes]
+    );
+
+    // A contract read back from state bills nothing
+    assert!(sizes(&from_definition(None, &plain, false)).is_empty());
 }
