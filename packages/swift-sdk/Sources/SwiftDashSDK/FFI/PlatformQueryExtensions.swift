@@ -2631,12 +2631,18 @@ extension SDK {
     ///     `startTimeMs` of `0`.
     ///   - startRecipientIncluded: whether `startRecipient` itself belongs to
     ///     the page. Read only together with `startRecipient`.
-    ///   - limit: the most distributions to return. `0` means the default.
+    ///   - limit: the most recipient entries to return, counted across all
+    ///     times, not the number of times. `0` means the default.
     /// - Returns: one entry per time, in the FFI's JSON shape:
-    ///   `["timestamp": <ms>, "distributions": [["recipient_id": <base58>, "amount": <tokens>]]]`,
+    ///   `["timestamp": <ms>, "distributions": [["recipient_id": <base58>, "amount": <token base units>]]]`,
     ///   where both numbers are `u64` (read them with `UInt64(jsonValue:)`).
-    ///   Empty when the proof shows no distribution in the requested range,
-    ///   which is also the answer for a token that has none.
+    ///   Empty when the page holds no distribution, which is also the answer
+    ///   for a token that has none.
+    ///
+    /// To read the next page, pass the last entry's `timestamp` as
+    /// `startTimeMs` and its last `recipient_id` as `startRecipient`, with
+    /// `startRecipientIncluded: false`. Because `limit` counts recipients, a
+    /// page with fewer entries than `limit` is not necessarily the last one.
     ///
     /// `nonisolated`: the fetch blocks on the network inside Rust, so it runs
     /// on the shared Platform query queue (see ``performBlockingQuery(_:)``)
@@ -2649,17 +2655,28 @@ extension SDK {
         limit: UInt32 = 0
     ) async throws -> sending [[String: Any]] {
         let json = try await performBlockingQuery { handle in
-            // No data and no error is the FFI's "nothing found".
-            try Self.consumeOptionalStringResult(
-                dash_sdk_token_get_pre_programmed_distributions(
-                    handle,
-                    tokenId,
-                    startTimeMs,
-                    startRecipient,
-                    startRecipientIncluded,
-                    limit
-                )
-            )
+            // A Swift string with an embedded NUL would reach Rust cut short
+            // and name a different id, so it is refused here; what the ids
+            // must be is still Rust's check.
+            try withDecisionProposalCString(
+                tokenId, field: "tokenId", invalid: SDKError.invalidParameter
+            ) { tokenId in
+                try withDecisionProposalCString(
+                    startRecipient, field: "startRecipient", invalid: SDKError.invalidParameter
+                ) { startRecipient in
+                    // No data and no error is the FFI's "nothing found".
+                    try Self.consumeOptionalStringResult(
+                        dash_sdk_token_get_pre_programmed_distributions(
+                            handle,
+                            tokenId,
+                            startTimeMs,
+                            startRecipient,
+                            startRecipientIncluded,
+                            limit
+                        )
+                    )
+                }
+            }
         }
         guard let json else {
             return []

@@ -309,6 +309,90 @@ final class PlatformQueryOffMainTests: XCTestCase {
     }
   }
 
+  /// A token id or start recipient with an embedded NUL cannot cross the C
+  /// boundary whole, so it is refused instead of being sent cut short.
+  func testTokenPreProgrammedDistributionsRefusesAnEmbeddedNul() async throws {
+    let sdk = try SDK(mockVectorsDirectory: nil)
+    let tokenId = "Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv"
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(tokenId: tokenId + "\0tail")
+      XCTFail("a token id with an embedded NUL should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("tokenId contains a NUL"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+
+    do {
+      _ = try await sdk.getTokenPreProgrammedDistributions(
+        tokenId: tokenId,
+        startTimeMs: 1_000,
+        startRecipient: "5DbLwAxGBzUzo81VewMUwn4b5P4bpv9FNFybi25XB5Bk\0tail")
+      XCTFail("a start recipient with an embedded NUL should be refused")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("startRecipient contains a NUL"), message)
+    } catch {
+      XCTFail("expected SDKError.invalidParameter, got \(error)")
+    }
+  }
+
+  /// The token at `position` of rs-sdk's test data contract `[3; 32]`.
+  private func rsSdkTestTokenId(_ sdk: SDK, position: UInt16) throws -> String {
+    try sdk.calculateTokenId(
+      contractId: Data(repeating: 3, count: 32).toBase58String(), position: position)
+  }
+
+  /// The mock replays rs-sdk's recorded
+  /// `test_token_pre_programmed_distributions_present` response, the SDK
+  /// verifies its proof, and the schedule comes back decoded: three times,
+  /// the first of them 1000 with 500 for identity `[1; 32]` and 300 for
+  /// `[2; 32]`. Main actor, as in `FetchIdentityPublicKeysTests`.
+  @MainActor
+  func testTokenPreProgrammedDistributionsDecodesARecordedSchedule() async throws {
+    let vectors = rsSdkVectors("test_token_pre_programmed_distributions_present")
+    guard FileManager.default.fileExists(atPath: vectors) else {
+      XCTFail("missing rs-sdk offline vectors at \(vectors)")
+      return
+    }
+    let sdk = try SDK(mockVectorsDirectory: vectors)
+
+    let schedule = try await sdk.getTokenPreProgrammedDistributions(
+      tokenId: try rsSdkTestTokenId(sdk, position: 2))
+
+    XCTAssertEqual(schedule.map { UInt64(jsonValue: $0["timestamp"]) }, [1_000, 5_000, 10_000])
+    let first = try XCTUnwrap(schedule.first?["distributions"] as? [[String: Any]])
+    var amounts: [String: UInt64] = [:]
+    for entry in first {
+      let recipient = try XCTUnwrap(entry["recipient_id"] as? String)
+      amounts[recipient] = try XCTUnwrap(UInt64(jsonValue: entry["amount"]))
+    }
+    XCTAssertEqual(
+      amounts,
+      [
+        Data(repeating: 1, count: 32).toBase58String(): 500,
+        Data(repeating: 2, count: 32).toBase58String(): 300,
+      ])
+  }
+
+  /// The recorded `test_token_pre_programmed_distributions_absent` response
+  /// proves the token has no schedule, which is an empty list and not an
+  /// error.
+  @MainActor
+  func testTokenPreProgrammedDistributionsReturnsEmptyForAProvedAbsence() async throws {
+    let vectors = rsSdkVectors("test_token_pre_programmed_distributions_absent")
+    guard FileManager.default.fileExists(atPath: vectors) else {
+      XCTFail("missing rs-sdk offline vectors at \(vectors)")
+      return
+    }
+    let sdk = try SDK(mockVectorsDirectory: vectors)
+
+    let schedule = try await sdk.getTokenPreProgrammedDistributions(
+      tokenId: try rsSdkTestTokenId(sdk, position: 0))
+
+    XCTAssertTrue(schedule.isEmpty)
+  }
+
   @MainActor
   func testDocumentHistoryPreservesNativeErrors() async throws {
     let sdk = try SDK(mockVectorsDirectory: nil)
