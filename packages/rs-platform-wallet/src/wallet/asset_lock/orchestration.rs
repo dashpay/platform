@@ -1215,15 +1215,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         actual_funding_type,
                         actual_identity_index,
                     )
-                    // A row no resume takes on (recovered from the chain,
-                    // Platform may already have used it) is not held for
-                    // this payment: the refusal names no lock to resume.
+                    // Classed as the claim's re-check is (`resume_error`): a
+                    // resumable row is held for a refusal that proves nothing
+                    // reached Platform (a resume to recorded recipients of a
+                    // row that no longer records them), and a row no resume
+                    // takes on (recovered from the chain, Platform may
+                    // already have used it) is not held for this payment:
+                    // the refusal names no lock to resume.
                     .map_err(|error| {
-                        if status.is_resumable() {
-                            error
-                        } else {
-                            error.without_held_lock()
-                        }
+                        hold_resumable_lock(error, status.is_resumable().then_some(out_point))
                     })?;
                 }
                 // Checked again on the row the resume claims, under the same

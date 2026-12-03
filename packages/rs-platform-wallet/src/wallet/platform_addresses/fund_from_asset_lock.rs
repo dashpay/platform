@@ -51,6 +51,7 @@ use dpp::ProtocolError;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::PlatformP2PKHAddress;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const ADDRESS_FUNDING_FROM_ASSET_LOCK_INPUT_COUNT: usize = 0;
 
@@ -342,17 +343,24 @@ impl PlatformAddressWallet {
         if lock.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
         }
-        let recipients = lock.platform_address_recipients.ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(format!(
+        // From here the lock is a tracked, unconsumed Platform-address lock:
+        // a refusal before submission names it as held while it is resumable.
+        let Some(recipients) = lock.platform_address_recipients else {
+            let error = PlatformWalletError::InvalidParameter(format!(
                 "asset lock {out_point} records no recipients: resume it to the payees \
                  saved with the payment if it was an external payment tracked before \
                  recipients were recorded, and as an owned funding only if it is known \
                  to fund the wallet's own Platform addresses"
-            ))
-        })?;
-        let platform_account_index = self
+            ));
+            return Err(self.pre_submit_funding_error(error, out_point).await);
+        };
+        let platform_account_index = match self
             .account_holding_remainder(&out_point, &recipients)
-            .await?;
+            .await
+        {
+            Ok(index) => index,
+            Err(error) => return Err(self.pre_submit_funding_error(error, out_point).await),
+        };
         // The row the resume claims must still record these recipients
         // (`recipients_from_row`): one recreated at the outpoint by an owned
         // funding records none and is refused before anything is sent.
@@ -407,6 +415,99 @@ impl PlatformAddressWallet {
             .ok_or_else(not_held)
     }
 
+    /// The checks a funding passes before its lock is resolved: the
+    /// recipients, the fee strategy and transition they make, the lock
+    /// amount's floor and the recipients to record. Returns
+    /// the fee strategy, the (floored) funding and the recipients to record.
+    async fn preflight_funding(
+        &self,
+        funding: AssetLockFunding,
+        platform_account_index: u32,
+        addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
+        ownership: RecipientOwnership,
+    ) -> Result<
+        (
+            AddressFundsFeeStrategy,
+            AssetLockFunding,
+            Option<PlatformAddressRecipients>,
+        ),
+        PlatformWalletError,
+    > {
+        // Step 1: pre-flight. Failing fast here avoids broadcasting
+        // an unfundable asset-lock tx.
+        validate_recipient_addresses(self, platform_account_index, addresses, ownership).await?;
+
+        // Step 1b: derive the fee strategy from the recipient map. This
+        // is deliberately NOT a caller-supplied value — see
+        // `remainder_fee_strategy` for why a positional index cannot be
+        // computed correctly outside this layer.
+        let fee_strategy = remainder_fee_strategy(addresses)?;
+
+        // With the fee strategy in hand, check the address-funding
+        // transition this map becomes before any lock is resolved: that it
+        // is active at the SDK's protocol version, and DPP's own structure
+        // validation. The SDK runs the structure check only after the lock
+        // is broadcast, and Platform refuses an inactive transition only
+        // then; a map refused there would strand Core funds in a lock, one
+        // that recorded recipients pin to this map.
+        validate_funding_transition(addresses, &fee_strategy, self.sdk.version())?;
+
+        // Step 1c: a fresh L1 asset lock is single-use and
+        // non-refundable. Reject or floor it before build/broadcast if
+        // it cannot pay the explicit outputs and DPP's static admission
+        // fee for this address-funding transition shape — the funds
+        // Platform checks the transition for once the lock is on chain.
+        let funding = enforce_asset_lock_amount_covers_address_funding_floor(
+            funding,
+            addresses,
+            self.sdk.version(),
+        )?;
+
+        // Step 1d: an external funding records its recipients with the lock
+        // before the lock is sent, and a resume must name the same ones. The
+        // resolver refuses any other resume of such a lock — the owned path
+        // included — so a lock built to pay a third party pays it or no one,
+        // and is never consumed back into the wallet. An owned funding
+        // records nothing.
+        let requested = match ownership {
+            RecipientOwnership::AllOwned => None,
+            RecipientOwnership::ExternalExplicitOutputs => Some(
+                PlatformAddressRecipients::new(addresses.clone()).map_err(|error| {
+                    PlatformWalletError::AddressOperation(format!(
+                        "the recipients cannot be recorded with the asset lock; nothing was \
+                         built: {error}"
+                    ))
+                })?,
+            ),
+        };
+        Ok((fee_strategy, funding, requested))
+    }
+
+    /// The class of a resume's refusal before its lock is resolved (the
+    /// pre-flight, the recorded recipients, the remainder's account), as
+    /// `pre_submit_top_up_error` classes a top-up's. This call dispatched
+    /// nothing, but the lock went out before it, so a tracked Platform-address
+    /// lock is a funded lock's: named as held while a resume can take it on,
+    /// whatever the refusal's own class (a missing persister capability
+    /// reads as maybe sent alone), and otherwise (consumed, recovered from
+    /// the chain) `MaybeSent`, never a `NotSent` that invites funding another
+    /// lock. An outpoint the wallet does not track, or one of another funding
+    /// type, is no lock of this payment: the error keeps its own class.
+    async fn pre_submit_funding_error(
+        &self,
+        error: PlatformWalletError,
+        out_point: dashcore::OutPoint,
+    ) -> PlatformWalletError {
+        match self.asset_locks.tracked_resume_metadata(&out_point).await {
+            Some(lock) if lock.funding_type == AssetLockFundingType::AssetLockAddressTopUp => {
+                self.asset_locks
+                    .funded_lock_error(error.before_dispatch(), Some(out_point))
+                    .await
+            }
+            Some(_) | None => error,
+        }
+    }
+
     /// Shared body behind [`PlatformAddressWallet::fund_from_asset_lock`]
     /// and [`PlatformAddressWallet::fund_from_asset_lock_external`].
     ///
@@ -440,52 +541,27 @@ impl PlatformAddressWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        // Step 1: pre-flight. Failing fast here avoids broadcasting
-        // an unfundable asset-lock tx.
-        validate_recipient_addresses(self, platform_account_index, &addresses, ownership).await?;
-
-        // Step 1b: derive the fee strategy from the recipient map. This
-        // is deliberately NOT a caller-supplied value — see
-        // `remainder_fee_strategy` for why a positional index cannot be
-        // computed correctly outside this layer.
-        let fee_strategy = remainder_fee_strategy(&addresses)?;
-
-        // With the fee strategy in hand, check the address-funding
-        // transition this map becomes before any lock is resolved: that it
-        // is active at the SDK's protocol version, and DPP's own structure
-        // validation. The SDK runs the structure check only after the lock
-        // is broadcast, and Platform refuses an inactive transition only
-        // then; a map refused there would strand Core funds in a lock, one
-        // that recorded recipients pin to this map.
-        validate_funding_transition(&addresses, &fee_strategy, self.sdk.version())?;
-
-        // Step 1c: a fresh L1 asset lock is single-use and
-        // non-refundable. Reject or floor it before build/broadcast if
-        // it cannot pay the explicit outputs and DPP's static admission
-        // fee for this address-funding transition shape — the funds
-        // Platform checks the transition for once the lock is on chain.
-        let funding = enforce_asset_lock_amount_covers_address_funding_floor(
-            funding,
-            &addresses,
-            self.sdk.version(),
-        )?;
-
-        // Step 1d: an external funding records its recipients with the lock
-        // before the lock is sent, and a resume must name the same ones. The
-        // resolver refuses any other resume of such a lock — the owned path
-        // included — so a lock built to pay a third party pays it or no one,
-        // and is never consumed back into the wallet. An owned funding
-        // records nothing.
-        let requested = match ownership {
-            RecipientOwnership::AllOwned => None,
-            RecipientOwnership::ExternalExplicitOutputs => Some(
-                PlatformAddressRecipients::new(addresses.clone()).map_err(|error| {
-                    PlatformWalletError::AddressOperation(format!(
-                        "the recipients cannot be recorded with the asset lock; nothing was \
-                         built: {error}"
-                    ))
-                })?,
-            ),
+        // A refusal before the lock is resolved is classed here, from the
+        // funding alone: a new lock sent nothing yet (`before_dispatch`),
+        // and an existing lock went out before this call, so a matching
+        // tracked one is named as held (`pre_submit_funding_error`).
+        let resumed = match &funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. } => Some(*out_point),
+            AssetLockFunding::FromWalletBalance { .. }
+            | AssetLockFunding::DrainWalletBalance { .. }
+            | AssetLockFunding::DrainAccountBalance { .. } => None,
+        };
+        let (fee_strategy, funding, requested) = match self
+            .preflight_funding(funding, platform_account_index, &addresses, ownership)
+            .await
+        {
+            Ok(checked) => checked,
+            Err(error) => {
+                return Err(match resumed {
+                    Some(out_point) => self.pre_submit_funding_error(error, out_point).await,
+                    None => error.before_dispatch(),
+                })
+            }
         };
         let recipient = requested.clone().map(AssetLockRecipient::PlatformAddresses);
         // The ChainLock fallback checks the row again. A lock this call builds
@@ -500,6 +576,26 @@ impl PlatformAddressWallet {
         // `destination_index = 0` argument is unused by this funding
         // type (the resolver only consults it for `IdentityTopUp`),
         // so any value is fine.
+        //
+        // A new lock reports its outpoint before its row is stored or
+        // anything is sent, so a failure before the report sent nothing: it
+        // is `NotSent` even when its variant alone would read as maybe sent
+        // (a missing persister capability, a wallet gone during the build).
+        // A resume keeps the resolver's own class.
+        let built = AtomicBool::new(false);
+        let observe_built = |out_point| {
+            built.store(true, Ordering::Relaxed);
+            if let Some(on_built) = on_asset_lock_built {
+                on_built(out_point);
+            }
+        };
+        let before_build = |error: PlatformWalletError| {
+            if resumed.is_none() && !built.load(Ordering::Relaxed) {
+                error.before_dispatch()
+            } else {
+                error
+            }
+        };
         let ResolvedFunding {
             proof,
             path,
@@ -521,9 +617,10 @@ impl PlatformAddressWallet {
                     /* destination_index */ 0,
                     recipient,
                     asset_lock_signer,
-                    on_asset_lock_built,
+                    Some(&observe_built),
                 )
-                .await?
+                .await
+                .map_err(before_build)?
         } {
             FundingResolution::Resolved(rf) => rf,
             FundingResolution::IsTimeout { out_point } => {
@@ -1126,6 +1223,7 @@ fn validate_address_infos_complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::PaymentDelivery;
     use crate::test_support::{fund_test_platform_wallet, test_platform_wallet_manager};
     use dash_sdk::query_types::AddressInfo;
     use dashcore::OutPoint;
@@ -1599,13 +1697,18 @@ mod tests {
 
         assert!(
             matches!(
-                &error,
+                error.dispatched_source(),
                 PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
                     ProtocolError::StateTransitionError(
                         StateTransitionError::StateTransitionIsNotActiveError { .. }
                     )
                 ))
             ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
             "{error:?}"
         );
         assert!(seen.into_inner().unwrap().is_empty(), "no lock was built");
@@ -2118,12 +2221,17 @@ mod tests {
         assert!(built.is_empty(), "a lock was built: {error:?}");
         assert!(
             matches!(
-                error.consensus_error(),
+                error.dispatched_source().consensus_error(),
                 Some(ConsensusError::BasicError(
                     BasicError::OutputBelowMinimumError(_)
                 ))
             ),
             "unexpected error: {error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
         );
     }
 
@@ -2155,12 +2263,17 @@ mod tests {
         assert!(built.is_empty(), "a lock was built: {error:?}");
         assert!(
             matches!(
-                error.consensus_error(),
+                error.dispatched_source().consensus_error(),
                 Some(ConsensusError::BasicError(
                     BasicError::TransitionOverMaxOutputsError(_)
                 ))
             ),
             "unexpected error: {error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
         );
     }
 
@@ -2467,8 +2580,15 @@ mod tests {
         (manager, wallet, signer)
     }
 
+    /// The capabilities of a backend that keeps an external payment's
+    /// recipients and writes its row: what every in-tree backend attests.
+    fn external_payment_backend() -> crate::changeset::PersistenceCapabilities {
+        crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING
+            .union(crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS)
+    }
+
     /// Builds an external payment on a backend attesting
-    /// `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`, with an `on_asset_lock_built`
+    /// `external_payment_backend()`, with an `on_asset_lock_built`
     /// observer that records nothing (as a host callback that threw would).
     /// Returns the wallet, the backend, the recipients and the row the
     /// backend stored for the built lock.
@@ -2480,11 +2600,39 @@ mod tests {
         crate::changeset::AssetLockEntry,
         crate::test_support::WalletSigner,
     ) {
-        let persister = Arc::new(RecipientRecordingPersister::new(
-            crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
-        ));
+        external_payment_with_recorded_row_over(external_payment_backend()).await
+    }
+
+    /// [`external_payment_with_recorded_row`] on a backend attesting
+    /// `capabilities`.
+    async fn external_payment_with_recorded_row_over(
+        capabilities: crate::changeset::PersistenceCapabilities,
+    ) -> (
+        Arc<crate::PlatformWalletManager<RecipientRecordingPersister>>,
+        Arc<crate::wallet::PlatformWallet>,
+        Arc<RecipientRecordingPersister>,
+        BTreeMap<PlatformAddress, Option<Credits>>,
+        crate::changeset::AssetLockEntry,
+        crate::test_support::WalletSigner,
+    ) {
+        let persister = Arc::new(RecipientRecordingPersister::new(capabilities));
         let (manager, wallet, signer) = funded_wallet_over(persister.clone()).await;
-        let recipients = external_recipients(&wallet).await;
+        let (recipients, row) = record_external_payment(&wallet, &persister, &signer).await;
+        (manager, wallet, persister, recipients, row, signer)
+    }
+
+    /// Builds an external payment from account 0 of `wallet` that the
+    /// never-started SPV client refuses to send, and returns its recipients
+    /// and the row `persister` stored for it.
+    async fn record_external_payment(
+        wallet: &crate::wallet::PlatformWallet,
+        persister: &RecipientRecordingPersister,
+        signer: &crate::test_support::WalletSigner,
+    ) -> (
+        BTreeMap<PlatformAddress, Option<Credits>>,
+        crate::changeset::AssetLockEntry,
+    ) {
+        let recipients = external_recipients(wallet).await;
         let seen = Mutex::new(Vec::new());
         // The host's callback records nothing: recoverability must not
         // depend on it.
@@ -2500,7 +2648,7 @@ mod tests {
                 0,
                 recipients.clone(),
                 &NullAddressSigner,
-                &signer,
+                signer,
                 None,
                 Some(&observer),
             )
@@ -2512,7 +2660,7 @@ mod tests {
             .first_row(&built[0])
             .expect("the built lock's row was stored");
         assert!(flushed, "the row must be flushed before the lock is sent");
-        (manager, wallet, persister, recipients, row, signer)
+        (recipients, row)
     }
 
     /// An external payment records its recipients on the lock row and
@@ -2610,8 +2758,15 @@ mod tests {
                 .expect_err("the funding must be refused");
 
             assert!(
-                matches!(&error, PlatformWalletError::Persistence(message)
+                matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
                     if message.contains(missing)),
+                "{missing}: {error:?}"
+            );
+            // Refused before anything was built: nothing was sent and no
+            // lock is held, so the host corrects the request.
+            assert_eq!(
+                error.payment_delivery(),
+                PaymentDelivery::NotSent,
                 "{missing}: {error:?}"
             );
             assert!(
@@ -2834,6 +2989,11 @@ mod tests {
             ),
             "{refused:?}"
         );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(row.out_point),
+            "the first check holds the resumable lock, as the claim's re-check does: {refused:?}"
+        );
         let tracked = wallet.platform().asset_locks.list_tracked_locks().await;
         let lock = tracked
             .iter()
@@ -2912,6 +3072,11 @@ mod tests {
             ),
             "{refused:?}"
         );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(out_point),
+            "{refused:?}"
+        );
         let tracked = wallet.platform().asset_locks.list_tracked_locks().await;
         let lock = tracked
             .iter()
@@ -2960,6 +3125,14 @@ mod tests {
                 refused.dispatched_source(),
                 PlatformWalletError::InvalidParameter(_)
             ),
+            "{refused:?}"
+        );
+        // The lock still holds the payment's Core funds: named as held, so
+        // the host resumes it to the payees it saved rather than funding
+        // another.
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(row.out_point),
             "{refused:?}"
         );
 
@@ -3013,6 +3186,207 @@ mod tests {
             .expect_err("no account holds a foreign remainder");
         assert!(
             matches!(refused, PlatformWalletError::AddressNotFound(_)),
+            "{refused:?}"
+        );
+    }
+
+    /// A wallet over `persister` with Platform payment accounts 0 and 1,
+    /// funded with 0.1 DASH, and its signer.
+    async fn funded_two_account_wallet_over(
+        persister: Arc<RecipientRecordingPersister>,
+    ) -> (
+        Arc<crate::PlatformWalletManager<RecipientRecordingPersister>>,
+        Arc<crate::wallet::PlatformWallet>,
+        crate::test_support::WalletSigner,
+    ) {
+        use key_wallet::mnemonic::Mnemonic;
+        use key_wallet::wallet::initialization::{
+            PlatformPaymentAccountSpec, WalletAccountCreationOptions,
+        };
+        use std::collections::BTreeSet;
+
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_network(dashcore::Network::Testnet)
+                .build()
+                .expect("mock sdk"),
+        );
+        let manager = Arc::new(crate::PlatformWalletManager::new(
+            sdk,
+            persister,
+            Arc::new(crate::test_support::NoopTestEventHandler)
+                as Arc<dyn crate::events::PlatformEventHandler>,
+        ));
+        let seed = Mnemonic::from_phrase(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
+            .expect("valid test mnemonic")
+            .to_seed("");
+        let platform_accounts = [0, 1]
+            .into_iter()
+            .map(|account| PlatformPaymentAccountSpec {
+                account,
+                key_class: 0,
+            })
+            .collect();
+        let wallet = manager
+            .create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &seed,
+                WalletAccountCreationOptions::AllAccounts(
+                    BTreeSet::from([0]),
+                    BTreeSet::from([0]),
+                    BTreeSet::from([0]),
+                    BTreeSet::new(),
+                    platform_accounts,
+                ),
+                Some(0),
+            )
+            .await
+            .expect("create test wallet");
+        let signer =
+            fund_test_platform_wallet(wallet.wallet_manager(), &wallet.wallet_id(), 10_000_000)
+                .await;
+        (manager, wallet, signer)
+    }
+
+    /// A resume of a tracked external payment that names another valid
+    /// account than the one holding its remainder is refused before anything
+    /// is submitted, keeping the account diagnostic, and names the lock as
+    /// held: it still holds the payment's Core funds, so the host resumes it
+    /// rather than funding another. Through both public resume paths that
+    /// take an account, and the recorded-recipient resume of a lock whose
+    /// remainder no account holds.
+    #[tokio::test]
+    async fn should_hold_the_lock_when_a_resume_names_the_wrong_account() {
+        let persister = Arc::new(RecipientRecordingPersister::new(external_payment_backend()));
+        let (_manager, wallet, signer) = funded_two_account_wallet_over(persister.clone()).await;
+        let (recipients, row) = record_external_payment(&wallet, &persister, &signer).await;
+        restart_with_failed_submit(&wallet, &chain_locked(row.clone())).await;
+        let resume = || AssetLockFunding::FromExistingAssetLock {
+            out_point: row.out_point,
+            consume_invitation_voucher: false,
+        };
+        let assert_held = |refused: &PlatformWalletError| {
+            assert!(
+                matches!(
+                    refused.dispatched_source(),
+                    PlatformWalletError::AddressNotFound(_)
+                ),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refused.payment_delivery(),
+                PaymentDelivery::LockHeld(row.out_point),
+                "{refused:?}"
+            );
+        };
+
+        let refused = wallet
+            .platform()
+            .fund_from_asset_lock_external(
+                resume(),
+                1,
+                recipients.clone(),
+                &NullAddressSigner,
+                &signer,
+                None,
+                None,
+            )
+            .await
+            .expect_err("the remainder is not in account 1");
+        assert_held(&refused);
+
+        let mut owned = recipients.clone();
+        owned.retain(|_, amount| amount.is_none());
+        let refused = wallet
+            .platform()
+            .fund_from_asset_lock(
+                resume(),
+                1,
+                owned,
+                vec![],
+                &NullAddressSigner,
+                &signer,
+                None,
+                None,
+            )
+            .await
+            .expect_err("the remainder is not in account 1");
+        assert_held(&refused);
+
+        let mut foreign = chain_locked(row.clone());
+        foreign.platform_address_recipients = Some(
+            PlatformAddressRecipients::new(BTreeMap::from([
+                (p2pkh(0x77), Some(1_000_000)),
+                (p2pkh(0x79), None),
+            ]))
+            .unwrap(),
+        );
+        restart_with_failed_submit(&wallet, &foreign).await;
+        let refused = wallet
+            .platform()
+            .resume_platform_address_funding_to_recorded_recipients(
+                row.out_point,
+                &NullAddressSigner,
+                &signer,
+                None,
+            )
+            .await
+            .expect_err("no account holds the recorded remainder");
+        assert_held(&refused);
+
+        let tracked = wallet.platform().asset_locks.list_tracked_locks().await;
+        let lock = tracked
+            .iter()
+            .find(|lock| lock.out_point == row.out_point)
+            .expect("a refused resume leaves the lock tracked");
+        assert!(!lock.status.is_consumed(), "nothing was sent");
+    }
+
+    /// A refusal before submission names the lock only when a resume can
+    /// take it on: a consumed one is `MaybeSent` with no lock named, and an
+    /// untracked outpoint keeps the refusal's own class.
+    #[tokio::test]
+    async fn should_name_no_lock_for_a_resume_refused_on_a_lock_no_resume_takes() {
+        let (_manager, wallet, _persister, recipients, row, signer) =
+            external_payment_with_recorded_row().await;
+        let resume_to_account = |account| {
+            let wallet = Arc::clone(&wallet);
+            let signer = signer.clone();
+            let recipients = recipients.clone();
+            async move {
+                wallet
+                    .platform()
+                    .fund_from_asset_lock_external(
+                        AssetLockFunding::FromExistingAssetLock {
+                            out_point: row.out_point,
+                            consume_invitation_voucher: false,
+                        },
+                        account,
+                        recipients,
+                        &NullAddressSigner,
+                        &signer,
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect_err("account 7 does not exist")
+            }
+        };
+
+        let untracked = resume_to_account(7).await;
+        assert_eq!(
+            untracked.payment_delivery(),
+            untracked.dispatched_source().payment_delivery(),
+            "an untracked outpoint keeps the refusal's own class: {untracked:?}"
+        );
+
+        let mut consumed = row.clone();
+        consumed.status = crate::AssetLockStatus::Consumed;
+        restart_with_failed_submit(&wallet, &consumed).await;
+        let refused = resume_to_account(7).await;
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::MaybeSent,
             "{refused:?}"
         );
     }
