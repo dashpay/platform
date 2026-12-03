@@ -209,8 +209,8 @@ pub(crate) fn is_byte_array_of_len(env: &mut JNIEnv, arr: &JByteArray, len: i32)
 
 /// The confirmed document JSON a platform wallet write handed over through its
 /// `out_document_json`, copied into a Rust string before the C string is freed with
-/// `platform_wallet_string_free`. Throws and returns `None` when a successful call left it
-/// null.
+/// `platform_wallet_string_free`. Throws the handback failure and returns `None` when a
+/// successful call left it null: the write already went through.
 ///
 /// # Safety
 /// `json` must be null or a string the platform wallet allocated and nothing else frees.
@@ -220,7 +220,6 @@ pub(crate) unsafe fn take_wallet_json(
     call: &str,
 ) -> Option<String> {
     if json.is_null() {
-        // The write already went through: a handback failure.
         throw_handback_failure(
             env,
             PlatformWalletFFIResultCode::ErrorNullPointer,
@@ -228,9 +227,34 @@ pub(crate) unsafe fn take_wallet_json(
         );
         return None;
     }
+    Some(copy_wallet_json(json))
+}
+
+/// [`take_wallet_json`] for a call that pays nothing (a preview, a read): a successful
+/// call that left the JSON null is an ordinary output error, with no payment class.
+///
+/// # Safety
+/// As for [`take_wallet_json`].
+pub(crate) unsafe fn take_unpaid_wallet_json(
+    env: &mut JNIEnv,
+    json: *mut c_char,
+    call: &str,
+) -> Option<String> {
+    if json.is_null() {
+        throw_sdk_exception(env, 99, &format!("{call} returned success but no JSON"));
+        return None;
+    }
+    Some(copy_wallet_json(json))
+}
+
+/// Copy `json` into a Rust string and free it.
+///
+/// # Safety
+/// `json` must be a non-null string the platform wallet allocated and nothing else frees.
+unsafe fn copy_wallet_json(json: *mut c_char) -> String {
     let copied = CStr::from_ptr(json).to_string_lossy().into_owned();
     platform_wallet_string_free(json);
-    Some(copied)
+    copied
 }
 
 // ── Constants ────────────────────────────────────────────────────────────

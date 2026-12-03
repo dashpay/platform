@@ -852,20 +852,21 @@ extension ManagedPlatformWallet {
         var outJSON: UnsafeMutablePointer<CChar>? = nil
         try body(&outJSON).check()
 
+        // Every caller (transfer, burn, mint) is a paid write Rust reported
+        // as done: an output that is missing or does not decode carries
+        // Rust's handback class, never passes for a (partial) result. `{}`
+        // is a genuine empty result.
         guard let cStr = outJSON else {
-            // Success with a null payload shouldn't happen (the FFI
-            // always writes at least `{}` on success), but treat it as
-            // "no balances" rather than trapping.
-            return [:]
+            throw PlatformWalletError.deserialization(
+                "token balances missing after a successful call",
+                payment: .handbackFailure
+            )
         }
         defer { platform_wallet_string_free(cStr) }
 
         let jsonString = String(cString: cStr)
         guard let data = jsonString.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            // Every caller (transfer, burn, mint) is a paid write Rust
-            // reported as done: the balances it returns may not decode, but
-            // the transition already went out.
             throw PlatformWalletError.deserialization(
                 "failed to parse token balances JSON: \(jsonString)",
                 payment: .handbackFailure
@@ -874,12 +875,16 @@ extension ManagedPlatformWallet {
 
         var balances: [Data: UInt64] = [:]
         for (base58Id, value) in object {
-            guard let idData = Data.identifier(fromBase58: base58Id) else { continue }
-            // Balances are decimal strings (u64-safe); ignore anything
-            // that doesn't parse rather than coercing it to 0.
-            if let str = value as? String, let amount = UInt64(str) {
-                balances[idData] = amount
+            // Balances are decimal strings (u64-safe).
+            guard let idData = Data.identifier(fromBase58: base58Id),
+                  let str = value as? String,
+                  let amount = UInt64(str) else {
+                throw PlatformWalletError.deserialization(
+                    "unreadable token balance row \(base58Id) in: \(jsonString)",
+                    payment: .handbackFailure
+                )
             }
+            balances[idData] = amount
         }
         return balances
     }

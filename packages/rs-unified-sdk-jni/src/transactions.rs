@@ -773,6 +773,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
+        // Rust's outcome says whether anything was submitted: only a
+        // submission is a paid call whose output must keep the handback class.
+        let submitted = out.kind != Kind::NotSubmitted;
         let Ok(json) = erase_outcome_to_json(out) else {
             throw_handback_failure(
                 env,
@@ -781,7 +784,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             );
             return ptr::null_mut();
         };
-        paid_jstring(env, &json)
+        if submitted {
+            return paid_jstring(env, &json);
+        }
+        match env.new_string(&json) {
+            Ok(string) => string.into_raw(),
+            Err(_) => {
+                // Nothing was submitted: an ordinary output error, not a
+                // payment that may have been sent.
+                let _ = env.exception_clear();
+                throw_sdk_exception(
+                    env,
+                    99,
+                    "the erase was not submitted, but its outcome could not be handed to Kotlin",
+                );
+                ptr::null_mut()
+            }
+        }
     })
 }
 

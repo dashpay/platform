@@ -767,7 +767,7 @@ public struct PlatformPaymentClass: Equatable, Sendable {
     /// carries no class at all (`payment: nil`).
     public static var handbackFailure: PlatformPaymentClass? {
         PlatformWalletResult(
-            platform_wallet_ffi_handback_failure(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN, nil)
+            platform_wallet_ffi_handback_failure(nil)
         ).paymentClass
     }
 }

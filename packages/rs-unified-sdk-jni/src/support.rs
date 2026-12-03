@@ -1,6 +1,6 @@
 //! Shared JNI plumbing: JVM caching, panic guards, exception throwing.
 
-use jni::objects::{JObject, JThrowable, JValue};
+use jni::objects::{GlobalRef, JObject, JThrowable, JValue};
 use jni::sys::{jbyteArray, jint, jstring};
 use jni::{JNIEnv, JavaVM};
 use platform_wallet_ffi::error::{
@@ -123,38 +123,109 @@ pub fn take_pwffi_error(env: &mut JNIEnv, mut result: PlatformWalletFFIResult) -
 /// go to the exception as well, so Kotlin reads them instead of deciding
 /// from the message or from lists of codes.
 pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
-    let message = if result.message.is_null() {
+    let message = pwffi_message(result);
+    // A payment that may have left the wallet must keep its no-retry signal
+    // even when the JVM cannot build this exception (heap pressure after the
+    // dispatch): fall back to the exception prepared at load, not to a
+    // classless `RuntimeException` that would read as a refusal.
+    let fallback = if result.payment_delivery == PlatformWalletFFIPaymentDelivery::NotSent {
+        Fallback::Runtime
+    } else {
+        Fallback::HandbackPrepared
+    };
+    throw_built_sdk_exception_or(env, &message, fallback, |env| {
+        build_pwffi_exception(env, result, &message)
+    });
+}
+
+/// The message `result` carries, or one naming its code when it has none.
+fn pwffi_message(result: &PlatformWalletFFIResult) -> String {
+    if result.message.is_null() {
         format!("platform-wallet error (code {})", result.code as i32)
     } else {
         // SAFETY: non-null message is a valid CString produced by the FFI.
         unsafe { CStr::from_ptr(result.message) }
             .to_string_lossy()
             .into_owned()
-    };
+    }
+}
+
+/// `DashSDKException` for `result` (see [`throw_pwffi_result`]).
+fn build_pwffi_exception<'local>(
+    env: &mut JNIEnv<'local>,
+    result: &PlatformWalletFFIResult,
+    message: &str,
+) -> jni::errors::Result<JObject<'local>> {
     let code = result.code as i32 + PWFFI_CODE_OFFSET;
     // Consensus codes top out in the 40000s, far inside a `jint`.
     let consensus_code = jint::try_from(result.consensus_code).unwrap_or(jint::MAX);
     let held_asset_lock = held_asset_lock_of(result);
-    throw_built_sdk_exception(env, &message, |env| {
-        let jmsg = env.new_string(&message)?;
-        let held = match &held_asset_lock {
-            Some(bytes) => JObject::from(env.byte_array_from_slice(bytes)?),
-            None => JObject::null(),
-        };
-        env.new_object(
-            SDK_EXCEPTION_CLASS,
-            "(ILjava/lang/String;IIIZ[B)V",
-            &[
-                code.into(),
-                (&jmsg).into(),
-                consensus_code.into(),
-                (result.consensus_kind as jint).into(),
-                (result.payment_delivery as jint).into(),
-                JValue::from(result.retryable),
-                (&held).into(),
-            ],
-        )
-    });
+    let jmsg = env.new_string(message)?;
+    let held = match &held_asset_lock {
+        Some(bytes) => JObject::from(env.byte_array_from_slice(bytes)?),
+        None => JObject::null(),
+    };
+    env.new_object(
+        SDK_EXCEPTION_CLASS,
+        "(ILjava/lang/String;IIIZ[B)V",
+        &[
+            code.into(),
+            (&jmsg).into(),
+            consensus_code.into(),
+            (result.consensus_kind as jint).into(),
+            (result.payment_delivery as jint).into(),
+            JValue::from(result.retryable),
+            (&held).into(),
+        ],
+    )
+}
+
+/// The message of the handback failure JNI throws for a paid call's output
+/// it cannot hand to Kotlin.
+const HANDBACK_MESSAGE: &str = "the call succeeded but its result could not be handed to Kotlin";
+
+/// The handback failure (`MaybeSent`, not retryable, under
+/// `ErrorSerialization`), built once in [`crate::JNI_OnLoad`]. Throwing it
+/// needs no allocation, so a payment that may have left the wallet keeps its
+/// class when the JVM cannot build a fresh exception after the dispatch.
+static HANDBACK_PREPARED: OnceLock<GlobalRef> = OnceLock::new();
+
+/// Build [`HANDBACK_PREPARED`]; called from [`crate::JNI_OnLoad`]. Without
+/// the Kotlin SDK's exception class (the library loaded on its own) nothing
+/// is prepared, and the fallback stays a plain `RuntimeException`.
+pub(crate) fn prepare_handback_failure(env: &mut JNIEnv) {
+    let failure = PlatformWalletFFIResult::handback_failure(
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        HANDBACK_MESSAGE,
+    );
+    let prepared = build_pwffi_exception(env, &failure, HANDBACK_MESSAGE)
+        .and_then(|exception| env.new_global_ref(exception));
+    let mut failure = failure;
+    // SAFETY: `failure` owns its message; it is freed once, here.
+    unsafe { platform_wallet_ffi_result_free(&mut failure) };
+    match prepared {
+        Ok(global) => {
+            let _ = HANDBACK_PREPARED.set(global);
+        }
+        Err(error) => {
+            let _ = env.exception_clear();
+            // Every handback that cannot be built later falls back to a
+            // classless RuntimeException: say so once, where it is decided.
+            log::warn!(
+                "handback failure not prepared ({error}); a paid call's output \
+                 the JVM cannot hold will reach Kotlin without its payment class"
+            );
+        }
+    }
+}
+
+/// What [`throw_built_sdk_exception_or`] throws when the exception cannot be
+/// built.
+enum Fallback {
+    /// A plain `RuntimeException` with the message.
+    Runtime,
+    /// [`HANDBACK_PREPARED`] when it exists, else a `RuntimeException`.
+    HandbackPrepared,
 }
 
 /// Throw the wallet's handback failure (`MaybeSent`, not retryable) for the
@@ -164,8 +235,10 @@ pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
 /// reach Kotlin without the payment's class and read as a refusal.
 pub fn throw_handback_failure(env: &mut JNIEnv, code: PlatformWalletFFIResultCode, message: &str) {
     let _ = env.exception_clear();
-    let failure = PlatformWalletFFIResult::handback_failure(code, message);
+    let mut failure = PlatformWalletFFIResult::handback_failure(code, message);
     throw_pwffi_result(env, &failure);
+    // SAFETY: `failure` owns its message; it is freed once, here.
+    unsafe { platform_wallet_ffi_result_free(&mut failure) };
 }
 
 /// `value`, the output of a paid call that already succeeded, as a Java
@@ -178,7 +251,7 @@ pub fn paid_jstring(env: &mut JNIEnv, value: &str) -> jstring {
             throw_handback_failure(
                 env,
                 PlatformWalletFFIResultCode::ErrorSerialization,
-                "the call succeeded but its result could not be handed to Kotlin",
+                HANDBACK_MESSAGE,
             );
             ptr::null_mut()
         }
@@ -195,7 +268,7 @@ pub fn paid_byte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
             throw_handback_failure(
                 env,
                 PlatformWalletFFIResultCode::ErrorSerialization,
-                "the call succeeded but its result could not be handed to Kotlin",
+                HANDBACK_MESSAGE,
             );
             ptr::null_mut()
         }
@@ -278,16 +351,39 @@ fn throw_built_sdk_exception<'local>(
     message: &str,
     build: impl FnOnce(&mut JNIEnv<'local>) -> jni::errors::Result<JObject<'local>>,
 ) {
+    throw_built_sdk_exception_or(env, message, Fallback::Runtime, build);
+}
+
+/// [`throw_built_sdk_exception`] with the exception to throw when `build`
+/// fails.
+fn throw_built_sdk_exception_or<'local>(
+    env: &mut JNIEnv<'local>,
+    message: &str,
+    fallback: Fallback,
+    build: impl FnOnce(&mut JNIEnv<'local>) -> jni::errors::Result<JObject<'local>>,
+) {
     // If an exception is already pending we must not call further JNI
     // functions that would themselves throw.
     if env.exception_check().unwrap_or(false) {
         return;
     }
     let thrown = build(env).and_then(|obj| env.throw(JThrowable::from(obj)));
-    if thrown.is_err() {
-        let _ = env.exception_clear();
-        let _ = env.throw_new("java/lang/RuntimeException", message);
+    if thrown.is_ok() {
+        return;
     }
+    let _ = env.exception_clear();
+    if let Fallback::HandbackPrepared = fallback {
+        if let Some(prepared) = HANDBACK_PREPARED.get() {
+            let rethrown = env
+                .new_local_ref(prepared.as_obj())
+                .and_then(|local| env.throw(JThrowable::from(local)));
+            if rethrown.is_ok() {
+                return;
+            }
+            let _ = env.exception_clear();
+        }
+    }
+    let _ = env.throw_new("java/lang/RuntimeException", message);
 }
 
 /// Run an export body under `catch_unwind` so a Rust panic surfaces as a

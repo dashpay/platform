@@ -1975,11 +1975,17 @@ fn decode_credit_outputs(
 /// `changeset` must be a valid changeset freshly returned by the FFI.
 unsafe fn encode_changeset(
     changeset: &platform_wallet_ffi::PlatformAddressChangeSetFFI,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     let count = changeset.updated_count;
+    // A count with no rows, or one past `u32`, is not a changeset Kotlin
+    // can read back: refuse it instead of encoding rows that are not there.
+    let count_u32 = u32::try_from(count).ok()?;
+    if count > 0 && changeset.updated.is_null() {
+        return None;
+    }
     let mut blob = Vec::with_capacity(4 + count * 29);
-    blob.extend_from_slice(&(count as u32).to_be_bytes());
-    if !changeset.updated.is_null() && count > 0 {
+    blob.extend_from_slice(&count_u32.to_be_bytes());
+    if count > 0 {
         let rows = std::slice::from_raw_parts(changeset.updated, count);
         for row in rows {
             blob.push(row.address.address_type);
@@ -1987,7 +1993,35 @@ unsafe fn encode_changeset(
             blob.extend_from_slice(&row.balance.to_be_bytes());
         }
     }
-    blob
+    Some(blob)
+}
+
+/// The changeset of a paid address call that succeeded, as the Java byte
+/// array [`encode_changeset`] lays out, freed afterwards. A changeset that
+/// cannot be encoded (rows missing for its count) or held by the JVM is a
+/// handback failure: the call already went through.
+///
+/// # Safety
+/// `changeset` must be the one the platform-wallet call filled, not yet freed.
+unsafe fn paid_changeset(
+    env: &mut JNIEnv,
+    changeset: &platform_wallet_ffi::PlatformAddressChangeSetFFI,
+) -> jbyteArray {
+    let blob = encode_changeset(changeset);
+    platform_wallet_ffi::platform_address_wallet_free_changeset(
+        changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    );
+    match blob {
+        Some(blob) => paid_byte_array(env, &blob),
+        None => {
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                "the call succeeded but its changeset could not be read",
+            );
+            ptr::null_mut()
+        }
+    }
 }
 
 /// Which recipient-ownership rule an asset-lock funding call asks
@@ -2043,15 +2077,7 @@ where
     let out = if take_pwffi_error(env, fund_result) {
         ptr::null_mut()
     } else {
-        let blob = unsafe { encode_changeset(&changeset) };
-        unsafe {
-            platform_wallet_ffi::platform_address_wallet_free_changeset(
-                &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-        // The funding already went through: a changeset the JVM cannot
-        // hold is a handback failure.
-        paid_byte_array(env, &blob)
+        unsafe { paid_changeset(env, &changeset) }
     };
 
     let destroy_result =
@@ -2626,13 +2652,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
         let out = if take_pwffi_error(env, transfer_result) {
             ptr::null_mut()
         } else {
-            let blob = unsafe { encode_changeset(&changeset) };
-            unsafe {
-                platform_wallet_ffi::platform_address_wallet_free_changeset(
-                    &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-                )
-            };
-            paid_byte_array(env, &blob)
+            unsafe { paid_changeset(env, &changeset) }
         };
 
         let destroy_result =
@@ -2723,13 +2743,7 @@ fn withdraw_platform_address_credits(
     let out = if take_pwffi_error(env, withdraw_result) {
         ptr::null_mut()
     } else {
-        let blob = unsafe { encode_changeset(&changeset) };
-        unsafe {
-            platform_wallet_ffi::platform_address_wallet_free_changeset(
-                &changeset as *const platform_wallet_ffi::PlatformAddressChangeSetFFI,
-            )
-        };
-        paid_byte_array(env, &blob)
+        unsafe { paid_changeset(env, &changeset) }
     };
 
     let destroy_result =

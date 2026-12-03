@@ -1301,18 +1301,20 @@ pub(crate) fn paid_output_c_string(
 
 /// The result for a failure a host detects after this crate reported a paid
 /// call as succeeded: the call handed back no output, or an output the host
-/// cannot read. It carries `code`, `message` and the wallet's class for a
-/// failed handback ([`PlatformWalletFFIResult::handback_failure`]), so the
-/// host reports the same class as a handback failure detected in Rust and
-/// never chooses one itself. A NULL `message` gives an empty message. The
-/// caller frees the result with [`platform_wallet_ffi_result_free`].
+/// cannot read. It carries `ErrorDeserialization`, `message` and the
+/// wallet's class for a failed handback
+/// ([`PlatformWalletFFIResult::handback_failure`]), so the host reports the
+/// same class as a handback failure detected in Rust and never chooses one
+/// itself. The code is fixed: a host-chosen code could be `Success`, which
+/// would erase the failure, or a value outside the enum. A NULL `message`
+/// gives an empty message. The caller frees the result with
+/// [`platform_wallet_ffi_result_free`].
 ///
 /// # Safety
 /// `message` must be NULL or point to a NUL-terminated C string valid for
 /// the duration of the call.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_ffi_handback_failure(
-    code: PlatformWalletFFIResultCode,
     message: *const c_char,
 ) -> PlatformWalletFFIResult {
     let message = if message.is_null() {
@@ -1320,7 +1322,10 @@ pub unsafe extern "C" fn platform_wallet_ffi_handback_failure(
     } else {
         CStr::from_ptr(message).to_string_lossy().into_owned()
     };
-    PlatformWalletFFIResult::handback_failure(code, message)
+    PlatformWalletFFIResult::handback_failure(
+        PlatformWalletFFIResultCode::ErrorDeserialization,
+        message,
+    )
 }
 
 /// Free the Rust-owned message held by an error result.
@@ -2281,18 +2286,14 @@ mod tests {
     }
 
     #[test]
-    fn should_give_a_host_detected_handback_failure_the_wallets_class() {
+    fn should_give_a_host_detected_handback_failure_the_wallets_class_under_a_fixed_failure_code() {
         let message = CString::new("output could not be decoded").unwrap();
-        let mut from_host = unsafe {
-            platform_wallet_ffi_handback_failure(
-                PlatformWalletFFIResultCode::ErrorDeserialization,
-                message.as_ptr(),
-            )
-        };
+        let mut from_host = unsafe { platform_wallet_ffi_handback_failure(message.as_ptr()) };
         let from_rust = PlatformWalletFFIResult::handback_failure(
             PlatformWalletFFIResultCode::ErrorDeserialization,
             "output could not be decoded",
         );
+        // The host cannot choose the code, so it can never be `Success`.
         assert_eq!(
             from_host.code,
             PlatformWalletFFIResultCode::ErrorDeserialization
@@ -2311,12 +2312,11 @@ mod tests {
         );
         unsafe { platform_wallet_ffi_result_free(&mut from_host) };
 
-        let mut without_message = unsafe {
-            platform_wallet_ffi_handback_failure(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                std::ptr::null(),
-            )
-        };
+        let mut without_message = unsafe { platform_wallet_ffi_handback_failure(std::ptr::null()) };
+        assert_eq!(
+            without_message.code,
+            PlatformWalletFFIResultCode::ErrorDeserialization
+        );
         assert_eq!(without_message.payment_delivery, from_rust.payment_delivery);
         assert_eq!(
             unsafe { CStr::from_ptr(without_message.message) }

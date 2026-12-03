@@ -73,6 +73,11 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
             .with_tag("DashSDK"),
     );
 
+    // The handback failure is built now, while the heap is not under the
+    // pressure that could keep a paid call's output from Kotlin later.
+    if let Ok(mut env) = vm.get_env() {
+        support::prepare_handback_failure(&mut env);
+    }
     let _ = support::JVM.set(vm);
     JNI_VERSION_1_6
 }

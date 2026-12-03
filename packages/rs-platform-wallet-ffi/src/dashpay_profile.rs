@@ -1,6 +1,6 @@
 //! FFI bindings for DashPay profile read/write.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
@@ -89,10 +89,17 @@ impl DashPayProfileFFI {
         }
     }
 
-    fn from_profile(profile: &DashPayProfile) -> Self {
-        let display_name = option_string_to_c(profile.display_name.as_deref());
-        let public_message = option_string_to_c(profile.public_message.as_deref());
-        let avatar_url = option_string_to_c(profile.avatar_url.as_deref());
+    /// The C form of `profile`. A text field holding a NUL cannot be a C
+    /// string; it is refused (naming the field) rather than handed over as
+    /// absent, which would publish a partial profile. Nothing is allocated
+    /// for the caller until every text field converted.
+    fn from_profile(profile: &DashPayProfile) -> Result<Self, String> {
+        let display_name = option_cstring(profile.display_name.as_deref(), "display name")?;
+        let public_message = option_cstring(profile.public_message.as_deref(), "public message")?;
+        let avatar_url = option_cstring(profile.avatar_url.as_deref(), "avatar URL")?;
+        let display_name = display_name.map_or(ptr::null_mut(), CString::into_raw);
+        let public_message = public_message.map_or(ptr::null_mut(), CString::into_raw);
+        let avatar_url = avatar_url.map_or(ptr::null_mut(), CString::into_raw);
 
         let (avatar_hash_is_some, avatar_hash) = match profile.avatar_hash {
             Some(h) => (true, h),
@@ -109,7 +116,7 @@ impl DashPayProfileFFI {
         let (shielded_address, shielded_address_is_some) =
             fixed_address(profile.shielded_address.as_deref());
 
-        Self {
+        Ok(Self {
             display_name,
             public_message,
             avatar_url,
@@ -123,18 +130,16 @@ impl DashPayProfileFFI {
             platform_payment_address,
             shielded_address_is_some,
             shielded_address,
-        }
+        })
     }
 }
 
-fn option_string_to_c(s: Option<&str>) -> *mut c_char {
-    match s {
-        Some(value) => match std::ffi::CString::new(value) {
-            Ok(c_str) => c_str.into_raw(),
-            Err(_) => ptr::null_mut(),
-        },
-        None => ptr::null_mut(),
-    }
+/// `s` as an owned C string; an error naming `field` when it holds a NUL.
+fn option_cstring(s: Option<&str>, field: &str) -> Result<Option<CString>, String> {
+    s.map(|value| {
+        CString::new(value).map_err(|_| format!("the profile's {field} contains a NUL character"))
+    })
+    .transpose()
 }
 
 pub(crate) unsafe fn decode_opt_c_str(
@@ -170,9 +175,17 @@ pub unsafe extern "C" fn managed_identity_get_dashpay_profile(
     });
     let profile_opt = unwrap_option_or_return!(option);
     match profile_opt {
-        Some(profile) => unsafe {
-            *out_profile = DashPayProfileFFI::from_profile(&profile);
-            *out_has_profile = true;
+        Some(profile) => match DashPayProfileFFI::from_profile(&profile) {
+            Ok(ffi) => unsafe {
+                *out_profile = ffi;
+                *out_has_profile = true;
+            },
+            Err(message) => {
+                return PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                    message,
+                )
+            }
         },
         None => unsafe {
             *out_profile = DashPayProfileFFI::empty();
@@ -285,9 +298,17 @@ pub unsafe extern "C" fn platform_wallet_get_dashpay_profile(
     let inner = unwrap_option_or_return!(option);
     let profile = unwrap_option_or_return!(inner);
     match profile {
-        Some(profile) => unsafe {
-            *out_profile = DashPayProfileFFI::from_profile(&profile);
-            *out_has_profile = true;
+        Some(profile) => match DashPayProfileFFI::from_profile(&profile) {
+            Ok(ffi) => unsafe {
+                *out_profile = ffi;
+                *out_has_profile = true;
+            },
+            Err(message) => {
+                return PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                    message,
+                )
+            }
         },
         None => unsafe {
             *out_profile = DashPayProfileFFI::empty();
@@ -333,9 +354,17 @@ pub unsafe extern "C" fn platform_wallet_get_contact_profile(
     });
     let entry = unwrap_option_or_return!(option);
     match entry.and_then(|e| e.profile) {
-        Some(profile) => unsafe {
-            *out_profile = DashPayProfileFFI::from_profile(&profile);
-            *out_has_profile = true;
+        Some(profile) => match DashPayProfileFFI::from_profile(&profile) {
+            Ok(ffi) => unsafe {
+                *out_profile = ffi;
+                *out_has_profile = true;
+            },
+            Err(message) => {
+                return PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                    message,
+                )
+            }
         },
         None => unsafe {
             *out_profile = DashPayProfileFFI::empty();
@@ -493,7 +522,13 @@ pub unsafe extern "C" fn platform_wallet_create_or_update_dashpay_profile_with_a
             });
             let result = unwrap_option_or_return!(option);
             let profile = unwrap_result_or_return!(result);
-            *out_profile = DashPayProfileFFI::from_profile(&profile);
+            // The write went through: a profile that cannot be handed back is
+            // the wallet's handback failure, never a partial profile.
+            *out_profile = unwrap_result_or_return!(paid_output(
+                DashPayProfileFFI::from_profile(&profile),
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                "the profile was written, but cannot be handed back",
+            ));
             PlatformWalletFFIResult::ok()
         },
     )
@@ -575,6 +610,36 @@ mod tests {
     }
 
     #[test]
+    fn should_refuse_a_profile_text_field_holding_a_nul_instead_of_dropping_it() {
+        let profile = DashPayProfile {
+            display_name: Some("Alice".to_string()),
+            public_message: Some("hi\0there".to_string()),
+            ..Default::default()
+        };
+        let Err(refused) = DashPayProfileFFI::from_profile(&profile) else {
+            panic!("a NUL in a text field must be refused");
+        };
+        assert!(refused.contains("public message"), "{refused}");
+
+        // The write path hands the refusal back as the wallet's handback
+        // failure: the profile was already written.
+        let Err(mut result) = paid_output(
+            DashPayProfileFFI::from_profile(&profile),
+            PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+            "the profile was written, but cannot be handed back",
+        ) else {
+            panic!("refused");
+        };
+        let expected = PlatformWalletFFIResult::handback_failure(
+            PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+            "",
+        );
+        assert_eq!(result.payment_delivery, expected.payment_delivery);
+        assert_eq!(result.retryable, expected.retryable);
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    #[test]
     fn should_copy_profile_addresses_to_owned_fixed_buffers() {
         let profile = DashPayProfile {
             core_payment_address: Some(vec![1; 21]),
@@ -582,7 +647,7 @@ mod tests {
             shielded_address: Some(vec![3; 43]),
             ..Default::default()
         };
-        let mut ffi = DashPayProfileFFI::from_profile(&profile);
+        let mut ffi = DashPayProfileFFI::from_profile(&profile).expect("no NUL");
         assert!(ffi.core_payment_address_is_some);
         assert!(ffi.platform_payment_address_is_some);
         assert!(ffi.shielded_address_is_some);
