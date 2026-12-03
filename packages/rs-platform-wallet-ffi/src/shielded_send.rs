@@ -1335,7 +1335,7 @@ fn map_asset_lock_funding_result(
 /// nullifier (a padding action's included) proven reads show spent by a height, and whose identity
 /// they show absent at that height or later, returns
 /// [`ErrorShieldedIdentityCreateInputsConsumed`]: that path is one possible cause and, for a create
-/// of two or more notes, the same notes spent by another transition another; the result does not
+/// of two or more notes, the same notes spent by another transition is another; the result does not
 /// say which. A single-note create also carries a padding nullifier no other transition spends.
 ///
 /// [`ErrorShieldedIdentityCreateInputsConsumed`]: crate::error::PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed

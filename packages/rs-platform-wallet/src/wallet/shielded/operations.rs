@@ -4738,10 +4738,11 @@ const IDENTITY_CREATE_OPERATION: &str = "identity create from shielded pool";
 ///   - a transition that never left the wallet ([`BroadcastDelivery::NeverDelivered`]: refused
 ///     before anything was sent) can never execute, so its record is retired and its notes are
 ///     released ([`SpendFailure::never_delivered`]);
-///   - every other failure may have delivered it. It falls through to the result wait, and a
-///     wait that fails falls back to fetching the identity by its pre-derived id before the
-///     create is reported unconfirmed ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]),
-///     its notes and record kept. That includes a `StateTransitionBroadcastError` with a
+///   - every other failure may have delivered it. With a node known to hold it, it falls
+///     through to the result wait at that node, and a wait that fails falls back to fetching
+///     the identity there by its pre-derived id before the create is reported unconfirmed
+///     ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]), its notes and record kept.
+///     With none known, nothing is read and it is reported unconfirmed at once (see below). That includes a `StateTransitionBroadcastError` with a
 ///     consensus `cause`: the endpoint that reports it is unauthenticated, no proof or quorum
 ///     signature backs it, and one that kept or forwarded the transition can answer with any
 ///     verdict. It also includes cause-less ones, as DAPI encodes its own wait-side failures
