@@ -249,8 +249,10 @@ export class Platform {
    * 15, typed definitions from 16, and a network takes only the format of the version it runs.
    * With `driveProtocolVersion` given, that version is used, as for every transition. Without
    * it, the version the connected network runs now (`getStatus`), not the latest version of the
-   * bundled DPP, which `this.dpp` keeps for reading what the network returns. Falls back to
-   * `this.dpp` when the network does not say or runs a version the bundled DPP does not know.
+   * bundled DPP, which `this.dpp` keeps for reading what the network returns. Throws when the
+   * network's version cannot be learned: a guess would send a format the network may refuse.
+   * Falls back to `this.dpp` only for a network running a version the bundled DPP does not
+   * know, where its latest version is the nearest it can build.
    */
   async getContractWriteDpp(): Promise<DashPlatformProtocol> {
     await this.initialize();
@@ -260,14 +262,24 @@ export class Platform {
     }
 
     let networkProtocolVersion: number | undefined;
+    let cause: unknown;
     try {
       const status = await this.client.getDAPIClient().platform.getStatus();
       networkProtocolVersion = status.getVersionStatus().getDriveCurrentProtocol();
     } catch (e) {
-      this.logger.debug(`[Platform#getContractWriteDpp] network protocol version unknown: ${e}`);
+      cause = e;
     }
 
-    if (!networkProtocolVersion || networkProtocolVersion === this.protocolVersion) {
+    if (!networkProtocolVersion) {
+      this.logger.debug(`[Platform#getContractWriteDpp] network protocol version unknown: ${cause}`);
+      const reason = cause ? ` Cause: ${cause}` : '';
+      throw new Error(
+        'Could not learn the protocol version the network runs, which decides the format a '
+        + `contract is sent in. Try again, or set the driveProtocolVersion option.${reason}`,
+      );
+    }
+
+    if (networkProtocolVersion === this.protocolVersion) {
       return this.dpp;
     }
 

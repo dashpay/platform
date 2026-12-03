@@ -103,12 +103,40 @@ describe('Dash - Platform', () => {
       expect(asked).to.equal(false);
     });
 
-    it('should fall back to the bundled version when the network does not say', async () => {
+    it('should not guess a version when the network does not say', async () => {
+      // Not on a failed lookup, and not after an earlier one succeeded
+      let available = true;
+      const networkVersion = getLatestProtocolVersion() - 1;
       const platform = platformWithNetworkStatus(async () => {
-        throw new Error('unavailable');
+        if (!available) {
+          throw new Error('unavailable');
+        }
+        return statusAt(networkVersion)();
       });
 
-      expect(await platform.getContractWriteDpp()).to.equal(platform.dpp);
+      expect((await platform.getContractWriteDpp()).protocolVersion).to.equal(networkVersion);
+
+      available = false;
+      let error: any;
+      try {
+        await platform.getContractWriteDpp();
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error.message).to.include('Could not learn the protocol version');
+      expect(error.message).to.include('unavailable');
+
+      // Nor when the status holds no version
+      const silent = platformWithNetworkStatus(statusAt(0));
+      error = undefined;
+      try {
+        await silent.getContractWriteDpp();
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.be.an.instanceOf(Error);
+      expect(error.message).to.include('Could not learn the protocol version');
     });
   });
 });

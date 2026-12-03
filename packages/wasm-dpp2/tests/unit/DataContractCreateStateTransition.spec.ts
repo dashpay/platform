@@ -11,18 +11,39 @@ before(async () => {
 });
 
 /**
- * What a contract declares, by document type: the name of each property and the keywords it is
- * declared with. A contract built from typed definitions writes its schemas back in the order
- * of the grammar and its integers as the grammar types them, so its bytes are not those of a
- * contract read from schemas, while its declarations are the same.
+ * A value of a schema with the two things set aside that a contract built from typed
+ * definitions writes differently from one read from schemas: the order of an object's keys,
+ * which it writes in the order of the grammar, and how an integer is held, which it writes as
+ * the grammar types it. Everything else is kept: every keyword, its value, the order of a list.
+ */
+function declared(schemaValue: unknown): unknown {
+  if (typeof schemaValue === 'bigint') {
+    return Number(schemaValue);
+  }
+  if (Array.isArray(schemaValue)) {
+    return schemaValue.map(declared);
+  }
+  if (schemaValue instanceof Uint8Array) {
+    return Array.from(schemaValue);
+  }
+  if (schemaValue instanceof Map) {
+    return declared(Object.fromEntries(schemaValue));
+  }
+  if (schemaValue !== null && typeof schemaValue === 'object') {
+    return Object.fromEntries(Object.entries(schemaValue as Record<string, unknown>)
+      .sort(([left], [right]) => (left < right ? -1 : Number(left > right)))
+      .map(([key, entry]) => [key, declared(entry)]));
+  }
+  return schemaValue;
+}
+
+/**
+ * What a contract declares: each document type's whole schema, keyword values included. A
+ * contract built from typed definitions does not have the bytes of a contract read from
+ * schemas, while its declarations are the same.
  */
 function declarations(dataContract: InstanceType<typeof wasm.DataContract>) {
-  const schemas = dataContract.schemas as Record<string, { properties: Record<string, object> }>;
-  return Object.fromEntries(Object.entries(schemas).map(([name, schema]) => [
-    name,
-    Object.fromEntries(Object.entries(schema.properties)
-      .map(([property, keywords]) => [property, Object.keys(keywords).sort()])),
-  ]));
+  return declared(dataContract.schemas);
 }
 
 describe('DataContractCreateTransition', () => {

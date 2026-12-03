@@ -131,6 +131,7 @@ impl Drive {
                 known_contracts_provider_fn,
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
+                Self::producer_registers_contracts_from_definitions(query_platform_version),
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
@@ -139,6 +140,21 @@ impl Drive {
                 received: version,
             })),
         }
+    }
+
+    /// Whether a producer at `query_platform_version` registers a contract from a create
+    /// carrying typed definitions (contract format version 3, from protocol version 16). The
+    /// contract such a producer proves may have been registered by a create carrying
+    /// definitions or, before that version, by one of the same owner and nonce carrying
+    /// schemas, and the proof does not say which.
+    fn producer_registers_contracts_from_definitions(
+        query_platform_version: &PlatformVersion,
+    ) -> bool {
+        query_platform_version
+            .dpp
+            .contract_versions
+            .contract_transition_serialization_version
+            >= 3
     }
 
     /// The producer's document history storage layout, restricted to supported layouts.
