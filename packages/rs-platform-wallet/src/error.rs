@@ -1838,6 +1838,7 @@ impl PlatformWalletError {
             | Self::MessageSigningFailed { .. }
             | Self::InvalidParameter(_)
             | Self::MasternodeListUnavailable
+            | Self::MasternodeVotingKeyNotInWallet { .. }
             | Self::AddressNotFound(_)
             | Self::WalletLocked
             | Self::SeedMismatch { .. }
@@ -2226,6 +2227,7 @@ impl PlatformWalletError {
                 | Self::MessageSigningFailed { .. }
                 | Self::InvalidParameter(_)
                 | Self::MasternodeListUnavailable
+                | Self::MasternodeVotingKeyNotInWallet { .. }
                 | Self::AddressNotFound(_)
                 | Self::WalletLocked
                 | Self::SeedMismatch { .. }
@@ -3355,7 +3357,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 130;
+    const VARIANT_COUNT: usize = 131;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3494,6 +3496,7 @@ mod payment_delivery_tests {
             E::ShieldedSpendTooManyNotes { .. } => 127,
             E::ShieldedWithdrawalAmountOutOfRange { .. } => 128,
             E::NetworkProtocolVersionUnsupported { .. } => 129,
+            E::MasternodeVotingKeyNotInWallet { .. } => 130,
         }
     }
 
@@ -3784,6 +3787,12 @@ mod payment_delivery_tests {
             (E::AddressOperation(s()), MaybeSent),
             (E::InvalidParameter(s()), NotSent),
             (E::MasternodeListUnavailable, NotSent),
+            (
+                E::MasternodeVotingKeyNotInWallet {
+                    voting_key_hash: [7; 20],
+                },
+                NotSent,
+            ),
             (
                 E::OnlyOutputAddressesFunded {
                     funded_outputs: vec![PlatformAddress::P2pkh([7; 20])],
