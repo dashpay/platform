@@ -335,6 +335,15 @@ fn setup_left_over_fixture(
         platform_version,
     )
     .expect("should create left-over contract");
+    // An index property declared descending reads as no typed definition, the form a contract
+    // is registered in and stored as from protocol version 16: no contract registers one. The
+    // fixture that declares one is stored as protocol version 15 stores a contract, with its
+    // schemas, which later versions still read
+    let storing_version = if properties.iter().any(|(_, direction)| *direction == "desc") {
+        PlatformVersion::get(15).expect("expected protocol version 15")
+    } else {
+        platform_version
+    };
     drive
         .apply_contract(
             &contract,
@@ -342,7 +351,7 @@ fn setup_left_over_fixture(
             true,
             None,
             None,
-            platform_version,
+            storing_version,
         )
         .expect("should apply contract");
     let document_type = contract.document_type_for_name("row").expect("row type");
