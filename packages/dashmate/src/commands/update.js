@@ -544,6 +544,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
             && (preStopCertificate.reasons.length !== initialReasons.length
               || preStopCertificate.reasons.some(({ code }, index) => code !== initialReasons[index].code))) {
             await reportUnresolved(preStopCertificate);
+          } else if (unresolved
+            && format !== OUTPUT_FORMATS.JSON
+            && preStopCertificate.status !== CERTIFICATE_STATUS.INVALID) {
+            process.stderr.write(
+              `Gateway certificate re-checked before restart: the certificate ${describeStatus(preStopCertificate.status)}.\n\n`,
+            );
           }
         }
       }

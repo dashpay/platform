@@ -471,6 +471,43 @@ describe('Update command', () => {
       expect(process.exitCode).to.equal(0);
     });
 
+    it('should print a superseding note in plain output when renewal clears an initial certificate failure', async () => {
+      const verdict = invalidVerdict();
+      readCertificate.returns(verdict);
+      checkCertificate.callsFake((ctx) => {
+        ctx.certificate = verdict;
+        throw new CertificateUnresolvedError(verdict);
+      });
+      duringDkgWait.callsFake(() => readCertificate.returns(passingVerdict()));
+
+      const output = await apply('plain');
+
+      expect(output).to.contain(`Restarted ${config.getName()} with dashmate ${DASHMATE_VERSION}.`);
+      expect(stderr).to.contain('is not valid');
+      expect(stderr).to.contain('Gateway certificate re-checked before restart: the certificate is valid.');
+      expect(process.exitCode).to.equal(0);
+    });
+
+    it('should keep the superseding plain note out of JSON stderr when renewal clears an initial failure', async () => {
+      const verdict = invalidVerdict();
+      readCertificate.returns(verdict);
+      checkCertificate.callsFake((ctx) => {
+        ctx.certificate = verdict;
+        throw new CertificateUnresolvedError(verdict);
+      });
+      duringDkgWait.callsFake(() => readCertificate.returns(passingVerdict()));
+
+      const output = await apply('json');
+      const finalDiagnostics = stderr.split('\n').filter((line) => line.startsWith('{')).at(-1);
+
+      expect(output.ok).to.equal(true);
+      expect(output.node.state).to.equal('restarted');
+      expect(JSON.parse(finalDiagnostics).phase).to.equal('before-restart');
+      expect(JSON.parse(finalDiagnostics).status).to.equal(CERTIFICATE_STATUS.CHECKS_PASSED);
+      expect(stderr).not.to.contain('Gateway certificate re-checked before restart:');
+      expect(process.exitCode).to.equal(0);
+    });
+
     it('should still check the certificate when apply will repair the rendered Tenderdash key', async () => {
       findPendingSetup.callsFake(async (_, options) => (options?.willRender
         ? null
@@ -508,6 +545,41 @@ describe('Update command', () => {
 
       expect((await apply()).node.state).to.equal('restarted');
       expect(stop).to.have.been.calledOnce();
+    });
+
+    it('should refuse to restart when previously deployed Platform services are stopped', async () => {
+      dockerCompose.getContainersList.resolves([
+        core,
+        ...platform.map((service) => ({ ...service, State: 'exited' })),
+        helper('dashpay/dashmate-helper:5.0.0'),
+      ]);
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('partially running');
+      expect(output.node.message).to.include('gateway');
+      expect(dockerCompose.getContainersList).to.have.been.calledOnceWithExactly(config, { all: true });
+      expect(deps.restartNodeTask).not.to.have.been.called();
+      expect(stop).not.to.have.been.called();
+      expect(process.exitCode).to.equal(1);
+    });
+
+    it('should refuse to restart when a previously deployed service stops before the guard probe', async () => {
+      dockerCompose.getContainersList.onSecondCall().resolves([
+        core,
+        ...platform.map((service) => (service.Service === 'gateway' ? { ...service, State: 'exited' } : service)),
+        helper('dashpay/dashmate-helper:5.0.0'),
+      ]);
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('partially running');
+      expect(output.node.message).to.include('gateway');
+      expect(deps.restartNodeTask).not.to.have.been.called();
+      expect(stop).not.to.have.been.called();
+      expect(process.exitCode).to.equal(1);
     });
 
     it('should accept zero replicas in the target Compose model', async () => {

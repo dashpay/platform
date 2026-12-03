@@ -21,28 +21,43 @@ function assertRunningReplicas(running, expected) {
   }
 }
 
+function stoppedExpected(containers, expected) {
+  const stopped = new Set(
+    containers
+      .filter(({ State: state }) => state !== 'running')
+      .map(({ Service: service }) => service),
+  );
+  return Object.fromEntries(
+    Object.entries(expected).filter(([name]) => stopped.has(name)),
+  );
+}
+
 /**
  * Read the node and its helper from the same Compose listing.
  *
  * @param {Config} config
  * @param {Docker} docker
  * @param {DockerCompose} dockerCompose
- * @return {Promise<Object>} Running containers and the reason to skip, if any
+ * @return {Promise<Object>} Containers, running containers, and the reason to skip, if any
  */
 async function probeNode(config, docker, dockerCompose) {
-  const containers = await dockerCompose.getContainersList(config);
+  const containers = await dockerCompose.getContainersList(config, { all: true });
   const running = containers.filter(({ State: state }) => state === 'running');
   if (running.length === 0) {
-    return { running, status: { state: 'not-running', message: 'The node is stopped. Run dashmate start to start it.' } };
+    return {
+      containers,
+      running,
+      status: { state: 'not-running', message: 'The node is stopped. Run dashmate start to start it.' },
+    };
   }
 
-  // Only Core is needed to classify the old node as running. Other services
-  // can be new to the target model and are verified before reporting success.
+  // Only Core is needed to classify the old node as running. Previously
+  // deployed stopped services are checked separately from newly enabled ones.
   assertRunningReplicas(running, { core: 1 });
 
   const helper = running.find(({ Service: service }) => service === 'dashmate_helper');
   if (!helper) {
-    return { running, status: null };
+    return { containers, running, status: null };
   }
 
   const { Image: image } = helper;
@@ -51,6 +66,7 @@ async function probeNode(config, docker, dockerCompose) {
     : null;
   if ((inspected?.Config.Image ?? image) === 'dashmate-helper:local') {
     return {
+      containers,
       running,
       status: { state: 'skipped', message: 'The running helper is built locally. Skipping the restart.' },
     };
@@ -68,12 +84,13 @@ async function probeNode(config, docker, dockerCompose) {
   }
   if (current) {
     return {
+      containers,
       running,
       status: { state: 'up-to-date', message: 'The running helper already matches this dashmate version.' },
     };
   }
 
-  return { running, status: null };
+  return { containers, running, status: null };
 }
 
 /**
@@ -135,6 +152,7 @@ export default async function restartUpdatedNode(config, {
   if (!(expected.core > 0 && expected.dashmate_helper > 0)) {
     throw new Error('The target Compose config must start Core and the Dashmate helper before it can be applied.');
   }
+  assertRunningReplicas(initial.running, stoppedExpected(initial.containers, expected));
 
   await assertPlatformCanStart(config);
   assertGatewayCanStart();
@@ -172,6 +190,7 @@ export default async function restartUpdatedNode(config, {
       }
       return guarded.status;
     }
+    assertRunningReplicas(guarded.running, stoppedExpected(guarded.containers, expected));
     if (config.get('core.masternode.enable') === false) {
       await assertLiveCoreIsFullnode(config, dockerCompose);
     }
