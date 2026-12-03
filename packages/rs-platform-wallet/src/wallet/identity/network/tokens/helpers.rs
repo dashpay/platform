@@ -77,7 +77,8 @@ pub(super) fn check_token_signing_key(
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the
 /// chosen key: [`check_token_signing_key`] asks it last, so a failure before that is the
-/// check's refusal (a key that expired since selection, say) and nothing was sent.
+/// check's refusal (a key that expired since selection, say) and nothing was sent. Each token
+/// operation runs that check after its own preparation, right before the SDK call.
 pub(super) struct KeyCheckWitness<'a, S> {
     signer: &'a S,
     key_checked: AtomicBool,
@@ -1435,5 +1436,66 @@ mod signing_tests {
             "{error:?}"
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    /// The fetched contract has no token at the minted position: the wallet finds that out
+    /// after the key check passed, still before anything is built, signed or sent.
+    #[tokio::test]
+    async fn should_report_a_managed_mint_at_an_unknown_position_as_not_sent() {
+        use crate::error::PaymentDelivery;
+        use crate::wallet::identity::network::key_selection::tests::identity;
+        use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
+        use dpp::tokens::errors::TokenError;
+
+        let contract = some_contract();
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.as_ref().clone()))
+            .await
+            .unwrap();
+        let identity = identity(vec![key(1, SecurityLevel::CRITICAL)]);
+        let identity_id = identity.id();
+        let wallet = wallet_with_identity_on(sdk, identity).await;
+        let signer = SignatureCounter::default();
+
+        let error = wallet
+            .identity()
+            .token_mint_with_external_signer(
+                identity_id,
+                contract.id(),
+                0,
+                None,
+                1,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .err()
+            .expect("the contract has no token at position 0");
+
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::TokenOperationFailed {
+                    source: dash_sdk::Error::Protocol(ProtocolError::Token(token_error)),
+                    ..
+                } if matches!(
+                    **token_error,
+                    TokenError::TokenNotFoundAtPositionError
+                        | TokenError::TokenNotFoundOnContractVersion
+                )
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert_eq!(signer.0.load(Ordering::Relaxed), 0);
     }
 }
