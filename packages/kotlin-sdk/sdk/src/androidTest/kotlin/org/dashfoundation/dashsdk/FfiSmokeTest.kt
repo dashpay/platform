@@ -37,6 +37,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -91,6 +92,32 @@ class FfiSmokeTest {
         assertEquals("the output: unreadable", failure.message)
         assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
         assertFalse(failure.retryable)
+    }
+
+    /**
+     * Loading maps Rust's prepared failures: the handback failure is Rust's
+     * (`ErrorSerialization`, MAYBE_SENT, not retryable), and each class falls
+     * back where `support::fallback_for` sends it.
+     */
+    @Test
+    fun loadingMapsRustsPreparedFallbacks() {
+        NativeLoader.ensureLoaded()
+        val handback = checkNotNull(DashSdkError.preparedHandbackFailure)
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
+        assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
+        assertFalse(handback.isRetryable)
+        // `PlatformWalletFFIPaymentDelivery` discriminants.
+        for ((delivery, expected) in listOf(1 to null, 2 to handback, 3 to handback)) {
+            val native = DashSDKException(1006, "failure", 0, 0, delivery, false)
+            assertSame("class $delivery", expected, DashSdkError.preparedFallback(native))
+        }
+        val unclassified = checkNotNull(
+            DashSdkError.preparedFallback(DashSDKException(1099, "failure", 0, 0, 4, false)),
+        )
+        assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, unclassified.native?.code)
+        assertNull(unclassified.delivery)
+        assertFalse(unclassified.isRetryable)
+        assertNull(DashSdkError.preparedFallback(DashSDKException(3, "network")))
     }
 
     @Test

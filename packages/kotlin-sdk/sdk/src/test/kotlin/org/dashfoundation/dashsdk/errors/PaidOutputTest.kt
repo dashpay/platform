@@ -40,6 +40,18 @@ class PaidOutputTest {
         }
     }
 
+    /**
+     * Running out of memory while reading the output of a paid call is a
+     * failure to read it too: it takes the handback class, never escapes
+     * unclassified.
+     */
+    @Test
+    fun shouldClassAnOutOfMemoryErrorWhileReadingAPaidOutput() {
+        val error = failureOf { throw OutOfMemoryError("heap") } as DashSdkError
+        assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
+        assertEquals(false, error.isRetryable)
+    }
+
     @Test
     fun shouldKeepTheClassOfAnErrorMappedFromANativeResult() {
         val native = DashSdkError.fromNative(

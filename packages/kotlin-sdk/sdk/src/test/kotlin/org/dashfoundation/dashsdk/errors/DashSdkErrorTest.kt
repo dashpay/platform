@@ -5,36 +5,97 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashSdkErrorTest {
 
     /**
-     * A possibly sent payment keeps a no-retry class when the heap cannot
-     * hold its mapped error: the prepared MAYBE_SENT failure, the same
-     * instance each time. A failure with no payment to protect lets the
-     * OutOfMemoryError through.
+     * When the heap cannot hold a mapped error, the failure falls back to the
+     * error Rust prepared for its class, mapped at load: the same instance
+     * each time, carrying Rust's exception and nothing Kotlin decided. A
+     * class Rust gives no prepared fallback lets the OutOfMemoryError
+     * through. The table is a stand-in shaped like Rust's
+     * (`support::prepared_fallbacks`); FfiSmokeTest reads the real one.
      */
     @Test
-    fun shouldKeepANoRetryClassWhenAPossiblySentFailureCannotBeAllocated() {
+    fun shouldFallBackToRustsPreparedErrorForTheClassWhenTheMappedOneCannotBeAllocated() {
+        val handback = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, "handback", 0, 0, MAYBE_SENT, false,
+        )
+        val unclassified = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, "unclassified", 0, 0, UNKNOWN, false,
+        )
+        DashSdkError.prepareFallbacks(handback, arrayOf(null, null, handback, handback, unclassified))
         val outOfMemory: (DashSDKException) -> DashSdkError = { throw OutOfMemoryError("heap") }
-        for (delivery in listOf(PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD)) {
-            val native = DashSDKException(1020, "broadcast", null, delivery, null, false)
-            val mapped = DashSdkError.classedOrPrepared(native, outOfMemory)
-            assertTrue(mapped === DashSdkError.PREPARED_HANDBACK_FAILURE)
-            assertEquals(PaymentDelivery.MAYBE_SENT, mapped.delivery)
-            assertFalse(mapped.isRetryable)
+
+        val prepared = DashSdkError.preparedHandbackFailure!!
+        assertSame(handback, prepared.native)
+        assertEquals(PaymentDelivery.MAYBE_SENT, prepared.delivery)
+        assertFalse(prepared.isRetryable)
+        for (delivery in listOf(MAYBE_SENT, LOCK_HELD)) {
+            val native = DashSDKException(1020, "broadcast", 0, 0, delivery, false, heldOutPoint)
+            assertSame(prepared, DashSdkError.classedOrPrepared(native, outOfMemory))
         }
-        for (delivery in listOf(PaymentDelivery.NOT_SENT, null)) {
-            val native = DashSDKException(1006, "refused", null, delivery, null, false)
+        val read = DashSDKException(1099, "read", 0, 0, UNKNOWN, false)
+        val unclassifiedError = DashSdkError.classedOrPrepared(read, outOfMemory)
+        assertSame(unclassified, unclassifiedError.native)
+        assertNull(unclassifiedError.delivery)
+        assertTrue(DashSdkError.isPrepared(prepared))
+        assertTrue(DashSdkError.isPrepared(unclassifiedError))
+
+        for (native in listOf(
+            DashSDKException(1006, "refused", 0, 0, NOT_SENT, false),
+            DashSDKException(3, "network"),
+        )) {
             try {
                 DashSdkError.classedOrPrepared(native, outOfMemory)
-                throw AssertionError("$delivery: the OutOfMemoryError must propagate")
+                throw AssertionError("${native.message}: the OutOfMemoryError must propagate")
             } catch (expected: OutOfMemoryError) {
-                // No payment to protect.
+                // Rust prepared no fallback for the class: no payment to protect.
             }
         }
+        assertFalse(DashSdkError.isPrepared(DashSdkError.fromNative(DashSDKException(3, "network"))))
+    }
+
+    /**
+     * Reading a failed payment's class allocates nothing, so a payment screen
+     * can install its hold under the heap pressure that produced the
+     * prepared error.
+     */
+    @Test
+    fun shouldReadTheClassOfAFailedPaymentWithoutAllocating() {
+        val error = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 20, "broadcast", 0, 0, MAYBE_SENT, false,
+            ),
+        )
+        // The host JVM's allocation counter, by reflection: the Android
+        // stubs these tests compile against have no java.lang.management.
+        val threads = Class.forName("java.lang.management.ManagementFactory")
+            .getMethod("getThreadMXBean").invoke(null)
+        val counter = Class.forName("com.sun.management.ThreadMXBean")
+            .getMethod("getCurrentThreadAllocatedBytes")
+        val allocated = { counter.invoke(threads) as Long }
+        var delivery: PaymentDelivery? = null
+        var retryable = true
+        // Warm up, so class loading and the counter's own path settle.
+        repeat(50) {
+            delivery = error.delivery
+            retryable = error.isRetryable
+            allocated()
+        }
+        // The counter's own cost, measured with nothing between two reads.
+        val idleStart = allocated()
+        val idle = allocated() - idleStart
+        val before = allocated()
+        delivery = error.delivery
+        retryable = error.isRetryable
+        val reading = allocated() - before
+        assertEquals("bytes allocated reading the class", idle, reading)
+        assertEquals(PaymentDelivery.MAYBE_SENT, delivery)
+        assertFalse(retryable)
     }
 
     private companion object {
@@ -42,6 +103,7 @@ class DashSdkErrorTest {
         const val NOT_SENT = 1
         const val MAYBE_SENT = 2
         const val LOCK_HELD = 3
+        const val UNKNOWN = 4
 
         /** A raw outpoint (`txid_le[32] || vout_le[4]`): txid of 7s, vout 2. */
         val heldOutPoint: ByteArray = ByteArray(32) { 7 } + byteArrayOf(2, 0, 0, 0)

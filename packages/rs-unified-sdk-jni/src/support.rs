@@ -1,7 +1,7 @@
 //! Shared JNI plumbing: JVM caching, panic guards, exception throwing.
 
 use jni::errors::{Error as JniError, JniError as JniCallError};
-use jni::objects::{GlobalRef, JObject, JString, JThrowable, JValue};
+use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JThrowable, JValue};
 use jni::sys::{jbyteArray, jint, jstring};
 use jni::{JNIEnv, JavaVM};
 use platform_wallet_ffi::error::{
@@ -214,7 +214,8 @@ const UNCLASSIFIED_MESSAGE: &str =
 static UNCLASSIFIED_PREPARED: OnceLock<GlobalRef> = OnceLock::new();
 
 /// Build [`HANDBACK_PREPARED`] and [`UNCLASSIFIED_PREPARED`]; called from
-/// [`crate::JNI_OnLoad`]. Without the Kotlin SDK's exception class (the
+/// [`crate::JNI_OnLoad`], and again for a slot it could not build when
+/// Kotlin asks for them at load ([`prepared_fallbacks`]). Without the Kotlin SDK's exception class (the
 /// library loaded on its own) nothing is prepared, and the fallback stays a
 /// plain `RuntimeException`.
 pub(crate) fn prepare_handback_failure(env: &mut JNIEnv) {
@@ -238,13 +239,19 @@ pub(crate) fn prepare_handback_failure(env: &mut JNIEnv) {
     );
 }
 
-/// Build the exception for `result` into `slot`, freeing `result`.
+/// Build the exception for `result` into `slot`, freeing `result`. A slot
+/// already prepared is kept.
 fn prepare(
     env: &mut JNIEnv,
     mut result: PlatformWalletFFIResult,
     message: &str,
     slot: &OnceLock<GlobalRef>,
 ) {
+    if slot.get().is_some() {
+        // SAFETY: `result` owns its message; it is freed once, here.
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        return;
+    }
     let prepared = build_pwffi_exception(env, &result, message)
         .and_then(|exception| env.new_global_ref(exception));
     // SAFETY: `result` owns its message; it is freed once, here.
@@ -263,6 +270,87 @@ fn prepare(
             );
         }
     }
+}
+
+/// Every payment-delivery class at the index of its discriminant, the order
+/// of the table [`prepared_fallbacks`] hands to Kotlin.
+const DELIVERIES: [PlatformWalletFFIPaymentDelivery; 5] = [
+    PlatformWalletFFIPaymentDelivery::None,
+    PlatformWalletFFIPaymentDelivery::NotSent,
+    PlatformWalletFFIPaymentDelivery::MaybeSent,
+    PlatformWalletFFIPaymentDelivery::LockHeld,
+    PlatformWalletFFIPaymentDelivery::Unknown,
+];
+
+/// The slot of `delivery` in [`DELIVERIES`]. Exhaustive, so a class added to
+/// the FFI fails the build here until it has a slot in the table.
+const fn delivery_slot(delivery: PlatformWalletFFIPaymentDelivery) -> usize {
+    match delivery {
+        PlatformWalletFFIPaymentDelivery::None => 0,
+        PlatformWalletFFIPaymentDelivery::NotSent => 1,
+        PlatformWalletFFIPaymentDelivery::MaybeSent => 2,
+        PlatformWalletFFIPaymentDelivery::LockHeld => 3,
+        PlatformWalletFFIPaymentDelivery::Unknown => 4,
+    }
+}
+
+// Each class sits at its slot and its discriminant, the index Kotlin reads.
+const _: () = {
+    let mut index = 0;
+    while index < DELIVERIES.len() {
+        assert!(delivery_slot(DELIVERIES[index]) == index);
+        assert!(DELIVERIES[index] as usize == index);
+        index += 1;
+    }
+};
+
+/// Prepare whichever of the fallback exceptions [`crate::JNI_OnLoad`] could
+/// not build.
+fn ensure_prepared(env: &mut JNIEnv) {
+    if HANDBACK_PREPARED.get().is_none() || UNCLASSIFIED_PREPARED.get().is_none() {
+        prepare_handback_failure(env);
+    }
+}
+
+/// The prepared handback failure ([`HANDBACK_PREPARED`]), Rust's class for a
+/// paid call's output that cannot reach Kotlin, or `null` when the JVM cannot
+/// build it. Kotlin maps it once, at load, so it can report a paid output it
+/// fails to read with Rust's class without allocating.
+pub(crate) fn prepared_handback_failure<'local>(
+    env: &mut JNIEnv<'local>,
+) -> jni::errors::Result<JObject<'local>> {
+    ensure_prepared(env);
+    match HANDBACK_PREPARED.get() {
+        Some(prepared) => env.new_local_ref(prepared.as_obj()),
+        None => Ok(JObject::null()),
+    }
+}
+
+/// What [`throw_pwffi_result`] falls back to for each payment-delivery class
+/// ([`fallback_for`]), as an array of the prepared exceptions indexed by the
+/// class's discriminant, `null` where the fallback is a plain
+/// `RuntimeException`. Kotlin maps the table once, at load, and falls back
+/// through it when the heap cannot hold the error it maps a failure to, so
+/// the choice stays Rust's.
+pub(crate) fn prepared_fallbacks<'local>(
+    env: &mut JNIEnv<'local>,
+) -> jni::errors::Result<JObjectArray<'local>> {
+    ensure_prepared(env);
+    let table = env.new_object_array(
+        DELIVERIES.len() as jint,
+        SDK_EXCEPTION_CLASS,
+        JObject::null(),
+    )?;
+    for delivery in DELIVERIES {
+        let slot = match fallback_for(delivery) {
+            Fallback::Prepared(slot) => slot,
+            Fallback::Runtime => continue,
+        };
+        if let Some(prepared) = slot.get() {
+            env.set_object_array_element(&table, delivery as jint, prepared.as_obj())?;
+        }
+    }
+    Ok(table)
 }
 
 /// What [`throw_built_sdk_exception_or`] throws when the exception cannot be
