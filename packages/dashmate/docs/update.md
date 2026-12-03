@@ -6,7 +6,11 @@ For a dashnet-managed host, follow dashnet's update procedure.
 
 ## Basic Update
 
-Run `dashmate update` to check the gateway certificate where applicable and pull images for the selected configuration. This preserves the running services. To apply a newly installed Dashmate version to a running node, use `dashmate update --apply`.
+Run `dashmate update` in a terminal. Dashmate checks the installation channel and asks before installing a newer release and restarting the selected node. If the package is current but the node still runs older services, the offer is for a restart only. Press Enter to decline and check the gateway certificate and pull images as usual. A bare non-interactive invocation does the usual check and pull, with no package lookup or restart.
+
+Use `dashmate update --upgrade` to authorize a package upgrade within the current major version. On Debian installations Dashmate uses apt and refreshes its package lists before installing. On npm installations the command trusts the npm registry as `npm install -g` does. The Debian package comes from Dash's signed apt repository.
+
+Use the terminal offer to install a new major version. If a new major is available, the package is held, or the candidate cannot be determined, `--upgrade` applies the installed release if needed and exits 1.
 
 ### Install and apply while the node is running
 
@@ -32,15 +36,21 @@ If the running helper is missing or uses a different release, Dashmate pulls the
 
 For a host with multiple configs, run the command once per config using `--config=<name>`. Stopped nodes stay stopped. Helpers built from local sources skip the restart. For a local network, follow [Local Network Updates](#local-network-updates).
 
-### Apply from cron
+### Update from cron
 
-Have the package owner's automation install Dashmate first. For an apt installation with a dedicated node user, root's cron or unattended-upgrades can install the package, and the node user's cron can apply it. For a root-owned Dashmate home, run the apply job as root. This cron command uses `flock` to prevent overlapping invocations and logs both output streams.
+For a root-owned Dashmate home, run this in root's crontab. The `flock -n` guard skips a run if the preceding run still holds the lock.
 
-```bash
-flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --apply --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+```cron
+15 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --upgrade --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
 ```
 
-For several configs, use one cron job with `flock` wrapping a script that applies each config in sequence. See [the command reference](commands/update.md) for JSON output and exit status.
+For an apt installation with a dedicated node user, let root's cron run the two apt commands above or configure unattended-upgrades to install the package. Run the apply job as the user who owns the Dashmate home directory.
+
+```cron
+45 3 * * * flock -n "$HOME/.dashmate-update.cron.lock" dashmate update --apply --config=mainnet >> "$HOME/dashmate-update.log" 2>&1
+```
+
+For several configs, add one line per `--config`. Use the same lock path and stagger the jobs because the DKG wait can outlast the scheduled interval. The package is shared, so the next config can apply the version the earlier job installed. See the [command reference](commands/update.md) for JSON output and exit status.
 
 ## Update with the node stopped
 

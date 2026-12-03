@@ -37,6 +37,31 @@ async function probeNode(config, docker, dockerCompose, services) {
 }
 
 /**
+ * Read whether the selected config needs to apply the installed build.
+ *
+ * @param {Config} config
+ * @param {Docker} docker
+ * @param {DockerCompose} dockerCompose
+ * @param {Object[]} serviceList
+ * @return {Promise<Object|null>}
+ */
+export async function probeUpdatedNode(config, docker, dockerCompose, serviceList) {
+  if (config.get('network') === NETWORK_LOCAL) {
+    return {
+      state: 'skipped',
+      message: 'Local network. Follow Local Network Updates in the Dashmate update guide (docs/update.md).',
+    };
+  }
+
+  const status = await probeNode(config, docker, dockerCompose, serviceList.map(({ name }) => name));
+  if (!status && serviceList.some(({ name, isBuiltLocally }) => name === 'dashmate_helper' && isBuiltLocally)) {
+    return { state: 'skipped', message: 'This config builds its helper locally. Skipping the restart.' };
+  }
+
+  return status;
+}
+
+/**
  * Apply a Dashmate version after the images and service files are ready.
  *
  * @param {Config} config
@@ -46,23 +71,13 @@ async function probeNode(config, docker, dockerCompose, services) {
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, restartNodeTask, flags,
 }) {
-  if (config.get('network') === NETWORK_LOCAL) {
-    return {
-      state: 'skipped',
-      message: 'Local network. Follow Local Network Updates in the Dashmate update guide (docs/update.md).',
-    };
-  }
-
-  const serviceList = getServiceList(config);
-  const services = serviceList.map(({ name }) => name);
-  const status = await probeNode(config, docker, dockerCompose, services);
+  const serviceList = config.get('network') === NETWORK_LOCAL ? [] : getServiceList(config);
+  const status = await probeUpdatedNode(config, docker, dockerCompose, serviceList);
   if (status) {
     return status;
   }
-  if (serviceList.some(({ name, isBuiltLocally }) => name === 'dashmate_helper' && isBuiltLocally)) {
-    return { state: 'skipped', message: 'This config builds its helper locally. Skipping the restart.' };
-  }
 
+  const services = serviceList.map(({ name }) => name);
   await assertPlatformCanStart(config);
 
   const guardPath = homeDir.joinPath('.update-restart.lock');
