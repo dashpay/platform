@@ -4867,7 +4867,7 @@ async fn await_identity_create(
                             derived_id = %identity_id,
                             consumed_by_height,
                             error = %wait_err,
-                            "IdentityCreateFromShieldedPool: notes proven spent and identity \
+                            "IdentityCreateFromShieldedPool: every nullifier proven spent and identity \
                              proven absent; the create can no longer execute"
                         );
                         return Err(SpendFailure::from(

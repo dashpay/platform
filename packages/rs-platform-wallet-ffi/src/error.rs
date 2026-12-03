@@ -866,7 +866,8 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::ShieldedIdentityCreateInputsConsumed`: an
     /// identity create from the shielded pool did not create its identity and
     /// can never execute, as proven reads (at the node it was delivered to)
-    /// show: every note it spends is spent, and the identity is absent at or
+    /// show: every nullifier it publishes (a padding action's included) is
+    /// spent, and the identity is absent at or
     /// above the height they were spent by. The wallet keeps the notes
     /// reserved and the recovery record, as for an unconfirmed create, until a
     /// scan sees the notes spent. The result describes what the reads proved,
@@ -1024,7 +1025,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// The result is a success.
     None = 0,
     /// Nothing was dispatched, or the wallet proved the payment can never
-    /// execute. An earlier payment this one was refused for may still have to
+    /// execute and paid nothing (a proof that leaves a payment possible, as
+    /// for code 91, is `MaybeSent`). An earlier payment this one was refused for may still have to
     /// settle. Whether the same call may be run again is `retryable`.
     NotSent = 1,
     /// The payment may have left the wallet, and may execute or already has.
@@ -1406,7 +1408,7 @@ pub(crate) fn payment_class(error: &PlatformWalletError) -> (PaymentDelivery, bo
 
 /// The text a result reports for `operation` ending in `error`, worded by the
 /// error's payment class: "failed" only when the payment was never sent or
-/// can never execute ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
+/// can never execute having paid nothing ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
 /// holds its asset lock, "did not complete": a host shows this text, and
 /// "failed" would tell the user nothing happened.
 pub(crate) fn outcome_message(operation: &str, error: &PlatformWalletError) -> String {

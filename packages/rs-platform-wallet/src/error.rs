@@ -1350,7 +1350,7 @@ pub enum PlatformWalletError {
     /// for diagnostics; it is not part of the proof.
     #[error(
         "Shielded identity create {identity_id} did not create its identity and can no longer \
-         execute: its notes are spent (by height {consumed_by_height}) and the identity does not \
+         execute: every nullifier it carries is spent (by height {consumed_by_height}) and the identity does not \
          exist: {reason}"
     )]
     ShieldedIdentityCreateInputsConsumed {
@@ -1846,8 +1846,10 @@ impl PlatformWalletError {
     /// An error raised before anything was dispatched is
     /// `NotSent` by construction; one raised after a dispatch follows what the
     /// dispatches proved (the crate-private `BroadcastDelivery`), so only
-    /// "never left the wallet", or a proof that it can never execute, reads as
-    /// `NotSent`. A variant whose producers do
+    /// "never left the wallet", or a proof that it can never execute and paid
+    /// nothing, reads as `NotSent`. A proof of nonexecution that leaves a
+    /// payment possible (a shielded identity create whose inputs are consumed,
+    /// which Platform's paid failure path may have charged) is `MaybeSent`. A variant whose producers do
     /// not all prove the payment never left — a stringly catch-all reached
     /// both before and after a broadcast, an SDK error, a consensus verdict
     /// (no proof backs an endpoint's answer) — is `MaybeSent`.
@@ -2379,8 +2381,11 @@ impl PlatformWalletError {
 /// [`PlatformWalletError::payment_delivery`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentDelivery {
-    /// Nothing was dispatched, or the payment was proved never to execute
-    /// ([`PlatformWalletError::ShieldedSpendNotExecuted`]). It is about this
+    /// Nothing was dispatched, or the payment was proved never to execute and
+    /// to have paid nothing ([`PlatformWalletError::ShieldedSpendNotExecuted`]).
+    /// A proof of nonexecution that leaves a payment possible
+    /// ([`PlatformWalletError::ShieldedIdentityCreateInputsConsumed`]) is
+    /// [`Self::MaybeSent`]. It is about this
     /// attempt alone: an earlier payment may still have to settle. Whether the same
     /// call may be run again is [`PlatformWalletError::is_retryable`].
     NotSent,

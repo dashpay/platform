@@ -1331,8 +1331,9 @@ fn map_asset_lock_funding_result(
 /// expose). If identity creation fails a stateful check (a public-key hash already registered to
 /// another identity) the spend is still finalized and the value is credited to this address minus a
 /// penalty, exactly like the asset-lock / address-funded identity-create penalties. It is bound into
-/// the transition sighash, so it cannot be redirected after signing. A create whose notes proven
-/// reads show spent and whose identity they show absent returns
+/// the transition sighash, so it cannot be redirected after signing. A create whose every published
+/// nullifier (a padding action's included) proven reads show spent by a height, and whose identity
+/// they show absent at that height or later, returns
 /// [`ErrorShieldedIdentityCreateInputsConsumed`]: that path is one possible cause and, for a create
 /// of two or more notes, the same notes spent by another transition another; the result does not
 /// say which. A single-note create also carries a padding nullifier no other transition spends.
@@ -1518,7 +1519,7 @@ fn map_identity_create_result(
                 ),
             )
         }
-        // Proven unable to execute: its notes are spent and its identity is absent.
+        // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
         // No id is returned, as the identity does not exist.
         Err(e @ PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => e.into(),
         // Everything else is a note spend's outcome like any other, so it

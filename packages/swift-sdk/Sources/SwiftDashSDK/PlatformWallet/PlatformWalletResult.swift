@@ -407,8 +407,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
     /// An identity create from the shielded pool did not create its identity
-    /// and can never execute, as proven reads show: its notes are spent and
-    /// the identity is absent. The wallet keeps the notes reserved until a
+    /// and can never execute, as proven reads show: every nullifier it
+    /// publishes is spent and the identity is absent. The wallet keeps the notes reserved until a
     /// scan sees them spent. Do not re-submit.
     case errorShieldedIdentityCreateInputsConsumed = 91
     /// A withdrawal of a requested amount from Platform addresses asked for
@@ -972,8 +972,8 @@ public enum PlatformWalletError: LocalizedError {
     /// `ShieldedIdentityCreateUnconfirmedError`.
     case shieldedBroadcastUnconfirmed(String)
     /// An identity create from the pool did not create its identity and can
-    /// never execute, as proven reads show (code 91): every note it spends is
-    /// spent and the identity is absent at or above the height they were
+    /// never execute, as proven reads show (code 91): every nullifier it
+    /// publishes (a padding action's included) is spent and the identity is absent at or above the height they were
     /// spent by. The wallet keeps the notes reserved and the saved
     /// transition, as for an unconfirmed create, until a scan sees the notes
     /// spent; do not re-submit. The error describes what the reads proved,
