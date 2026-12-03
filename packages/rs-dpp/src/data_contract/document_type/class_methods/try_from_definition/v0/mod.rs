@@ -44,9 +44,12 @@
 //! Under the rules of registration two checks run before those readers, in this order, so the
 //! first refusal of a `$ref` is theirs. The depth, `$ref` cycle and reference walk follows a
 //! `$ref` as a JSON pointer, as the walk of the written-back schema does, so that it refuses
-//! what that walk refuses with the same error: `#` reaches the root there, and a pointer that
-//! reaches nothing or a value entered before is refused as unresolved or as a cycle, whatever
-//! its form. The check of the definition (`try_from_schema/typed_schema_check`) then refuses
+//! what that walk refuses with the same error, whatever the form of the `$ref`: `#` reaches the
+//! root there, and a pointer that reaches nothing is refused as unresolved. It refuses a cycle
+//! only where a `$ref` reaches a map or a list that an earlier `$ref` of the walk reached: a
+//! value the walk came to through the maps and lists holding it is not counted, and a target
+//! that holds no other value (a text, a number) is never recorded, so any number of `$ref`s may
+//! reach it. The check of the definition (`try_from_schema/typed_schema_check`) then refuses
 //! every `$ref` that is not `#/$defs/<name>`.
 //!
 //! Nothing in the build reads the schema the definition writes back to, nor the `$defs` the

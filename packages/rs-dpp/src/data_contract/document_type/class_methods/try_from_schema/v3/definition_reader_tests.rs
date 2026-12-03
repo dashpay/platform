@@ -424,6 +424,20 @@ fn contracts() -> Vec<Contract> {
     contracts
 }
 
+/// The operations a build recorded, the size of each schema left out: a definition is billed
+/// by the bytes it encodes to, a schema by the values it holds, and nothing else differs.
+fn without_sizes(operations: &[ProtocolValidationOperation]) -> Vec<ProtocolValidationOperation> {
+    operations
+        .iter()
+        .map(|operation| match operation {
+            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(_) => {
+                ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(0)
+            }
+            operation => operation.clone(),
+        })
+        .collect()
+}
+
 /// The decoys the build is handed for the schemas and `$defs` the definitions write back to.
 fn decoys() -> Vec<written_back_decoy::Decoy> {
     vec![
@@ -474,7 +488,7 @@ fn should_read_each_property_schema_from_the_definitions_as_from_the_schemas() {
                     "{at}: from its schemas {schemas:?}, from its definitions {definitions:?}"
                 ));
             }
-            if schema_operations.len() != definition_operations.len() {
+            if without_sizes(&schema_operations) != without_sizes(&definition_operations) {
                 differences.push(format!(
                     "{at}: records {schema_operations:?} from its schemas and \
                      {definition_operations:?} from its definitions"

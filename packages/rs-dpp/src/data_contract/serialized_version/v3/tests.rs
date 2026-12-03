@@ -375,6 +375,19 @@ fn should_build_every_contract_from_its_definitions_alike_whatever_its_core_pars
                         if let Some(difference) = contract_difference(without, with) {
                             differences.push(format!("{at}: with a decoy {difference}"));
                         }
+                        // What the contract keeps of the schemas written back is the same too:
+                        // a decoy reaches neither its `$defs` nor a document type's schema
+                        if without.schema_defs() != with.schema_defs() {
+                            differences.push(format!("{at}: with a decoy keeps other `$defs`"));
+                        }
+                        for (name, document_type) in without.document_types() {
+                            let kept = with.document_types().get(name).map(|with| with.schema());
+                            if kept != Some(document_type.schema()) {
+                                differences.push(format!(
+                                    "{at}: with a decoy `{name}` keeps another schema"
+                                ));
+                            }
+                        }
                         built_alike += 1;
                     }
                     (Err(without), Err(with)) if without.to_string() == with.to_string() => {
