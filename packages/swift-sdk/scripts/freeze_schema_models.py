@@ -715,7 +715,7 @@ def shape_of(inventory, sources, container):
     Maps each inventoried model and value type to its sorted stored
     declarations, and each `DashSchemaVN` declared in `container` (the source
     of DashModelContainer.swift) to its body, with the line naming the live
-    schema. Two graphs with equal shapes may still hash differently (custom
+    schema and the models `modelTypes` registers. Two graphs with equal shapes may still hash differently (custom
     Codable, inherited members); two with different shapes are what
     schema_freeze_guard.py refuses while a release is being frozen. It is not
     a substitute for DashReleasedSchemaTests.
@@ -746,6 +746,12 @@ def shape_of(inventory, sources, container):
             body = (without_trailing_comment(text).strip()
                     for text in strip_comments(lines[i:block_end(lines, i) + 1]))
             shape[declared.group(1)] = [text for text in body if text]
+        # What the live schema registers. A model added here but not to the
+        # inventory would otherwise change the released entity set unseen.
+        if re.search(r"\bstatic var modelTypes\b", code_only(line)):
+            listed = strip_comments(lines[i:block_end(lines, i) + 1])
+            shape["live models"] = sorted(set(re.findall(
+                r"\b([A-Za-z_][A-Za-z_0-9]*)\.self\b", "\n".join(map(without_trailing_comment, listed)))))
     shape["live schema"] = sorted(code_only(line).strip() for line in lines
                                   if "versionedSchema:" in code_only(line))
     return shape

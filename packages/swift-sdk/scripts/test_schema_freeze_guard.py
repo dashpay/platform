@@ -59,6 +59,12 @@ CONTAINER = """public enum DashModelContainer {
     static var schema: Schema {
         Schema(versionedSchema: DashSchemaV5.self)
     }
+
+    public static var modelTypes: [any PersistentModel.Type] {
+        [
+            PersistentThing.self
+        ]
+    }
 }
 
 public enum DashSchemaV5: VersionedSchema {
@@ -135,6 +141,9 @@ class VerdictTests(Repository):
             "reordered cases of an enum with implicit raw values": (
                 {VALUES_PATH: VALUES.replace("case first\n    case second", "case second\n    case first")},
                 "Kind: declarations reordered"),
+            "a model registered without an inventory entry": (
+                {gen.CONTAINER_FILE: CONTAINER.replace("PersistentThing.self", "PersistentThing.self,\n            PersistentOther.self // new")},
+                "live models: added `PersistentOther`"),
             "a new schema version": ({gen.CONTAINER_FILE: CONTAINER.replace("V5", "V6").replace("(5,", "(6,")},
                                      "DashSchemaV5: removed"),
             "a computed helper becoming stored": (

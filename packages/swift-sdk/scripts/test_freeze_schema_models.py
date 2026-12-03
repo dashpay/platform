@@ -192,6 +192,7 @@ public final class PersistentThing {
         self.assertEqual(len(shape["live schema"]), 1)
         live = re.search(r"DashSchemaV[0-9]+", shape["live schema"][0]).group()
         self.assertIn(live, shape)
+        self.assertEqual(set(shape["live models"]), set(inventory["models"]))
         self.assertEqual(gen.shape_paths(inventory) - set(inventory["models"].values()),
                          {gen.INVENTORY_FILE, gen.CONTAINER_FILE, gen.TOKEN_TYPES_FILE})
         self.assertEqual(gen.shape_differences(shape, shape), [])

@@ -29,8 +29,12 @@ permissions:
 
 # A newer event for the same pull request supersedes a pending one; each run
 # re-reads the open freeze PRs, and a status belongs to one head commit.
+# Pushes queue apart from the other events: on a freeze PR those re-evaluate
+# every pull request, and a pending push must not take such a run's place.
 concurrency:
-  group: swift-sdk-schema-freeze-guard-${{ github.event.pull_request.number || github.ref }}
+  group: >-
+    swift-sdk-schema-freeze-guard-${{ github.event.pull_request.number || github.ref }}-${{
+    github.event.action == 'synchronize' && 'push' || 'state' }}
   cancel-in-progress: false
 
 jobs:

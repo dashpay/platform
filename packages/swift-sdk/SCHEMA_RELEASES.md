@@ -276,7 +276,8 @@ freeze guard** covers that window: while a freeze PR is open, every other pull
 request to the same base gets a failing `Swift schema freeze guard` status if
 it changes what the models store compared with its merge base: a stored
 property, its type, default or macros, an `#Index`/`#Unique`, a stored value
-type, the model inventory, or a `DashSchemaVN` declaration. Comments, methods,
+type, the model inventory, the models `modelTypes` registers, or a
+`DashSchemaVN` declaration. Comments, methods,
 computed and `@Transient` members do not count. The status says to merge the
 freeze PR first; do that, then update the refused pull request from its base
 and give it the next version and its migration. The guard compares declarations as text
