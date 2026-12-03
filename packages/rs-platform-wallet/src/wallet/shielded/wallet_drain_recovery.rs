@@ -118,7 +118,14 @@ pub fn wallet_drain_recovery_action(
         {
             WalletDrainRecoveryAction::Resume
         }
-        _ => WalletDrainRecoveryAction::CheckAgain,
+        None
+        | Some(WalletDrainStatusRead::Failed)
+        | Some(WalletDrainStatusRead::Reported(
+            AssetLockOperationState::Pending
+            | AssetLockOperationState::NotSent
+            | AssetLockOperationState::Completed
+            | AssetLockOperationState::Conflicted,
+        )) => WalletDrainRecoveryAction::CheckAgain,
     }
 }
 

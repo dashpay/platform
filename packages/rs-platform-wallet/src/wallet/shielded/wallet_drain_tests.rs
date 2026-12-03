@@ -1113,18 +1113,20 @@ async fn should_prefer_durable_conflict_over_stale_live_lock_and_operation_conte
     assert!(persistence.staged.lock().unwrap().is_empty());
     assert_eq!(live_status(&wallet, &lock.out_point).await, lock.status);
 
-    // A stale context for a settled conflict must not block unrelated UUIDs.
-    operation.set(AssetLockOperationState::Pending, Some(lock.out_point));
-    {
-        let other = Arc::new(AssetLockOperationContext::new([0x74; 16]));
+    // A durable conflict leaves the original drain unfinished: a different
+    // UUID cannot start a second drain while the funding may still recover.
+    let other = Arc::new(AssetLockOperationContext::new([0x74; 16]));
+    let begin_other = || async {
         let _other_registration = wallet
             .asset_locks
             .register_wallet_drain_operation(other.clone());
-        assert_eq!(
-            wallet.asset_locks.begin_wallet_drain(&other).await.unwrap(),
-            None
-        );
-    }
+        wallet.asset_locks.begin_wallet_drain(&other).await
+    };
+    assert!(matches!(
+        begin_other().await,
+        Err(PlatformWalletError::AssetLockTransaction(_))
+    ));
+    assert_eq!(other.snapshot().state, AssetLockOperationState::NotSent);
 
     // Only a newer, durably authenticated return re-enables this same outpoint.
     let mut returned = AssetLockEntry::from(&lock);
@@ -1148,6 +1150,21 @@ async fn should_prefer_durable_conflict_over_stale_live_lock_and_operation_conte
     assert_eq!(live[0].operation_revision, 2);
     assert_eq!(live[0].operation_id, Some(OPERATION_ID));
     assert!(persistence.staged.lock().unwrap().is_empty());
+    assert!(matches!(
+        begin_other().await,
+        Err(PlatformWalletError::AssetLockTransaction(_))
+    ));
+    // Only the original drain's completion admits a new one.
+    let mut completed = AssetLockEntry::from(&lock);
+    completed.status = AssetLockStatus::DrainCompleted;
+    completed.operation_revision = 2;
+    completed.proof = None;
+    persistence
+        .committed
+        .lock()
+        .unwrap()
+        .insert(lock.out_point, completed);
+    assert_eq!(begin_other().await.unwrap(), None);
     persistence.committed.lock().unwrap().clear();
     assert!(matches!(
         wallet

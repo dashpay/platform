@@ -4675,6 +4675,8 @@ mod tests {
                 });
             }
             if let Some(resume_sent) = &self.resume_sent {
+                // Announce the observable send, then wait to be released.
+                resume_sent.wait().await;
                 resume_sent.wait().await;
             }
             Ok(transaction.txid())
@@ -5156,20 +5158,18 @@ mod tests {
                 .await
                 .expect("the resume must reach the transport wait");
 
-            let wallet_write = wallet_manager.write().await;
             tokio::time::timeout(Duration::from_secs(30), broadcaster.transport_gate.wait())
                 .await
                 .expect("the resume transport must be released");
-            tokio::time::timeout(
-                Duration::from_secs(30),
-                broadcaster
-                    .resume_sent
-                    .as_ref()
-                    .expect("resume send gate")
-                    .wait(),
-            )
-            .await
-            .expect("the resumed send must become observable");
+            let resume_sent = broadcaster.resume_sent.as_ref().expect("resume send gate");
+            tokio::time::timeout(Duration::from_secs(30), resume_sent.wait())
+                .await
+                .expect("the resumed send must become observable");
+            // Held before the send returns, so the resume cannot record Broadcast.
+            let wallet_write = wallet_manager.write().await;
+            tokio::time::timeout(Duration::from_secs(30), resume_sent.wait())
+                .await
+                .expect("the resumed send must be released");
             resume.abort();
             assert!(
                 resume

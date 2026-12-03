@@ -568,8 +568,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .into(),
             ));
         }
-        // A second UUID is not a bypass around an unresolved drain. This
-        // check also covers another SDK caller or a host that lost its marker.
+        // A second UUID is not a bypass around an unresolved drain, including
+        // a conflicted one whose funding may still recover. This check also
+        // covers another SDK caller or a host that lost its marker.
         let persisted = self.persister.load().map_err(|error| {
             PlatformWalletError::Persistence(format!("cannot read pending drains: {error}"))
         })?;
@@ -583,23 +584,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .values()
             .flat_map(|locks| locks.values())
             .any(|lock| {
-                lock.operation_id.is_some()
-                    && !matches!(
-                        lock.status,
-                        AssetLockStatus::DrainCompleted | AssetLockStatus::Conflicted
-                    )
+                lock.operation_id.is_some() && lock.status != AssetLockStatus::DrainCompleted
             });
         let live_locks = self.list_tracked_locks().await;
         let settled = persisted_wallet
             .unused_asset_locks
             .values()
             .flat_map(|locks| locks.values())
-            .filter(|lock| {
-                matches!(
-                    lock.status,
-                    AssetLockStatus::DrainCompleted | AssetLockStatus::Conflicted
-                )
-            })
+            .filter(|lock| lock.status == AssetLockStatus::DrainCompleted)
             .filter_map(|lock| lock.operation_id.map(|id| (id, lock.operation_revision)))
             .collect::<BTreeMap<_, _>>();
         let live_pending = live_locks.iter().any(|lock| {
@@ -607,10 +599,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 settled
                     .get(&id)
                     .is_none_or(|revision| *revision < lock.operation_revision)
-            }) && !matches!(
-                lock.status,
-                AssetLockStatus::DrainCompleted | AssetLockStatus::Conflicted
-            )
+            }) && lock.status != AssetLockStatus::DrainCompleted
         });
         let context_pending = self
             .drain_operations

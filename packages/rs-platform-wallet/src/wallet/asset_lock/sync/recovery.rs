@@ -550,6 +550,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout.map(|t| t.saturating_sub(waited))
     }
 
+    /// A sweep can mark the lock Conflicted while the resume waits for the
+    /// transport; re-check the operation evidence before sending it.
+    async fn ensure_dispatch_after_transport_wait(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<(), PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        match wm
+            .get_wallet_info(&self.wallet_id)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+        {
+            Some(lock) => self.ensure_operation_evidence(lock),
+            None => Ok(()),
+        }
+    }
+
     /// The status `out_point` would be deferred from: its current status
     /// when that is one of the two that still need a send, `None` for a
     /// row that is settled, consumed or gone.
@@ -1172,6 +1188,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
                     .await;
+                self.ensure_dispatch_after_transport_wait(out_point).await?;
 
                 // No verdict this broadcaster can return ends the resume by
                 // itself. `MaybeSent` means the outcome is unknown — and for
@@ -1463,6 +1480,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
                     .await;
+                self.ensure_dispatch_after_transport_wait(out_point).await?;
 
                 // A lock can sit at `Broadcast` across app restarts long
                 // enough for its funding tx to be evicted from every mempool
@@ -5406,6 +5424,75 @@ mod tests {
             "and that one send goes into the transport as it actually is — \
              still down. The ceiling bounds the race, it does not resolve it"
         );
+    }
+
+    type ConflictTarget = (
+        Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+        WalletId,
+        OutPoint,
+    );
+
+    /// Transport that comes up only after a Core sweep marked the lock
+    /// Conflicted, as a sweep can while a resume waits for readiness.
+    #[derive(Default)]
+    struct ConflictWhileWaitingBroadcaster {
+        target: Mutex<Option<ConflictTarget>>,
+        broadcasts: AtomicU32,
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for ConflictWhileWaitingBroadcaster {
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            self.broadcasts.fetch_add(1, Ordering::SeqCst);
+            Ok(transaction.txid())
+        }
+
+        async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+            let target = self.target.lock().expect("target mutex").clone();
+            if let Some((wallet_manager, wallet_id, out_point)) = target {
+                let mut wm = wallet_manager.write().await;
+                let lock = wm
+                    .get_wallet_info_mut(&wallet_id)
+                    .expect("wallet")
+                    .tracked_asset_locks
+                    .get_mut(&out_point)
+                    .expect("tracked lock");
+                lock.status = AssetLockStatus::Conflicted;
+                lock.operation_revision += 1;
+            }
+            true
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resume_does_not_broadcast_a_lock_that_conflicted_during_the_transport_wait() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let broadcaster = Arc::new(ConflictWhileWaitingBroadcaster::default());
+            let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+            *broadcaster.target.lock().expect("target mutex") = Some((
+                Arc::clone(&fixture.wallet_manager),
+                fixture.wallet_id,
+                fixture.out_point,
+            ));
+            let error = fixture
+                .manager
+                .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(30)))
+                .await
+                .expect_err("the conflict wins over the resume");
+            assert!(
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::AssetLockConflicted(out_point)
+                        if *out_point == fixture.out_point
+                ),
+                "{status:?}: {error:?}"
+            );
+            assert_eq!(
+                broadcaster.broadcasts.load(Ordering::SeqCst),
+                0,
+                "{status:?}: the losing transaction must not be sent"
+            );
+        }
     }
 
     /// Regression: an offline `Broadcast` resume with a standing conflict
