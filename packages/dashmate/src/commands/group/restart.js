@@ -3,6 +3,7 @@ import { Listr } from 'listr2';
 import GroupBaseCommand from '../../oclif/command/GroupBaseCommand.js';
 import MuteOneLineError from '../../oclif/errors/MuteOneLineError.js';
 import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
+import printUnwrapped from '../../oclif/errors/printUnwrapped.js';
 
 export default class GroupRestartCommand extends GroupBaseCommand {
   static description = 'Restart group nodes';
@@ -24,6 +25,7 @@ export default class GroupRestartCommand extends GroupBaseCommand {
    * @param {startGroupNodesTask} startGroupNodesTask
    * @param {buildServicesTask} buildServicesTask
    * @param {Config[]} configGroup
+   * @param {assertPlatformCanStart} assertPlatformCanStart
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -37,12 +39,24 @@ export default class GroupRestartCommand extends GroupBaseCommand {
     startGroupNodesTask,
     buildServicesTask,
     configGroup,
+    assertPlatformCanStart,
   ) {
+    // Every member before any is stopped: a restart that cannot start again
+    // would leave the group down.
+    try {
+      await configGroup.reduce(
+        (checked, config) => checked.then(() => assertPlatformCanStart(config)),
+        Promise.resolve(),
+      );
+    } catch (e) {
+      throw printUnwrapped(e);
+    }
+
     const groupName = configGroup[0].get('group');
 
-    // The whole group shares one set of locally built images, so one config
-    // describes the build for all of them
-    const buildConfig = configGroup.find(isServiceBuildRequired);
+    // Stop reverses the group passed to start. Use the same member start
+    // would have selected for its build.
+    const buildConfig = configGroup.findLast(isServiceBuildRequired);
 
     const tasks = new Listr(
       {
@@ -67,16 +81,12 @@ export default class GroupRestartCommand extends GroupBaseCommand {
               // Every node's images must be fetched before the first node is
               // stopped, otherwise a failed pull leaves the group stopped
               title: 'Pull missing images',
-              task: () => (
-                new Listr(configGroup.map((config) => ({
-                  task: (ctx, task) => dockerCompose.pullMissingImages(config, {
-                    onProgress: (message) => {
-                      // eslint-disable-next-line no-param-reassign
-                      task.output = message;
-                    },
-                  }),
-                })))
-              ),
+              task: (ctx, task) => dockerCompose.pullMissingImages(configGroup, {
+                onProgress: (message) => {
+                  // eslint-disable-next-line no-param-reassign
+                  task.output = message;
+                },
+              }),
             },
             {
               title: 'Stop nodes',
