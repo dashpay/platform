@@ -78,6 +78,14 @@ pub struct DataContractMethodVersions {
     /// contract they would store. `None` on versions that predate the rule: the method refuses
     /// nothing there.
     pub validate_gained_requirements: OptionalFeatureVersion,
+    /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
+    /// update and a token configuration update hold the contract they would store to. 0 refuses
+    /// a contract stored compiled (`contract_storage_serialization_version` 2) over
+    /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
+    /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
+    /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
+    /// far fewer bytes than the schemas they write back to.
+    pub validate_compiled_size: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

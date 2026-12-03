@@ -14,6 +14,12 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 /// From that version a transition carries its document types as typed definitions, which encode
 /// to far fewer bytes than the schemas they write back to, so a contract within the size of a
 /// transition can be over this cap.
+///
+/// A block measures a contract update with the time fields it gives it. `check_tx` cannot know
+/// them, nor the creation fields the stored contract holds, so it measures an update with all
+/// six at their widest encodings, as it does for `DataContractCompiledMaxSizeExceededError`:
+/// within a few dozen bytes of the cap, `check_tx` can refuse an update with this error that a
+/// block would store.
 #[derive(
     Error,
     Debug,

@@ -71,6 +71,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         validate_schema_patterns: None,
         validate_no_transient_summed_property: None,
         validate_gained_requirements: None,
+        validate_compiled_size: 0,
     },
     document_type_versions: DocumentTypeVersions {
         index_versions: DocumentTypeIndexVersions {

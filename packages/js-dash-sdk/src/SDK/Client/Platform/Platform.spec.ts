@@ -4,6 +4,7 @@ import getDataContractFixture from '@dashevo/wasm-dpp/lib/test/fixtures/getDataC
 import { Platform } from './index';
 import 'mocha';
 import Client from '../Client';
+import tokenConfiguration from '../../../../tests/fixtures/tokenConfiguration.json';
 
 describe('Dash - Platform', () => {
   it('should provide expected class', () => {
@@ -137,6 +138,75 @@ describe('Dash - Platform', () => {
       }
       expect(error).to.be.an.instanceOf(Error);
       expect(error.message).to.include('Could not learn the protocol version');
+    });
+  });
+
+  describe('contracts.publish()', () => {
+    /**
+     * A platform whose network says, unauthenticated, that it runs `protocolVersion`, with a
+     * broadcast that records what it is given.
+     */
+    function platformAnswering(protocolVersion: number, broadcast: any) {
+      const client = new Client({ network: 'testnet' });
+      const platform = new Platform({ client, network: 'testnet' });
+      const dapiPlatform: any = client.getDAPIClient().platform;
+      dapiPlatform.getStatus = async () => ({
+        getVersionStatus: () => ({ getDriveCurrentProtocol: () => protocolVersion }),
+      });
+      dapiPlatform.broadcastStateTransition = broadcast;
+      return platform;
+    }
+
+    const noteSchema = {
+      note: {
+        type: 'object',
+        properties: { text: { type: 'string', maxLength: 63, position: 0 } },
+        additionalProperties: false,
+      },
+    };
+
+    async function publishRefusal(platform: Platform, dataContract: any) {
+      try {
+        // Refused before any identity signs: none is needed
+        await platform.contracts.publish(dataContract, {} as any);
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    }
+
+    it('should not publish a contract that a false status answer would strip of its token', async function it() {
+      const broadcast = this.sinon.stub();
+      const platform = platformAnswering(8, broadcast);
+      await platform.initialize();
+      const created = platform.dpp.dataContract.create(Buffer.alloc(32, 1), BigInt(1), noteSchema);
+      const object: any = created.toObject();
+      // Only the token is lost at 8: the config keeps no sized integer types
+      object.config.sizedIntegerTypes = false;
+      object.tokens = { 0: tokenConfiguration };
+      const withAToken = await platform.dpp.dataContract.createFromObject(object);
+      expect(withAToken.getTokenConfiguration(0)).to.exist;
+
+      const error: any = await publishRefusal(platform, withAToken);
+
+      expect(error).to.exist;
+      expect(String(error.message || error)).to.include('no tokens');
+      expect(broadcast).to.not.have.been.called;
+    });
+
+    it('should not publish a contract that a false status answer would retype', async function it() {
+      const broadcast = this.sinon.stub();
+      const platform = platformAnswering(8, broadcast);
+      await platform.initialize();
+      // A contract the SDK creates at the latest version types its integers by size
+      const created = platform.dpp.dataContract.create(Buffer.alloc(32, 1), BigInt(1), noteSchema);
+      expect(created.getConfig().sizedIntegerTypes).to.equal(true);
+
+      const error: any = await publishRefusal(platform, created);
+
+      expect(error).to.exist;
+      expect(String(error.message || error)).to.include('sizedIntegerTypes');
+      expect(broadcast).to.not.have.been.called;
     });
   });
 });

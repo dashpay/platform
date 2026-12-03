@@ -988,3 +988,163 @@ fn should_hold_the_definitions_of_a_contract_of_tokens_alone_to_the_rules_of_a_d
             .expect("expected the contract to register");
     }
 }
+
+/// The size operations a parse recorded.
+fn size_operations(operations: &[ProtocolValidationOperation]) -> Vec<u64> {
+    operations
+        .iter()
+        .filter_map(|operation| match operation {
+            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size) => Some(*size),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The bytes the definitions a format version 3 contract carries encode to.
+fn encoded_definitions_size(format: &DataContractInSerializationFormat) -> u64 {
+    let DataContractInSerializationFormat::V3(v3) = format else {
+        panic!("expected format version 3");
+    };
+    let definitions = v3.definitions.as_ref().expect("expected definitions");
+    bincode::encode_to_vec(definitions, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the definitions to encode")
+        .len() as u64
+}
+
+/// An object of an integer nested `levels` objects deep: 2 values of JSON a level.
+fn nested_definition(levels: usize) -> Value {
+    let mut value = platform_value!({ "type": "integer", "position": 0 });
+    for _ in 0..levels {
+        value = platform_value!({
+            "type": "object",
+            "properties": { "x": value },
+            "additionalProperties": false,
+            "position": 0,
+        });
+    }
+    value
+}
+
+/// A contract of tokens alone holds its definitions to the depth, `$ref` cycle and reference
+/// walk a document type's schema gets, not only to the rules of a definition: an unresolved
+/// `$ref` under a `contains`, a cycle among definitions, and a definition that reads but nests
+/// past the depth of a schema once it sits in one are each refused at registration, with the
+/// refusal the same contract gets once it has a document type. From schemas such a contract
+/// registers, the one difference definitions have on purpose.
+#[test]
+fn should_refuse_definitions_of_a_contract_of_tokens_alone_as_with_a_document_type() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
+                (
+                    "an unresolved reference under a contains",
+                    vec![(
+                        "w",
+                        platform_value!({
+                            "type": "array",
+                            "items": { "type": "integer" },
+                            "contains": { "$ref": "#/$defs/missing" },
+                            "maxItems": 5,
+                        }),
+                    )],
+                ),
+                (
+                    "a cycle among definitions",
+                    vec![
+                        (
+                            "a",
+                            platform_value!({
+                                "type": "object",
+                                "properties": { "b": { "$ref": "#/$defs/b", "position": 0 } },
+                                "additionalProperties": false,
+                            }),
+                        ),
+                        (
+                            "b",
+                            platform_value!({
+                                "type": "object",
+                                "properties": { "a": { "$ref": "#/$defs/a", "position": 0 } },
+                                "additionalProperties": false,
+                            }),
+                        ),
+                    ],
+                ),
+                (
+                    "a definition nested past the depth of a schema",
+                    vec![("d", nested_definition(127))],
+                ),
+            ];
+            for (what, schema_defs) in cases {
+                let tokens_alone = tokens_alone_with(schema_defs);
+                let carried = definitions_of(&tokens_alone);
+                let (registered, operations) = built(carried.clone(), true);
+                let refusal = registered.expect_err(what).to_string();
+                // Billed once, with the bytes the definitions encode to, refused as they are
+                assert_eq!(
+                    size_operations(&operations),
+                    vec![encoded_definitions_size(&carried)],
+                    "{what}"
+                );
+
+                let mut with_a_type = tokens_alone.clone();
+                with_a_type
+                    .document_schemas
+                    .insert("note".to_string(), note());
+                let (with_a_type, _) = built(definitions_of(&with_a_type), true);
+                assert_eq!(with_a_type.expect_err(what).to_string(), refusal, "{what}");
+
+                built(tokens_alone.into(), true)
+                    .0
+                    .unwrap_or_else(|error| panic!("{what} registers from schemas: {error}"));
+            }
+            // Within the depth, it registers
+            let (registered, _) = built(
+                definitions_of(&tokens_alone_with(vec![("d", nested_definition(126))])),
+                true,
+            );
+            registered.expect("expected definitions within the depth to register");
+        })
+        .expect("expected the test thread to start")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// Registration bills the check of a contract of tokens alone's definitions as it bills a
+/// document type: one size operation, the bytes the definitions encode to, whether they are
+/// admitted or refused. A contract with a document type records one for the type, which holds
+/// its definition and the contract's definitions, and none more; an empty `$defs` records none.
+#[test]
+fn should_bill_the_definitions_of_a_contract_of_tokens_alone_once() {
+    let admitted = definitions_of(&tokens_alone_with(vec![(
+        "word",
+        platform_value!({ "type": "string", "maxLength": 5 }),
+    )]));
+    let refused = definitions_of(&tokens_alone_with(vec![(
+        "word",
+        platform_value!({ "type": "string", "maxBytes": 0 }),
+    )]));
+    for (format, registers) in [(admitted, true), (refused, false)] {
+        let (registered, operations) = built(format.clone(), true);
+        assert_eq!(registered.is_ok(), registers);
+        assert_eq!(
+            size_operations(&operations),
+            vec![encoded_definitions_size(&format)]
+        );
+    }
+
+    let mut with_a_type = tokens_alone_with(vec![(
+        "word",
+        platform_value!({ "type": "string", "maxLength": 5 }),
+    )]);
+    with_a_type
+        .document_schemas
+        .insert("note".to_string(), note());
+    let (registered, operations) = built(definitions_of(&with_a_type), true);
+    registered.expect("expected the contract to register");
+    assert_eq!(size_operations(&operations).len(), 1);
+
+    let (registered, operations) = built(definitions_of(&tokens_alone_with(vec![])), true);
+    registered.expect("expected the contract to register");
+    assert!(size_operations(&operations).is_empty());
+}

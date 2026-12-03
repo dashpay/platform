@@ -62,6 +62,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use typed_properties::TypedProperty;
 
 mod common;
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type::class_methods) use common::validate_schema_depth_and_account_for_size;
 mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;

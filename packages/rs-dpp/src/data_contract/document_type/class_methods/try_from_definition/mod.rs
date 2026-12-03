@@ -22,6 +22,12 @@
 mod tests;
 mod v0;
 
+pub(in crate::data_contract::document_type::class_methods) use v0::refusal_of_the_contract;
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type::class_methods) use v0::{
+    encoded_size, DefinitionSizeBilling,
+};
+
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;

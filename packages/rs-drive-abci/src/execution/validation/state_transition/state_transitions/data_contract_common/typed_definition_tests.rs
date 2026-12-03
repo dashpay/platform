@@ -22,6 +22,7 @@ use dpp::consensus::ConsensusError;
 use dpp::contract_group::{ContractGroupMember, ContractGroupMembership};
 use dpp::dash_to_credits;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::accessors::v1::DataContractV1Setters;
 use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, DocumentTypeDefinitionV0};
@@ -1471,6 +1472,12 @@ async fn create_dense_at_16(over: bool) -> Outcome {
 /// An update at 16 of the stored fixture contract to version 2, adding dense document types, by
 /// an identity that can pay for a contract of that size.
 async fn update_dense_at_16(over: bool) -> Outcome {
+    update_at_16_with(|carried| add_dense_document_types_at_the_cap(carried, over)).await
+}
+
+/// An update at 16 of the stored fixture contract to version 2, its carried contract edited by
+/// `edit`, by an identity that can pay for a contract of the size the edit gives it.
+async fn update_at_16_with(edit: impl FnOnce(&mut DataContractInSerializationFormat)) -> Outcome {
     let version_16 = platform_version(DEFINITIONS_VERSION);
     let (platform, owner, signer, key) =
         platform_with_identity(DEFINITIONS_VERSION, 7105, dash_to_credits!(100.0));
@@ -1499,13 +1506,7 @@ async fn update_dense_at_16(over: bool) -> Outcome {
     )
     .await
     .expect("expected to build the update transition");
-    let bytes = resign_with_contract(
-        &mut state_transition,
-        |carried| add_dense_document_types_at_the_cap(carried, over),
-        &key,
-        &signer,
-    )
-    .await;
+    let bytes = resign_with_contract(&mut state_transition, edit, &key, &signer).await;
     let owner_id = owner.id();
     let contract_id = contract.id();
     check_and_process(
@@ -1533,4 +1534,83 @@ async fn should_refuse_a_create_over_the_size_drive_stores_a_contract_at() {
 async fn should_refuse_an_update_over_the_size_drive_stores_a_contract_at() {
     assert_admitted(&update_dense_at_16(false).await);
     assert_refused_over_the_schema_form_cap(&update_dense_at_16(true).await);
+}
+
+/// What Drive measures the contract built from `carried` at with all six time fields at their
+/// widest encodings, the measure `check_tx` holds an update to.
+fn widest_schema_form_size(carried: &DataContractInSerializationFormat) -> usize {
+    let version_16 = platform_version(DEFINITIONS_VERSION);
+    let mut contract =
+        DataContract::try_from_platform_versioned(carried.clone(), true, &mut vec![], version_16)
+            .expect("expected the carried contract to register");
+    contract.set_created_at(Some(u64::MAX));
+    contract.set_updated_at(Some(u64::MAX));
+    contract.set_created_at_block_height(Some(u64::MAX));
+    contract.set_updated_at_block_height(Some(u64::MAX));
+    contract.set_created_at_epoch(Some(u16::MAX));
+    contract.set_updated_at_epoch(Some(u16::MAX));
+    contract
+        .serialize_to_storage_bytes_with_carried_size(version_16)
+        .expect("expected to measure the contract")
+        .1
+}
+
+/// Bytes the time fields of the test block can add to a contract's schema form: each of the six
+/// is at most a value of 0, one byte more than absent.
+const ADDED_BY_THE_TEST_BLOCK: usize = 6;
+
+/// Adds dense document types to `carried`, and one document type of one property whose name
+/// takes the bytes left, so the contract measures exactly the cap less what the test block's
+/// time fields add: the block stores it within the cap, and at the widest time fields `check_tx`
+/// measures an update at, it is over.
+fn add_document_types_between_the_two_measures(carried: &mut DataContractInSerializationFormat) {
+    let target = max_serialized_size() - ADDED_BY_THE_TEST_BLOCK;
+    let padded = |carried: &DataContractInSerializationFormat, properties: usize, name: usize| {
+        let mut candidate = carried.clone();
+        add_dense_document_types(&mut candidate, properties);
+        let DataContractInSerializationFormat::V3(v3) = &mut candidate else {
+            panic!("expected typed definitions");
+        };
+        v3.document_definitions
+            .insert("q".repeat(name), dense_definition(1));
+        candidate
+    };
+    // The most dense properties that leave room for the padded type with a one-letter name
+    let mut properties = 900;
+    while schema_form_size(&padded(carried, properties + 1, 1)) <= target {
+        properties += 1;
+    }
+    let shortest = schema_form_size(&padded(carried, properties, 1));
+    // Each letter of the name is one byte of the schema form
+    let name = 1 + target - shortest;
+    assert!(name <= 64, "a document type name of {name} letters");
+    let candidate = padded(carried, properties, name);
+    assert_eq!(schema_form_size(&candidate), target);
+    assert!(widest_schema_form_size(&candidate) > max_serialized_size());
+    *carried = candidate;
+}
+
+/// `check_tx` cannot know the time fields the block that includes an update gives the contract,
+/// nor the creation fields the stored contract holds, so it measures an update with all six at
+/// their widest encodings, as it does for the compiled size. An update between the two measures
+/// is refused by `check_tx` over the size Drive stores a contract at (10285) and stored by a
+/// block, whose own measure, with the time fields it writes, is within the cap: the mempool is
+/// stricter than consensus there, never the other way.
+#[tokio::test]
+async fn should_refuse_in_check_tx_and_store_in_a_block_an_update_between_the_two_measures() {
+    let outcome = update_at_16_with(add_document_types_between_the_two_measures).await;
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([ConsensusError::BasicError(
+            BasicError::DataContractMaxSerializedSizeExceededError(error)
+        )]) if error.serialized_size() > max_serialized_size() as u64,
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        outcome.block
+    );
 }

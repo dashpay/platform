@@ -1198,3 +1198,128 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod definitions_without_document_types_billing_tests {
+    use super::*;
+    use crate::rpc::core::MockCoreRPCLike;
+    use assert_matches::assert_matches;
+    use dpp::consensus::basic::BasicError;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+    use dpp::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
+    use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
+    use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
+    use dpp::data_contract::document_type::definition::SchemaDefinitions;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
+    use dpp::platform_value::{platform_value, Value};
+    use dpp::prelude::IdentityNonce;
+    use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+    use dpp::tests::fixtures::get_data_contract_fixture;
+    use dpp::validation::operations::ProtocolValidationOperation;
+    use platform_version::DefaultForPlatformVersion;
+    use std::collections::BTreeMap;
+
+    /// A create at protocol version 16 of a contract of one token and no document type, whose
+    /// `$defs` hold `word`, with the bytes those definitions encode to.
+    fn create_of_tokens_alone(word: Value) -> (DataContractCreateTransition, u64) {
+        let platform_version = PlatformVersion::latest();
+        let identity_nonce = IdentityNonce::default();
+        let contract =
+            get_data_contract_fixture(None, identity_nonce, platform_version.protocol_version)
+                .data_contract_owned();
+        let mut carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the fixture to convert");
+        let DataContractInSerializationFormat::V3(v3) = &mut carried else {
+            panic!("expected the latest version to carry typed definitions");
+        };
+        let definitions = SchemaDefinitions::try_from_schema_defs(
+            &BTreeMap::from([("word".to_string(), word)]),
+            platform_version,
+        )
+        .expect("expected the definition to read");
+        let size = dpp::bincode::encode_to_vec(&definitions, PLATFORM_BINCODE_CONFIG)
+            .expect("expected the definitions to encode")
+            .len() as u64;
+        v3.document_definitions = BTreeMap::new();
+        v3.definitions = Some(definitions);
+        let mut token = TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+        token.conventions_mut().localizations_mut().insert(
+            "en".to_string(),
+            TokenConfigurationLocalization::V0(TokenConfigurationLocalizationV0 {
+                should_capitalize: true,
+                singular_form: "test".to_string(),
+                plural_form: "tests".to_string(),
+            }),
+        );
+        v3.tokens.insert(0, token);
+        let transition = DataContractCreateTransitionV0 {
+            data_contract: carried,
+            identity_nonce,
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }
+        .into();
+        (transition, size)
+    }
+
+    /// The `$defs` of a contract of tokens alone are checked at registration as a first
+    /// document type would check them, and billed as a document type is: the operations a
+    /// block charges for the transition hold one size operation of the bytes the definitions
+    /// encode to, on a refusal, which bumps the nonce and is paid, as on an acceptance.
+    #[test]
+    fn should_charge_the_check_of_definitions_without_document_types_whether_refused_or_not() {
+        let platform_version = PlatformVersion::latest();
+        for (word, admitted) in [
+            (platform_value!({ "type": "string", "maxLength": 5 }), true),
+            (platform_value!({ "type": "string", "maxBytes": 0 }), false),
+        ] {
+            let (transition, size) = create_of_tokens_alone(word);
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = transition
+                .transform_into_action_v0::<MockCoreRPCLike>(
+                    &BlockInfo::default(),
+                    ValidationMode::Validator,
+                    &mut execution_context,
+                    platform_version,
+                )
+                .expect("expected the transition to transform");
+            if admitted {
+                assert_matches!(result.errors.as_slice(), []);
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::DataContractCreateAction(_))
+                );
+            } else {
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidDocumentTypeDefinitionError(_)
+                    )]
+                );
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::BumpIdentityNonceAction(_))
+                );
+            }
+            let sizes: Vec<u64> = execution_context
+                .operations_slice()
+                .iter()
+                .filter_map(|operation| match operation {
+                    ValidationOperation::Protocol(
+                        ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                    ) => Some(*size),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes, vec![size], "admitted: {admitted}");
+        }
+    }
+}

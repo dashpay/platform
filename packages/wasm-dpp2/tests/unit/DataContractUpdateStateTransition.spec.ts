@@ -1,6 +1,6 @@
 import { expect } from './helpers/chai.ts';
 import { initWasm, wasm } from '../../dist/dpp.compressed.js';
-import { value, dataContractsBytes } from './mocks/DataContract/index.js';
+import { value, dataContractsBytes, withGroupAndToken } from './mocks/DataContract/index.js';
 import { fromHexString } from './utils/hex.ts';
 
 let PlatformVersion: typeof wasm.PlatformVersion;
@@ -296,6 +296,49 @@ describe('DataContractUpdateTransition', () => {
       const restoredContract = restored.getDataContract();
       expect(restoredContract.id.toBase58()).to.equal(value.id);
       expect(restoredContract.ownerId.toBase58()).to.equal(value.ownerId);
+    });
+  });
+
+  describe('toObject() runtime shape', () => {
+    // What `toObject()` writes for the carried contract: plain data, as its declaration says
+    function assertPlainCarriedContract(dataContract: Record<string, unknown>) {
+      expect(dataContract.id).to.be.an.instanceof(Uint8Array);
+      expect(dataContract.ownerId).to.be.an.instanceof(Uint8Array);
+      expect(dataContract.version).to.be.a('number');
+      expect(Object.getPrototypeOf(dataContract.config)).to.equal(Object.prototype);
+    }
+
+    it('should write plain data at protocol version 1 and at the latest version', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const [version, format] of [[1, '0'], [PlatformVersion.latest().version, '3']] as const) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const obj = transition.toObject();
+        expect(obj.dataContract.$formatVersion).to.equal(format);
+        assertPlainCarriedContract(obj.dataContract);
+      }
+    });
+
+    it('should write groups, tokens and time fields as plain data', () => {
+      const latest = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(withGroupAndToken, false, latest);
+      for (const version of [15, latest.version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const { dataContract: carried } = transition.toObject();
+        assertPlainCarriedContract(carried);
+        expect(carried.createdAt).to.be.a('bigint');
+        expect(carried.createdAtBlockHeight).to.be.a('bigint');
+        expect(carried.createdAtEpoch).to.be.a('number');
+        expect(carried.updatedAt).to.equal(undefined);
+        const group = carried.groups?.['0'];
+        expect(Object.getPrototypeOf(group)).to.equal(Object.prototype);
+        expect(group?.members).to.deep.equal({ '4fJLR2GYTPFdomuTVvNy3VRrvWgvkKPzqehEBpNf2nk6': 1 });
+        expect(group?.requiredPower).to.equal(1);
+        const token = carried.tokens?.['0'];
+        expect(Object.getPrototypeOf(token)).to.equal(Object.prototype);
+        expect(token?.$formatVersion).to.be.a('string');
+        expect(carried.keywords).to.deep.equal(['music']);
+        expect(carried.description).to.equal('A contract');
+      }
     });
   });
 });

@@ -199,38 +199,51 @@ impl DataContract {
         })
     }
 
-    /// Refuses the contract when a node would store it compiled
-    /// (`contract_storage_serialization_version` 2, from protocol version 15) and its compiled
+    /// Holds the contract to the sizes a node stores a contract at, versioned on
+    /// `validate_compiled_size`. Generation 0 refuses a contract a node would store compiled
+    /// (`contract_storage_serialization_version` 2, from protocol version 15) whose compiled
     /// bytes are over `max_compiled_contract_size`, with a
     /// [`DataContractCompiledMaxSizeExceededError`]: compiling turns a contract into more bytes
     /// than its schemas take, and only the format transitions carry is capped by
-    /// `max_serialized_size`. The compile and serialization it takes is recorded in
-    /// `validation_operations`, charged per compiled byte. Refuses, compiles and records
-    /// nothing where contracts are not stored compiled.
-    ///
-    /// Where transitions carry typed definitions (`contract_transition_serialization_version`
-    /// 3, protocol version 16), this also refuses a contract over the size Drive stores a
-    /// contract at, as Drive measures it
+    /// `max_serialized_size`. It refuses, compiles and records nothing where contracts are not
+    /// stored compiled. Generation 1 (protocol version 16) also refuses a contract over the
+    /// size Drive stores a contract at, as Drive measures it
     /// ([`Self::serialize_to_storage_bytes_with_carried_size`]), with a
-    /// [`DataContractMaxSerializedSizeExceededError`]. Drive measures the contract in schema
-    /// form, where a definition's keywords are bits of a mask on the wire and full strings in
-    /// a schema, so a transition within its own size can carry a contract over that cap.
+    /// [`DataContractMaxSerializedSizeExceededError`]: Drive measures the contract in schema
+    /// form, where a definition's keywords are bits of a mask on the wire and full strings in a
+    /// schema, so a transition within its own size can carry a contract over that cap. Either
+    /// records the compile and serialization it takes in `validation_operations`, charged per
+    /// compiled byte.
     #[cfg(feature = "validation")]
     pub fn validate_compiled_size(
         &self,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
-        // An early branch no protocol version before 16 takes: every earlier table carries
-        // format version 0 or 1
-        if platform_version
+        match platform_version
             .dpp
             .contract_versions
-            .contract_transition_serialization_version
-            >= 3
+            .methods
+            .validate_compiled_size
         {
-            return self.validate_stored_sizes(validation_operations, platform_version);
+            0 => self.validate_compiled_size_v0(validation_operations, platform_version),
+            1 => self.validate_stored_sizes(validation_operations, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::validate_compiled_size".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
         }
+    }
+
+    /// Generation 0 of [`Self::validate_compiled_size`], protocol versions 15 and before: the
+    /// compiled size alone.
+    #[cfg(feature = "validation")]
+    fn validate_compiled_size_v0(
+        &self,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let stored_compiled = platform_version
             .dpp
             .contract_versions
@@ -256,7 +269,7 @@ impl DataContract {
         Ok(SimpleConsensusValidationResult::new())
     }
 
-    /// [`Self::validate_compiled_size`] where transitions carry typed definitions: the two
+    /// Generation 1 of [`Self::validate_compiled_size`], protocol version 16: the two
     /// caps Drive holds a stored contract to, measured on the bytes Drive measures and in the
     /// order Drive checks them (`max_serialized_size` on the contract in schema form, then
     /// `max_compiled_contract_size` on the bytes stored), so validation and storage cannot

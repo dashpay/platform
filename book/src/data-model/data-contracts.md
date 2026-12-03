@@ -258,6 +258,8 @@ From protocol version 16 a contract create or update transition carries the cont
 
 A test over the contract corpus (`packages/rs-dpp/tests/contract_corpus.rs`) holds every document type registered on mainnet and testnet to reading as a definition that writes back its schema.
 
+**A contract carried as definitions is held to the size Drive stores a contract at.** A definition is far smaller than the schema it writes back to, and Drive measures a stored contract in schema form against `max_serialized_size` (65,000 bytes). From protocol version 16 registration and update refuse a contract over it with `DataContractMaxSerializedSizeExceededError` (10285), measured as Drive measures it. A block measures an update with the time fields it gives the contract. `check_tx` cannot know them, so it measures the update with all six time fields at their widest, as it does for the compiled size (10282): an update within a few dozen bytes of the cap can be refused by `check_tx` and still be one a block would store.
+
 ## Evolving a Contract: Adding Required Fields
 
 Contract updates are deliberately conservative: existing documents must stay valid and their stored bytes must stay readable, so most schema changes that would break either are rejected. Historically that froze the `required` set of a document type in both directions — requiredness is baked into the document wire format (required properties serialize raw, optional ones carry a presence flag), so changing it would desynchronize every stored document's bytes from the schema used to read them.

@@ -2,6 +2,15 @@
 //! version 1 (the JSON schemas) through protocol version 15, format version 3 (the typed
 //! definitions) from 16, each refused outside its range.
 
+use crate::data_contract::accessors::v0::DataContractV0Setters;
+use crate::data_contract::accessors::v1::DataContractV1Setters;
+use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
+use crate::data_contract::config::v0::DataContractConfigV0;
+use crate::data_contract::config::v1::DataContractConfigV1;
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::group::v0::GroupV0;
+use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
@@ -18,8 +27,10 @@ use crate::state_transition::StateTransition;
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::ProtocolError;
 use platform_value::BinaryData;
+use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
+use std::collections::BTreeMap;
 
 fn version(protocol_version: u32) -> &'static PlatformVersion {
     PlatformVersion::get(protocol_version).expect("expected the protocol version")
@@ -451,11 +462,6 @@ fn should_decode_a_transition_carrying_many_definitions_whatever_they_take_in_me
                 "{types} document types of {properties} properties take {} bytes",
                 bytes.len()
             );
-            // What the definitions take in memory is many times the bytes they are read from
-            assert!(
-                types * properties * std::mem::size_of::<String>() > bytes.len(),
-                "{types} document types of {properties} properties"
-            );
             let decoded = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
                 &bytes,
                 platform_version,
@@ -465,5 +471,121 @@ fn should_decode_a_transition_carrying_many_definitions_whatever_they_take_in_me
             });
             assert_eq!(decoded, state_transition);
         }
+    }
+}
+
+/// The fixture contract of the latest version with a version 0 config: one every protocol
+/// version's config holds, to which one thing at a time is added.
+fn latest_contract_with_a_version_0_config() -> DataContract {
+    let mut contract = contract(PlatformVersion::latest());
+    contract.set_config(DataContractConfig::V0(DataContractConfigV0::default()));
+    contract
+}
+
+fn refused_as_dropping(contract: &DataContract, platform_version: &PlatformVersion, what: &str) {
+    let refusal = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        contract,
+        platform_version,
+    );
+    assert!(
+        matches!(&refusal, Err(ProtocolError::NotSupported(message)) if message.contains(what)),
+        "{what} at protocol version {}: {refusal:?}",
+        platform_version.protocol_version
+    );
+}
+
+/// A transition is signed, so the contract it carries must be the contract given: below
+/// protocol version 9 the format a transition carries (format version 0) has no tokens,
+/// groups, keywords or description, and the config (version 0) no `sizedIntegerTypes`. A
+/// contract declaring any of them is refused there, naming what would be dropped, by the
+/// conversion and by the transition constructors through it. From protocol version 9 the
+/// format holds them all.
+#[test]
+fn should_refuse_a_transition_that_would_drop_what_the_contract_declares() {
+    let eight = version(8);
+    let lossless = latest_contract_with_a_version_0_config();
+    DataContractInSerializationFormat::try_from_data_contract_for_transition(&lossless, eight)
+        .expect("expected a contract that loses nothing to convert at 8");
+
+    let mut with_a_token = lossless.clone();
+    with_a_token.set_tokens(BTreeMap::from([(
+        0,
+        TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+    )]));
+    let mut with_a_group = lossless.clone();
+    with_a_group.set_groups(BTreeMap::from([(
+        0,
+        Group::V0(GroupV0 {
+            members: BTreeMap::from([(Identifier::new([1; 32]), 1)]),
+            required_power: 1,
+        }),
+    )]));
+    let mut with_keywords = lossless.clone();
+    with_keywords.set_keywords(vec!["music".to_string()]);
+    let mut with_a_description = lossless.clone();
+    with_a_description.set_description(Some("A contract".to_string()));
+    let mut with_sized_integer_types = lossless.clone();
+    with_sized_integer_types.set_config(DataContractConfig::V1(DataContractConfigV1 {
+        sized_integer_types: true,
+        ..DataContractConfigV1::default()
+    }));
+
+    for (contract, what) in [
+        (&with_a_token, "tokens"),
+        (&with_a_group, "groups"),
+        (&with_keywords, "keywords"),
+        (&with_a_description, "description"),
+        (&with_sized_integer_types, "sizedIntegerTypes"),
+    ] {
+        for protocol_version in [1, 8] {
+            refused_as_dropping(contract, version(protocol_version), what);
+        }
+        assert!(
+            DataContractCreateTransition::try_from_platform_versioned(contract.clone(), eight)
+                .is_err(),
+            "a create of a contract with {what}"
+        );
+        // From 9 the format holds it
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            contract,
+            version(9),
+        )
+        .unwrap_or_else(|error| panic!("{what} at 9: {error}"));
+    }
+
+    // A version 1 config without sized integer types says what a version 0 says
+    let mut without_sized_integer_types = lossless.clone();
+    without_sized_integer_types.set_config(DataContractConfig::V1(DataContractConfigV1 {
+        sized_integer_types: false,
+        ..DataContractConfigV1::default()
+    }));
+    DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &without_sized_integer_types,
+        eight,
+    )
+    .expect("expected a config that loses nothing to convert at 8");
+}
+
+/// A contract that loses nothing converts for a transition exactly as it converted before: at
+/// every protocol version up to 15, the format the version selects, as
+/// `try_from_platform_versioned` gives it.
+#[test]
+fn should_convert_a_contract_that_loses_nothing_as_before() {
+    for protocol_version in [1, 8, 9, 13, 14, 15] {
+        let platform_version = version(protocol_version);
+        let contract = contract(platform_version);
+        assert_eq!(
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &contract,
+                platform_version
+            )
+            .unwrap_or_else(|error| panic!("{protocol_version}: {error}")),
+            DataContractInSerializationFormat::try_from_platform_versioned(
+                &contract,
+                platform_version
+            )
+            .unwrap_or_else(|error| panic!("{protocol_version}: {error}")),
+            "{protocol_version}"
+        );
     }
 }

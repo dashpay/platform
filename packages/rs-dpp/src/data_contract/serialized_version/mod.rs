@@ -1,9 +1,11 @@
 use super::EMPTY_KEYWORDS;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::accessors::v1::DataContractV1Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::moderation::{
     document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
 };
+use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
@@ -798,6 +800,13 @@ impl DataContractInSerializationFormat {
     ///
     /// Format version 3 is written from the schemas with the `json-conversion` feature only:
     /// without it a version that selects format version 3 refuses every contract.
+    ///
+    /// A transition is signed, so the contract it carries must be the one given. Where the
+    /// format or the config `platform_version` selects cannot hold something `contract`
+    /// declares, the conversion would drop it and the owner would sign another contract: such
+    /// a contract is refused, naming what would be lost ([`Self::ensure_carried_whole`]), as a
+    /// moderated config is where the version cannot carry it. A contract that loses nothing
+    /// converts exactly as before.
     pub fn try_from_data_contract_for_transition(
         contract: &DataContract,
         platform_version: &PlatformVersion,
@@ -807,7 +816,10 @@ impl DataContractInSerializationFormat {
             .contract_versions
             .contract_transition_serialization_version
         {
-            0 | 1 => Self::try_from_platform_versioned(contract, platform_version),
+            0 | 1 => {
+                Self::ensure_carried_whole(contract, platform_version)?;
+                Self::try_from_platform_versioned(contract, platform_version)
+            }
             #[cfg(feature = "json-conversion")]
             3 => Self::try_from_data_contract_with_definitions(contract, platform_version),
             #[cfg(not(feature = "json-conversion"))]
@@ -823,6 +835,61 @@ impl DataContractInSerializationFormat {
                 received: version,
             }),
         }
+    }
+
+    /// Refuses `contract` where the format and the config a transition built at
+    /// `platform_version` carries cannot hold everything it declares, with a
+    /// `ProtocolError::NotSupported` naming what would be lost:
+    ///
+    /// * format version 0 (`contract_serialization_version` 0, protocol versions 1 to 8) has no
+    ///   tokens, groups, keywords or description;
+    /// * config version 0 (`config.max_version` 0, the same versions) has no
+    ///   `sizedIntegerTypes`, and lowering a config to it reads every integer property as a
+    ///   64-bit integer, so a contract whose config says otherwise would be another contract.
+    ///   Lowering a version 2 config to version 1 drops only the moderation declaration,
+    ///   which [`DataContractConfig::ensure_admitted_by_platform_version`] refuses already.
+    ///
+    /// The time fields format version 0 does not hold are not refused: a node sets them itself.
+    fn ensure_carried_whole(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let contract_versions = &platform_version.dpp.contract_versions;
+        let lost = |what: &str, holder: &str| {
+            Err(ProtocolError::NotSupported(format!(
+                "a contract transition built at protocol version {} carries {holder}, which has \
+                 no {what}: the contract signed would lose its {what}",
+                platform_version.protocol_version
+            )))
+        };
+        if contract_versions
+            .contract_serialization_version
+            .default_current_version
+            == 0
+        {
+            let format = "contract format version 0";
+            if !contract.tokens().is_empty() {
+                return lost("tokens", format);
+            }
+            if !contract.groups().is_empty() {
+                return lost("groups", format);
+            }
+            if !contract.keywords().is_empty() {
+                return lost("keywords", format);
+            }
+            if contract.description().is_some() {
+                return lost("description", format);
+            }
+        }
+        if contract_versions.config.max_version == 0 && contract.config().sized_integer_types() {
+            return Err(ProtocolError::NotSupported(format!(
+                "a contract transition built at protocol version {} carries contract config \
+                 version 0, which has no `sizedIntegerTypes`: the contract signed would read \
+                 every integer property as a 64-bit integer",
+                platform_version.protocol_version
+            )));
+        }
+        Ok(())
     }
 
     /// Refuses a contract in format version 3 that `bytes`, the bytes it was decoded from, are

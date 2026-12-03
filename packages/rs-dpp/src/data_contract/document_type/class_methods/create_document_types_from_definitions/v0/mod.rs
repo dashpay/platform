@@ -5,8 +5,15 @@
 use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::try_from_definition::refusal_of_the_contract;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::try_from_definition::{
+    encoded_size, DefinitionSizeBilling,
+};
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::check_shared_definitions;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::try_from_schema::validate_schema_depth_and_account_for_size;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
@@ -16,6 +23,8 @@ use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::Identifier;
+#[cfg(feature = "validation")]
+use platform_value::Value;
 use std::collections::BTreeMap;
 
 impl DocumentType {
@@ -66,18 +75,22 @@ impl DocumentType {
             }
         }
 
-        // A contract without document types holds its `$defs` to the rules a document type
-        // would hold them to, so the update adding its first document type is never refused
-        // over a definition registration admitted. Each document type below checks them
-        // otherwise. This differs from a contract registered from schemas, whose `$defs` are
-        // not checked where it has no document type. An empty `$defs` is left unchecked, as
-        // schemas leave it: one is stored on mainnet in a contract of tokens alone, an update
-        // cannot remove it, and refusing it would refuse every update of that contract
+        // A contract without document types holds its `$defs` to what a document type would
+        // hold them to, so the update adding its first document type is never refused over a
+        // definition registration admitted. Each document type below checks them otherwise.
+        // This differs from a contract registered from schemas, whose `$defs` are not checked
+        // where it has no document type. An empty `$defs` is left unchecked, as schemas leave
+        // it: one is stored on mainnet in a contract of tokens alone, an update cannot remove
+        // it, and refusing it would refuse every update of that contract
         #[cfg(feature = "validation")]
         if full_validation && document_definitions.is_empty() {
             match definitions {
-                Some(SchemaDefinitions::V0(definitions)) if !definitions.is_empty() => {
-                    check_shared_definitions(definitions, platform_version)?
+                Some(shared @ SchemaDefinitions::V0(entries)) if !entries.is_empty() => {
+                    check_definitions_without_document_types(
+                        shared,
+                        validation_operations,
+                        platform_version,
+                    )?
                 }
                 _ => {}
             }
@@ -137,11 +150,42 @@ impl DocumentType {
     }
 }
 
-/// An error of the contract's structure as registration reports one: a consensus error where
-/// the rules of registration are compiled. Any other error is passed on as it is.
-fn refusal_of_the_contract(error: ProtocolError) -> ProtocolError {
-    match error {
-        ProtocolError::DataContractError(error) => consensus_or_protocol_data_contract_error(error),
-        error => error,
-    }
+/// Holds the `definitions` of a contract without document types to what the first document
+/// type an update adds would hold them to, in its order: the depth, `$ref` cycle and reference
+/// walk of the schema that type is checked with (its base schema, the contract's written-back
+/// `$defs` in it), then the check of the definitions as definitions. Each refusal is the one a
+/// contract with a document type gets for the same definitions.
+///
+/// Registration bills it as it bills a document type: one `DocumentTypeSchemaValidationForSize`
+/// holding the bytes the definitions encode to, recorded on a refusal as on an acceptance. The
+/// walk records the size it measures in values; that one operation is recorded with the encoded
+/// bytes instead ([`DefinitionSizeBilling`]), and definitions too deep to write back record it
+/// before they are refused.
+#[cfg(feature = "validation")]
+fn check_definitions_without_document_types(
+    definitions: &SchemaDefinitions,
+    validation_operations: &mut Vec<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let SchemaDefinitions::V0(entries) = definitions;
+    let size = encoded_size(definitions)?;
+    let schema_defs = match definitions.to_schema_defs(platform_version) {
+        Ok(schema_defs) => schema_defs,
+        Err(error) => {
+            validation_operations
+                .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
+            return Err(refusal_of_the_contract(error));
+        }
+    };
+    let root_schema = DocumentType::enrich_with_base_schema(
+        Value::Map(vec![]),
+        Some(Value::from(schema_defs)),
+        platform_version,
+    )?;
+    validate_schema_depth_and_account_for_size(
+        &root_schema,
+        &mut DefinitionSizeBilling::new(validation_operations, size),
+        platform_version,
+    )?;
+    check_shared_definitions(entries, platform_version)
 }
