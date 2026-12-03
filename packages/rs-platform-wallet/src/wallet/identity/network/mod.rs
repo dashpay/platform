@@ -76,8 +76,8 @@ mod update;
 pub(crate) use key_selection::tests::signature_refusal_of;
 pub(crate) use key_selection::usable_authentication_key;
 pub use key_selection::{
-    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-    WALLET_SIGNING_KEY_TYPES,
+    check_signing_key, usable_signing_key, SigningBoundsCheck, SigningScope,
+    PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
 mod withdrawal;
 pub(crate) use withdrawal::{

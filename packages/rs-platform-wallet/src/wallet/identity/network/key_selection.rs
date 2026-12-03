@@ -8,6 +8,7 @@ use dpp::consensus::signature::{
     PublicKeyExpiredError, PublicKeyIsDisabledError, SignatureError,
 };
 use dpp::consensus::ConsensusError;
+use dpp::contract_group::ContractGroupMember;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::TokenContractPosition;
@@ -26,6 +27,7 @@ use dpp::ProtocolError;
 
 use super::signing_key::{first_available, require_available};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The key types Platform verifies an identity signature by (Drive's
@@ -76,17 +78,38 @@ pub enum SigningScope<'a> {
     },
 }
 
+/// What a key's contract bounds say about signing in a [`SigningScope`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigningBoundsCheck {
+    /// The scope lies inside the bounds.
+    Allowed,
+    /// The scope lies outside the bounds.
+    Denied,
+    /// The key is bound to group `contract_group_id`. The scope lies inside it when
+    /// `contract_id` is a whole-contract member of the group, or holds every one of `members`
+    /// in it: only Platform can answer that. A create names its own document type and every
+    /// type it consumes.
+    RequiresContractGroupMemberships {
+        /// The group the key's bounds name.
+        contract_group_id: Identifier,
+        /// The contract whose memberships decide.
+        contract_id: Identifier,
+        /// The memberships needed when the contract is not a whole-contract member.
+        members: Vec<ContractGroupMember>,
+    },
+}
+
 impl SigningScope<'_> {
     /// What `key`'s contract bounds say about signing in this scope: `Allowed`, `Denied`, or
-    /// `RequiresContractGroupMembership` for a group-bound key, which only Platform can answer.
+    /// `RequiresContractGroupMemberships` for a group-bound key, which only Platform can answer.
     /// Bounds limit only AUTHENTICATION keys, as in consensus, and a contract-bound
     /// AUTHENTICATION key is `Denied` outside a batch ([`IdentityPublicKey::can_sign_non_batch`]).
-    pub fn bounds_check(&self, key: &IdentityPublicKey) -> BatchedTransitionBoundsCheck {
+    pub fn bounds_check(&self, key: &IdentityPublicKey) -> SigningBoundsCheck {
         let (contract_id, bounds_scope) = match *self {
             SigningScope::NonBatch if key.can_sign_non_batch() => {
-                return BatchedTransitionBoundsCheck::Allowed
+                return SigningBoundsCheck::Allowed
             }
-            SigningScope::NonBatch => return BatchedTransitionBoundsCheck::Denied,
+            SigningScope::NonBatch => return SigningBoundsCheck::Denied,
             SigningScope::DocumentType {
                 contract_id,
                 document_type_name,
@@ -108,28 +131,43 @@ impl SigningScope<'_> {
             .contract_bounds()
             .filter(|_| key.purpose() == Purpose::AUTHENTICATION)
         else {
-            return BatchedTransitionBoundsCheck::Allowed;
+            return SigningBoundsCheck::Allowed;
         };
-        let check = bounds.check_scope(contract_id, bounds_scope);
-        let SigningScope::DocumentCreate { ref document_type } = *self else {
-            return check;
-        };
-        if check != BatchedTransitionBoundsCheck::Allowed {
-            return check;
-        }
         // Drive's batch structure validation: a create deletes the documents it consumes with
         // the key that signs it, so the bounds must allow each consumed type too.
-        let covers_consumed = document_type
-            .consumable_document_type_names()
-            .into_iter()
-            .all(|consumed| {
-                bounds.check_scope(contract_id, ContractBoundsScope::DocumentType(consumed))
-                    == BatchedTransitionBoundsCheck::Allowed
-            });
-        if covers_consumed {
+        let consumed = match *self {
+            SigningScope::DocumentCreate { ref document_type } => {
+                document_type.consumable_document_type_names()
+            }
+            _ => BTreeSet::new(),
+        };
+        match bounds.check_scope(contract_id, bounds_scope) {
             BatchedTransitionBoundsCheck::Allowed
-        } else {
-            BatchedTransitionBoundsCheck::Denied
+                if consumed.iter().all(|&consumed| {
+                    bounds.check_scope(contract_id, ContractBoundsScope::DocumentType(consumed))
+                        == BatchedTransitionBoundsCheck::Allowed
+                }) =>
+            {
+                SigningBoundsCheck::Allowed
+            }
+            BatchedTransitionBoundsCheck::Allowed | BatchedTransitionBoundsCheck::Denied => {
+                SigningBoundsCheck::Denied
+            }
+            BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id,
+                contract_id,
+                member,
+            } => {
+                SigningBoundsCheck::RequiresContractGroupMemberships {
+                    contract_group_id,
+                    contract_id,
+                    members: std::iter::once(member)
+                        .chain(consumed.into_iter().map(|consumed| {
+                            ContractGroupMember::DocumentType(consumed.to_string())
+                        }))
+                        .collect(),
+                }
+            }
         }
     }
 }
@@ -188,7 +226,7 @@ fn usable_signing_key_at<'a>(
     let qualifies = |key: &IdentityPublicKey| {
         check_signing_key_eligibility(key, &[purpose], security_levels, key_types, scope).is_ok()
             && !expired_or_unknown(key, now)
-            && scope.bounds_check(key) == BatchedTransitionBoundsCheck::Allowed
+            && scope.bounds_check(key) == SigningBoundsCheck::Allowed
     };
     let mut candidates: Vec<&IdentityPublicKey> = identity
         .public_keys()
@@ -298,16 +336,16 @@ pub(super) fn check_signing_key_eligibility(
         ));
     }
     match scope.bounds_check(key) {
-        BatchedTransitionBoundsCheck::Allowed
-        | BatchedTransitionBoundsCheck::RequiresContractGroupMembership { .. } => {}
-        BatchedTransitionBoundsCheck::Denied if scope == SigningScope::NonBatch => {
+        SigningBoundsCheck::Allowed
+        | SigningBoundsCheck::RequiresContractGroupMemberships { .. } => {}
+        SigningBoundsCheck::Denied if scope == SigningScope::NonBatch => {
             return Err(signature_refusal(
                 SignatureError::ContractBoundedKeyNonBatchError(
                     ContractBoundedKeyNonBatchError::new(key.id()),
                 ),
             ));
         }
-        BatchedTransitionBoundsCheck::Denied => {
+        SigningBoundsCheck::Denied => {
             return Err(signature_refusal(
                 SignatureError::ContractBoundedKeyOutOfBoundsError(
                     ContractBoundedKeyOutOfBoundsError::new(key.id()),
@@ -1105,7 +1143,7 @@ pub(super) mod tests {
 
     #[test]
     fn should_report_the_bounds_verdict_for_each_scope() {
-        use BatchedTransitionBoundsCheck::{Allowed, Denied, RequiresContractGroupMembership};
+        use SigningBoundsCheck::{Allowed, Denied, RequiresContractGroupMemberships};
         let contract = Identifier::from(CONTRACT);
         let group_id = Identifier::from(OTHER_CONTRACT);
         let group_bound = bound_key(
@@ -1133,11 +1171,11 @@ pub(super) mod tests {
         );
         assert!(matches!(
             document_scope().bounds_check(&group_bound),
-            RequiresContractGroupMembership { contract_group_id, .. } if contract_group_id == group_id
+            RequiresContractGroupMemberships { contract_group_id, .. } if contract_group_id == group_id
         ));
         assert!(matches!(
             whole_contract().bounds_check(&group_bound),
-            RequiresContractGroupMembership { contract_id, .. } if contract_id == contract
+            RequiresContractGroupMemberships { contract_id, .. } if contract_id == contract
         ));
     }
 
@@ -1163,9 +1201,9 @@ pub(super) mod tests {
                 let mut key = bound_key(1, SecurityLevel::HIGH, contract_bounds.clone());
                 key.set_purpose(purpose);
                 let expected = if key.can_sign_non_batch() {
-                    BatchedTransitionBoundsCheck::Allowed
+                    SigningBoundsCheck::Allowed
                 } else {
-                    BatchedTransitionBoundsCheck::Denied
+                    SigningBoundsCheck::Denied
                 };
                 assert_eq!(
                     SigningScope::NonBatch.bounds_check(&key),
@@ -1237,11 +1275,11 @@ pub(super) mod tests {
         assert!(
             matches!(
                 token.bounds_check(&group_bound),
-                BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                SigningBoundsCheck::RequiresContractGroupMemberships {
                     contract_id: member_contract,
-                    member: ContractGroupMember::Token(3),
+                    ref members,
                     ..
-                } if member_contract == contract_id
+                } if member_contract == contract_id && members == &[ContractGroupMember::Token(3)]
             ),
             "{:?}",
             token.bounds_check(&group_bound)
@@ -1251,10 +1289,7 @@ pub(super) mod tests {
             SecurityLevel::CRITICAL,
             Some(ContractBounds::SingleContract { id: contract_id }),
         );
-        assert_eq!(
-            token.bounds_check(&bound_here),
-            BatchedTransitionBoundsCheck::Allowed
-        );
+        assert_eq!(token.bounds_check(&bound_here), SigningBoundsCheck::Allowed);
         let bound_to_a_document_type = bound_key(
             3,
             SecurityLevel::CRITICAL,
@@ -1265,7 +1300,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             token.bounds_check(&bound_to_a_document_type),
-            BatchedTransitionBoundsCheck::Denied
+            SigningBoundsCheck::Denied
         );
     }
 
@@ -1408,7 +1443,7 @@ pub(super) mod tests {
 
         assert_eq!(
             scope.bounds_check(&bound_to_domain),
-            BatchedTransitionBoundsCheck::Denied
+            SigningBoundsCheck::Denied
         );
         assert!(matches!(
             signature_error(check(&bound_to_domain, scope)),
@@ -1416,7 +1451,7 @@ pub(super) mod tests {
         ));
         assert_eq!(
             scope.bounds_check(&bound_to_dpns),
-            BatchedTransitionBoundsCheck::Allowed
+            SigningBoundsCheck::Allowed
         );
         check(&bound_to_dpns, scope).expect("a key bound to the whole contract signs the create");
         let picked = usable_signing_key(
@@ -1434,5 +1469,58 @@ pub(super) mod tests {
             Some(2),
             "the key bound to the created type only is skipped"
         );
+    }
+
+    #[test]
+    fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_type() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+        use dpp::version::PlatformVersion;
+
+        let dpns = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+            .expect("bundled DPNS contract");
+        let domain = dpns.document_type_for_name("domain").expect("domain");
+        let group_id = Identifier::from(OTHER_CONTRACT);
+        let group_bound = bound_key(
+            1,
+            SecurityLevel::HIGH,
+            Some(ContractBounds::ContractGroup { id: group_id }),
+        );
+        let verdict = SigningScope::DocumentCreate {
+            document_type: domain,
+        }
+        .bounds_check(&group_bound);
+        // Resolve the verdict as its docs say, against the memberships DPNS holds in the group.
+        let resolves = |held: &[ContractGroupMember]| {
+            let holds = |member: &ContractGroupMember| {
+                held.contains(member) || held.contains(&ContractGroupMember::Contract)
+            };
+            match &verdict {
+                SigningBoundsCheck::RequiresContractGroupMemberships {
+                    contract_group_id,
+                    contract_id,
+                    members,
+                } => {
+                    assert_eq!(*contract_group_id, group_id);
+                    assert_eq!(*contract_id, dpns.id());
+                    members.iter().all(holds)
+                }
+                other => panic!("a group-bound key needs a membership: {other:?}"),
+            }
+        };
+        let domain_type = ContractGroupMember::DocumentType("domain".to_string());
+        let preorder_type = ContractGroupMember::DocumentType("preorder".to_string());
+
+        // Drive also checks the consumed `preorder` type, so `domain` alone is out of bounds.
+        assert!(!resolves(std::slice::from_ref(&domain_type)), "{verdict:?}");
+        assert!(resolves(&[domain_type, preorder_type]), "{verdict:?}");
+        assert!(resolves(&[ContractGroupMember::Contract]), "{verdict:?}");
+        check(
+            &group_bound,
+            SigningScope::DocumentCreate {
+                document_type: domain,
+            },
+        )
+        .expect("only Platform can read the group's memberships");
     }
 }

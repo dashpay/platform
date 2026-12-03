@@ -95,8 +95,9 @@ pub use wallet::identity::network::{
     IdentityKeyLimitsUpdatePreview, IdentityModerationOffer, ModeratorsPotTeam,
     OpenedPrivateDocument, PaymentStarted, PreparedDashPayPayment, PrivateContactReadiness,
     PrivateContactSyncReport, PrivateDocumentCursor, PrivateDocumentDirection,
-    PrivateDocumentKeyPaths, PrivateDocumentRead, SeedBindingVerification, SigningScope,
-    IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
+    PrivateDocumentKeyPaths, PrivateDocumentRead, SeedBindingVerification, SigningBoundsCheck,
+    SigningScope, IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES,
+    WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
