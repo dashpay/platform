@@ -10,12 +10,14 @@ impl DataContract {
     /// ([`DataContract::validate_update_from_definitions`]), with no JSON schema written.
     ///
     /// From protocol version 16 the contract an update carries is built from definitions, and
-    /// a contract is stored as definitions, so both are held as definitions for every contract
-    /// stored from that version on.
+    /// a contract held as definitions is stored as them, so both are held as definitions for
+    /// every contract registered or updated from that version on.
     ///
-    /// A contract stored before protocol version 16 is read back holding JSON schemas, and its
-    /// update is judged by generation 2, as it was: against the schemas the definitions of the
-    /// contract the update carries write back to, which are written here. Generation 2 also
+    /// A contract stored before protocol version 16 is read back holding JSON schemas, and is
+    /// stored with them again by whatever stores it without an update (a token configuration
+    /// update). Its update is judged by generation 2, as it was: against the schemas the
+    /// definitions of the contract the update carries write back to, which are written here.
+    /// Generation 2 also
     /// refuses an update of a stored schema that names a key twice, which only a stored
     /// schema can do. This case ends when the contracts stored before protocol version 16
     /// are rewritten as definitions, at which point generation 2 is no longer reached from
@@ -38,7 +40,31 @@ impl DataContract {
                 block_info,
                 platform_version,
             ),
-            _ => self.validate_update_v2(new_data_contract, block_info, platform_version),
+            // A node never holds the two this way: the contract an update carries is built
+            // from definitions. A client does, checking a contract it built from JSON against
+            // one it fetched before it sends the update. The transition it then builds carries
+            // the definitions its schemas read as, so the check judges those, as the node
+            // will. A schema that reads as no definition is one no transition carries, and is
+            // left to generation 2 for a verdict on the schemas
+            (Some(definitions), None) => {
+                let carried = new_data_contract.holding_definitions(platform_version);
+                match carried
+                    .as_ref()
+                    .and_then(|carried| Some((carried, carried.held_definitions()?)))
+                {
+                    Some((carried, new_definitions)) => self.validate_update_from_definitions(
+                        definitions,
+                        carried,
+                        new_definitions,
+                        block_info,
+                        platform_version,
+                    ),
+                    None => {
+                        self.validate_update_v2(new_data_contract, block_info, platform_version)
+                    }
+                }
+            }
+            (None, _) => self.validate_update_v2(new_data_contract, block_info, platform_version),
         }
     }
 }

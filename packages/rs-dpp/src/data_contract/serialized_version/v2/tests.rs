@@ -13,8 +13,9 @@ use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
 use platform_version::TryIntoPlatformVersioned;
 
 /// Protocol version 15, the one that stores a contract in format version 2: the format is
-/// frozen, and its tests pinned to the version that writes it. Later versions store typed
-/// definitions (format version 4) and still read this one.
+/// frozen, and its tests pinned to the version that selects it. Later versions store a
+/// contract held as typed definitions as them (format version 4), keep this format for a
+/// contract held as schemas, and read both.
 fn storing_version() -> &'static PlatformVersion {
     PlatformVersion::get(15).expect("expected protocol version 15")
 }
@@ -79,10 +80,18 @@ fn should_read_the_stored_form_back_at_every_protocol_version_of_its_structure()
 
 /// Each protocol version stores a contract in the format its table selects
 /// (`contract_storage_serialization_version`); in format version 0 or 1 the stored bytes are
-/// the bytes every other serialization gives at that version.
+/// the bytes every other serialization gives at that version. Where the table selects format
+/// version 4 (from protocol version 16) the contract is stored in the form it is held in: the
+/// fixture, built from schemas, in format version 2 with the bytes protocol version 15 stores,
+/// and the same contract held as definitions in format version 4.
 #[test]
 fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
     let contract = fixture_contract();
+    assert!(!contract.is_held_as_definitions());
+    let stored_at_15 = contract
+        .serialize_to_storage_bytes(storing_version())
+        .expect("expected the contract to store");
+    let mut versions_storing_definitions = 0;
     for platform_version in PLATFORM_VERSIONS {
         // A version whose serialization refuses the fixture's configuration stores nothing
         let Ok(serialized) = contract.serialize_to_bytes_with_platform_version(platform_version)
@@ -97,6 +106,26 @@ fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
             .contract_versions
             .contract_storage_serialization_version;
         let protocol_version = platform_version.protocol_version;
+        if selected == 4 {
+            assert_eq!(
+                stored, stored_at_15,
+                "protocol version {protocol_version} stores a contract held as schemas as \
+                 protocol version 15 does"
+            );
+            let held_as_definitions = contract
+                .holding_definitions(platform_version)
+                .expect("expected the fixture's schemas to read as definitions");
+            assert!(held_as_definitions.is_held_as_definitions());
+            let stored_definitions = held_as_definitions
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected the contract held as definitions to store");
+            assert_eq!(
+                stored_definitions[0], 4,
+                "protocol version {protocol_version}"
+            );
+            versions_storing_definitions += 1;
+            continue;
+        }
         // The format's variant index, a single byte below 251
         assert_eq!(
             u16::from(stored[0]),
@@ -107,6 +136,10 @@ fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
             assert_eq!(stored, serialized, "protocol version {protocol_version}");
         }
     }
+    assert!(
+        versions_storing_definitions > 0,
+        "the latest version stores definitions"
+    );
 }
 
 #[test]

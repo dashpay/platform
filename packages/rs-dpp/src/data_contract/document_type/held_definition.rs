@@ -1,8 +1,9 @@
 //! What a document type built from its typed definition holds of its declaration, and a
 //! contract built from definitions of its `$defs`: the definition, and no JSON schema.
 //!
-//! From protocol version 16 a contract is registered from typed definitions and stored as
-//! them (contract format version 4). The document types of such a contract hold their
+//! From protocol version 16 a contract is registered from typed definitions, held as them,
+//! and stored as them (contract format version 4). The document types of such a contract hold
+//! their
 //! [`DocumentTypeDefinition`] and the contract its [`SchemaDefinitions`]; the node reads both
 //! and never the schema they write back to. A client can still ask for the schema
 //! (`DocumentTypeV0Getters::schema`, `DataContractSchemaMethodsV0::schema_defs`): it is
@@ -27,7 +28,6 @@ use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use crate::data_contract::DefinitionName;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
-#[cfg(feature = "json-conversion")]
 use serde::Serialize;
 #[cfg(test)]
 use std::cell::Cell;
@@ -59,17 +59,14 @@ fn record_write_back() {
 /// definition writes unless it nests deeper than one decodes, which no held definition does:
 /// each was decoded, read from a schema, or written back once when its document type was
 /// built.
-#[cfg(feature = "json-conversion")]
+///
+/// Written in every build of this crate, whatever its features: a contract read back from
+/// state stored as definitions answers a caller that asks for a schema with the same schema
+/// in each of them, and never with an empty one.
 fn written_back<T: Serialize>(declared: &T) -> Value {
     serde_json::to_value(declared)
         .map(Value::from)
         .unwrap_or(Value::Null)
-}
-
-/// Without `json-conversion` this crate writes no schema: a held definition gives none.
-#[cfg(not(feature = "json-conversion"))]
-fn written_back<T>(_declared: &T) -> Value {
-    Value::Null
 }
 
 /// The definition a document type was built from, with the schema it writes back to once

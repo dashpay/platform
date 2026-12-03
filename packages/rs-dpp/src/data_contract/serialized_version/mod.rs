@@ -1178,11 +1178,21 @@ impl DataContractInSerializationFormat {
     /// `contract` in the format a node stores it in at `platform_version`
     /// (`contract_storage_serialization_version`): format version 0 or 1 as
     /// [`Self::try_from_platform_versioned`] gives it through protocol version 14, format
-    /// version 2, the schemas with the compiled document types, at protocol version 15, or
-    /// format version 4, the typed definitions with the compiled document types, from protocol
-    /// version 16. Format version 4 holds no schema: a contract held as schemas has each read
-    /// as a definition, and one that does not read is refused with the error of its reading,
-    /// never stored in another format.
+    /// version 2, the schemas with the compiled document types, at protocol version 15, and
+    /// from protocol version 16 the format of the form the contract is held in.
+    ///
+    /// From protocol version 16 a contract held as typed definitions, one registered or updated
+    /// from that version, is stored as them: format version 4, the definitions with the
+    /// compiled document types, and no schema. A contract held as JSON schemas, one read back
+    /// from a contract stored before protocol version 16 or a system contract built from its
+    /// JSON, is stored as protocol version 15 stores it, in format version 2. A contract with no
+    /// document type and no `$defs` holds no schema, so it is held as definitions, none, and
+    /// stored in format version 4 wherever it was read from. Nothing here reads a schema as a
+    /// definition. A schema registered under earlier rules may read as
+    /// none, or as a definition the typed readers do not read as the schema readers read the
+    /// schema (a `$ref` to a place inside a definition), so turning the contracts stored
+    /// before protocol version 16 into definitions belongs to the migration that rewrites
+    /// them, held to the rules it sets, and not to whatever stores one of them again.
     pub fn try_from_data_contract_for_storage(
         contract: &DataContract,
         platform_version: &PlatformVersion,
@@ -1210,7 +1220,14 @@ impl DataContractInSerializationFormat {
                 platform_version,
             )?
             .into()),
-            4 => Ok(DataContractInSerializationFormatV4::try_from_data_contract(
+            4 if contract.is_held_as_definitions() => {
+                Ok(DataContractInSerializationFormatV4::try_from_data_contract(
+                    contract,
+                    platform_version,
+                )?
+                .into())
+            }
+            4 => Ok(DataContractInSerializationFormatV2::try_from_data_contract(
                 contract,
                 platform_version,
             )?

@@ -1,0 +1,173 @@
+//! Generation 3 of the document type update check: the typed rules for two types held as
+//! definitions, and generation 2 for every other pair.
+
+use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::serialized_version::test_storage::contract_of_schemas;
+use crate::data_contract::DataContract;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::ProtocolError;
+use platform_version::version::PlatformVersion;
+use serde_json::{json, Value as JsonValue};
+
+/// The version the updated contract has.
+const NEW_CONTRACT_VERSION: u32 = 2;
+
+/// A document type of a text of at most `max_length` and, with `with_tag`, a second property.
+fn note(max_length: u32, with_tag: bool) -> JsonValue {
+    let mut note = json!({
+        "type": "object",
+        "properties": {
+            "text": { "type": "string", "maxLength": max_length, "position": 0 },
+        },
+        "required": ["text"],
+        "additionalProperties": false,
+    });
+    if with_tag {
+        note["properties"]["tag"] = json!({ "type": "string", "maxLength": 8, "position": 1 });
+    }
+    note
+}
+
+/// A contract of the one document type `note`, at `version`, held as schemas.
+fn held_as_schemas(note: JsonValue, version: u32) -> DataContract {
+    contract_of_schemas(61, version, json!({ "note": note }), None, true)
+        .expect("expected the contract to build from its schema")
+}
+
+/// The same contract held as the definition its schema reads as.
+fn held_as_definitions(note: JsonValue, version: u32) -> DataContract {
+    let contract = held_as_schemas(note, version)
+        .holding_definitions(PlatformVersion::latest())
+        .expect("expected the schema to read as a definition");
+    assert!(contract.is_held_as_definitions());
+    contract
+}
+
+/// A result of the check as it prints, to compare two of them.
+fn shown(result: Result<SimpleConsensusValidationResult, ProtocolError>) -> String {
+    format!("{result:?}")
+}
+
+fn is_accepted(result: &Result<SimpleConsensusValidationResult, ProtocolError>) -> bool {
+    result.as_ref().is_ok_and(|result| result.is_valid())
+}
+
+fn is_refused(result: &Result<SimpleConsensusValidationResult, ProtocolError>) -> bool {
+    result.as_ref().is_ok_and(|result| !result.is_valid())
+}
+
+/// The updates tried: one that adds an optional property, which is admitted, and one that
+/// lowers a `maxLength`, which is refused.
+fn updates() -> [(&'static str, JsonValue, bool); 2] {
+    [
+        ("an optional property added", note(100, true), true),
+        ("a maxLength lowered", note(99, false), false),
+    ]
+}
+
+#[test]
+fn should_select_generation_3_at_the_latest_protocol_version() {
+    assert_eq!(
+        PlatformVersion::latest()
+            .dpp
+            .validation
+            .document_type
+            .validate_update,
+        3
+    );
+    assert_eq!(
+        PlatformVersion::get(15)
+            .expect("expected protocol version 15")
+            .dpp
+            .validation
+            .document_type
+            .validate_update,
+        2
+    );
+}
+
+/// Two document types held as definitions are judged by the typed rules: the check gives what
+/// `validate_update_from_definitions` gives for them, an admitted update and a refused one.
+#[test]
+fn should_judge_two_document_types_held_as_definitions_by_the_typed_rules() {
+    let platform_version = PlatformVersion::latest();
+    let old_contract = held_as_definitions(note(100, false), 1);
+    let old = old_contract.document_types()["note"].as_ref();
+    let old_definition = old.definition().expect("expected a held definition");
+    for (case, new_note, admitted) in updates() {
+        let new_contract = held_as_definitions(new_note, NEW_CONTRACT_VERSION);
+        let new = new_contract.document_types()["note"].as_ref();
+        let new_definition = new.definition().expect("expected a held definition");
+
+        let result = old.validate_update(new, NEW_CONTRACT_VERSION, platform_version);
+        assert_eq!(is_accepted(&result), admitted, "{case}: {result:?}");
+        assert_eq!(is_refused(&result), !admitted, "{case}: {result:?}");
+        assert_eq!(
+            shown(result),
+            shown(old.validate_update_from_definitions(
+                old_definition,
+                new,
+                new_definition,
+                NEW_CONTRACT_VERSION,
+            )),
+            "{case}"
+        );
+        // Judged from the definitions, with no schema written back
+        assert!(!old_contract.has_written_back_schema(), "{case}");
+        assert!(!new_contract.has_written_back_schema(), "{case}");
+    }
+}
+
+/// A document type held as a schema, of a contract stored before protocol version 16, against
+/// one held as a definition, and the other way round, and two held as schemas, are judged by
+/// generation 2: the check gives its result, for an admitted update and a refused one.
+#[test]
+fn should_judge_a_document_type_held_as_a_schema_by_generation_2() {
+    let platform_version = PlatformVersion::latest();
+    type Held = fn(JsonValue, u32) -> DataContract;
+    for (forms, old_held, new_held) in [
+        (
+            "a schema against a definition",
+            held_as_schemas as Held,
+            held_as_definitions as Held,
+        ),
+        (
+            "a definition against a schema",
+            held_as_definitions as Held,
+            held_as_schemas as Held,
+        ),
+        (
+            "a schema against a schema",
+            held_as_schemas as Held,
+            held_as_schemas as Held,
+        ),
+    ] {
+        let old_contract = old_held(note(100, false), 1);
+        let old = old_contract.document_types()["note"].as_ref();
+        for (case, new_note, admitted) in updates() {
+            let new_contract = new_held(new_note, NEW_CONTRACT_VERSION);
+            let new = new_contract.document_types()["note"].as_ref();
+            assert!(
+                old.definition().is_none() || new.definition().is_none(),
+                "{forms}"
+            );
+
+            let result = old.validate_update(new, NEW_CONTRACT_VERSION, platform_version);
+            assert_eq!(
+                is_accepted(&result),
+                admitted,
+                "{forms}, {case}: {result:?}"
+            );
+            assert_eq!(
+                is_refused(&result),
+                !admitted,
+                "{forms}, {case}: {result:?}"
+            );
+            assert_eq!(
+                shown(result),
+                shown(old.validate_update_v2(new, NEW_CONTRACT_VERSION, platform_version)),
+                "{forms}, {case}"
+            );
+        }
+    }
+}

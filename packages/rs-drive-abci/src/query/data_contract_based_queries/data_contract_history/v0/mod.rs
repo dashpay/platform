@@ -400,9 +400,7 @@ mod tests {
             version,
         )
         .expect("To decode data contract");
-        // The node stores the contract as its typed definitions and answers with the schemas
-        // they write back to: the contract applied, its schemas written another way
-        assert!(first_data_contract_update.declares_the_same_as(&original_data_contract, version));
+        assert_eq!(first_data_contract_update, original_data_contract);
 
         assert_eq!(second_entry.date, 2000);
 
@@ -485,9 +483,7 @@ mod tests {
             .remove(&2000)
             .expect("second entry to exist");
 
-        // The proved revision holds its typed definitions: the contract applied, held in
-        // another form
-        assert!(first_data_contract_update.declares_the_same_as(&original_data_contract, version));
+        assert_eq!(first_data_contract_update, original_data_contract);
 
         let updated_doc = second_data_contract_update
             .document_type_for_name("niceDocument")

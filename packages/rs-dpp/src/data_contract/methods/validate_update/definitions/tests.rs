@@ -51,6 +51,7 @@ use crate::data_contract::methods::validate_update::DataContractUpdateValidation
 use crate::data_contract::serialized_version::test_storage::{
     loaded_from_storage, schema_storage_bytes,
 };
+use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
@@ -59,7 +60,7 @@ use crate::system_data_contracts::{load_system_data_contract, SystemDataContract
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
-use platform_value::Identifier;
+use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -2889,4 +2890,396 @@ fn should_compare_the_required_list_written_beside_a_ref() {
         ),
         "{grown:?}"
     );
+}
+
+// ---- an `enum` reordered ----
+
+/// The update of a contract of the one document type `note`, `old`, to `new`, judged by
+/// generation 2 and by the typed check: the two verdicts, which must not differ (the same
+/// verdict, and where a comparison of what the contracts are written as refuses, an error of
+/// the same kind). `None` for an update that does not register, which neither check judges.
+fn judged_alike(case: &str, old: &JsonValue, new: &JsonValue) -> Option<Verdict> {
+    let format = |note: &JsonValue| {
+        written_format(&WrittenContract {
+            name: "case",
+            config: Config::Plain,
+            types: json!({ "note": note }),
+            defs: None,
+        })
+    };
+    let pair = Pair {
+        label: case.to_string(),
+        old: Arc::new(
+            try_built(&format(old), false)
+                .unwrap_or_else(|error| panic!("{case}: the stored contract builds: {error}")),
+        ),
+        new: Arc::new(built(&next_version(&format(new)), true)?),
+    };
+    let (oracle, oracle_kinds) = pair.oracle();
+    let before = write_backs();
+    let (typed, typed_kinds) = pair.typed();
+    assert_eq!(write_backs(), before, "{case}: a schema was written back");
+    assert!(!matches!(oracle, Verdict::Failed(_)), "{case}: {oracle:?}");
+    if let Some(difference) = difference(&oracle, &oracle_kinds, &typed, &typed_kinds) {
+        panic!("{case}: {difference}");
+    }
+    Some(typed)
+}
+
+/// An `enum` of 2,000 distinct short texts reordered whole asks, for each of its members,
+/// whether the old list held it. The typed check writes the old members once and looks each
+/// new one up, and judges a reversed list, a rotated one, and each with a member the old list
+/// did not hold, exactly as generation 2 judges them.
+#[test]
+fn should_judge_a_long_enum_reordered_as_generation_2_does() {
+    const MEMBERS: usize = 2_000;
+    let members: Vec<String> = (0..MEMBERS).map(|member| format!("m{member:04}")).collect();
+    let choice = |members: &[String]| {
+        of_property(json!({ "type": "string", "enum": members, "maxLength": 5 }))
+    };
+    let old = choice(&members);
+
+    let reversed: Vec<String> = members.iter().rev().cloned().collect();
+    let mut rotated = members.clone();
+    rotated.rotate_left(MEMBERS / 3);
+    let mut reversed_with_a_new_member = reversed.clone();
+    reversed_with_a_new_member[MEMBERS / 2] = "fresh".to_string();
+    let mut rotated_with_a_new_member = rotated.clone();
+    rotated_with_a_new_member[MEMBERS - 1] = "fresh".to_string();
+    let mut rotated_and_grown = rotated.clone();
+    rotated_and_grown.push("fresh".to_string());
+    // Shorter: the members behind the new length are removed
+    let rotated_and_shortened = rotated[..MEMBERS - 1].to_vec();
+
+    for (case, new, admitted) in [
+        ("the same list", &members, true),
+        ("reversed", &reversed, true),
+        ("rotated", &rotated, true),
+        (
+            "reversed, with a member the list did not hold",
+            &reversed_with_a_new_member,
+            false,
+        ),
+        (
+            "rotated, with a member the list did not hold",
+            &rotated_with_a_new_member,
+            false,
+        ),
+        (
+            "rotated, with a member added at the end",
+            &rotated_and_grown,
+            true,
+        ),
+        (
+            "rotated, with its last member removed",
+            &rotated_and_shortened,
+            false,
+        ),
+    ] {
+        let verdict = judged_alike(case, &old, &choice(new))
+            .unwrap_or_else(|| panic!("{case}: the update does not register"));
+        assert_eq!(
+            matches!(verdict, Verdict::Accepted),
+            admitted,
+            "{case}: {verdict:?}"
+        );
+    }
+}
+
+/// Every order of `members`.
+fn orders(members: &[JsonValue]) -> Vec<Vec<JsonValue>> {
+    if members.len() <= 1 {
+        return vec![members.to_vec()];
+    }
+    let mut found = Vec::new();
+    for first in 0..members.len() {
+        let mut rest = members.to_vec();
+        let member = rest.remove(first);
+        for mut order in orders(&rest) {
+            order.insert(0, member.clone());
+            found.push(order);
+        }
+    }
+    found
+}
+
+/// An `enum` that mixes texts, integers, lists and maps keeps generation 2's verdict in every
+/// order it is written in, and with a member replaced by a value of each kind the list did
+/// not hold: a text is looked up among the old texts, and a member of another kind is
+/// compared with the old members of other kinds as it is written. A list at the place of
+/// another list, or a map at the place of another map, is a change of that member whatever
+/// the list held, so some orders are refused.
+#[test]
+fn should_judge_an_enum_of_mixed_kinds_reordered_as_generation_2_does() {
+    let members = vec![
+        json!("a"),
+        json!("1"),
+        json!(1),
+        json!(["a", 1]),
+        json!(["b", 2]),
+        json!({ "a": 1 }),
+        json!({ "b": 2 }),
+    ];
+    let choice = |members: &[JsonValue]| {
+        of_property(json!({ "type": "string", "enum": members, "maxLength": 5 }))
+    };
+    let old = choice(&members);
+
+    // Every order of the list registers, and is judged
+    let (mut admitted, mut refused) = (0, 0);
+    let all_orders = orders(&members);
+    assert_eq!(all_orders.len(), 5_040);
+    for order in &all_orders {
+        let case = format!("ordered {}", JsonValue::from(order.clone()));
+        match judged_alike(&case, &old, &choice(order)) {
+            Some(Verdict::Accepted) => admitted += 1,
+            Some(_) => refused += 1,
+            None => panic!("{case}: the update does not register"),
+        }
+    }
+    println!("of every order: {admitted} admitted, {refused} refused");
+    assert!(admitted >= 100 && refused >= 100, "{admitted} {refused}");
+
+    // A member replaced, at each place, by a value the list did not hold, of each kind, and
+    // by ones that differ from a member only in how they are written. An update whose list
+    // then holds a member twice (`1.0` beside `1`) does not register, and is not judged
+    let (mut admitted, mut refused, mut unregistered) = (0, 0, 0);
+    for replacement in [
+        json!("b"),
+        json!("2"),
+        json!(2),
+        json!(1.0),
+        json!(["a", 2]),
+        json!([1, "a"]),
+        json!(["a", 1, 1]),
+        json!({ "a": 2 }),
+        json!({ "b": 1 }),
+        json!({ "a": 1, "b": 1 }),
+        json!(true),
+        json!(null),
+    ] {
+        for place in 0..members.len() {
+            let mut replaced = members.clone();
+            replaced[place] = replacement.clone();
+            let mut reversed = replaced.clone();
+            // Reversed, the replacement meets another member's place
+            reversed.reverse();
+            for (order, new) in [("in place", replaced), ("reversed", reversed)] {
+                match judged_alike(
+                    &format!("{replacement} at {place}, {order}"),
+                    &old,
+                    &choice(&new),
+                ) {
+                    Some(Verdict::Accepted) => admitted += 1,
+                    Some(_) => refused += 1,
+                    None => unregistered += 1,
+                }
+            }
+        }
+    }
+    println!(
+        "with a member replaced: {admitted} admitted, {refused} refused, {unregistered} not \
+         registered"
+    );
+    assert!(refused >= 100, "{refused}");
+    assert!(unregistered <= 14, "{unregistered}");
+}
+
+// ---- a stored contract held as definitions, and an update built from schemas ----
+
+/// The contract `format` writes, with the document types `types` and the `$defs` `defs` built
+/// from their JSON schemas and not from its definitions: as a client builds the contract it
+/// proposes from JSON (`full_validation` on), or as it is read without validation (off). It
+/// holds its schemas.
+fn built_from_schemas(
+    format: &DataContractInSerializationFormatV3,
+    types: &JsonValue,
+    defs: Option<&JsonValue>,
+    full_validation: bool,
+) -> Result<DataContract, ProtocolError> {
+    let format = DataContractInSerializationFormatV1 {
+        id: format.id,
+        config: format.config.clone(),
+        version: format.version,
+        owner_id: format.owner_id,
+        schema_defs: defs
+            .map(|defs| Value::from(defs.clone()).into_btree_string_map())
+            .transpose()?,
+        document_schemas: Value::from(types.clone()).into_btree_string_map()?,
+        created_at: format.created_at,
+        updated_at: format.updated_at,
+        created_at_block_height: format.created_at_block_height,
+        updated_at_block_height: format.updated_at_block_height,
+        created_at_epoch: format.created_at_epoch,
+        updated_at_epoch: format.updated_at_epoch,
+        groups: format.groups.clone(),
+        tokens: format.tokens.clone(),
+        keywords: format.keywords.clone(),
+        description: format.description.clone(),
+    };
+    DataContract::try_from_platform_versioned(
+        format.into(),
+        full_validation,
+        &mut vec![],
+        PlatformVersion::latest(),
+    )
+}
+
+/// A `note` with a text of at most `max_length`, indexed in `direction`, and, with `with_tag`,
+/// a second property.
+fn indexed_note(max_length: u32, direction: &str, with_tag: bool) -> JsonValue {
+    let mut note = json!({
+        "type": "object",
+        "properties": {
+            "text": { "type": "string", "maxLength": max_length, "position": 0 },
+        },
+        "indices": [{ "name": "byText", "properties": [{ "text": direction }] }],
+        "required": ["text"],
+        "additionalProperties": false,
+    });
+    if with_tag {
+        note["properties"]["tag"] = json!({ "type": "string", "maxLength": 8, "position": 1 });
+    }
+    note
+}
+
+/// A client checks an update before it sends it: the contract it fetched is held as
+/// definitions, as a node stores a contract from protocol version 16, and the one it proposes
+/// is built from JSON, and holds schemas. The transition it then builds carries the
+/// definitions those schemas read as, so the check judges them: it gives the verdict the same
+/// proposed contract held as definitions gives, the one a node gives the update, for an update
+/// that is admitted and for one that is refused.
+#[test]
+fn should_judge_an_update_built_from_schemas_against_a_stored_contract_held_as_definitions() {
+    let platform_version = PlatformVersion::latest();
+    let format = |types: &JsonValue| {
+        written_format(&WrittenContract {
+            name: "case",
+            config: Config::Plain,
+            types: types.clone(),
+            defs: None,
+        })
+    };
+    let stored = try_built(
+        &format(&json!({ "note": indexed_note(63, "asc", false) })),
+        false,
+    )
+    .expect("expected the stored contract to build")
+    .contract;
+    assert!(stored.is_held_as_definitions());
+
+    for (case, proposed_note, admitted) in [
+        (
+            "an optional property added",
+            indexed_note(63, "asc", true),
+            true,
+        ),
+        ("a maxLength lowered", indexed_note(62, "asc", false), false),
+    ] {
+        let types = json!({ "note": proposed_note });
+        let proposed_format = next_version(&format(&types));
+        let from_schemas = built_from_schemas(&proposed_format, &types, None, true)
+            .unwrap_or_else(|error| panic!("{case}: the proposal builds from JSON: {error}"));
+        assert!(!from_schemas.is_held_as_definitions(), "{case}");
+        let as_definitions = try_built(&proposed_format, true)
+            .unwrap_or_else(|error| panic!("{case}: the proposal registers: {error}"))
+            .contract;
+        assert!(as_definitions.is_held_as_definitions(), "{case}");
+        assert!(
+            from_schemas.declares_the_same_as(&as_definitions, platform_version),
+            "{case}"
+        );
+
+        let judge = |proposed: &DataContract| {
+            Verdict::of(stored.validate_update(proposed, &BlockInfo::default(), platform_version)).0
+        };
+        let from_schemas_verdict = judge(&from_schemas);
+        assert_eq!(
+            matches!(from_schemas_verdict, Verdict::Accepted),
+            admitted,
+            "{case}: {from_schemas_verdict:?}"
+        );
+        assert_eq!(
+            matches!(from_schemas_verdict, Verdict::Refused(_)),
+            !admitted,
+            "{case}: {from_schemas_verdict:?}"
+        );
+        assert_eq!(from_schemas_verdict, judge(&as_definitions), "{case}");
+        // The proposal still holds the schemas it was built from, and the stored contract
+        // wrote none back to be compared with them
+        assert!(!from_schemas.is_held_as_definitions(), "{case}");
+        assert!(!stored.has_written_back_schema(), "{case}");
+    }
+}
+
+/// A proposed contract whose schema reads as no definition, here an index property declared
+/// `"desc"`, which no registration admits, is one no transition carries. The check still
+/// gives a verdict on it and not an error: generation 2's, on the schemas the stored contract
+/// writes back to and the ones proposed.
+#[test]
+fn should_judge_an_update_whose_schema_reads_as_no_definition_by_generation_2() {
+    let platform_version = PlatformVersion::latest();
+    let format = |types: &JsonValue| {
+        written_format(&WrittenContract {
+            name: "case",
+            config: Config::Plain,
+            types: types.clone(),
+            defs: None,
+        })
+    };
+    let stored = try_built(
+        &format(&json!({ "note": indexed_note(63, "asc", false) })),
+        false,
+    )
+    .expect("expected the stored contract to build");
+    assert!(stored.contract.is_held_as_definitions());
+
+    // The version, config and identifiers of an update of the stored contract
+    let proposed_format = next_version(&stored.format);
+    for (case, proposed_note) in [
+        ("the index descending", indexed_note(63, "desc", false)),
+        (
+            "the index descending, and an optional property added",
+            indexed_note(63, "desc", true),
+        ),
+        (
+            "the index descending, and a maxLength lowered",
+            indexed_note(62, "desc", false),
+        ),
+    ] {
+        let types = json!({ "note": proposed_note });
+        // No registration admits it, and read without validation it holds its schema
+        assert!(
+            built_from_schemas(&proposed_format, &types, None, true).is_err(),
+            "{case}"
+        );
+        let proposed = built_from_schemas(&proposed_format, &types, None, false)
+            .unwrap_or_else(|error| panic!("{case}: the proposal is read: {error}"));
+        assert!(!proposed.is_held_as_definitions(), "{case}");
+        assert!(
+            proposed.holding_definitions(platform_version).is_none(),
+            "{case}: the schema reads as a definition"
+        );
+
+        let result =
+            stored
+                .contract
+                .validate_update(&proposed, &BlockInfo::default(), platform_version);
+        assert!(result.is_ok(), "{case}: {result:?}");
+        let verdict = Verdict::of(result).0;
+        // Generation 2's verdict, on the stored contract held either way
+        for stored in [&stored.contract, &stored.schema_holding] {
+            assert_eq!(
+                verdict,
+                Verdict::of(stored.validate_update_v2(
+                    &proposed,
+                    &BlockInfo::default(),
+                    platform_version
+                ))
+                .0,
+                "{case}"
+            );
+        }
+        println!("{case}: {verdict:?}");
+    }
 }

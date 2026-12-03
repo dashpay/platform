@@ -14,6 +14,9 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
 
+#[cfg(all(test, feature = "validation", feature = "json-conversion"))]
+mod tests;
+
 impl DataContract {
     /// The contract's `$defs` in the form it holds them, for a reader that takes either:
     /// JSON schemas, typed definitions, or nothing for a contract that declares none.
@@ -112,8 +115,11 @@ impl DataContract {
     /// is equal. A schema that does not read as a definition is no definition's. Nothing is
     /// written back.
     pub fn declares_the_same_as(&self, other: &Self, platform_version: &PlatformVersion) -> bool {
-        if self == other {
-            return true;
+        // Two contracts held in one form are the same contract when they are equal, and only
+        // then: reading two schemas as definitions would take a schema and another way of
+        // writing it (a property type shorthand and its long form) for one declaration
+        if self.is_held_as_definitions() == other.is_held_as_definitions() {
+            return self == other;
         }
         match (
             self.holding_definitions(platform_version),
@@ -127,7 +133,10 @@ impl DataContract {
     /// This contract holding typed definitions and no JSON schema: itself when it holds
     /// definitions already, and otherwise the same contract with each schema it holds read as
     /// the definition it declares. `None` for a schema that does not read as a definition.
-    fn holding_definitions(&self, platform_version: &PlatformVersion) -> Option<Self> {
+    pub(in crate::data_contract) fn holding_definitions(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Option<Self> {
         let mut contract = self.clone();
         let DataContract::V1(v1) = &mut contract else {
             // The structure of protocol versions 1 to 8 holds no definitions

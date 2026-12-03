@@ -16,8 +16,6 @@ use crate::util::cbor_serializer::serializable_value_to_cbor;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{Identifier, ReplacementType};
-#[cfg(feature = "json-conversion")]
-use serde_json::Value as JsonValue;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -72,12 +70,11 @@ pub fn json_document_to_contract(
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    let mut value = json_document_to_json_value(path)?;
+    let value = json_document_to_json_value(path)?;
 
     if full_validation {
         DataContract::from_json(value, true, platform_version)
     } else {
-        write_as_a_contract_stored_as_definitions(&mut value, platform_version);
         // Non-validating path: deserialize the platform-version-agnostic
         // serialization format (which handles both V0/V1 wire shapes via
         // `$formatVersion`), then dispatch on the caller-provided
@@ -125,10 +122,7 @@ pub fn json_document_to_contract_with_ids(
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    let mut value = json_document_to_json_value(path)?;
-    if !full_validation {
-        write_as_a_contract_stored_as_definitions(&mut value, platform_version);
-    }
+    let value = json_document_to_json_value(path)?;
 
     let mut contract = DataContract::from_json(value, full_validation, platform_version)?;
 
@@ -141,83 +135,6 @@ pub fn json_document_to_contract_with_ids(
     }
 
     Ok(contract)
-}
-
-/// Writes a fixture contract read without validation as one a node can store where contracts
-/// are stored as typed definitions (`contract_storage_serialization_version` 4, from protocol
-/// version 16). Some fixtures predate rules every registered contract meets, and declare what
-/// reads as no definition:
-///
-/// * an index without a `name`, which every document meta-schema requires. The parser names it
-///   after its properties and their directions; it is given that name here, so the document
-///   type parsed is the same one.
-/// * a `position` on a document type, where only a property has one. No parser reads it, and
-///   it is removed.
-/// * a document type without its `type`, which is `object` for every document type. No parser
-///   reads another, and it is written.
-///
-/// Before that version the fixture is read as it is written, so what earlier protocol versions
-/// store of it does not change.
-#[cfg(feature = "json-conversion")]
-fn write_as_a_contract_stored_as_definitions(
-    contract: &mut JsonValue,
-    platform_version: &PlatformVersion,
-) {
-    if platform_version
-        .dpp
-        .contract_versions
-        .contract_storage_serialization_version
-        < 4
-    {
-        return;
-    }
-    let Some(document_schemas) = contract
-        .get_mut("documentSchemas")
-        .and_then(JsonValue::as_object_mut)
-    else {
-        return;
-    };
-    for schema in document_schemas.values_mut() {
-        let Some(schema) = schema.as_object_mut() else {
-            continue;
-        };
-        schema.remove("position");
-        schema
-            .entry("type")
-            .or_insert_with(|| JsonValue::String("object".to_string()));
-        let Some(indices) = schema.get_mut("indices").and_then(JsonValue::as_array_mut) else {
-            continue;
-        };
-        for index in indices {
-            let Some(index) = index.as_object_mut() else {
-                continue;
-            };
-            if index.contains_key("name") {
-                continue;
-            }
-            // As `Index::try_from` names an index declared without a name
-            let properties: Vec<String> = index
-                .get("properties")
-                .and_then(JsonValue::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(JsonValue::as_object)
-                .flat_map(|property| property.iter())
-                .map(|(name, direction)| {
-                    format!(
-                        "{name}_{}",
-                        if direction == "desc" { "desc" } else { "asc" }
-                    )
-                })
-                .collect();
-            let name = if properties.is_empty() {
-                "index".to_string()
-            } else {
-                properties.join("|")
-            };
-            index.insert("name".to_string(), JsonValue::String(name));
-        }
-    }
 }
 
 /// Reads a JSON file and converts it a document.

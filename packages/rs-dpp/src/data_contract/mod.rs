@@ -175,8 +175,11 @@ impl DataContract {
     /// (`contract_storage_serialization_version`): through protocol version 14 the bytes
     /// [`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]
     /// gives; at protocol version 15 format version 2, the schemas with the compiled document
-    /// types; from protocol version 16 format version 4, the typed definitions with the
-    /// compiled document types. Only state holds formats 2 and 4. Every other serialization,
+    /// types; from protocol version 16 the format of the form the contract is held in, format
+    /// version 4, the typed definitions with the compiled document types, for a contract held
+    /// as definitions, and format version 2 for one held as schemas
+    /// ([`DataContractInSerializationFormat::try_from_data_contract_for_storage`]). Only
+    /// state holds formats 2 and 4. Every other serialization,
     /// of a state transition, a query response or a client, keeps
     /// `contract_serialization_version` or `contract_transition_serialization_version`.
     pub fn serialize_to_storage_bytes(
@@ -217,9 +220,10 @@ impl DataContract {
 
     /// [`Self::serialize_to_storage_bytes`], with the length of the contract's bytes without
     /// its compiled document types, the bytes the protocol caps at `max_serialized_size`: in
-    /// the format `contract_serialization_version` selects through protocol version 15, and in
-    /// format version 3, the typed definitions, where the contract is stored as definitions
-    /// (format version 4, from protocol version 16). Stored compiled, a contract holds those
+    /// the format `contract_serialization_version` selects where the contract is stored in
+    /// that format or with its schemas (format version 2), and in format version 3, the typed
+    /// definitions, where the contract is stored as definitions (format version 4, a contract
+    /// held as definitions from protocol version 16). Stored compiled, a contract holds those
     /// bytes' fields as its base, so they are measured rather than serialized again; otherwise
     /// it is stored in that format.
     pub fn serialize_to_storage_bytes_with_carried_size(
@@ -745,7 +749,8 @@ mod carried_bytes_tests {
 
     /// The fixture contract in each format a node has stored a contract in: format versions 0
     /// and 1 in schema form, 1 with the fields only it holds and keywords to lowercase, 2, its
-    /// schemas with the compiled document types, and 4, its typed definitions with them.
+    /// schemas with the compiled document types, and 4, the typed definitions its schemas read
+    /// as with them, as the contract is stored when it is held as definitions.
     fn stored_forms() -> Vec<(&'static str, Vec<u8>)> {
         let contract = fixture_contract();
         let format_v1 = DataContractInSerializationFormatV1::from(contract.clone());
@@ -768,7 +773,18 @@ mod carried_bytes_tests {
             ),
             "protocol version 15 stores contracts with their schemas, compiled"
         );
+        // The fixture is built from schemas, and the latest version stores it as it is held:
+        // with its schemas, as protocol version 15 does
+        assert_eq!(
+            contract
+                .serialize_to_storage_bytes(PlatformVersion::latest())
+                .expect("expected to store the contract"),
+            compiled,
+            "the latest version stores a contract held as schemas as protocol version 15 does"
+        );
         let compiled_definitions = contract
+            .holding_definitions(PlatformVersion::latest())
+            .expect("expected the fixture's schemas to read as definitions")
             .serialize_to_storage_bytes(PlatformVersion::latest())
             .expect("expected to store the contract");
         assert!(
@@ -782,7 +798,7 @@ mod carried_bytes_tests {
                 .0,
                 DataContractInSerializationFormat::V4(_)
             ),
-            "the latest version stores contracts as definitions, compiled"
+            "the latest version stores a contract held as definitions as them, compiled"
         );
         vec![
             (

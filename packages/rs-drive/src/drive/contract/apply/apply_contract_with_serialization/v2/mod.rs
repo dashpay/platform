@@ -18,6 +18,7 @@ use dpp::prelude::DataContract;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+use dpp::serialization::PlatformSerializableWithPlatformVersion;
 
 use dpp::version::PlatformVersion;
 use grovedb::{Element, TransactionArg, TreeType};
@@ -70,17 +71,18 @@ impl Drive {
 
     /// Gets the operations for applying a contract with its serialization, generation 2:
     /// generation 1's, but a stored contract whose bytes differ from the new serialization is
-    /// told from the applied one by its typed definitions, where generation 1 compared the
-    /// two in format version 1. From protocol version 16 a contract is stored as its typed
-    /// definitions with its document types compiled (format version 4), and comparing in
-    /// format version 1 would write every definition back to a schema.
+    /// told from the applied one in the form the two are held in: by their typed definitions
+    /// where both hold them, and in format version 1, as generation 1 compared every two,
+    /// where both hold schemas. From protocol version 16 a contract held as typed definitions
+    /// is stored as them with its document types compiled (format version 4), and comparing
+    /// two of those in format version 1 would write every definition back to a schema.
     ///
     /// The stored contract is decoded once, and its version decides first, as in generation 1:
     /// a contract update and a token configuration update always bump it. Only a contract
     /// applied again at its own version, as a protocol upgrade re-applies a system contract,
-    /// is compared by its definitions. A contract stored before protocol version 16, in format
-    /// version 1 or 2, that is applied again unchanged is the contract applied: nothing is
-    /// written, and it stays in the format it was stored in.
+    /// is compared with the stored one. A contract stored before protocol version 16, in
+    /// format version 1 or 2, that is applied again unchanged, held as schemas, is the
+    /// contract applied: nothing is written, and it stays in the format it was stored in.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn apply_contract_with_serialization_operations_v2(
@@ -226,11 +228,12 @@ impl Drive {
     /// The stored contract, whose bytes are `stored`, when applying `contract`, serialized as
     /// `serialization`, changes it, or `None` when the stored contract is the one applied: its
     /// bytes are the new serialization, or it has the applied contract's version and the two
-    /// are the same contract in format version 3, their document types and `$defs` as typed
-    /// definitions. A contract held as definitions gives them as they are; one held as JSON
-    /// schemas, read back from format version 1 or 2 or built from a system contract's JSON,
-    /// has them read from its schemas. A contract whose schemas do not read as definitions is
-    /// not the one applied, whose definitions were written to store it.
+    /// are the same contract in the form both are held in. Two contracts held as typed
+    /// definitions are compared in format version 3. Two held as JSON schemas, a contract
+    /// stored before protocol version 16 or a system contract built from its JSON applied
+    /// again, are compared as generation 1 compares them, by their format version 1 bytes. A
+    /// contract held in one form is not the contract applied in the other: the one applied is
+    /// written, in the form it is held in.
     fn original_contract_changed_by_v2(
         stored: &[u8],
         contract: &DataContract,
@@ -246,15 +249,25 @@ impl Drive {
         if stored_contract.version() != contract.version() {
             return Ok(Some(stored_contract));
         }
-        let applied = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            contract,
-            platform_version,
-        )?;
-        let same = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            &stored_contract,
-            platform_version,
-        )
-        .is_ok_and(|stored| stored == applied);
+        let same = match (
+            stored_contract.is_held_as_definitions(),
+            contract.is_held_as_definitions(),
+        ) {
+            (true, true) => {
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &stored_contract,
+                    platform_version,
+                )? == DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    contract,
+                    platform_version,
+                )?
+            }
+            (false, false) => {
+                stored_contract.serialize_to_bytes_with_platform_version(platform_version)?
+                    == contract.serialize_to_bytes_with_platform_version(platform_version)?
+            }
+            _ => false,
+        };
         if same {
             Ok(None)
         } else {

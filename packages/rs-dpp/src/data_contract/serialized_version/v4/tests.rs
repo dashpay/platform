@@ -30,7 +30,6 @@ use crate::data_contract::document_type::{
     write_backs, DocumentReferenceKind, DocumentType, WhereCondition, WhereLiteral,
     WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
 };
-use crate::data_contract::errors::DataContractError;
 use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::test_storage::{
@@ -49,7 +48,6 @@ use crate::serialization::{
 };
 use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use crate::version::PlatformVersion;
-use crate::ProtocolError;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::string_encoding::{decode, Encoding};
 use platform_value::{Identifier, Value};
@@ -386,14 +384,16 @@ fn compiled(contract: &DataContract) -> BTreeMap<String, DocumentTypeInSerializa
 
 /// A contract registered from definitions is stored as them, reads back as the contract
 /// built, compiles to the document types the schema path compiled, and is stored again as
-/// the same bytes, with no schema written back; and a query answers with the bytes it
-/// answered with before.
+/// the same bytes, with no schema written back; the same contract read back from its schemas
+/// is stored again with its schemas; and a query answers with the bytes it answered with
+/// before.
 #[test]
 fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built() {
     let platform_version = PlatformVersion::latest();
     let mut contracts = 0;
     let mut document_types = 0;
     let mut fully_validated = 0;
+    let mut held_as_schemas = 0;
     for (label, contract) in every_contract() {
         let (written_back, stored) = stored(&label, &contract);
         assert_eq!(
@@ -454,15 +454,27 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
         assert_eq!(from_definitions, compiled(&stored.from_schemas), "{label}");
         document_types += from_definitions.len();
 
-        // A contract read back from its schemas is stored as the same definitions
-        assert_eq!(
-            stored
-                .from_schemas
-                .serialize_to_storage_bytes(platform_version)
-                .unwrap_or_else(|error| panic!("{label} read from schemas is not stored: {error}")),
-            stored.bytes,
-            "{label} read back from its schemas is stored as other bytes"
-        );
+        // A contract read back from its schemas is stored as it is held, with its schemas:
+        // the bytes it was read from, and never the definitions its schemas read as. A
+        // contract with no document type and no `$defs` holds no schema, and is stored as
+        // definitions whichever format it was read from
+        let stored_from_schemas = stored
+            .from_schemas
+            .serialize_to_storage_bytes(platform_version)
+            .unwrap_or_else(|error| panic!("{label} read from schemas is not stored: {error}"));
+        if stored.from_schemas.is_held_as_definitions() {
+            assert!(
+                contract.document_types().is_empty() && contract.schema_defs().is_none(),
+                "{label}"
+            );
+            assert_eq!(stored_from_schemas, stored.bytes, "{label}");
+        } else {
+            assert_eq!(
+                stored_from_schemas, stored.schema_bytes,
+                "{label} read back from its schemas is stored as other bytes"
+            );
+            held_as_schemas += 1;
+        }
 
         // Bytes nothing vouches for are built from the definitions, to the same contract
         assert_eq!(
@@ -538,6 +550,7 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
         SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS + written_contracts().len()
     );
     assert!(fully_validated > contracts / 2, "{fully_validated}");
+    assert!(held_as_schemas > contracts / 2, "{held_as_schemas}");
 }
 
 // ---- documents ----
@@ -853,27 +866,74 @@ fn should_read_a_stored_contracts_declaration_as_from_its_schemas() {
 
 // ---- the format itself ----
 
-/// A system contract is built from its JSON schemas, and is stored as the definitions they
-/// read as: read back it holds them, declares the same document types, and is stored again
-/// as the same bytes.
+/// A system contract is built from its JSON schemas, and is stored in the form it is held
+/// in: with its schemas, in format version 2 and the bytes protocol version 15 stores, and
+/// read back it is the contract stored. Nothing reads its schemas as definitions to store
+/// it. The same contract held as the definitions its schemas read as is stored as them, in
+/// format version 4: read back it holds them, declares the same document types, and is
+/// stored again as the same bytes.
 #[test]
-fn should_store_a_contract_built_from_schemas_as_the_definitions_they_read_as() {
+fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_definitions_as_them()
+{
     let platform_version = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let mut held_as_schemas = 0;
     for (label, contract) in system_contracts() {
-        assert!(contract.held_definitions().is_none() || contract.document_types().is_empty());
         let bytes = contract
             .serialize_to_storage_bytes(platform_version)
             .unwrap_or_else(|error| panic!("{label} is not stored: {error}"));
-        assert_eq!(bytes[0], 4, "{label}");
+        if contract.is_held_as_definitions() {
+            // A contract with no document type and no `$defs` holds no schema
+            assert!(
+                contract.document_types().is_empty() && contract.schema_defs().is_none(),
+                "{label}"
+            );
+            assert_eq!(bytes[0], 4, "{label}");
+            continue;
+        }
+        held_as_schemas += 1;
+
+        // Held as schemas: stored with them, as protocol version 15 stores it
+        let before = write_backs();
+        assert_eq!(bytes[0], 2, "{label}");
+        assert_eq!(
+            bytes,
+            contract
+                .serialize_to_storage_bytes(version_15)
+                .unwrap_or_else(|error| panic!("{label} is not stored at 15: {error}")),
+            "{label} is not stored as protocol version 15 stores it"
+        );
         let read_back = loaded_from_storage(&bytes, platform_version)
             .unwrap_or_else(|error| panic!("{label} is not read back: {error}"));
-        assert!(read_back.held_definitions().is_some(), "{label}");
-        assert!(read_back
+        assert_eq!(read_back, contract, "{label}");
+        assert!(read_back.held_definitions().is_none(), "{label}");
+        assert_eq!(
+            read_back
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected the contract to store again"),
+            bytes,
+            "{label}"
+        );
+        assert_eq!(write_backs(), before, "{label}");
+
+        // Held as definitions: stored as them
+        let held_as_definitions = contract
+            .holding_definitions(platform_version)
+            .unwrap_or_else(|| panic!("{label} does not read as definitions"));
+        let definition_bytes = held_as_definitions
+            .serialize_to_storage_bytes(platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not stored as definitions: {error}"));
+        assert_eq!(definition_bytes[0], 4, "{label}");
+        let from_definitions = loaded_from_storage(&definition_bytes, platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not read back: {error}"));
+        assert!(from_definitions.held_definitions().is_some(), "{label}");
+        assert_eq!(from_definitions, held_as_definitions, "{label}");
+        assert!(from_definitions
             .document_types()
             .keys()
             .eq(contract.document_types().keys()));
         for (name, document_type) in contract.document_types() {
-            let stored_type = &read_back.document_types()[name];
+            let stored_type = &from_definitions.document_types()[name];
             assert!(
                 document_type.declares_the_same_as(stored_type, platform_version)
                     && stored_type.declares_the_same_as(document_type, platform_version),
@@ -882,51 +942,181 @@ fn should_store_a_contract_built_from_schemas_as_the_definitions_they_read_as() 
             // The two hold their declaration in different forms, and are not equal as held
             assert_ne!(document_type, stored_type, "{label} {name}");
         }
+        assert!(
+            contract.declares_the_same_as(&from_definitions, platform_version)
+                && from_definitions.declares_the_same_as(&contract, platform_version),
+            "{label}"
+        );
+        assert_ne!(contract, from_definitions, "{label}");
+        assert_eq!(
+            from_definitions
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected the contract to store again"),
+            definition_bytes,
+            "{label}"
+        );
+        assert!(!from_definitions.has_written_back_schema(), "{label}");
+    }
+    assert!(held_as_schemas >= 10, "{held_as_schemas}");
+}
+
+/// A contract of one document type `note` with `schema`, and `schema_defs`, held as schemas.
+fn note_contract(seed: u8, schema: JsonValue, schema_defs: Option<JsonValue>) -> DataContract {
+    written_contract(seed, vec![("note", schema)], schema_defs)
+}
+
+/// A `note` whose property keyword no definition holds: its schema reads as no definition.
+fn note_with_an_unknown_keyword() -> DataContract {
+    note_contract(
+        50,
+        json!({
+            "type": "object",
+            "properties": {
+                "a": { "type": "string", "maxLength": 10, "position": 0, "notAKeyword": 1 }
+            },
+            "additionalProperties": false,
+        }),
+        None,
+    )
+}
+
+/// A `note` with an index property declared `"desc"`, which no registration admits: its
+/// schema reads as no definition.
+fn note_with_a_descending_index_property() -> DataContract {
+    note_contract(
+        51,
+        json!({
+            "type": "object",
+            "properties": {
+                "a": { "type": "string", "maxLength": 10, "position": 0 }
+            },
+            "indices": [{ "name": "byA", "properties": [{ "a": "desc" }] }],
+            "required": ["a"],
+            "additionalProperties": false,
+        }),
+        None,
+    )
+}
+
+/// A `note` whose property is declared through a `$ref` to a place inside a definition,
+/// where the schema readers find a string with an `enum`.
+fn note_with_a_ref_into_a_definition() -> DataContract {
+    note_contract(
+        52,
+        json!({
+            "type": "object",
+            "properties": {
+                "state": { "$ref": "#/$defs/wrapper/properties/inner", "position": 0 }
+            },
+            "additionalProperties": false,
+        }),
+        Some(json!({
+            "wrapper": {
+                "type": "object",
+                "properties": {
+                    "inner": {
+                        "type": "string",
+                        "enum": ["open", "closed"],
+                        "maxLength": 10,
+                        "position": 0
+                    }
+                },
+                "additionalProperties": false
+            }
+        })),
+    )
+}
+
+/// A contract held as schemas is stored with them whatever they read as: a schema that reads
+/// as no definition (a property keyword no definition holds, an index property declared
+/// `"desc"`) and a schema whose property is declared through a `$ref` to a place inside a
+/// definition, which the typed readers do not read as the schema readers do. Each is stored
+/// at the latest version in format version 2 with its schemas, the bytes protocol version 15
+/// stores, and read back it is the contract stored. Reading a schema as a definition is no
+/// part of storing a contract, and a schema that does not read is no error of the store.
+#[test]
+fn should_store_a_contract_held_as_schemas_with_its_schemas_whatever_they_read_as() {
+    let platform_version = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    for (case, contract, reads_as_definitions) in [
+        (
+            "a keyword no definition holds",
+            note_with_an_unknown_keyword(),
+            false,
+        ),
+        (
+            "an index property declared desc",
+            note_with_a_descending_index_property(),
+            false,
+        ),
+        (
+            "a $ref to a place inside a definition",
+            note_with_a_ref_into_a_definition(),
+            true,
+        ),
+    ] {
+        assert!(!contract.is_held_as_definitions(), "{case}");
+        assert_eq!(
+            contract.holding_definitions(platform_version).is_some(),
+            reads_as_definitions,
+            "{case}"
+        );
+        assert_eq!(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &contract,
+                platform_version,
+            )
+            .is_ok(),
+            reads_as_definitions,
+            "{case}"
+        );
+
+        let before = write_backs();
+        let bytes = contract
+            .serialize_to_storage_bytes(platform_version)
+            .unwrap_or_else(|error| panic!("{case} is not stored: {error}"));
+        let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+            &bytes,
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .unwrap_or_else(|error| panic!("{case} does not decode: {error}"));
+        assert!(
+            matches!(format, DataContractInSerializationFormat::V2(_)),
+            "{case} is not stored in format version 2"
+        );
+        assert_eq!(bytes[0], 2, "{case}");
+        // With the schemas it holds, as they are
+        assert_eq!(
+            format.document_schemas(),
+            &contract
+                .document_schemas()
+                .into_iter()
+                .map(|(name, schema)| (name, schema.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            "{case}"
+        );
+        assert_eq!(format.schema_defs(), contract.schema_defs(), "{case}");
+        assert_eq!(
+            bytes,
+            contract
+                .serialize_to_storage_bytes(version_15)
+                .unwrap_or_else(|error| panic!("{case} is not stored at 15: {error}")),
+            "{case} is not stored as protocol version 15 stores it"
+        );
+
+        let read_back = loaded_from_storage(&bytes, platform_version)
+            .unwrap_or_else(|error| panic!("{case} is not read back: {error}"));
+        assert_eq!(read_back, contract, "{case}");
+        assert!(!read_back.is_held_as_definitions(), "{case}");
         assert_eq!(
             read_back
                 .serialize_to_storage_bytes(platform_version)
                 .expect("expected the contract to store again"),
             bytes,
-            "{label}"
+            "{case}"
         );
-        assert!(!read_back.has_written_back_schema(), "{label}");
+        assert_eq!(write_backs(), before, "{case} wrote a schema back");
     }
-}
-
-/// A schema that does not read as a definition is an error of the store: the contract is not
-/// stored in another format.
-#[test]
-fn should_refuse_to_store_a_contract_whose_schema_reads_as_no_definition() {
-    let platform_version = PlatformVersion::latest();
-    let contract = written_contract(
-        50,
-        vec![(
-            "note",
-            json!({
-                "type": "object",
-                "properties": {
-                    "a": { "type": "string", "maxLength": 10, "position": 0, "notAKeyword": 1 }
-                },
-                "additionalProperties": false,
-            }),
-        )],
-        None,
-    );
-    let refused = contract.serialize_to_storage_bytes(platform_version);
-    assert!(
-        matches!(
-            &refused,
-            Err(ProtocolError::DataContractError(
-                DataContractError::InvalidContractStructure(message)
-            )) if message.starts_with("document type note:")
-        ),
-        "{refused:?}"
-    );
-    // Protocol version 15 stores it with its schema, as before
-    let stored = contract
-        .serialize_to_storage_bytes(PlatformVersion::get(15).expect("expected protocol version 15"))
-        .expect("expected protocol version 15 to store the contract");
-    assert_eq!(stored[0], 2);
 }
 
 /// Format version 4 is a stored format: a contract transition refuses it at its tag, and it

@@ -7,11 +7,14 @@
 
 use super::immutable_tests::expect_structure_error;
 use crate::consensus::basic::document::PropertyConstraintViolation;
+use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
-use crate::data_contract::document_type::class_methods::where_condition_literal_error;
+use crate::data_contract::document_type::class_methods::{
+    referenced_reads_error, where_condition_literal_error,
+};
 use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
 use crate::data_contract::document_type::property_constraints::{
     data_with_referenced_documents, referenced_fields, DocumentSystemValues,
@@ -20,15 +23,20 @@ use crate::data_contract::document_type::property_constraints::{
 use crate::data_contract::document_type::property_constraints::{PropertyRead, SystemProperty};
 use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentType, DocumentTypeRef,
-    WhereCondition, WhereLiteral, WhereLiteralKind, WhereNotEqualBound, WhereOrdering,
-    WhereOrderingBound,
+    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceKind, DocumentType,
+    DocumentTypeRef, WhereCondition, WhereLiteral, WhereLiteralKind, WhereNotEqualBound,
+    WhereOrdering, WhereOrderingBound,
 };
+use crate::data_contract::serialized_version::test_storage::{
+    contract_of_schemas, loaded_from_storage,
+};
+use crate::data_contract::DataContract;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::string_encoding::Encoding;
 use platform_value::{platform_value, Identifier, Value};
 use platform_version::version::PlatformVersion;
+use serde_json::{json, Value as JsonValue};
 use std::collections::BTreeMap;
 
 const CONTRACT_ID: [u8; 32] = [7; 32];
@@ -1331,4 +1339,195 @@ fn should_refuse_a_where_literal_the_referenced_property_never_holds() {
     ] {
         assert_eq!(error(property, kind, condition), None, "{property}");
     }
+}
+
+/// A referenced contract held as schemas whose poll declares its `state` through a `$ref` to a
+/// place inside a definition (`#/$defs/wrapper/properties/inner`), where the schema readers
+/// find a string with an `enum`, and a vote whose rules read that `state`.
+fn pollr_with_a_state_inside_a_definition() -> DataContract {
+    let identifier = |position: u64, refers_to: Option<JsonValue>| {
+        let mut property = json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "position": position,
+        });
+        if let Some(refers_to) = refers_to {
+            property["refersTo"] = refers_to;
+        }
+        property
+    };
+    contract_of_schemas(
+        62,
+        1,
+        json!({
+            "poll": {
+                "type": "object",
+                "documentsMutable": false,
+                "properties": {
+                    "question": { "type": "string", "minLength": 1, "maxLength": 512, "position": 0 },
+                    "state": { "$ref": "#/$defs/wrapper/properties/inner", "position": 1 },
+                },
+                "required": ["question", "$createdAt"],
+                "additionalProperties": false,
+            },
+            "vote": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "properties": {
+                    "pollId": identifier(
+                        0,
+                        Some(json!({ "type": "deletableDocument", "documentType": "poll" })),
+                    ),
+                    "label": { "type": "string", "maxLength": 20, "position": 1 },
+                },
+                "required": ["pollId", "$createdAt", "$updatedAt"],
+                "propertyConstraints": {
+                    "pollIsOpen": {
+                        "notEqual": [{ "referenced": ["pollId", "state"] }, { "const": "closed" }]
+                    },
+                    "pollIsNoState": {
+                        "notEqual": [{ "referenced": ["pollId", "state"] }, { "const": "clsed" }]
+                    },
+                    "labelIsTheState": {
+                        "equal": ["label", { "referenced": ["pollId", "state"] }]
+                    },
+                },
+                "additionalProperties": false,
+            },
+        }),
+        Some(json!({
+            "wrapper": {
+                "type": "object",
+                "properties": {
+                    "inner": {
+                        "type": "string",
+                        "enum": ["open", "closed"],
+                        "maxLength": 10,
+                        "position": 0
+                    }
+                },
+                "additionalProperties": false
+            }
+        })),
+        false,
+    )
+    .expect("expected the contract to load from its schemas")
+}
+
+/// What the readers of a referenced contract's declaration say of `contract`: of `where`
+/// conditions on the poll's `state`, by name, and of what each rule of the vote reads through
+/// its reference to the poll.
+fn state_readings(contract: &DataContract) -> BTreeMap<String, Option<String>> {
+    let definitions = contract.contract_definitions();
+    let poll = contract.document_types()["poll"].as_ref();
+    let vote = contract.document_types()["vote"].as_ref();
+    let text = |text: &str| WhereLiteral::Text(text.to_string());
+    let mut readings = BTreeMap::new();
+    for (name, condition) in [
+        ("equal open", WhereCondition::Constant(text("open"))),
+        ("equal paused", WhereCondition::Constant(text("paused"))),
+        (
+            "equal a text past the length",
+            WhereCondition::Constant(text(&"x".repeat(11))),
+        ),
+        (
+            "not closed",
+            WhereCondition::NotEqual(WhereNotEqualBound::Constant(text("closed"))),
+        ),
+        (
+            "not clsed",
+            WhereCondition::NotEqual(WhereNotEqualBound::Constant(text("clsed"))),
+        ),
+        (
+            "in open, closed",
+            WhereCondition::In(vec![text("open"), text("closed")]),
+        ),
+        (
+            "in open, paused",
+            WhereCondition::In(vec![text("open"), text("paused")]),
+        ),
+    ] {
+        readings.insert(
+            format!("where {name}"),
+            where_condition_literal_error(
+                poll,
+                definitions,
+                "state",
+                WhereLiteralKind::Text,
+                &condition,
+            )
+            .expect("the declaration reads"),
+        );
+    }
+    for (rule_name, rule) in vote.property_constraints() {
+        readings.insert(
+            format!("rule {rule_name}"),
+            referenced_reads_error(
+                rule,
+                &format!("rule \"{rule_name}\""),
+                "pollId",
+                DocumentReferenceKind::Deletable,
+                poll,
+                definitions,
+                false,
+            )
+            .expect("the declaration reads"),
+        );
+    }
+    readings
+}
+
+/// A referenced contract held as schemas keeps them when it is stored at the latest protocol
+/// version, and read back it answers the readers of its declaration as before it was stored.
+/// Its poll's `state` is declared through a `$ref` to a place inside a definition, where the
+/// schema readers find a string with an `enum`: a `where` literal and a rule's constant are
+/// held to that `enum` before the contract is stored and after.
+#[test]
+fn should_read_a_ref_inside_a_definition_alike_before_and_after_the_contract_is_stored() {
+    let platform_version = PlatformVersion::latest();
+    let contract = pollr_with_a_state_inside_a_definition();
+    assert!(!contract.is_held_as_definitions());
+    let before = state_readings(&contract);
+
+    // The readers hold a literal to the `enum` found inside the definition
+    let refused = |reading: &str, reason: &str| {
+        before[reading]
+            .as_deref()
+            .is_some_and(|refusal| refusal.contains(reason))
+    };
+    for reading in [
+        "where equal open",
+        "where not closed",
+        "where in open, closed",
+        "rule pollIsOpen",
+        "rule labelIsTheState",
+    ] {
+        assert_eq!(before[reading], None, "{reading}");
+    }
+    for reading in [
+        "where equal paused",
+        "where not clsed",
+        "where in open, paused",
+        "rule pollIsNoState",
+    ] {
+        assert!(refused(reading, "enum values"), "{reading}: {before:?}");
+    }
+    assert!(
+        refused("where equal a text past the length", "of a length"),
+        "{before:?}"
+    );
+
+    let bytes = contract
+        .serialize_to_storage_bytes(platform_version)
+        .expect("expected the contract to store");
+    assert_eq!(bytes[0], 2, "stored with its schemas");
+    let read_back =
+        loaded_from_storage(&bytes, platform_version).expect("expected the contract to read back");
+    assert!(!read_back.is_held_as_definitions());
+    assert_eq!(read_back, contract);
+    assert_eq!(state_readings(&read_back), before);
 }

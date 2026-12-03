@@ -3289,10 +3289,8 @@ mod tests {
     #[test]
     fn should_store_the_decision_proposals_contract_as_a_chain_born_at_15_does() {
         // The version the transition activates, the one a chain born at 15 stores its genesis
-        // contracts with: with their schemas and their compiled document types (format version
-        // 2). A chain that jumps past 15 stores the contract in the format of the version it
-        // activates
-        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+        // contracts with
+        let platform_version = PlatformVersion::latest();
         let born_at_15 = TestPlatformBuilder::new()
             .with_initial_protocol_version(15)
             .build_with_mock_rpc()

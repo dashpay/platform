@@ -95,12 +95,13 @@ use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDri
 /// * a transition carrying typed definitions (format version 3, from protocol version 16)
 ///   against the proved contract as definitions: the ones a contract stored as definitions
 ///   holds, as they are, with no schema written back and read again;
-/// * a transition carrying schemas against a proved contract that holds schemas, stored before
-///   protocol version 16, in the format `contract_serialization_version` selects, as before;
+/// * a transition carrying schemas against a proved contract that holds schemas, as state
+///   holds a contract stored before protocol version 16 and one stored with its schemas since,
+///   in the format `contract_serialization_version` selects, as before;
 /// * a transition carrying schemas against a proved contract held as definitions, as state
-///   holds a contract from protocol version 16: the carried schemas are read as the
-///   definitions they declare, and compared with the contract's. Schemas that do not read as
-///   definitions are no contract a node holds as definitions.
+///   holds a contract registered or updated from protocol version 16: the carried schemas are
+///   read as the definitions they declare, and compared with the contract's. Schemas that do
+///   not read as definitions are no contract a node holds as definitions.
 fn first_mismatch_with_carried(
     contract: &DataContract,
     carried: &DataContractInSerializationFormat,

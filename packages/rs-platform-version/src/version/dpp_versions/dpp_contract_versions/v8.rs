@@ -21,12 +21,15 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   update and a token configuration update also refuse a contract whose schema form, as
 ///   Drive measures it, is over `max_serialized_size`, which a contract carried as typed
 ///   definitions can reach within the size of a transition.
-/// - `contract_storage_serialization_version`, 4 rather than 2: a contract is stored as its
-///   typed definitions with each document type compiled beside them, and no JSON schema.
-///   `validate_compiled_size` 1 and Drive then hold the definitions, the contract in format
-///   version 3, to `max_serialized_size`, and the stored bytes to `max_compiled_contract_size`.
-///   Contracts stored before stay in the format they were stored in until they are stored
-///   again.
+/// - `contract_storage_serialization_version`, 4 rather than 2: a contract is stored in the
+///   form it is held in. One held as typed definitions, registered or updated from this
+///   version, is stored as them with each document type compiled beside them, and no JSON
+///   schema (format version 4); `validate_compiled_size` 1 and Drive then hold the
+///   definitions, the contract in format version 3, to `max_serialized_size`, and the stored
+///   bytes to `max_compiled_contract_size`. One held as JSON schemas, stored before this
+///   version or a system contract built from its JSON, is stored as protocol version 15
+///   stores it (format version 2), also when it is stored again, and held to the same two
+///   caps as there. No schema is read as a definition to store a contract.
 /// - `methods.validate_update`, 3 rather than 2: an update of a contract stored as definitions
 ///   is judged from the definitions of the two contracts, with the rules of generation 2 in
 ///   its order; an update of a contract still stored as schemas is judged by generation 2.

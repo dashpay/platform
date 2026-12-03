@@ -101,14 +101,52 @@ fn written_differently<T: PartialEq + Serialize>(old: &T, new: &T) -> Result<boo
     if old == new {
         return Ok(false);
     }
-    let written = |value: &T| {
-        serde_json::to_value(value).map_err(|error| {
-            ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
-                "a value of a definition does not write: {error}"
-            )))
-        })
-    };
     Ok(written(old)? != written(new)?)
+}
+
+/// `value`, a value of a definition, as it is written.
+fn written<T: Serialize>(value: &T) -> Result<serde_json::Value, ProtocolError> {
+    serde_json::to_value(value).map_err(|error| {
+        ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
+            "a value of a definition does not write: {error}"
+        )))
+    })
+}
+
+/// The members of an `enum` as they are written, each written once, to ask of many values
+/// whether the list holds one written the same. A text is written as itself and as no other
+/// kind of value, so the texts are looked up by name; the members of other kinds, few in any
+/// `enum` a contract declares, are compared one by one.
+struct WrittenMembers<'a> {
+    texts: BTreeSet<&'a str>,
+    others: Vec<serde_json::Value>,
+}
+
+impl<'a> WrittenMembers<'a> {
+    fn of(members: &'a [Literal]) -> Result<Self, ProtocolError> {
+        let mut texts = BTreeSet::new();
+        let mut others = Vec::new();
+        for member in members {
+            match member {
+                Literal::Text(text) => {
+                    texts.insert(text.as_str());
+                }
+                member => others.push(written(member)?),
+            }
+        }
+        Ok(Self { texts, others })
+    }
+
+    /// Whether a member is written as `value` is.
+    fn hold(&self, value: &Literal) -> Result<bool, ProtocolError> {
+        match value {
+            Literal::Text(text) => Ok(self.texts.contains(text.as_str())),
+            value => {
+                let value = written(value)?;
+                Ok(self.others.contains(&value))
+            }
+        }
+    }
 }
 
 /// Whether `old` and `new` are the same number as written: of the same kind, and equal.
@@ -445,6 +483,9 @@ impl Comparison {
             let (Some(old), Some(new)) = (old, new) else {
                 return Ok(());
             };
+            // Written once, where a member is first asked for: a list reordered whole asks for
+            // each of its members
+            let mut old_members: Option<WrittenMembers<'_>> = None;
             for index in 0..old.len().min(new.len()) {
                 let (old_member, new_member) = (&old[index], &new[index]);
                 let mut refused = written_differently(old_member, new_member)?;
@@ -453,12 +494,11 @@ impl Comparison {
                     (Literal::List(_), Literal::List(_)) | (Literal::Map(_), Literal::Map(_))
                 );
                 if refused && !of_one_kind {
-                    for member in old {
-                        if !written_differently(member, new_member)? {
-                            refused = false;
-                            break;
-                        }
-                    }
+                    let old_members = match &old_members {
+                        Some(old_members) => old_members,
+                        None => old_members.insert(WrittenMembers::of(old)?),
+                    };
+                    refused = !old_members.hold(new_member)?;
                 }
                 comparison.at_index(index, |comparison| {
                     comparison.refuse_as(site, "replace a member", REPLACE, refused)

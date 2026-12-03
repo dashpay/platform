@@ -2693,11 +2693,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            228, 72, 104, 69, 184, 168, 62, 99, 230, 109, 84, 233, 73, 96, 38, 155, 73, 203, 50,
-            206, 184, 126, 240, 115, 225, 179, 37, 232, 185, 87, 252, 78,
+            87, 224, 185, 164, 97, 67, 48, 75, 172, 189, 17, 111, 25, 223, 127, 60, 83, 130, 68,
+            195, 139, 232, 13, 59, 119, 141, 207, 61, 243, 45, 201, 12,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -4016,13 +4015,12 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         assert_eq!(
             root_hash.as_slice(),
             vec![
-                250, 31, 156, 255, 28, 88, 123, 21, 28, 112, 49, 62, 112, 164, 82, 214, 132, 3,
-                111, 9, 214, 220, 171, 100, 129, 171, 197, 7, 147, 124, 106, 161
+                112, 128, 216, 81, 185, 73, 188, 157, 38, 132, 192, 68, 236, 38, 3, 173, 191, 2,
+                147, 214, 125, 135, 81, 32, 170, 108, 101, 137, 75, 93, 29, 5
             ],
         );
     }
@@ -4169,11 +4167,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            228, 72, 104, 69, 184, 168, 62, 99, 230, 109, 84, 233, 73, 96, 38, 155, 73, 203, 50,
-            206, 184, 126, 240, 115, 225, 179, 37, 232, 185, 87, 252, 78,
+            87, 224, 185, 164, 97, 67, 48, 75, 172, 189, 17, 111, 25, 223, 127, 60, 83, 130, 68,
+            195, 139, 232, 13, 59, 119, 141, 207, 61, 243, 45, 201, 12,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5044,11 +5041,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            45, 87, 192, 34, 231, 62, 73, 71, 247, 230, 10, 164, 178, 249, 3, 228, 82, 11, 40, 191,
-            62, 39, 11, 132, 210, 129, 13, 100, 59, 246, 8, 99,
+            40, 141, 74, 136, 130, 187, 42, 204, 160, 172, 247, 67, 243, 116, 0, 221, 158, 56, 16,
+            88, 127, 190, 77, 92, 97, 66, 113, 118, 32, 209, 76, 179,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5171,11 +5167,10 @@ mod tests {
         // Make sure the state is deterministic
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            228, 72, 104, 69, 184, 168, 62, 99, 230, 109, 84, 233, 73, 96, 38, 155, 73, 203, 50,
-            206, 184, 126, 240, 115, 225, 179, 37, 232, 185, 87, 252, 78,
+            87, 224, 185, 164, 97, 67, 48, 75, 172, 189, 17, 111, 25, 223, 127, 60, 83, 130, 68,
+            195, 139, 232, 13, 59, 119, 141, 207, 61, 243, 45, 201, 12,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5256,10 +5251,10 @@ mod tests {
         .expect("expected to get contract from proof");
 
         assert_eq!(root_hash, proof_root_hash);
-        // The proved contract holds its typed definitions, and the one applied its schemas
-        assert!(proof_returned_contract
-            .expect("expected to get a contract")
-            .declares_the_same_as(&contract, platform_version));
+        assert_eq!(
+            contract,
+            proof_returned_contract.expect("expected to get a contract")
+        );
     }
 
     #[test]
@@ -5300,10 +5295,10 @@ mod tests {
         .expect("expected to get contract from proof");
 
         assert_eq!(root_hash, proof_root_hash);
-        // The proved contract holds its typed definitions, and the one applied its schemas
-        assert!(proof_returned_contract
-            .expect("expected to get a contract")
-            .declares_the_same_as(&contract, platform_version));
+        assert_eq!(
+            contract,
+            proof_returned_contract.expect("expected to get a contract")
+        );
     }
 
     #[test]
@@ -5354,12 +5349,12 @@ mod tests {
         )
         .expect("verification with None should succeed for a historical contract");
         assert_eq!(root_hash, proof_root_hash);
-        // The proved contract holds its typed definitions, and the one applied its schemas
-        assert!(proof_contract
-            .expect(
+        assert_eq!(
+            latest_contract,
+            proof_contract.expect(
                 "historical contract should be recovered via retry when keeps_history is unknown",
-            )
-            .declares_the_same_as(&latest_contract, platform_version));
+            ),
+        );
 
         // Test 2: Some(true) - direct historical, must succeed since proof was generated
         // for a historical contract
@@ -5373,9 +5368,10 @@ mod tests {
         )
         .expect("verification with Some(true) should succeed for historical contract");
         assert_eq!(root_hash, proof_root_hash_2);
-        assert!(proof_contract_2
-            .expect("expected contract with explicit history flag")
-            .declares_the_same_as(&latest_contract, platform_version));
+        assert_eq!(
+            latest_contract,
+            proof_contract_2.expect("expected contract with explicit history flag")
+        );
 
         // Test 3: Some(false) - explicit non-historical contract must verify to existing value.
         let (non_historical_drive, non_historical_contract) =
@@ -5402,9 +5398,10 @@ mod tests {
         )
         .expect("verification with Some(false) should return the existing contract");
         assert_eq!(non_historical_root_hash, proof_root_hash_3);
-        assert!(proof_contract_3
-            .expect("expected contract with explicit non-history flag")
-            .declares_the_same_as(&non_historical_contract, platform_version));
+        assert_eq!(
+            non_historical_contract,
+            proof_contract_3.expect("expected contract with explicit non-history flag")
+        );
 
         // Test 4: verify_contract_return_serialization with None on a historical contract
         // mirrors Test 1 — the historical contract must be recovered via retry when the
@@ -5422,7 +5419,7 @@ mod tests {
         let (proof_contract_4_data, _proof_contract_4_bytes) = proof_contract_4.expect(
             "return_serialization should recover the historical contract when keeps_history is unknown",
         );
-        assert!(proof_contract_4_data.declares_the_same_as(&latest_contract, platform_version));
+        assert_eq!(latest_contract, proof_contract_4_data);
 
         // Test 5: None (unknown) for a non-existent contract — verify_contract must
         // return Ok((root_hash, None)) for a genuine absence proof rather than retrying
@@ -6147,11 +6144,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            254, 65, 44, 78, 60, 75, 199, 209, 27, 173, 77, 37, 160, 137, 73, 168, 244, 59, 8, 13,
-            30, 48, 143, 84, 193, 229, 240, 9, 0, 91, 24, 84,
+            107, 96, 118, 124, 60, 6, 212, 33, 66, 246, 210, 35, 162, 137, 198, 130, 131, 252, 207,
+            226, 119, 197, 82, 14, 214, 107, 64, 238, 249, 180, 223, 84,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash,);
@@ -6248,11 +6244,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            254, 65, 44, 78, 60, 75, 199, 209, 27, 173, 77, 37, 160, 137, 73, 168, 244, 59, 8, 13,
-            30, 48, 143, 84, 193, 229, 240, 9, 0, 91, 24, 84,
+            107, 96, 118, 124, 60, 6, 212, 33, 66, 246, 210, 35, 162, 137, 198, 130, 131, 252, 207,
+            226, 119, 197, 82, 14, 214, 107, 64, 238, 249, 180, 223, 84,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6349,11 +6344,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            254, 65, 44, 78, 60, 75, 199, 209, 27, 173, 77, 37, 160, 137, 73, 168, 244, 59, 8, 13,
-            30, 48, 143, 84, 193, 229, 240, 9, 0, 91, 24, 84,
+            107, 96, 118, 124, 60, 6, 212, 33, 66, 246, 210, 35, 162, 137, 198, 130, 131, 252, 207,
+            226, 119, 197, 82, 14, 214, 107, 64, 238, 249, 180, 223, 84,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6450,11 +6444,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            254, 65, 44, 78, 60, 75, 199, 209, 27, 173, 77, 37, 160, 137, 73, 168, 244, 59, 8, 13,
-            30, 48, 143, 84, 193, 229, 240, 9, 0, 91, 24, 84,
+            107, 96, 118, 124, 60, 6, 212, 33, 66, 246, 210, 35, 162, 137, 198, 130, 131, 252, 207,
+            226, 119, 197, 82, 14, 214, 107, 64, 238, 249, 180, 223, 84,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6648,11 +6641,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            17, 212, 112, 135, 251, 71, 94, 69, 93, 34, 139, 95, 95, 166, 28, 109, 108, 255, 14,
-            55, 186, 3, 146, 93, 124, 58, 25, 132, 245, 207, 248, 16,
+            174, 193, 201, 148, 163, 63, 90, 194, 77, 114, 198, 251, 0, 1, 5, 78, 41, 96, 126, 215,
+            51, 8, 179, 153, 237, 79, 251, 131, 161, 189, 15, 134,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6858,11 +6850,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            17, 212, 112, 135, 251, 71, 94, 69, 93, 34, 139, 95, 95, 166, 28, 109, 108, 255, 14,
-            55, 186, 3, 146, 93, 124, 58, 25, 132, 245, 207, 248, 16,
+            174, 193, 201, 148, 163, 63, 90, 194, 77, 114, 198, 251, 0, 1, 5, 78, 41, 96, 126, 215,
+            51, 8, 179, 153, 237, 79, 251, 131, 161, 189, 15, 134,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7078,11 +7069,10 @@ mod tests {
 
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
-        // the contract is stored compiled (format version 2), and from 16 as its typed
-        // definitions with its compiled document types (format version 4)
+        // the contract is stored compiled (format version 2)
         let expected_app_hash = vec![
-            17, 212, 112, 135, 251, 71, 94, 69, 93, 34, 139, 95, 95, 166, 28, 109, 108, 255, 14,
-            55, 186, 3, 146, 93, 124, 58, 25, 132, 245, 207, 248, 16,
+            174, 193, 201, 148, 163, 63, 90, 194, 77, 114, 198, 251, 0, 1, 5, 78, 41, 96, 126, 215,
+            51, 8, 179, 153, 237, 79, 251, 131, 161, 189, 15, 134,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash,);
@@ -7304,8 +7294,8 @@ mod tests {
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
         let expected_app_hash = vec![
-            226, 94, 52, 188, 63, 200, 56, 126, 181, 97, 176, 40, 105, 250, 57, 250, 98, 22, 26,
-            83, 241, 41, 174, 6, 175, 69, 151, 220, 174, 46, 56, 146,
+            108, 10, 88, 87, 103, 60, 171, 218, 28, 8, 181, 2, 185, 92, 10, 117, 219, 180, 128,
+            176, 118, 102, 61, 159, 122, 67, 208, 120, 91, 201, 65, 51,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7391,8 +7381,8 @@ mod tests {
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
         let expected_app_hash = vec![
-            226, 94, 52, 188, 63, 200, 56, 126, 181, 97, 176, 40, 105, 250, 57, 250, 98, 22, 26,
-            83, 241, 41, 174, 6, 175, 69, 151, 220, 174, 46, 56, 146,
+            108, 10, 88, 87, 103, 60, 171, 218, 28, 8, 181, 2, 185, 92, 10, 117, 219, 180, 128,
+            176, 118, 102, 61, 159, 122, 67, 208, 120, 91, 201, 65, 51,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7502,8 +7492,8 @@ mod tests {
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
         let expected_app_hash = vec![
-            226, 94, 52, 188, 63, 200, 56, 126, 181, 97, 176, 40, 105, 250, 57, 250, 98, 22, 26,
-            83, 241, 41, 174, 6, 175, 69, 151, 220, 174, 46, 56, 146,
+            108, 10, 88, 87, 103, 60, 171, 218, 28, 8, 181, 2, 185, 92, 10, 117, 219, 180, 128,
+            176, 118, 102, 61, 159, 122, 67, 208, 120, 91, 201, 65, 51,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -8080,8 +8070,8 @@ mod tests {
                 "indexedDocument": {
                     "type": "object",
                     "indices": [
-                        {"name":"index1", "properties": [{"$ownerId":"asc"}, {"firstName":"asc"}], "unique":true},
-                        {"name":"index2", "properties": [{"$ownerId":"asc"}, {"lastName":"asc"}], "unique":true},
+                        {"name":"index1", "properties": [{"$ownerId":"asc"}, {"firstName":"desc"}], "unique":true},
+                        {"name":"index2", "properties": [{"$ownerId":"asc"}, {"lastName":"desc"}], "unique":true},
                         {"name":"index3", "properties": [{"lastName":"asc"}]},
                         {"name":"index4", "properties": [{"$createdAt":"asc"}, {"$updatedAt":"asc"}]},
                         {"name":"index5", "properties": [{"$updatedAt":"asc"}]},

@@ -33,11 +33,15 @@ use crate::version::drive_versions::{
 ///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
-/// * **Contracts stored as typed definitions**: from protocol v16 a contract is stored in
-///   format version 4, its typed definitions with each document type compiled beside them.
+/// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
+///   definitions is stored in format version 4, its typed definitions with each document type
+///   compiled beside them, and one held as JSON schemas in format version 2, as before.
 ///   `apply_contract_with_serialization` 2 writes nothing for a contract applied again at its
-///   own version whose typed definitions and other fields are the stored contract's, where
-///   generation 1 compared the two in format version 1, which writes every schema back.
+///   own version that is the stored contract in the form both are held in: two held as
+///   definitions when their typed definitions and other fields are the same, where
+///   generation 1 compared the two in format version 1, which writes every schema back, and
+///   two held as schemas when they are the same in format version 1, as in generation 1. A
+///   contract applied in the other form than the stored one is held in is written.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {

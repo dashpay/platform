@@ -55,6 +55,8 @@ use dpp::state_transition::data_contract_update_transition::DataContractUpdateTr
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::validation::operations::ProtocolValidationOperation;
+use drive::drive::contract::paths::contract_root_path;
+use drive::grovedb::Element;
 use platform_version::version::{PlatformVersion, ProtocolVersion};
 use simple_signer::signer::SimpleSigner;
 use std::collections::BTreeMap;
@@ -1608,28 +1610,45 @@ async fn create_dense_at_16() -> Outcome {
 }
 
 /// An update at 16 of the stored fixture contract to version 2, adding dense document types, by
-/// an identity that can pay for a contract of that size.
-async fn update_dense_at_16() -> Outcome {
-    update_at_16_with(add_dense_document_types_over_the_schema_form_cap).await
+/// an identity that can pay for a contract of that size. The stored contract is held as typed
+/// definitions, as one registered at 16 is, or with `stored_as_definitions` false as JSON
+/// schemas, as one registered before 16 is.
+async fn update_dense_at_16(stored_as_definitions: bool) -> Outcome {
+    update_at_16_with(
+        add_dense_document_types_over_the_schema_form_cap,
+        stored_as_definitions,
+    )
+    .await
 }
 
 /// An update at 16 of the stored fixture contract to version 2, its carried contract edited by
-/// `edit`, by an identity that can pay for a contract of the size the edit gives it.
-async fn update_at_16_with(edit: impl FnOnce(&mut DataContractInSerializationFormat)) -> Outcome {
+/// `edit`, by an identity that can pay for a contract of the size the edit gives it. The
+/// fixture is built from schemas: it is placed in state as it is, stored with its schemas
+/// (format version 2), or with `stored_as_definitions` as the contract a create at 16 carrying
+/// its definitions registers, stored as them (format version 4).
+async fn update_at_16_with(
+    edit: impl FnOnce(&mut DataContractInSerializationFormat),
+    stored_as_definitions: bool,
+) -> Outcome {
     let version_16 = platform_version(DEFINITIONS_VERSION);
     let (platform, owner, signer, key) =
         platform_with_identity(DEFINITIONS_VERSION, 7105, dash_to_credits!(100.0));
     let mut contract = fixture_contract(owner.id(), DEFINITIONS_VERSION);
+    assert!(!contract.is_held_as_definitions());
+    let placed = if stored_as_definitions {
+        registered_at_16(
+            &DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &contract, version_16,
+            )
+            .expect("expected the fixture's schemas to read as definitions"),
+        )
+    } else {
+        contract.clone()
+    };
+    assert_eq!(placed.is_held_as_definitions(), stored_as_definitions);
     platform
         .drive
-        .apply_contract(
-            &contract,
-            BlockInfo::default(),
-            true,
-            None,
-            None,
-            version_16,
-        )
+        .apply_contract(&placed, BlockInfo::default(), true, None, None, version_16)
         .expect("expected to apply the contract");
     contract.set_version(2);
     let mut state_transition = DataContractUpdateTransition::new_from_data_contract(
@@ -1655,9 +1674,17 @@ async fn update_at_16_with(edit: impl FnOnce(&mut DataContractInSerializationFor
             .expect("expected to fetch the contract")
             .expect("expected the contract to be stored")
     };
-    // The stored contract as the node holds it for its readers, the update check among them
+    // The stored contract as the node holds it for its readers, the update check among them:
+    // in the form it was stored in
     let before = stored(&platform);
-    assert!(before.contract.is_held_as_definitions());
+    assert_eq!(
+        before.contract.is_held_as_definitions(),
+        stored_as_definitions
+    );
+    assert_eq!(
+        stored_format_version(&platform, contract_id),
+        if stored_as_definitions { 4 } else { 2 }
+    );
     let outcome = check_and_process(
         &platform,
         owner_id,
@@ -1671,14 +1698,36 @@ async fn update_at_16_with(edit: impl FnOnce(&mut DataContractInSerializationFor
         !before.contract.has_written_back_schema(),
         "updating the contract wrote a schema of the stored contract back"
     );
+    // The update carried typed definitions: the updated contract is held as them and stored
+    // as them, whichever form the contract it replaced was stored in
     let after = stored(&platform);
     assert!(after.contract.is_held_as_definitions());
     assert!(!after.contract.has_written_back_schema());
+    assert_eq!(stored_format_version(&platform, contract_id), 4);
     outcome
 }
 
+/// The format version of the contract stored under `contract_id`: the first byte of its bytes.
+fn stored_format_version(platform: &TempPlatform<MockCoreRPCLike>, contract_id: Identifier) -> u8 {
+    let element = platform
+        .drive
+        .grove
+        .get(
+            &contract_root_path(contract_id.as_bytes()),
+            &[0],
+            None,
+            &platform_version(DEFINITIONS_VERSION).drive.grove_version,
+        )
+        .unwrap()
+        .expect("expected the contract to be stored");
+    match element {
+        Element::Item(bytes, _) => bytes[0],
+        other => panic!("expected an item, got {other:?}"),
+    }
+}
+
 /// A definition is a few bytes where the schema it writes back to is many. From protocol
-/// version 16 Drive stores a contract as its definitions and holds those to
+/// version 16 Drive stores a contract registered from definitions as them and holds those to
 /// `max_serialized_size`, so a create within the size of a transition is admitted and stored,
 /// alike in `check_tx` and a block, though its schemas would take more than that cap: no
 /// schema is stored. The refusal of definitions over the cap, which no transition is large
@@ -1691,8 +1740,18 @@ async fn should_register_a_create_whose_schemas_would_be_over_the_size_drive_sto
 }
 
 /// As a create, an update at 16 adding document types whose schemas would be over the size
-/// Drive stores a contract at is admitted and stored, alike in `check_tx` and a block.
+/// Drive stores a contract at is admitted and stored, alike in `check_tx` and a block. The
+/// contract it updates is stored as typed definitions, and is checked against the update with
+/// no schema written back.
 #[tokio::test]
 async fn should_store_an_update_whose_schemas_would_be_over_the_size_drive_stores_a_contract_at() {
-    assert_admitted(&update_dense_at_16().await);
+    assert_admitted(&update_dense_at_16(true).await);
+}
+
+/// The same update of the same contract stored with its schemas (format version 2), as a
+/// contract registered before protocol version 16 is: it is admitted, and the updated
+/// contract, carried as typed definitions, is stored as them (format version 4).
+#[tokio::test]
+async fn should_store_an_update_of_a_contract_stored_with_its_schemas_as_typed_definitions() {
+    assert_admitted(&update_dense_at_16(false).await);
 }

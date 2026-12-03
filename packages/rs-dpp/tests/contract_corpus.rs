@@ -152,10 +152,12 @@ fn should_reload_every_corpus_contract_reserialized_at_the_latest_protocol_versi
 
 #[test]
 fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
-    // Format version 2, the schemas with the compiled document types, is what protocol
-    // version 15 stores: later versions store typed definitions (format version 4), which
-    // `serialized_version/v4/tests.rs` holds to this form over the same corpus
-    let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+    // From protocol version 16 a contract is stored in the form it is held in. A contract of
+    // the corpus read from its schemas holds them, and is stored with them and its compiled
+    // document types (format version 2), as protocol version 15 stores every contract. One
+    // with no document type and no `$defs` holds no schema at all: it is held as definitions,
+    // none, and stored as them (format version 4)
+    let platform_version = PlatformVersion::latest();
     let mut document_types = 0;
     for contract in contracts() {
         let origin = format!("{:?} contract {}", contract.network, contract.id);
@@ -163,7 +165,19 @@ fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
         let stored = loaded
             .serialize_to_storage_bytes(platform_version)
             .unwrap_or_else(|error| panic!("{origin} failed to compile: {error}"));
-        assert_eq!(stored[0], 2, "{origin} is not stored in format version 2");
+        let format = if loaded.is_held_as_definitions() {
+            assert!(
+                loaded.document_types().is_empty() && loaded.schema_defs().is_none(),
+                "{origin} holds a schema and is held as definitions"
+            );
+            4
+        } else {
+            2
+        };
+        assert_eq!(
+            stored[0], format,
+            "{origin} is not stored in format version {format}"
+        );
 
         // Fully validated, the stored form reads as its format version 1 does: its schemas
         // parsed and checked by today's rules, which a contract registered earlier may break

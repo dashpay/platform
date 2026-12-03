@@ -117,9 +117,10 @@ fn contract_from_dense_definitions(
     (contract, wire_size)
 }
 
-/// From protocol version 16 a contract is stored as its typed definitions with its document
-/// types compiled, and the size Drive holds to `max_serialized_size` is that of the
-/// definitions: the contract in format version 3, the stored format's base. Validation
+/// From protocol version 16 a contract held as typed definitions, as one registered from them
+/// is, is stored as them with its document types compiled, and the size Drive holds to
+/// `max_serialized_size` is that of the definitions: the contract in format version 3, the
+/// stored format's base. Validation
 /// measures the same bytes and refuses with their size, so a contract over the cap never
 /// reaches Drive, and charges the one serialization. A contract whose schemas would be over
 /// the cap, as keywords written out take about six times the bytes of a definition's, is

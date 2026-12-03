@@ -192,19 +192,48 @@ fn should_not_prove_the_execution_of_a_create_at_16_with_a_proof_from_15() {
 
     // The other way round: a producer at 16 may hold a contract a create carrying definitions
     // left, which a create carrying schemas can be written to match, so its proof of a create
-    // carrying schemas is of the state alone. The producer stores the contract as its typed
-    // definitions, and the proved contract holds them: the schemas the create carries are read
-    // as definitions to compare, and the contract is the one registered, held in another form
-    let (_, outcome) = verified_across(&registered_at_15, &create_at_15, version_16, version_16)
-        .expect("expected the proof to verify");
+    // carrying schemas is of the state alone. The producer stores the contract that create
+    // left as its typed definitions, and the proved contract holds them: the schemas the
+    // create carries are read as definitions to compare, and the contract is the one
+    // registered, held in another form
+    let left_by_the_create_at_16 = DataContract::try_from_platform_versioned(
+        rebuilt.data_contract().clone(),
+        true,
+        &mut vec![],
+        version_16,
+    )
+    .expect("expected the carried definitions to register");
+    assert!(left_by_the_create_at_16.is_held_as_definitions());
+    let (_, outcome) = verified_across(
+        &left_by_the_create_at_16,
+        &create_at_15,
+        version_16,
+        version_16,
+    )
+    .expect("expected the proof to verify");
     assert!(!outcome.is_execution_proved(), "{outcome:?}");
     assert!(matches!(
         outcome.result(),
         VerifiedDataContract(contract)
             if contract.is_held_as_definitions()
                 && !contract.has_written_back_schema()
+                && contract == &left_by_the_create_at_16
                 && contract.declares_the_same_as(&registered_at_15, version_16)
     ));
+
+    // A producer at 16 holding the contract as it was registered at 15, with its schemas,
+    // stores it with them and proves it as the contract registered: the proof is of the state
+    // alone as well, for either create
+    for create in [&create_at_15, &create_at_16] {
+        let (_, outcome) = verified_across(&registered_at_15, create, version_16, version_16)
+            .expect("expected the proof to verify");
+        assert!(!outcome.is_execution_proved(), "{outcome:?}");
+        assert!(matches!(
+            outcome.result(),
+            VerifiedDataContract(contract)
+                if !contract.is_held_as_definitions() && contract == &registered_at_15
+        ));
+    }
 }
 
 /// A create carrying typed definitions that executed at protocol version 16 is proved as the

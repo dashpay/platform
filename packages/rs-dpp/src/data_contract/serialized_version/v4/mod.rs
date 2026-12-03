@@ -10,12 +10,10 @@
 //! asks for full validation also checks that the compiled types are what the definitions
 //! compile to.
 //!
-//! A contract held as definitions is stored as it is. One held as JSON schemas, a system
-//! contract built from its JSON or a contract stored before protocol version 16 that is
-//! stored again, has each schema read as a definition
-//! ([`DocumentTypeDefinition::try_from_schema`](crate::data_contract::document_type::definition::DocumentTypeDefinition::try_from_schema)):
-//! a schema that does not read is an error of the store, and the contract is not stored in
-//! another format instead.
+//! Only a contract held as definitions is stored in this format: one registered or updated
+//! from protocol version 16. A contract held as JSON schemas, a system contract built from its
+//! JSON or a contract stored before protocol version 16 that is stored again, keeps format
+//! version 2 (`DataContractInSerializationFormat::try_from_data_contract_for_storage`).
 
 #[cfg(all(
     test,
@@ -54,9 +52,9 @@ pub struct DataContractInSerializationFormatV4 {
 }
 
 impl DataContractInSerializationFormatV4 {
-    /// `contract` in format version 4: its format version 3, the definitions it holds or the
-    /// ones its schemas read as, with each document type compiled. Its config is stored as the
-    /// contract holds it, as format version 2 stores it.
+    /// `contract`, held as typed definitions, in format version 4: its format version 3 with
+    /// each document type compiled. Its config is stored as the contract holds it, as format
+    /// version 2 stores it.
     pub(in crate::data_contract) fn try_from_data_contract(
         contract: &DataContract,
         platform_version: &PlatformVersion,

@@ -114,6 +114,24 @@ pub(super) fn decode_proof_data_contract(
         .into());
     }
 
+    // The gate above read the first byte, and the decoder also reads a format version written
+    // in more bytes than one. No node writes one that way. A contract that decoded to a
+    // compiled format without its one-byte format version passed neither the gate on what this
+    // protocol version stores nor the cap of its format, and is refused
+    let decoded_compiled_tag = match &serialized_format {
+        DataContractInSerializationFormat::V2(_) => Some(COMPILED_CONTRACT_FORMAT_TAG),
+        DataContractInSerializationFormat::V4(_) => Some(COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG),
+        _ => None,
+    };
+    if decoded_compiled_tag != compiled_tag {
+        return Err(ProtocolError::PlatformDeserializationError(
+            "proof data contract is in a compiled format whose format version is not written \
+             as the one byte a node writes"
+                .to_string(),
+        )
+        .into());
+    }
+
     DataContract::try_from_platform_versioned(
         serialized_format,
         // Contract semantics were validated before insertion into authenticated
@@ -184,6 +202,7 @@ fn decode_bounded_vote_reference<T: bincode::de::DecodeUntrusted<()>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::test_helpers::held_as_definitions::held_as_definitions;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use dpp::data_contract::document_type::{ContestedIndexFieldMatch, LazyRegex};
@@ -234,20 +253,29 @@ mod tests {
     }
 
     /// A contract stored compiled decodes from a proof in both forms: with its schemas, as
-    /// protocol version 15 stores it, and as its typed definitions, as protocol version 16
-    /// does. The second holds its definitions and no schema, and none is written to read it.
+    /// protocol version 15 stores it and as a contract held as schemas is stored from protocol
+    /// version 16, and as its typed definitions, as a contract held as definitions is stored
+    /// from protocol version 16. The second holds its definitions and no schema, and none is
+    /// written to read it. Each decodes to the contract stored.
     #[test]
     fn should_decode_a_proof_contract_stored_compiled() {
-        for (storing_version, tag) in [
-            (version_15(), COMPILED_CONTRACT_FORMAT_TAG),
+        let platform_version = PlatformVersion::latest();
+        let fixture = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        assert!(!fixture.is_held_as_definitions());
+        for (contract, storing_version, tag) in [
+            (fixture.clone(), version_15(), COMPILED_CONTRACT_FORMAT_TAG),
             (
-                PlatformVersion::latest(),
+                fixture.clone(),
+                platform_version,
+                COMPILED_CONTRACT_FORMAT_TAG,
+            ),
+            (
+                held_as_definitions(&fixture, platform_version),
+                platform_version,
                 COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG,
             ),
         ] {
-            let platform_version = PlatformVersion::latest();
-            let contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
-                .data_contract_owned();
             let mut bytes = contract
                 .serialize_to_storage_bytes(storing_version)
                 .expect("serialize contract fixture for storage");
@@ -255,11 +283,16 @@ mod tests {
 
             let decoded = decode_proof_data_contract(&bytes, platform_version)
                 .expect("decode the compiled contract");
-            assert!(decoded.declares_the_same_as(&contract, platform_version));
+            assert_eq!(decoded, contract, "format version {tag}");
+            assert!(decoded.declares_the_same_as(&fixture, platform_version));
             assert_eq!(
-                decoded == contract,
+                decoded == fixture,
                 tag == COMPILED_CONTRACT_FORMAT_TAG,
                 "format version {tag}"
+            );
+            assert_eq!(
+                decoded.is_held_as_definitions(),
+                tag == COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG
             );
             assert!(!decoded.has_written_back_schema());
             bytes.push(0);
@@ -331,7 +364,7 @@ mod tests {
         let contract =
             get_dpns_data_contract_fixture(None, 0, PlatformVersion::latest().protocol_version)
                 .data_contract_owned();
-        let compiled = contract
+        let compiled = held_as_definitions(&contract, PlatformVersion::latest())
             .serialize_to_storage_bytes(PlatformVersion::latest())
             .expect("serialize the contract for storage");
         assert_eq!(compiled[0], COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG);
@@ -350,46 +383,63 @@ mod tests {
             }
         }
         assert!(decode_proof_data_contract(&compiled, PlatformVersion::latest()).is_ok());
+        // Held as schemas, the latest version stores it as protocol version 15 does
         let with_schemas = contract
             .serialize_to_storage_bytes(version_15())
             .expect("serialize the contract for storage");
+        assert_eq!(with_schemas[0], COMPILED_CONTRACT_FORMAT_TAG);
+        assert_eq!(
+            contract
+                .serialize_to_storage_bytes(PlatformVersion::latest())
+                .expect("serialize the contract for storage"),
+            with_schemas
+        );
         assert!(decode_proof_data_contract(&with_schemas, PlatformVersion::latest()).is_ok());
     }
 
     /// A contract's contested regexes are read back from a proof uncompiled, so decoding a forged
     /// item, which happens before the proof's signature is checked, compiles none of them; each
-    /// compiles on its first match.
+    /// compiles on its first match. In both stored forms: with its schemas, and as its typed
+    /// definitions.
     #[test]
     fn should_decode_a_proof_contract_without_compiling_its_contested_regexes() {
         let platform_version = PlatformVersion::latest();
-        let contract = get_dpns_data_contract_fixture(None, 0, platform_version.protocol_version)
+        let fixture = get_dpns_data_contract_fixture(None, 0, platform_version.protocol_version)
             .data_contract_owned();
-        let bytes = contract
-            .serialize_to_storage_bytes(platform_version)
-            .expect("serialize the contract for storage");
-        assert_eq!(bytes[0], COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG);
+        for (contract, tag) in [
+            (fixture.clone(), COMPILED_CONTRACT_FORMAT_TAG),
+            (
+                held_as_definitions(&fixture, platform_version),
+                COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG,
+            ),
+        ] {
+            let bytes = contract
+                .serialize_to_storage_bytes(platform_version)
+                .expect("serialize the contract for storage");
+            assert_eq!(bytes[0], tag);
 
-        let decoded =
-            decode_proof_data_contract(&bytes, platform_version).expect("decode the contract");
-        let regexes: Vec<&LazyRegex> = decoded
-            .document_types()
-            .values()
-            .flat_map(|document_type| document_type.indexes().values())
-            .filter_map(|index| index.contested_index.as_ref())
-            .flat_map(|contested| contested.field_matches.values())
-            .filter_map(|field_match| match field_match {
-                ContestedIndexFieldMatch::Regex(regex) => Some(regex),
-                ContestedIndexFieldMatch::PositiveIntegerMatch(_) => None,
-            })
-            .collect();
-        assert!(
-            !regexes.is_empty(),
-            "expected DPNS to have a contested regex"
-        );
-        assert!(regexes.iter().all(|regex| !regex.is_compiled()));
+            let decoded =
+                decode_proof_data_contract(&bytes, platform_version).expect("decode the contract");
+            let regexes: Vec<&LazyRegex> = decoded
+                .document_types()
+                .values()
+                .flat_map(|document_type| document_type.indexes().values())
+                .filter_map(|index| index.contested_index.as_ref())
+                .flat_map(|contested| contested.field_matches.values())
+                .filter_map(|field_match| match field_match {
+                    ContestedIndexFieldMatch::Regex(regex) => Some(regex),
+                    ContestedIndexFieldMatch::PositiveIntegerMatch(_) => None,
+                })
+                .collect();
+            assert!(
+                !regexes.is_empty(),
+                "expected DPNS to have a contested regex"
+            );
+            assert!(regexes.iter().all(|regex| !regex.is_compiled()));
 
-        assert!(regexes[0].is_match("dash"));
-        assert!(regexes[0].is_compiled());
+            assert!(regexes[0].is_match("dash"));
+            assert!(regexes[0].is_compiled());
+        }
     }
 
     /// Contract format version 3 is what a transition carries, never what state holds, so a
@@ -464,17 +514,19 @@ mod tests {
                 .serialize_to_bytes_with_platform_version(&version)
                 .expect("serialize the contract")
         };
+        // Held as schemas, as the fixture is, it is stored with them; held as definitions, as
+        // them
         let stored_with_schemas = contract
-            .serialize_to_storage_bytes(version_15())
+            .serialize_to_storage_bytes(platform_version)
             .expect("serialize the contract for storage");
-        let stored = contract
+        let stored_as_definitions = held_as_definitions(&contract, platform_version)
             .serialize_to_storage_bytes(platform_version)
             .expect("serialize the contract for storage");
         for (format_version, bytes) in [
             (0, in_format(0)),
             (1, in_format(1)),
             (2, stored_with_schemas),
-            (4, stored),
+            (4, stored_as_definitions),
         ] {
             assert_eq!(bytes[0], format_version, "format version {format_version}");
             let decoded =
@@ -487,6 +539,115 @@ mod tests {
                 "format version {format_version}"
             );
         }
+    }
+
+    /// `bytes`, a stored contract whose format version is its first byte, with that format
+    /// version written in three bytes instead: the marker 251, then the same number as a
+    /// 16-bit integer, most significant byte first, as the platform's encoding reads one.
+    fn with_long_format_version(bytes: &[u8]) -> Vec<u8> {
+        let mut long = vec![251, 0, bytes[0]];
+        long.extend_from_slice(&bytes[1..]);
+        long
+    }
+
+    /// The decoder reads a format version written in more bytes than one as the same format,
+    /// which no node writes. A contract in a compiled format, 2 or 4, written that way is
+    /// refused: its first byte is not the tag the gate on what the protocol version stores and
+    /// the cap of its format are read from.
+    #[test]
+    fn should_refuse_a_proof_contract_whose_compiled_format_version_is_written_in_more_bytes() {
+        let platform_version = PlatformVersion::latest();
+        let fixture = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        for (contract, tag) in [
+            (fixture.clone(), COMPILED_CONTRACT_FORMAT_TAG),
+            (
+                held_as_definitions(&fixture, platform_version),
+                COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG,
+            ),
+        ] {
+            let bytes = contract
+                .serialize_to_storage_bytes(platform_version)
+                .expect("serialize the contract for storage");
+            assert_eq!(bytes[0], tag);
+            assert_eq!(
+                decode_proof_data_contract(&bytes, platform_version)
+                    .expect("expected the stored contract to decode"),
+                contract
+            );
+
+            let long = with_long_format_version(&bytes);
+            assert_eq!(long.len(), bytes.len() + 2);
+            assert!(
+                long.len() <= platform_version.dpp.contract_versions.max_serialized_size as usize
+            );
+            // The decoder the function uses reads the same format from them, to the last byte
+            let config = PLATFORM_BINCODE_CONFIG.with_limit::<MAX_CONTRACT_DECODE_MEMORY_BYTES>();
+            let (expected, _) = bincode::borrow_decode_from_slice_untrusted::<
+                DataContractInSerializationFormat,
+                _,
+            >(&bytes, config)
+            .expect("expected the stored bytes to decode");
+            let (decoded, consumed) = bincode::borrow_decode_from_slice_untrusted::<
+                DataContractInSerializationFormat,
+                _,
+            >(&long, config)
+            .expect("expected the long form to decode");
+            assert_eq!(consumed, long.len());
+            assert_eq!(decoded, expected, "format version {tag}");
+            assert_eq!(
+                matches!(decoded, DataContractInSerializationFormat::V2(_)),
+                tag == COMPILED_CONTRACT_FORMAT_TAG
+            );
+            assert_eq!(
+                matches!(decoded, DataContractInSerializationFormat::V4(_)),
+                tag == COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG
+            );
+
+            let error = decode_proof_data_contract(&long, platform_version)
+                .expect_err("expected the long form to be refused");
+            assert!(
+                error
+                    .to_string()
+                    .contains("format version is not written as the one byte a node writes"),
+                "format version {tag}: {error}"
+            );
+            // Also where the protocol version stores no contract in that format, which the
+            // gate on the first byte did not see
+            for earlier in [
+                PlatformVersion::get(14).expect("expected protocol version 14"),
+                version_15(),
+            ] {
+                assert!(
+                    decode_proof_data_contract(&long, earlier).is_err(),
+                    "format version {tag} at protocol version {}",
+                    earlier.protocol_version
+                );
+            }
+        }
+    }
+
+    /// A contract in schema form, format version 0 or 1, is held to no compiled format's gate
+    /// or cap, and its format version written in more bytes than one changes nothing of what
+    /// it is held to: it decodes as the same contract.
+    #[test]
+    fn should_decode_a_proof_contract_in_schema_form_whose_format_version_is_written_in_more_bytes()
+    {
+        let platform_version = PlatformVersion::latest();
+        let contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let bytes = contract
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("serialize the contract");
+        assert_eq!(bytes[0], 1);
+        let decoded =
+            decode_proof_data_contract(&with_long_format_version(&bytes), platform_version)
+                .expect("expected the long form of a schema format to decode");
+        assert_eq!(
+            decoded,
+            decode_proof_data_contract(&bytes, platform_version)
+                .expect("expected the contract to decode")
+        );
     }
 
     #[test]
@@ -521,38 +682,52 @@ mod tests {
                 .expect("expected the contract to compile")
                 .len()
         };
-        let with_copies = |copies: usize| {
-            let mut contract = fixture.clone();
-            for copy in 0..copies {
-                contract
-                    .set_document_schema(
-                        &format!("copy{copy}"),
-                        schema.clone(),
-                        false,
-                        &mut vec![],
-                        platform_version,
-                    )
-                    .expect("expected to add a document type");
+        // In both stored forms: with its schemas, and as its typed definitions
+        for (as_definitions, tag) in [
+            (false, COMPILED_CONTRACT_FORMAT_TAG),
+            (true, COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG),
+        ] {
+            let with_copies = |copies: usize| {
+                let mut contract = fixture.clone();
+                for copy in 0..copies {
+                    contract
+                        .set_document_schema(
+                            &format!("copy{copy}"),
+                            schema.clone(),
+                            false,
+                            &mut vec![],
+                            platform_version,
+                        )
+                        .expect("expected to add a document type");
+                }
+                if as_definitions {
+                    held_as_definitions(&contract, platform_version)
+                } else {
+                    contract
+                }
+            };
+            // As many copies of a document type as fit the cap
+            let base = compiled_size(&with_copies(0));
+            let per_copy = compiled_size(&with_copies(1)) - base;
+            let mut copies = (max_compiled_size - base) / per_copy;
+            let mut contract = with_copies(copies);
+            while compiled_size(&contract) > max_compiled_size {
+                copies -= 1;
+                contract = with_copies(copies);
             }
-            contract
-        };
-        // As many copies of a document type as fit the cap
-        let base = compiled_size(&fixture);
-        let per_copy = compiled_size(&with_copies(1)) - base;
-        let mut copies = (max_compiled_size - base) / per_copy;
-        let mut contract = with_copies(copies);
-        while compiled_size(&contract) > max_compiled_size {
-            copies -= 1;
-            contract = with_copies(copies);
-        }
-        let bytes = contract
-            .serialize_to_storage_bytes(platform_version)
-            .expect("expected the contract to compile");
-        assert!(bytes.len() > max_compiled_size - 2 * per_copy);
+            let bytes = contract
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected the contract to compile");
+            assert_eq!(bytes[0], tag);
+            assert!(bytes.len() > max_compiled_size - 2 * per_copy);
 
-        assert!(decode_proof_data_contract(&bytes, platform_version)
-            .expect("expected the contract to decode within the decode budget")
-            .declares_the_same_as(&contract, platform_version));
+            assert_eq!(
+                decode_proof_data_contract(&bytes, platform_version)
+                    .expect("expected the contract to decode within the decode budget"),
+                contract,
+                "format version {tag}"
+            );
+        }
     }
 
     /// A document type of `objects` properties, each an integer or, with `fields`, an object of
@@ -625,7 +800,7 @@ mod tests {
             as usize;
         let fixture = get_data_contract_fixture(None, 0, platform_version.protocol_version)
             .data_contract_owned();
-        let with_dense_type = |objects: u32, fields: u32, indices: u32| {
+        let with_dense_type = |objects: u32, fields: u32, indices: u32, as_definitions: bool| {
             let mut contract = fixture.clone();
             contract
                 .set_document_schema(
@@ -636,13 +811,25 @@ mod tests {
                     platform_version,
                 )
                 .expect("expected to add the dense document type");
+            if as_definitions {
+                contract = held_as_definitions(&contract, platform_version);
+            }
             let bytes = contract
                 .serialize_to_storage_bytes(platform_version)
                 .expect("expected the contract to compile");
             (contract, bytes)
         };
-        // Flat integers with indexes, and objects of nested integers
-        for (fields, indices) in [(0, 10), (100, 0)] {
+        // Flat integers with indexes, and objects of nested integers, each in both stored
+        // forms: with its schemas, and as its typed definitions
+        for (fields, indices, as_definitions) in [
+            (0, 10, false),
+            (100, 0, false),
+            (0, 10, true),
+            (100, 0, true),
+        ] {
+            let with_dense_type = |objects: u32, fields: u32, indices: u32| {
+                with_dense_type(objects, fields, indices, as_definitions)
+            };
             // Nearly as many properties as fit the cap: scaled by the size they compile to, as
             // longer names and positions make later properties larger
             let first = indices.max(1);
@@ -657,11 +844,21 @@ mod tests {
                     + ((objects - first) as usize * (max_compiled_size - base) * 49
                         / ((bytes.len() - base) * 50)) as u32;
             };
-            assert!(decode_proof_data_contract(&bytes, platform_version)
-                .unwrap_or_else(|error| {
+            assert_eq!(
+                bytes[0],
+                if as_definitions {
+                    COMPILED_DEFINITIONS_CONTRACT_FORMAT_TAG
+                } else {
+                    COMPILED_CONTRACT_FORMAT_TAG
+                }
+            );
+            assert_eq!(
+                decode_proof_data_contract(&bytes, platform_version).unwrap_or_else(|error| {
                     panic!("{objects} objects of {fields} fields do not decode: {error}")
-                })
-                .declares_the_same_as(&contract, platform_version));
+                }),
+                contract,
+                "held as definitions {as_definitions}"
+            );
         }
     }
 }

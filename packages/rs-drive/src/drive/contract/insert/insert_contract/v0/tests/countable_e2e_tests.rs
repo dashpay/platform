@@ -489,20 +489,8 @@ fn fees_for_contract_with(
     documents_countable: bool,
     range_countable: bool,
 ) -> dpp::fee::fee_result::FeeResult {
-    fees_for_contract_with_at(
-        documents_countable,
-        range_countable,
-        PlatformVersion::latest(),
-    )
-}
-
-/// [`fees_for_contract_with`], applied at `pv`.
-fn fees_for_contract_with_at(
-    documents_countable: bool,
-    range_countable: bool,
-    pv: &PlatformVersion,
-) -> dpp::fee::fee_result::FeeResult {
     let drive = setup_drive_with_initial_state_structure(None);
+    let pv = PlatformVersion::latest();
     let contract = build_widget_contract(documents_countable, range_countable);
     drive
         .insert_contract(&contract, BlockInfo::default(), true, None, pv)
@@ -537,14 +525,8 @@ fn count_tree_contract_apply_produces_different_fees_than_normal_tree() {
 /// element type and the proof shape, so fees must differ.
 #[test]
 fn provable_count_tree_contract_apply_produces_different_fees_than_count_tree() {
-    // Compared at protocol version 15, which stores a contract with its schemas: there the
-    // two contracts differ in the bytes stored. From protocol version 16 a contract is stored
-    // as typed definitions, where each of the two keywords is one bit, and an empty count
-    // tree costs what an empty provable count tree does, so the two inserts cost the same:
-    // that each creates its own tree is held by the tests reading the tree above.
-    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-    let count_fees = fees_for_contract_with_at(true, false, version_15);
-    let provable_fees = fees_for_contract_with_at(false, true, version_15);
+    let count_fees = fees_for_contract_with(true, false);
+    let provable_fees = fees_for_contract_with(false, true);
 
     assert!(provable_fees.storage_fee > 0, "provable count storage fee");
     assert!(
