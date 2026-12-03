@@ -34,16 +34,18 @@
 //!   `deleteConstraints`, `retractedWhen` and the conditions of `immutable`.
 //!
 //! A `$ref` of a definition names one of the contract's definitions, `#/$defs/<name>`, and
-//! nothing else. Registration refuses a definition holding any other `$ref`
-//! (`try_from_schema/typed_schema_check`), and the walk of the properties and the builder of
-//! the validator refuse one wherever they meet it, so a property a `$ref` reaches is always
-//! read from the contract's typed definition. A schema may still point a `$ref` anywhere in
-//! its JSON; its definition may not.
+//! nothing else. Every reader of a definition judges a `$ref` by that form first, before anything
+//! is resolved, and refuses any other (`names_no_definition`); registration refuses one before
+//! them (`try_from_schema/typed_schema_check`). A `$ref` of that form is followed by the name of
+//! the contract's definition, and refused where the walk of the schema the definition writes
+//! back to refuses it: a name the contract has no definition of, and a definition reached again
+//! on the way to it. A schema may still point a `$ref` anywhere in its JSON; its definition may
+//! not.
 //!
 //! Nothing up to the core parse reads the schema the definition writes back to, nor does the
-//! core parse but for the walk of the properties. The generation-3 parse hands those stages no
-//! schema and no `$defs` (a test hands them a decoy, `written_back_decoy`, and the build does not
-//! change):
+//! core parse, nor do the stages after it up to `apply_immutable_fields`. The generation-3 parse
+//! hands them no schema and no `$defs`, and the document type holds no schema while they run (a
+//! test hands them a decoy, `written_back_decoy`, and the build does not change):
 //!
 //! * no key is named twice in a definition, so the walk of repeated keys reads nothing
 //!   (`definition_repeats_no_doctype_key`), and a definition holds no property type shorthand
@@ -51,26 +53,27 @@
 //! * the depth, `$ref` cycle and reference walk of registration, with the size it bills, walks
 //!   the definition and the contract's definitions in the shape they are written in
 //!   (`validate_definition_depth_and_account_for_size`, `schema/validate_max_depth/definitions.rs`,
-//!   `definition/v0/written.rs`), as a contract of tokens alone and `check_tx` do.
+//!   `definition/v0/written.rs`), as a contract of tokens alone and `check_tx` do;
+//! * the walk of the properties reads the definition's properties in the order of their
+//!   positions, an object's members as the definition declares them, and a `$ref` by name
+//!   (`parse_defined_properties`, `insert_defined_values`, `insert_defined_values_nested`);
+//! * the `dependentRequired` of a private type is read from the definition
+//!   (`apply_private_document`).
 //!
-//! Still read from the written-back schema, with the contract's written-back `$defs`, which the
-//! generation-3 parse sets aside for them:
+//! Read from the definition after that, without the schema: the key id properties of an
+//! `encryptedFor` (`validate_encrypted_for_declarations`, through `defined_schema_at_path`) and
+//! the objects holding a property a `generatedFrom` reading state generates
+//! (`validate_generated_from_declarations`).
 //!
-//! * the shape the walk of the properties follows: the written property each typed one is
-//!   paired with (`in_position_order`), an object's members, and a `$ref`, resolved in the
-//!   schema for the walk's cycle check before the definition it names is read
-//!   (`insert_values`, `insert_values_nested`, handed the schema through
-//!   `TypedSource::written_back`). A `$ref` naming no definition of the contract is resolved in
-//!   the schema too, and a build without the rules of registration refuses one it can not
-//!   resolve with an error that quotes the written schema;
-//! * after the core parse, the document type's `schema` field, which holds the written-back
-//!   schema: the `dependentRequired` of a private type (`apply_private_document`), and the
-//!   checks that read a property's schema through `$ref`s into `$defs`: the key id properties of
-//!   an `encryptedFor` (`validate_encrypted_for_declarations`), the paths a `generatedFrom`
-//!   reads (`validate_generated_from_declarations`), the bounds of the property a type sums
-//!   (`apply_summed_value_width` and the summed value bound checks), and the properties a rule
-//!   or a condition of `immutable` reads (`validate_property_constraint_reads`,
-//!   `parse_replace_condition`);
+//! Still read from the written-back schema, held by the document type from `apply_immutable_fields`
+//! on, with the contract's written-back `$defs`:
+//!
+//! * the properties a rule or a condition of `immutable` or `retractedWhen` reads, and the `enum`
+//!   values and bounds it is checked against (`apply_immutable_fields`, `apply_retracted_when`,
+//!   `apply_property_constraints`, through `parse_replace_condition`,
+//!   `validate_property_constraint_reads` and `enum_miss`);
+//! * the bounds of the property a type sums (`apply_summed_value_width` and the summed value
+//!   bound checks, through `summed_property_schema`);
 //! * across the contract's document types (`finish_contract_document_types_v1`), the other
 //!   types' schemas and the written-back `$defs` a `countOf`, a `sumOf` or a referenced read
 //!   is checked against (`validate_property_constraint_aggregates`,

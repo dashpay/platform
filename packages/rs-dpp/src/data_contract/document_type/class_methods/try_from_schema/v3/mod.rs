@@ -75,7 +75,7 @@ use super::common;
 use super::dynamic_reference::validate_dynamic_reference_sources;
 use super::schema_at_path;
 use super::typed_keywords;
-use super::typed_properties::{TypedSource, WrittenBack};
+use super::typed_properties::TypedSource;
 use super::typed_references;
 use super::{
     apply_property_constraints, parse_doctype_reference, validate_encrypted_for_declarations,
@@ -603,9 +603,8 @@ fn parse_generation_3(
     };
 
     // A document type built from its definition hands the stages up to the core parse no schema
-    // and no `$defs`: they read the definition. The schema it writes back to is set aside, for
-    // the walk of the properties (`TypedSource::written_back`) and for the stages after the core
-    // parse, and the document type keeps it
+    // and no `$defs`: they read the definition. The schema it writes back to is set aside for
+    // the stages after the core parse, and the document type keeps it
     let (written_back, core_schema, core_schema_defs_owned) = match definition {
         Some(_) => {
             let (not_read, not_read_defs) = schema_not_read();
@@ -617,13 +616,6 @@ fn parse_generation_3(
         Some(_) => core_schema_defs_owned.as_ref(),
         None => schema_defs,
     };
-    let core_typed = typed.map(|typed| TypedSource {
-        written_back: written_back.as_ref().map(|schema| WrittenBack {
-            schema,
-            schema_defs,
-        }),
-        ..typed
-    });
     let schema = core_schema;
 
     // A private document type (protocol version 15) is held to the doctype-level keywords it
@@ -680,7 +672,7 @@ fn parse_generation_3(
         name,
         schema,
         core_schema_defs,
-        core_typed,
+        typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -699,11 +691,6 @@ fn parse_generation_3(
     )?;
 
     let mut v2: DocumentTypeV2 = v1.into();
-    // The stages below still read the schema a definition writes back to, which the document
-    // type keeps
-    if let Some(written_back) = written_back {
-        v2.schema = written_back;
-    }
     // A private type's declaration and what else it may not hold, first after the core parse:
     // under full validation the native schema check there reports a malformed declaration,
     // and the flags, properties and references this reads are parsed
@@ -717,6 +704,7 @@ fn parse_generation_3(
     };
     common::apply_private_document(
         &mut v2,
+        definition,
         private_document,
         deleted_only_when_consumed,
         data_contact_config,
@@ -806,6 +794,12 @@ fn parse_generation_3(
     // After the core parse: the lints read the resolved `documentsMutable`
     // flag (contract default applied) and the parsed top-level properties,
     // and each condition's reads are checked against the parsed properties.
+    // The stages from here on still read the schema a definition writes back to, which the
+    // document type keeps. Those above read the definition: the type holds what the core parse
+    // was handed in the meantime
+    if let Some(written_back) = written_back {
+        v2.schema = written_back;
+    }
     common::apply_immutable_fields(
         &mut v2,
         immutable,
@@ -831,10 +825,10 @@ fn parse_generation_3(
     // properties it names. Generation 3 is the only one admitting the keyword.
     // A schema reached through a `$ref` is read from the contract's `$defs`, as
     // the core parse read it.
-    validate_encrypted_for_declarations(&v2, schema_defs, name)
+    validate_encrypted_for_declarations(&v2, typed, schema_defs, name)
         .map_err(consensus_or_protocol_data_contract_error)?;
     // The same for the string property each `generatedFrom` declaration names.
-    validate_generated_from_declarations(&v2, name)
+    validate_generated_from_declarations(&v2, definition, name)
         .map_err(consensus_or_protocol_data_contract_error)?;
     // The same for the properties a `refersTo` lookup reads to assemble its key,
     // the lookup of the `ownerRefersTo` declaration included.

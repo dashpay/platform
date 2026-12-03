@@ -182,7 +182,6 @@ impl DocumentType {
             Some(TypedSource {
                 definition,
                 definitions,
-                written_back: None,
             }),
             token_configurations,
             data_contact_config,

@@ -97,7 +97,9 @@ use super::typed_properties;
 use super::typed_properties::TypedSource;
 #[cfg(feature = "validation")]
 use super::typed_schema_check;
-use super::{insert_values, insert_values_nested};
+use super::{
+    insert_defined_values, insert_defined_values_nested, insert_values, insert_values_nested,
+};
 
 #[cfg(feature = "validation")]
 use crate::consensus::basic::data_contract::{
@@ -625,21 +627,9 @@ pub(super) fn parse_document_type_core(
 
     // Create a full root JSON Schema from shorten contract document type schema. A document type
     // built from its definition reads neither `schema` nor `schema_defs`: every stage below
-    // reads the definition, but the walk of the properties, which still follows the schema the
-    // definition writes back to (`TypedSource::written_back`), enriched as a schema is
+    // reads the definition
     let root_schema = match ctx.definition {
-        Some(_) => typed
-            .and_then(|typed| typed.written_back)
-            .map(|written_back| {
-                DocumentType::enrich_with_base_schema(
-                    written_back.schema.clone(),
-                    written_back
-                        .schema_defs
-                        .map(|defs| Value::from(defs.clone())),
-                    platform_version,
-                )
-            })
-            .transpose()?,
+        Some(_) => None,
         None => Some(DocumentType::enrich_with_base_schema(
             schema.clone(),
             schema_defs.map(|defs| Value::from(defs.clone())),
@@ -669,7 +659,7 @@ pub(super) fn parse_document_type_core(
                 &json_schema_validator,
                 validation_operations,
             )?,
-            (None, None) => return Err(no_schema_to_walk()),
+            (None, None) => return Err(no_root_schema()),
         }
     }
 
@@ -685,28 +675,13 @@ pub(super) fn parse_document_type_core(
 
     let flags = parse_document_type_flags(&ctx, schema_map)?;
 
-    // The walk of the properties of a definition follows the schema it writes back to: the
-    // properties it lists, and the enriched schema its `$ref`s resolve in
-    let properties_map: &[(Value, Value)] = match ctx.definition {
-        Some(_) => typed
-            .and_then(|typed| typed.written_back)
-            .ok_or_else(no_schema_to_walk)?
-            .schema
-            .to_map()
-            .map_err(|err| {
-                consensus_or_protocol_data_contract_error(
-                    DataContractError::InvalidContractStructure(format!(
-                        "document schema must be an object: {err}"
-                    )),
-                )
-            })?,
-        None => schema_map,
+    let properties = match (ctx.definition, &root_schema) {
+        (Some(definition), _) => parse_defined_properties(&ctx, definition, validation_operations)?,
+        (None, Some(root_schema)) => {
+            parse_document_properties(&ctx, schema_map, root_schema, validation_operations)?
+        }
+        (None, None) => return Err(no_root_schema()),
     };
-    let Some(root_schema) = &root_schema else {
-        return Err(no_schema_to_walk());
-    };
-    let properties =
-        parse_document_properties(&ctx, properties_map, root_schema, validation_operations)?;
 
     let (indices, index_structure) = parse_indices(
         &ctx,
@@ -836,13 +811,11 @@ fn validate_document_type_definition(
     )
 }
 
-/// The error of a parse with no schema for a stage that walks one: a document type built from
-/// its definition is handed the schema it writes back to, which the walk of its properties
-/// follows, and one built from its schema always has it.
-fn no_schema_to_walk() -> ProtocolError {
+/// The error of a parse of a schema without the root schema it builds: one is built for every
+/// document type parsed from its schema, and only a type built from its definition goes without.
+fn no_root_schema() -> ProtocolError {
     ProtocolError::CorruptedCodeExecution(
-        "a document type is parsed without the schema the walk of its properties follows"
-            .to_string(),
+        "a document type is parsed from its schema without the root schema it builds".to_string(),
     )
 }
 
@@ -1179,116 +1152,46 @@ fn parse_document_properties(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<ParsedProperties, ProtocolError> {
     // Extract the properties
-    // From a definition, the positions it declares and its own properties: both in the order
-    // of `property_values`
-    let mut defined_properties: Vec<&DefinedProperty> = Vec::new();
-    let (property_values, declared_positions): (IndexMap<String, &Value>, Option<Vec<u64>>) =
-        match ctx.definition {
-            Some(definition) => {
-                let ordered = typed_properties::in_position_order(definition, schema_map)?;
-                let mut positions = Vec::with_capacity(ordered.len());
-                defined_properties.reserve(ordered.len());
-                let property_values = ordered
-                    .into_iter()
-                    .map(|(name, position, written, property)| {
-                        positions.push(position);
-                        defined_properties.push(property);
-                        (name, written)
-                    })
-                    .collect();
-                (property_values, Some(positions))
-            }
-            None => (
-                Value::inner_optional_index_map::<u64>(
-                    schema_map,
-                    property_names::PROPERTIES,
-                    property_names::POSITION,
-                )
-                .map_err(consensus_or_protocol_value_error)?
-                .unwrap_or_default(),
-                None,
-            ),
-        };
+    let property_values = Value::inner_optional_index_map::<u64>(
+        schema_map,
+        property_names::PROPERTIES,
+        property_names::POSITION,
+    )
+    .map_err(consensus_or_protocol_value_error)?
+    .unwrap_or_default();
 
     #[cfg(feature = "validation")]
-    if ctx.full_validation {
-        validation_operations.extend(std::iter::once(
-            ProtocolValidationOperation::DocumentTypeSchemaPropertyValidation(
-                property_values.values().len() as u64,
-            ),
-        ));
-
-        // We should validate that the positions are continuous
-        for (pos, value) in property_values.values().enumerate() {
-            let declared_position = match declared_positions
-                .as_ref()
-                .and_then(|positions| positions.get(pos))
-            {
-                Some(position) => {
-                    u32::try_from(*position).map_err(|_| platform_value::Error::IntegerSizeError)?
-                }
-                None => value.get_integer::<u32>(property_names::POSITION)?,
-            };
-            if declared_position != pos as u32 {
-                return Err(ConsensusError::BasicError(
-                    BasicError::MissingPositionsInDocumentTypePropertiesError(
-                        MissingPositionsInDocumentTypePropertiesError::new(
-                            pos as u32,
-                            ctx.data_contract_id,
-                            ctx.name.to_string(),
-                        ),
-                    ),
-                )
-                .into());
-            }
-        }
-    }
+    validate_property_positions(
+        ctx,
+        property_values.values().len(),
+        property_values.values().map(|value| {
+            value
+                .get_integer::<u32>(property_names::POSITION)
+                .map_err(ProtocolError::from)
+        }),
+        validation_operations,
+    )?;
 
     // Prepare internal data for efficient querying
     let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
     let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
 
-    let required_fields = match ctx.definition {
-        Some(definition) => typed_properties::required_fields(definition),
-        None => Value::inner_recursive_optional_array_of_strings(
-            schema_map,
-            "".to_string(),
-            property_names::PROPERTIES,
-            property_names::REQUIRED,
-        ),
-    };
+    let required_fields = Value::inner_recursive_optional_array_of_strings(
+        schema_map,
+        "".to_string(),
+        property_names::PROPERTIES,
+        property_names::REQUIRED,
+    );
 
-    let transient_fields = match ctx.definition {
-        Some(definition) => typed_properties::transient_fields(definition),
-        None => Value::inner_recursive_optional_array_of_strings(
-            schema_map,
-            "".to_string(),
-            property_names::PROPERTIES,
-            property_names::TRANSIENT,
-        ),
-    };
+    let transient_fields = Value::inner_recursive_optional_array_of_strings(
+        schema_map,
+        "".to_string(),
+        property_names::PROPERTIES,
+        property_names::TRANSIENT,
+    );
 
     // Based on the property name, determine the type
-    for (index, (property_key, property_value)) in property_values.into_iter().enumerate() {
-        let typed_property = match (ctx.definition, defined_properties.get(index)) {
-            (Some(definition), Some(property)) => {
-                Some(typed_properties::TypedProperty::of_the_document_type(
-                    TypedSource {
-                        definition,
-                        definitions: ctx.definitions,
-                        written_back: None,
-                    },
-                    property,
-                ))
-            }
-            (Some(_), None) => {
-                return Err(ProtocolError::CorruptedCodeExecution(format!(
-                    "the definition holds no property for \"{property_key}\", which its \
-                     written schema holds"
-                )))
-            }
-            (None, _) => None,
-        };
+    for (property_key, property_value) in property_values {
         // TODO: It's very inefficient. It must be done in one iteration and flattened properties
         //  must keep a reference? We even could keep only one collection
         insert_values(
@@ -1298,7 +1201,6 @@ fn parse_document_properties(
             None,
             property_key.clone(),
             property_value,
-            typed_property,
             root_schema,
             ctx.data_contact_config,
             ctx.platform_version,
@@ -1312,7 +1214,6 @@ fn parse_document_properties(
             true,
             property_key,
             property_value,
-            typed_property,
             root_schema,
             &mut Vec::new(),
             ctx.data_contact_config,
@@ -1324,6 +1225,114 @@ fn parse_document_properties(
     // Every property is in the flattened map now, so a `distinctFrom` target
     // can be resolved against its siblings. Gated on the same version that
     // parsed the declarations, so the two halves of the rule move together.
+    super::validate_distinct_from_targets(
+        &flattened_document_properties,
+        ctx.name,
+        ctx.platform_version,
+    )
+    .map_err(consensus_or_protocol_data_contract_error)?;
+
+    Ok(ParsedProperties {
+        flattened_document_properties,
+        document_properties,
+        required_fields,
+        transient_fields,
+    })
+}
+
+/// Under full validation, records how many properties the type declares and refuses positions
+/// that are not `0, 1, 2, ...` in the order of `positions`, each read as the type declares it.
+#[cfg(feature = "validation")]
+fn validate_property_positions(
+    ctx: &CoreParseContext<'_>,
+    count: usize,
+    positions: impl Iterator<Item = Result<u32, ProtocolError>>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
+    if ctx.full_validation {
+        validation_operations.extend(std::iter::once(
+            ProtocolValidationOperation::DocumentTypeSchemaPropertyValidation(count as u64),
+        ));
+
+        // We should validate that the positions are continuous
+        for (pos, position) in positions.enumerate() {
+            if position? != pos as u32 {
+                return Err(ConsensusError::BasicError(
+                    BasicError::MissingPositionsInDocumentTypePropertiesError(
+                        MissingPositionsInDocumentTypePropertiesError::new(
+                            pos as u32,
+                            ctx.data_contract_id,
+                            ctx.name.to_string(),
+                        ),
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`parse_document_properties`] for a document type built from its typed `definition`: the
+/// properties in the order of their positions, which and at what depth are required or
+/// transient, and each property read from the definition, a `$ref` by the name of the contract's
+/// definition it names ([`super::insert_defined_values`]). It reads no schema.
+#[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+fn parse_defined_properties(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<ParsedProperties, ProtocolError> {
+    let ordered = typed_properties::in_position_order(definition)?;
+
+    #[cfg(feature = "validation")]
+    validate_property_positions(
+        ctx,
+        ordered.len(),
+        ordered.iter().map(|(_, position, _)| {
+            u32::try_from(*position)
+                .map_err(|_| ProtocolError::from(platform_value::Error::IntegerSizeError))
+        }),
+        validation_operations,
+    )?;
+
+    let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
+    let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
+
+    let required_fields = typed_properties::required_fields(definition);
+    let transient_fields = typed_properties::transient_fields(definition);
+
+    let source = TypedSource {
+        definition,
+        definitions: ctx.definitions,
+    };
+    for (property_key, _, property) in ordered {
+        let typed = typed_properties::TypedProperty::of_the_document_type(source, property);
+        insert_defined_values(
+            &mut flattened_document_properties,
+            &required_fields,
+            &transient_fields,
+            property_key.clone(),
+            typed,
+            ctx.data_contact_config,
+            ctx.platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+
+        insert_defined_values_nested(
+            &mut document_properties,
+            &required_fields,
+            &transient_fields,
+            true,
+            property_key,
+            typed,
+            &mut Vec::new(),
+            ctx.data_contact_config,
+            ctx.platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+    }
+
     super::validate_distinct_from_targets(
         &flattened_document_properties,
         ctx.name,
@@ -4208,8 +4217,10 @@ pub(super) fn parse_private_document_keyword(
 ///
 /// Under full validation (registration) it also holds `entrySize` to
 /// `max_private_document_entry_size`; a contract read back from state passed it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_private_document(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     private_document: Option<PrivateDocumentConfig>,
     deleted_only_when_consumed: bool,
     data_contract_config: &DataContractConfig,
@@ -4227,25 +4238,40 @@ pub(super) fn apply_private_document(
     };
 
     // The names `dependentRequired` makes depend on each other (the key is declared once at
-    // most: `declares_private_document` refused a repeated one)
+    // most: `declares_private_document` refused a repeated one), read from the definition of a
+    // type built from one
     let mut dependent_required_fields: Vec<&str> = Vec::new();
-    let dependent_required = document_type
-        .schema
-        .to_map()
-        .ok()
-        .and_then(|schema_map| {
-            Value::get_optional_from_map(schema_map, property_names::DEPENDENT_REQUIRED)
-        })
-        .and_then(Value::as_map);
-    for (field, dependents) in dependent_required.into_iter().flatten() {
-        dependent_required_fields.extend(field.as_text());
-        dependent_required_fields.extend(
-            dependents
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_text),
-        );
+    match definition {
+        Some(definition) => {
+            for (field, dependents) in definition
+                .dependent_required
+                .iter()
+                .flat_map(|dependent_required| dependent_required.iter())
+            {
+                dependent_required_fields.push(field);
+                dependent_required_fields.extend(dependents.iter().map(String::as_str));
+            }
+        }
+        None => {
+            let dependent_required = document_type
+                .schema
+                .to_map()
+                .ok()
+                .and_then(|schema_map| {
+                    Value::get_optional_from_map(schema_map, property_names::DEPENDENT_REQUIRED)
+                })
+                .and_then(Value::as_map);
+            for (field, dependents) in dependent_required.into_iter().flatten() {
+                dependent_required_fields.extend(field.as_text());
+                dependent_required_fields.extend(
+                    dependents
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_text),
+                );
+            }
+        }
     }
 
     if document_type.documents_mutable {

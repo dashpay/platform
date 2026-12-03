@@ -8,7 +8,8 @@ use crate::data_contract::document_type::class_methods::apply_required_since::{
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
 use crate::data_contract::document_type::definition::v0::property::{
-    EncryptedFor as DefinedEncryptedFor, Property as DefinedProperty,
+    names_no_definition, referred_definition_name, EncryptedFor as DefinedEncryptedFor,
+    Property as DefinedProperty, ValueTypes as DefinedValueTypes,
 };
 use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -60,6 +61,7 @@ use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use typed_properties::TypedProperty;
+use typed_properties::TypedSource;
 
 mod common;
 #[cfg(feature = "validation")]
@@ -202,17 +204,6 @@ impl DocumentType {
     }
 }
 
-/// A property `insert_values` has yet to visit: the path of the object that holds it, its name,
-/// its schema, the property of the definition the schema was written from (for a document type
-/// built from one), and the `$ref` targets resolved on the way to it.
-type PropertyToVisit<'schema, 'definition> = (
-    Option<String>,
-    String,
-    &'schema Value,
-    Option<TypedProperty<'definition>>,
-    Vec<*const Value>,
-);
-
 #[allow(clippy::too_many_arguments)]
 fn insert_values(
     document_properties: &mut IndexMap<String, DocumentProperty>,
@@ -221,20 +212,16 @@ fn insert_values(
     prefix: Option<String>,
     property_key: String,
     property_value: &Value,
-    typed: Option<TypedProperty<'_>>,
     root_schema: &Value,
     config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     // Each item carries the `$ref` targets resolved on its path from the root,
-    // so a cyclic `$ref` errors instead of expanding forever. For a document type built
-    // from its definition, it carries the property of the definition beside the schema
-    // written back for it; `None` for one parsed from a schema.
-    let mut to_visit: Vec<PropertyToVisit<'_, '_>> =
-        vec![(prefix, property_key, property_value, typed, Vec::new())];
+    // so a cyclic `$ref` errors instead of expanding forever.
+    let mut to_visit: Vec<(Option<String>, String, &Value, Vec<*const Value>)> =
+        vec![(prefix, property_key, property_value, Vec::new())];
 
-    while let Some((prefix, property_key, property_value, mut typed, mut ref_path)) = to_visit.pop()
-    {
+    while let Some((prefix, property_key, property_value, mut ref_path)) = to_visit.pop() {
         let is_top_level = prefix.is_none();
         let prefixed_property_key = match prefix {
             None => property_key,
@@ -247,39 +234,23 @@ fn insert_values(
             let referenced_sub_schema = resolve_uri(root_schema, schema_ref)?;
             enter_ref(&mut ref_path, schema_ref, referenced_sub_schema)?;
 
-            let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-            typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
-            inner_properties = referenced_properties;
+            inner_properties = referenced_sub_schema.to_btree_ref_string_map()?
         }
 
         let is_required = known_required.contains(&prefixed_property_key);
         let is_transient = known_transient.contains(&prefixed_property_key);
-        let required_since = match typed {
-            Some(typed) => apply_declared_required_since(
-                typed.required_since(),
-                is_required,
-                is_top_level,
-                platform_version,
-            )?,
-            None => apply_required_since(
-                &inner_properties,
-                is_required,
-                is_top_level,
-                platform_version,
-            )?,
-        };
+        let required_since = apply_required_since(
+            &inner_properties,
+            is_required,
+            is_top_level,
+            platform_version,
+        )?;
 
         let options: DocumentPropertyTypeParsingOptions = config.into();
-        let typed_array = match typed {
-            Some(typed) => typed.typed_array(&options, platform_version)?,
-            None => parse_typed_array(&inner_properties, &options, platform_version)?,
-        };
-        let property_type = match typed_array {
+        let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
+        {
             Some(typed_array) => typed_array,
-            None => match typed {
-                Some(typed) => typed.property_type(&options)?,
-                None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
-            },
+            None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
         };
 
         match property_type {
@@ -293,91 +264,35 @@ fn insert_values(
                                 "properties must be a map".to_string(),
                             ))?;
 
-                    for (member_index, (object_property_key, object_property_value)) in
-                        properties.iter().enumerate()
-                    {
+                    for (object_property_key, object_property_value) in properties.iter() {
                         let object_property_string = object_property_key
                             .as_text()
                             .ok_or(DataContractError::KeyWrongType(
                                 "property key must be a string".to_string(),
                             ))?
                             .to_string();
-                        let typed_member = typed
-                            .map(|typed| typed.member_at(member_index, &object_property_string))
-                            .transpose()?;
                         to_visit.push((
                             Some(prefixed_property_key.clone()),
                             object_property_string,
                             object_property_value,
-                            typed_member,
                             ref_path.clone(),
                         ));
                     }
                 }
             }
             property_type => {
-                let property_type = match typed {
-                    Some(typed) => typed_references::apply_defined_property_reference(
-                        typed.property(),
-                        property_type,
-                        platform_version,
-                    )?,
-                    None => apply_property_reference(
-                        &inner_properties,
-                        property_type,
-                        platform_version,
-                    )?,
-                };
-                let property_type = match typed {
-                    Some(typed) => apply_declared_max_bytes(
-                        |property_type| typed.max_bytes(property_type),
-                        property_type,
-                        platform_version,
-                    )?,
-                    None => apply_max_bytes(&inner_properties, property_type, platform_version)?,
-                };
-                let distinct_from = match typed {
-                    Some(typed) => apply_declared_distinct_from(
-                        |property_type| typed.distinct_from(property_type),
-                        &property_type,
-                        platform_version,
-                    )?,
-                    None => {
-                        apply_distinct_from(&inner_properties, &property_type, platform_version)?
-                    }
-                };
-                let encrypted_for = match typed {
-                    Some(typed) => apply_defined_encrypted_for(
-                        typed.encrypted_for(),
-                        &property_type,
-                        platform_version,
-                    )?,
-                    None => {
-                        apply_encrypted_for(&inner_properties, &property_type, platform_version)?
-                    }
-                };
-                let generated_from = match typed {
-                    Some(typed) => apply_defined_generated_from(
-                        typed.property(),
-                        &property_type,
-                        platform_version,
-                    )?,
-                    None => {
-                        apply_generated_from(&inner_properties, &property_type, platform_version)?
-                    }
-                };
-                let revealed_reference = match typed {
-                    Some(typed) => typed_references::apply_defined_revealed_reference(
-                        typed.property(),
-                        &property_type,
-                        platform_version,
-                    )?,
-                    None => apply_revealed_reference(
-                        &inner_properties,
-                        &property_type,
-                        platform_version,
-                    )?,
-                };
+                let property_type =
+                    apply_property_reference(&inner_properties, property_type, platform_version)?;
+                let property_type =
+                    apply_max_bytes(&inner_properties, property_type, platform_version)?;
+                let distinct_from =
+                    apply_distinct_from(&inner_properties, &property_type, platform_version)?;
+                let encrypted_for =
+                    apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
+                let generated_from =
+                    apply_generated_from(&inner_properties, &property_type, platform_version)?;
+                let revealed_reference =
+                    apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
                 document_properties.insert(
                     prefixed_property_key,
                     DocumentProperty {
@@ -413,13 +328,15 @@ fn enter_ref(
 ) -> Result<(), DataContractError> {
     let target = target as *const Value;
     if ref_path.contains(&target) {
-        return Err(DataContractError::InvalidURI(format!(
-            "the ref '{}' contains cycles",
-            schema_ref
-        )));
+        return Err(cycle_error(schema_ref));
     }
     ref_path.push(target);
     Ok(())
+}
+
+/// The refusal of `schema_ref`, a `$ref` that reaches a schema already entered on the way to it.
+pub(super) fn cycle_error(schema_ref: &str) -> DataContractError {
+    DataContractError::InvalidURI(format!("the ref '{}' contains cycles", schema_ref))
 }
 
 // TODO: This is quite big
@@ -433,7 +350,6 @@ fn insert_values_nested(
     is_top_level: bool,
     property_key: String,
     property_value: &Value,
-    mut typed: Option<TypedProperty<'_>>,
     root_schema: &Value,
     ref_path: &mut Vec<*const Value>,
     config: &DataContractConfig,
@@ -446,41 +362,24 @@ fn insert_values_nested(
         let referenced_sub_schema = resolve_uri(root_schema, schema_ref)?;
         enter_ref(ref_path, schema_ref, referenced_sub_schema)?;
 
-        let referenced_properties = referenced_sub_schema.to_btree_ref_string_map()?;
-        typed = typed.map(|typed| typed.referred(schema_ref)).transpose()?;
-        inner_properties = referenced_properties;
+        inner_properties = referenced_sub_schema.to_btree_ref_string_map()?;
     }
 
     let is_required = known_required.contains(&property_key);
 
     let is_transient = known_transient.contains(&property_key);
 
-    let required_since = match typed {
-        Some(typed) => apply_declared_required_since(
-            typed.required_since(),
-            is_required,
-            is_top_level,
-            platform_version,
-        )?,
-        None => apply_required_since(
-            &inner_properties,
-            is_required,
-            is_top_level,
-            platform_version,
-        )?,
-    };
+    let required_since = apply_required_since(
+        &inner_properties,
+        is_required,
+        is_top_level,
+        platform_version,
+    )?;
 
     let options: DocumentPropertyTypeParsingOptions = config.into();
-    let typed_array = match typed {
-        Some(typed) => typed.typed_array(&options, platform_version)?,
-        None => parse_typed_array(&inner_properties, &options, platform_version)?,
-    };
-    let property_type = match typed_array {
+    let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
         Some(typed_array) => typed_array,
-        None => match typed {
-            Some(typed) => typed.property_type(&options)?,
-            None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
-        },
+        None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
     };
 
     let property_type = match property_type {
@@ -533,18 +432,13 @@ fn insert_values_nested(
                     })
                     .collect();
 
-                for (member_index, (object_property_key, object_property_value)) in
-                    properties.iter().enumerate()
-                {
+                for (object_property_key, object_property_value) in properties.iter() {
                     let object_property_string = object_property_key
                         .as_text()
                         .ok_or(DataContractError::KeyWrongType(
                             "property key must be a string".to_string(),
                         ))?
                         .to_string();
-                    let typed_member = typed
-                        .map(|typed| typed.member_at(member_index, &object_property_string))
-                        .transpose()?;
 
                     insert_values_nested(
                         &mut nested_properties,
@@ -553,7 +447,6 @@ fn insert_values_nested(
                         false,
                         object_property_string,
                         object_property_value,
-                        typed_member,
                         root_schema,
                         ref_path,
                         config,
@@ -568,50 +461,14 @@ fn insert_values_nested(
     };
     ref_path.truncate(ref_path_len);
 
-    let property_type = match typed {
-        Some(typed) => typed_references::apply_defined_property_reference(
-            typed.property(),
-            property_type,
-            platform_version,
-        )?,
-        None => apply_property_reference(&inner_properties, property_type, platform_version)?,
-    };
-    let property_type = match typed {
-        Some(typed) => apply_declared_max_bytes(
-            |property_type| typed.max_bytes(property_type),
-            property_type,
-            platform_version,
-        )?,
-        None => apply_max_bytes(&inner_properties, property_type, platform_version)?,
-    };
-    let distinct_from = match typed {
-        Some(typed) => apply_declared_distinct_from(
-            |property_type| typed.distinct_from(property_type),
-            &property_type,
-            platform_version,
-        )?,
-        None => apply_distinct_from(&inner_properties, &property_type, platform_version)?,
-    };
-    let encrypted_for = match typed {
-        Some(typed) => {
-            apply_defined_encrypted_for(typed.encrypted_for(), &property_type, platform_version)?
-        }
-        None => apply_encrypted_for(&inner_properties, &property_type, platform_version)?,
-    };
-    let generated_from = match typed {
-        Some(typed) => {
-            apply_defined_generated_from(typed.property(), &property_type, platform_version)?
-        }
-        None => apply_generated_from(&inner_properties, &property_type, platform_version)?,
-    };
-    let revealed_reference = match typed {
-        Some(typed) => typed_references::apply_defined_revealed_reference(
-            typed.property(),
-            &property_type,
-            platform_version,
-        )?,
-        None => apply_revealed_reference(&inner_properties, &property_type, platform_version)?,
-    };
+    let property_type =
+        apply_property_reference(&inner_properties, property_type, platform_version)?;
+    let property_type = apply_max_bytes(&inner_properties, property_type, platform_version)?;
+    let distinct_from = apply_distinct_from(&inner_properties, &property_type, platform_version)?;
+    let encrypted_for = apply_encrypted_for(&inner_properties, &property_type, platform_version)?;
+    let generated_from = apply_generated_from(&inner_properties, &property_type, platform_version)?;
+    let revealed_reference =
+        apply_revealed_reference(&inner_properties, &property_type, platform_version)?;
 
     document_properties.insert(
         property_key,
@@ -628,6 +485,226 @@ fn insert_values_nested(
     );
 
     Ok(())
+}
+
+/// A property [`insert_defined_values`] has yet to visit: the path of the object that holds it,
+/// its name, the property of the definition, and the names of the definitions followed on the
+/// way to it.
+type DefinedPropertyToVisit<'d> = (Option<String>, String, TypedProperty<'d>, Vec<&'d str>);
+
+/// [`insert_values`] for a property of a document type built from its typed definition: each
+/// property, member and `$ref` read from the definition, visited in the order [`insert_values`]
+/// visits the schema the definition writes back to, which lists an object's members in the order
+/// the definition declares them. A `$ref` is followed by the name of the definition it names
+/// ([`TypedProperty::referred`]), refused as [`insert_values`] refuses it where it can not be
+/// followed, and refused by its form where it names no definition of the contract.
+///
+/// Iterative: what it visits is bounded by the definition's nesting, and each `$ref` followed on
+/// the way to a property names a definition not followed before on that way.
+#[allow(clippy::too_many_arguments)]
+fn insert_defined_values(
+    document_properties: &mut IndexMap<String, DocumentProperty>,
+    known_required: &BTreeSet<String>,
+    known_transient: &BTreeSet<String>,
+    property_key: String,
+    typed: TypedProperty<'_>,
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<(), DataContractError> {
+    let mut to_visit: Vec<DefinedPropertyToVisit<'_>> =
+        vec![(None, property_key, typed, Vec::new())];
+
+    while let Some((prefix, property_key, typed, mut referred_on_the_way)) = to_visit.pop() {
+        let is_top_level = prefix.is_none();
+        let prefixed_property_key = match prefix {
+            None => property_key,
+            Some(prefix) => [prefix, property_key].join(".").to_owned(),
+        };
+
+        let typed = typed.referred(&mut referred_on_the_way)?;
+
+        let is_required = known_required.contains(&prefixed_property_key);
+        let is_transient = known_transient.contains(&prefixed_property_key);
+        let required_since = apply_declared_required_since(
+            typed.required_since(),
+            is_required,
+            is_top_level,
+            platform_version,
+        )?;
+
+        let options: DocumentPropertyTypeParsingOptions = config.into();
+        let property_type = match typed.typed_array(&options, platform_version)? {
+            Some(typed_array) => typed_array,
+            None => typed.property_type(&options)?,
+        };
+
+        match property_type {
+            DocumentPropertyType::Object(_) => {
+                for (member_name, member) in typed.members() {
+                    to_visit.push((
+                        Some(prefixed_property_key.clone()),
+                        member_name.to_string(),
+                        member,
+                        referred_on_the_way.clone(),
+                    ));
+                }
+            }
+            property_type => {
+                document_properties.insert(
+                    prefixed_property_key,
+                    defined_property(
+                        typed,
+                        property_type,
+                        is_required,
+                        is_transient,
+                        required_since,
+                        platform_version,
+                    )?,
+                );
+            }
+        };
+    }
+
+    Ok(())
+}
+
+/// [`insert_values_nested`] for a property of a document type built from its typed definition,
+/// read as [`insert_defined_values`] reads it. `referred_on_the_way` holds the names of the
+/// definitions followed on the way from the root to this property; it is left as it was found on
+/// success.
+///
+/// Recursive, one level per object of the definition, a `$ref` followed included: bounded by the
+/// definition's nesting, and by the definitions, each followed at most once on the way.
+#[allow(clippy::too_many_arguments)]
+fn insert_defined_values_nested<'d>(
+    document_properties: &mut IndexMap<String, DocumentProperty>,
+    known_required: &BTreeSet<String>,
+    known_transient: &BTreeSet<String>,
+    is_top_level: bool,
+    property_key: String,
+    typed: TypedProperty<'d>,
+    referred_on_the_way: &mut Vec<&'d str>,
+    config: &DataContractConfig,
+    platform_version: &PlatformVersion,
+) -> Result<(), DataContractError> {
+    let referred_on_the_way_len = referred_on_the_way.len();
+    let typed = typed.referred(referred_on_the_way)?;
+
+    let is_required = known_required.contains(&property_key);
+    let is_transient = known_transient.contains(&property_key);
+    let required_since = apply_declared_required_since(
+        typed.required_since(),
+        is_required,
+        is_top_level,
+        platform_version,
+    )?;
+
+    let options: DocumentPropertyTypeParsingOptions = config.into();
+    let property_type = match typed.typed_array(&options, platform_version)? {
+        Some(typed_array) => typed_array,
+        None => typed.property_type(&options)?,
+    };
+
+    let property_type = match property_type {
+        DocumentPropertyType::Object(_) => {
+            let mut nested_properties = IndexMap::new();
+            if typed.property().properties.is_some() {
+                // The members in the order the definition declares them, the order of the
+                // schema it writes back to (see `insert_values_nested`)
+                let stripped_required = member_entries(known_required, &property_key);
+                let stripped_transient = member_entries(known_transient, &property_key);
+                for (member_name, member) in typed.members() {
+                    insert_defined_values_nested(
+                        &mut nested_properties,
+                        &stripped_required,
+                        &stripped_transient,
+                        false,
+                        member_name.to_string(),
+                        member,
+                        referred_on_the_way,
+                        config,
+                        platform_version,
+                    )?;
+                }
+            }
+            DocumentPropertyType::Object(nested_properties)
+        }
+        property_type => property_type,
+    };
+    referred_on_the_way.truncate(referred_on_the_way_len);
+
+    document_properties.insert(
+        property_key,
+        defined_property(
+            typed,
+            property_type,
+            is_required,
+            is_transient,
+            required_since,
+            platform_version,
+        )?,
+    );
+
+    Ok(())
+}
+
+/// The entries of `known` (required or transient names) for the members of the object
+/// `property_key`, as `insert_values_nested` strips them.
+fn member_entries(known: &BTreeSet<String>, property_key: &str) -> BTreeSet<String> {
+    known
+        .iter()
+        .filter_map(|key| {
+            key.strip_prefix(property_key)
+                .and_then(|rest| rest.get(1..))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// The property `typed` declares, of the type `property_type`, with what its keywords add, in the
+/// order the walk of a schema reads them.
+fn defined_property(
+    typed: TypedProperty<'_>,
+    property_type: DocumentPropertyType,
+    is_required: bool,
+    is_transient: bool,
+    required_since: Option<u32>,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentProperty, DataContractError> {
+    let property_type = typed_references::apply_defined_property_reference(
+        typed.property(),
+        property_type,
+        platform_version,
+    )?;
+    let property_type = apply_declared_max_bytes(
+        |property_type| typed.max_bytes(property_type),
+        property_type,
+        platform_version,
+    )?;
+    let distinct_from = apply_declared_distinct_from(
+        |property_type| typed.distinct_from(property_type),
+        &property_type,
+        platform_version,
+    )?;
+    let encrypted_for =
+        apply_defined_encrypted_for(typed.encrypted_for(), &property_type, platform_version)?;
+    let generated_from =
+        apply_defined_generated_from(typed.property(), &property_type, platform_version)?;
+    let revealed_reference = typed_references::apply_defined_revealed_reference(
+        typed.property(),
+        &property_type,
+        platform_version,
+    )?;
+    Ok(DocumentProperty {
+        property_type,
+        required: is_required,
+        transient: is_transient,
+        required_since,
+        distinct_from,
+        encrypted_for,
+        generated_from,
+        revealed_reference,
+    })
 }
 
 /// Reads a `distinctFrom` declaration off an identifier property, or off the
@@ -3308,6 +3385,7 @@ fn encrypted_for_of<'a>(
 /// Owned by parser generation 3: the only generation that admits the keyword.
 pub(super) fn validate_encrypted_for_declarations(
     document_type: &DocumentTypeV2,
+    typed: Option<TypedSource<'_>>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
 ) -> Result<(), DataContractError> {
@@ -3372,7 +3450,11 @@ pub(super) fn validate_encrypted_for_declarations(
                     "{key} \"{key_path}\" is not a property of the document type"
                 )));
             }
-            if !is_key_id_schema(&document_type.schema, schema_defs, key_path)? {
+            let holds_a_key_id = match typed {
+                Some(source) => is_key_id_property(source, key_path)?,
+                None => is_key_id_schema(&document_type.schema, schema_defs, key_path)?,
+            };
+            if !holds_a_key_id {
                 return Err(structure_error(format!(
                     "{key} \"{key_path}\" must be an integer property with minimum at least 0 \
                      and maximum at most {}, so that it carries a key id",
@@ -3867,6 +3949,64 @@ fn decimals_admission_refusal(function: SystemFunction) -> String {
     )
 }
 
+/// [`refuse_state_generated_schema_path`] for a document type built from its typed `definition`:
+/// the same walk over the properties the definition declares, with the same refusals, in the same
+/// order. The root of a definition declares neither a `$ref`, nor `const`, nor `enum`.
+fn refuse_state_generated_defined_path(
+    definition: &DocumentTypeDefinitionV0,
+    path: &str,
+) -> Result<(), String> {
+    let mut declared: Option<&DefinedProperty> = None;
+    let mut walked: Option<&str> = None;
+    let mut segments = path
+        .match_indices('.')
+        .map(|(index, _)| index)
+        .chain([path.len()]);
+    loop {
+        let name = walked.map_or("the document type".to_string(), |walked| {
+            format!("\"{walked}\"")
+        });
+        if declared.is_some_and(|property| property.reference.is_some()) {
+            return Err(format!(
+                "the property and every object holding it must be declared in place, and \
+                 {name} is declared with a $ref"
+            ));
+        }
+        let Some(end) = segments.next() else {
+            return Ok(());
+        };
+        let declares = |keyword: &str| {
+            declared.is_some_and(|property| match keyword {
+                property_names::CONST => property.constant.is_some(),
+                _ => property.allowed_values.is_some(),
+            })
+        };
+        if let Some(keyword) = [property_names::CONST, property_names::ENUM]
+            .into_iter()
+            .find(|keyword| declares(keyword))
+        {
+            return Err(format!(
+                "the property may not sit inside an object declaring {keyword}, as {name} \
+                 does (to allow some tokens only, declare enum on the token property)"
+            ));
+        }
+        let segment = &path[walked.map_or(0, |walked| walked.len() + 1)..end];
+        let next = match declared {
+            None => definition.properties.get(segment),
+            Some(property) => property
+                .properties
+                .as_ref()
+                .and_then(|members| members.get(segment))
+                .map(|member| &member.0),
+        };
+        let Some(next) = next else {
+            return Ok(());
+        };
+        declared = Some(next);
+        walked = Some(&path[..end]);
+    }
+}
+
 /// Walks the dotted `path` of `schema`, a document type's, as written: from the root, through
 /// each object holding the property, to the property. Refuses, as the end of a sentence
 /// beginning "the property", a schema on the way declared with a `$ref`, and an object on the
@@ -3952,6 +4092,7 @@ fn refuse_state_generated_schema_path(schema: &Value, path: &str) -> Result<(), 
 /// Owned by parser generation 3: the only generation that admits the keyword.
 pub(super) fn validate_generated_from_declarations(
     document_type: &DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     document_type_name: &str,
 ) -> Result<(), DataContractError> {
     let flattened_properties = &document_type.flattened_properties;
@@ -4004,7 +4145,11 @@ pub(super) fn validate_generated_from_declarations(
             // keywords beside them and further references a document is checked against
             // too), and no such object, the document type's root included, declares `const`
             // or `enum`, which compare the whole object, the value included
-            refuse_state_generated_schema_path(&document_type.schema, path).map_err(|message| {
+            match definition {
+                Some(definition) => refuse_state_generated_defined_path(definition, path),
+                None => refuse_state_generated_schema_path(&document_type.schema, path),
+            }
+            .map_err(|message| {
                 structure_error(format!(
                     "function {} reads state, which a client cannot, so {message}: the \
                          client could not tell whether its document matches",
@@ -6213,6 +6358,55 @@ fn schema_at_path<'a>(
     Ok(Some(current))
 }
 
+/// [`schema_at_path`] for a document type built from its typed definition, `source`: the
+/// property `path` names, found member by member from the definition's properties, a `$ref`
+/// followed by the name of the contract's definition it names. `None` where the path leads
+/// nowhere. A `$ref` that names no definition of the contract by its form is refused as such
+/// ([`names_no_definition`]); one naming a definition the contract does not have is refused as
+/// [`resolve_schema_ref`] refuses it.
+fn defined_schema_at_path<'a>(
+    source: TypedSource<'a>,
+    path: &str,
+) -> Result<Option<&'a DefinedProperty>, DataContractError> {
+    let mut current: Option<&'a DefinedProperty> = None;
+    for segment in path.split('.') {
+        let next = match current {
+            None => source.definition.properties.get(segment),
+            Some(property) => {
+                let Some(members) = &property.properties else {
+                    return Ok(None);
+                };
+                members.get(segment).map(|member| &member.0)
+            }
+        };
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        current = Some(resolve_defined_schema(source, next)?);
+    }
+    Ok(current)
+}
+
+/// [`resolve_schema`] for a property of a typed definition: the contract's definition its `$ref`
+/// names, or the property itself.
+fn resolve_defined_schema<'a>(
+    source: TypedSource<'a>,
+    property: &'a DefinedProperty,
+) -> Result<&'a DefinedProperty, DataContractError> {
+    let Some(reference) = property.reference.as_deref() else {
+        return Ok(property);
+    };
+    let name = referred_definition_name(reference).ok_or_else(|| names_no_definition(reference))?;
+    source
+        .definitions
+        .and_then(|definitions| definitions.get(name))
+        .ok_or_else(|| {
+            DataContractError::InvalidURI(format!(
+                "{reference} names no definition in the contract's $defs"
+            ))
+        })
+}
+
 /// The schema `value` is within the document type schema `schema`, its `$ref`
 /// followed ([`resolve_schema_ref`]).
 fn resolve_schema<'a>(
@@ -6274,6 +6468,43 @@ fn is_key_id_schema(
     let Some(current) = schema_at_path(schema, schema_defs, path)? else {
         return Ok(false);
     };
+    holds_a_key_id(&current)
+}
+
+/// [`is_key_id_schema`] for a document type built from its typed definition, `source`: the
+/// property at `path` found in the definition ([`defined_schema_at_path`]), its `type`,
+/// `minimum` and `maximum` read as the schema written back for it holds them.
+fn is_key_id_property(source: TypedSource<'_>, path: &str) -> Result<bool, DataContractError> {
+    let Some(property) = defined_schema_at_path(source, path)? else {
+        return Ok(false);
+    };
+    let value_type = property
+        .value_type
+        .as_ref()
+        .map(|value_type| match value_type {
+            DefinedValueTypes::One(value_type) => Value::Text(value_type.name().to_string()),
+            DefinedValueTypes::AnyOf(value_types) => Value::Array(
+                value_types
+                    .iter()
+                    .map(|value_type| Value::Text(value_type.name().to_string()))
+                    .collect(),
+            ),
+        });
+    let minimum = property.minimum.map(DefinedNumber::to_value);
+    let maximum = property.maximum.map(DefinedNumber::to_value);
+    let current: BTreeMap<String, &Value> = [
+        (property_names::TYPE, value_type.as_ref()),
+        (property_names::MINIMUM, minimum.as_ref()),
+        (property_names::MAXIMUM, maximum.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(keyword, value)| value.map(|value| (keyword.to_string(), value)))
+    .collect();
+    holds_a_key_id(&current)
+}
+
+/// Whether the keywords of a property schema, `current`, make it a property holding a key id.
+fn holds_a_key_id(current: &BTreeMap<String, &Value>) -> Result<bool, DataContractError> {
     let is_integer = current.get_optional_str(property_names::TYPE)? == Some("integer");
     let minimum = current.get_optional_integer::<i64>(property_names::MINIMUM)?;
     let maximum = current.get_optional_integer::<i64>(property_names::MAXIMUM)?;

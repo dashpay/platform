@@ -7886,6 +7886,61 @@ fn depth_walk_cases(written: &[Case]) -> Vec<Case> {
             string_definition.clone(),
         ));
     }
+    // The walk of the properties: a `$ref` of another form, one reaching its own definition in
+    // another spelling, a property without a position, and definitions nested through others
+    let object_of = |member: JsonValue| {
+        json!({
+            "type": "object",
+            "properties": { "x": member },
+            "additionalProperties": false,
+        })
+    };
+    cases.extend([
+        with(
+            "a ref read as an array",
+            one_property(json!({ "$ref": "#/properties[0]", "position": 0 })),
+            string_definition.clone(),
+        ),
+        with(
+            "a ref reaching its definition in another spelling",
+            one_property(json!({ "$ref": "#/$defs/a", "position": 0 })),
+            json!({ "a": object_of(json!({ "$ref": "#/$defs.a", "position": 0 })) }),
+        ),
+        with(
+            "a property without a position",
+            json!({
+                "type": "object",
+                "properties": {
+                    "a": { "type": "string", "maxLength": 5, "position": 0 },
+                    "b": { "type": "string", "maxLength": 5 },
+                },
+                "additionalProperties": false,
+            }),
+            JsonValue::Null,
+        ),
+        with(
+            "definitions nested through others",
+            json!({
+                "type": "object",
+                "properties": {
+                    "p": { "$ref": "#/$defs/a", "position": 0 },
+                    "q": { "type": "string", "maxLength": 5, "position": 1 },
+                },
+                "required": ["p"],
+                "additionalProperties": false,
+            }),
+            json!({
+                "a": object_of(json!({ "$ref": "#/$defs/b", "position": 0 })),
+                "b": object_of(json!({ "$ref": "#/$defs/c", "position": 0 })),
+                "c": { "type": "integer", "minimum": 0, "maximum": 9 },
+            }),
+        ),
+        with(
+            "a definition referring to itself through a member",
+            one_property(json!({ "$ref": "#/$defs/a", "position": 0 })),
+            json!({ "a": object_of(object_of(json!({ "$ref": "#/$defs/a", "position": 0 }))) }),
+        ),
+    ]);
     cases.push(with(
         "a lookup keyed by a $ref",
         one_property(json!({
@@ -7926,6 +7981,11 @@ fn written_back_cases() -> (Vec<Case>, String) {
         read_as_held_alone,
     } = definition_cases();
     cases.extend(depth_walk_cases(&written));
+    cases.extend(
+        post_core_reader_cases(&written)
+            .into_iter()
+            .map(|(_, case)| case),
+    );
     (cases, read_as_held_alone)
 }
 
@@ -8087,6 +8147,264 @@ fn walk_every_definition_as_the_schema_it_writes_back_to() {
             verdicts.get(verdict).is_some_and(|count| *count > 0),
             "no walk {verdict}: {verdicts:?}"
         );
+    }
+}
+
+/// Without the rules of registration, the walk of the properties of a definition refuses a
+/// `$ref` naming a definition (`#/$defs/<name>`) as the walk of the schema the definition writes
+/// back to refuses it: a name the contract has no definition of, no definitions at all, and a
+/// definition reached again on the way to it. It refuses a property without a position as that
+/// walk does. A `$ref` of any other form is refused by its form, before anything is resolved,
+/// where the walk of the schema resolves it in the schema and refuses what it finds there.
+#[test]
+fn should_refuse_a_ref_as_the_schema_written_back_does_or_by_its_form() {
+    let platform_version = PlatformVersion::latest();
+    let written = definition_cases().written;
+    let cases = depth_walk_cases(&written);
+    let refusal_of = |origin: &str| -> (String, String) {
+        let case = cases
+            .iter()
+            .find(|case| case.origin.ends_with(&format!("({origin})")))
+            .unwrap_or_else(|| panic!("expected the case {origin}"));
+        let (definition, definitions) =
+            read_as_definitions(case).unwrap_or_else(|| panic!("{origin} reads as definitions"));
+        let (built, _) = built_from_definition(case, &definition, definitions.as_ref(), false);
+        let from_definition = built.expect_err("expected the definition to be refused");
+        let schema = definition
+            .to_schema(platform_version)
+            .expect("expected the definition to write back");
+        let schema_defs = definitions
+            .as_ref()
+            .map(|definitions| definitions.to_schema_defs(platform_version))
+            .transpose()
+            .expect("expected the definitions to write back");
+        let from_schema = DocumentType::try_from_schema(
+            case.contract_id,
+            1,
+            case.config.version(),
+            &case.name,
+            schema,
+            schema_defs.as_ref(),
+            &case.tokens,
+            &case.config,
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .map(|_| ())
+        .expect_err("expected the schema written back to be refused");
+        (from_definition, format!("{from_schema:?}"))
+    };
+    for origin in [
+        "a definition the contract does not have",
+        "a definition and no definitions",
+        "a definition referring to itself",
+        "a definition referring to itself through a member",
+        "a property without a position",
+    ] {
+        let (from_definition, from_schema) = refusal_of(origin);
+        assert_eq!(from_definition, from_schema, "{origin}");
+    }
+    for origin in [
+        "a ref read as an array",
+        "a ref reaching its definition in another spelling",
+    ] {
+        let (from_definition, from_schema) = refusal_of(origin);
+        assert!(
+            from_definition.contains("does not name a definition of the contract"),
+            "{origin}: {from_definition}"
+        );
+        assert!(
+            !from_schema.contains("does not name a definition of the contract"),
+            "{origin}: {from_schema}"
+        );
+    }
+}
+
+/// Document types made for the stages after the core parse that read a property's schema:
+/// `dependentRequired` on a private type, `generatedFrom` under an object declared with a `$ref`
+/// or declaring `const` or `enum`, and the key id properties of an `encryptedFor` declared with a
+/// `$ref`, each made to build and to be refused.
+fn post_core_reader_cases(written: &[Case]) -> Vec<(&'static str, Case)> {
+    let named = |name: &str| {
+        written
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("expected a written document type {name}"))
+    };
+    let mut cases = Vec::new();
+    let private = |dependent_required: JsonValue| {
+        json!({
+            "type": "object",
+            "private": { "entrySize": 704 },
+            "documentsMutable": false,
+            "canBeDeleted": false,
+            "properties": {
+                "accountReference": {
+                    "type": "integer", "minimum": 0, "maximum": 4_294_967_295u64, "position": 0,
+                },
+                "encryptedPublicKey": {
+                    "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96,
+                    "position": 1,
+                },
+            },
+            "dependentRequired": dependent_required,
+            "additionalProperties": false,
+        })
+    };
+    for (what, dependent_required) in [
+        (
+            "private dependentRequired",
+            json!({ "accountReference": ["encryptedPublicKey"] }),
+        ),
+        (
+            "private dependentRequired",
+            json!({ "accountReference": ["$createdAt"] }),
+        ),
+        (
+            "private dependentRequired",
+            json!({ "$ownerId": ["accountReference"] }),
+        ),
+    ] {
+        cases.push((
+            what,
+            changed(
+                named("profile"),
+                &format!("{what} {dependent_required}"),
+                |target| {
+                    target["defs"] = JsonValue::Null;
+                    target["schema"] = private(dependent_required);
+                },
+            ),
+        ));
+    }
+    let decimals = json!({
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255,
+        "generatedFrom": { "function": "sys.tokens.decimals", "params": ["wrap.tokenId"] },
+        "position": 1,
+    });
+    let holder = |extra: Option<(&str, JsonValue)>| {
+        let mut holder = json!({
+            "type": "object",
+            "properties": { "tokenId": identifier_property(0), "decimals": decimals.clone() },
+            "required": ["tokenId"],
+            "additionalProperties": false,
+        });
+        if let Some((keyword, value)) = extra {
+            holder[keyword] = value;
+        }
+        holder
+    };
+    for (what, wrap, defs) in [
+        ("generatedFrom in place", holder(None), JsonValue::Null),
+        (
+            "generatedFrom under a $ref",
+            json!({ "$ref": "#/$defs/holder" }),
+            json!({ "holder": holder(None) }),
+        ),
+        (
+            "generatedFrom under a const",
+            holder(Some(("const", json!({ "decimals": 2 })))),
+            JsonValue::Null,
+        ),
+        (
+            "generatedFrom under an enum",
+            holder(Some(("enum", json!([{ "decimals": 2 }])))),
+            JsonValue::Null,
+        ),
+    ] {
+        let mut wrap = wrap;
+        wrap["position"] = json!(1);
+        cases.push((
+            "generatedFrom",
+            changed(named("profile"), what, |target| {
+                target["defs"] = defs;
+                target["schema"] = json!({
+                    "type": "object",
+                    "properties": {
+                        "label": { "type": "string", "maxLength": 8, "position": 0 },
+                        "wrap": wrap,
+                    },
+                    "additionalProperties": false,
+                });
+            }),
+        ));
+    }
+    let encrypted = named("reference");
+    let key_path = encrypted.schema["properties"]
+        .as_object()
+        .and_then(|properties| {
+            properties
+                .values()
+                .find_map(|property| property["encryptedFor"]["recipientKey"].as_str())
+        })
+        .expect("expected a property encrypted for a recipient key")
+        .to_string();
+    for (what, key_id) in [
+        (
+            "a key id through a $ref",
+            json!({ "type": "integer", "minimum": 0, "maximum": 4_294_967_295u64 }),
+        ),
+        (
+            "a key id too wide through a $ref",
+            json!({ "type": "integer", "minimum": 0, "maximum": 4_294_967_296u64 }),
+        ),
+        (
+            "a key id of no single type through a $ref",
+            json!({ "type": ["integer", "null"], "minimum": 0, "maximum": 5 }),
+        ),
+    ] {
+        cases.push((
+            "encryptedFor",
+            changed(encrypted, what, |target| {
+                if !target["defs"].is_object() {
+                    target["defs"] = json!({});
+                }
+                target["defs"]["keyId"] = key_id;
+                let position = target["schema"]["properties"][&key_path]["position"].clone();
+                target["schema"]["properties"][&key_path] =
+                    json!({ "$ref": "#/$defs/keyId", "position": position });
+            }),
+        ));
+    }
+    cases
+}
+
+/// The stages after the core parse that read a property's schema read it from the definition of
+/// a type built from one, and give what they give on the schema it writes back to: each case of
+/// [`post_core_reader_cases`] builds from its definition as from its schema, or is refused both
+/// ways, under the rules of registration and without them, and each reader both admits and
+/// refuses a case.
+#[test]
+fn should_read_a_property_after_the_core_parse_from_the_definition_as_from_the_schema() {
+    let written = definition_cases().written;
+    let mut differences = Vec::new();
+    let mut verdicts: BTreeMap<(&str, bool), usize> = BTreeMap::new();
+    for (reader, case) in post_core_reader_cases(&written) {
+        for full_validation in [true, false] {
+            let Some((built, difference)) = built_both_ways(&case, full_validation) else {
+                differences.push(format!("{}: does not read as a definition", case.origin));
+                continue;
+            };
+            differences.extend(difference);
+            if full_validation {
+                *verdicts.entry((reader, built)).or_default() += 1;
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    for reader in ["private dependentRequired", "generatedFrom", "encryptedFor"] {
+        for built in [true, false] {
+            assert!(
+                verdicts
+                    .get(&(reader, built))
+                    .is_some_and(|count| *count > 0),
+                "{reader}: no case {} ({verdicts:?})",
+                if built { "built" } else { "refused" }
+            );
+        }
     }
 }
 
