@@ -5150,14 +5150,10 @@ fn select_recorded_spends<S: ShieldedStore>(
     // Build every selected note's `SpendableNote` plus the shared anchor at a
     // single checkpoint `depth`.
     //
-    // `strict` (depth 0 only): a note no checkpoint covers yet (`Ok(None)`) is
-    // `ShieldedMerkleWitnessUnavailable`, which the next sync's checkpoint
-    // resolves; a store failure (`Err`: an unreadable store, a poisoned
-    // mutex, a position the tree does not hold, a tree that cannot produce a
-    // path for a covered position) is
-    // `ShieldedStoreError`, which no sync repairs. At depth > 0, `Ok(None)`
-    // means the note post-dates
-    // this older checkpoint, so the depth is unusable — return `Ok(None)` and
+    // At depth 0, `Ok(None)` means a pending scan or checkpoint can supply
+    // the witness (`ShieldedMerkleWitnessUnavailable`). A store failure is
+    // `ShieldedStoreError`. At depth > 0, `Ok(None)` means the older
+    // checkpoint cannot witness the note — return `Ok(None)` and
     // let the caller stop probing deeper; a genuine store `Err` (poisoned mutex,
     // IO, tree corruption) is logged — the probe would otherwise discard the
     // message — and likewise treated as an unusable depth rather than aborting,
@@ -11489,6 +11485,9 @@ mod record_activity_status_tests {
 mod select_recorded_spends_tests {
     use super::*;
     use crate::wallet::shielded::anchor_cache::FetchStamp;
+    use crate::wallet::shielded::cancelled_scan_tests::{
+        chunked_pool, coordinator_over, note_to, opaque_note, WALLET,
+    };
     use crate::wallet::shielded::file_store::FileBackedShieldedStore;
     use crate::wallet::shielded::CachedOrchardProver;
     use dash_sdk::dapi_grpc::platform::v0::get_shielded_anchors_request::{
@@ -11743,10 +11742,65 @@ mod select_recorded_spends_tests {
         }
     }
 
-    /// A selected note appended after the latest checkpoint (a sync pass that
-    /// appended and stopped before its checkpoint) is the one case the next
-    /// sync resolves: `ShieldedMerkleWitnessUnavailable`, which hosts get as
-    /// retryable code 88.
+    #[tokio::test]
+    async fn should_retry_a_retained_note_beyond_the_rebuilt_tree_until_the_scan_completes() {
+        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).unwrap();
+        let pool = vec![opaque_note(0), note_to(keys.default_address, 100)];
+        let (sdk, _) = chunked_pool(&[pool]).await;
+        let (coordinator, _) = coordinator_over(sdk, &keys.viewing_keys()).await;
+        let id = SubwalletId::new(WALLET, 0);
+        let cancel = CancellationToken::new();
+        assert_eq!(coordinator.sync(true, &cancel).await.success_count(), 1);
+
+        // A stale local tail extends past the two leaves on the mock chain.
+        let stale = real_note(2);
+        {
+            let mut store = coordinator.store().write().await;
+            store.append_commitment(&stale.cmx, true).unwrap();
+            store.save_note(id, &stale).unwrap();
+        }
+
+        coordinator.rebuild_shielded_tree().await.unwrap();
+        let receipt = {
+            let store = coordinator.store().read().await;
+            assert_eq!(store.tree_size().unwrap(), 0);
+            let receipt = store
+                .get_unspent_notes(id)
+                .unwrap()
+                .into_iter()
+                .find(|note| note.position == 1)
+                .expect("retained receipt");
+            let error =
+                select_recorded_spends(&*store, std::slice::from_ref(&receipt), &HashSet::new())
+                    .err();
+            assert!(
+                matches!(
+                    error,
+                    Some(PlatformWalletError::ShieldedMerkleWitnessUnavailable(_))
+                ),
+                "{error:?}"
+            );
+            assert!(store.witness(3).is_err(), "no retained note at position 3");
+            receipt
+        };
+
+        assert_eq!(coordinator.sync(true, &cancel).await.success_count(), 1);
+        let store = coordinator.store().read().await;
+        assert_eq!(store.tree_size().unwrap(), 2);
+        let recorded = HashSet::from([store.tree_anchor().unwrap()]);
+        assert!(select_recorded_spends(&*store, std::slice::from_ref(&receipt), &recorded).is_ok());
+        let stale = store
+            .get_note(id, &stale.nullifier)
+            .unwrap()
+            .expect("retained stale tail");
+        let error = select_recorded_spends(&*store, &[stale], &recorded).err();
+        assert!(
+            matches!(error, Some(PlatformWalletError::ShieldedStoreError(_))),
+            "{error:?}"
+        );
+    }
+
+    /// The next sync checkpoints an appended leaf, making it witnessable.
     #[test]
     fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
         let path = temp_tree_path("past_checkpoint");
@@ -11805,12 +11859,7 @@ mod select_recorded_spends_tests {
         }
     }
 
-    /// A selected note whose position the tree does not hold at all (notes
-    /// restored against a shorter tree, or a tree reset whose note purge
-    /// failed) is not something the next sync adds: `ShieldedStoreError`,
-    /// never the retryable `ShieldedMerkleWitnessUnavailable`. Its sibling, a
-    /// leaf the tree holds past the latest checkpoint, stays retryable
-    /// (`should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable`).
+    /// No rebuild is pending for a note absent from this tree.
     #[test]
     fn should_refuse_a_note_missing_from_the_tree_as_a_store_error() {
         let path = temp_tree_path("missing_leaf");
