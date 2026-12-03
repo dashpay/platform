@@ -9,15 +9,16 @@ use dpp::version::PlatformVersion;
 /// (`contract_storage_serialization_version`), refusing a contract whose bytes without its
 /// compiled document types are over `max_serialized_size`. Through protocol version 14 those
 /// are the stored bytes; at protocol version 15 the contract in format version 1, the base of
-/// format version 2; from protocol version 16 the contract in format version 3, its typed
-/// definitions, the base of format version 4. A contract stored compiled is also refused over
-/// `max_compiled_contract_size`. Registration, update and token configuration update refuse
-/// both first as consensus errors (`DataContract::validate_compiled_size`).
+/// format version 2; from protocol version 16 the base of the format the contract is stored
+/// in, which is that of the form it is held in. A contract held as JSON schemas is stored in
+/// format version 2, as protocol version 15 stores it, and measured in format version 1, its
+/// schemas. A contract held as typed definitions is stored in format version 4 and measured
+/// in format version 3, its definitions. A contract stored compiled is also refused over
+/// `max_compiled_contract_size`, in either format. Registration, update and token
+/// configuration update refuse both first as consensus errors
+/// (`DataContract::validate_compiled_size`).
 ///
-/// From protocol version 16 a contract is stored in the form it is held in: one held as typed
-/// definitions in format version 4, and one held as JSON schemas in format version 2, as
-/// protocol version 15 stores it, held to the caps of that format. No schema is read as a
-/// definition here.
+/// No schema is read as a definition here.
 pub(crate) fn serialize_contract_for_storage(
     contract: &DataContract,
     platform_version: &PlatformVersion,

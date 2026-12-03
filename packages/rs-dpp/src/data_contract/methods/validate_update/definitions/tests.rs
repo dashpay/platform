@@ -31,8 +31,8 @@
 //!
 //! To see what becomes of a change, run the tests with `TYPED_UPDATE_EXPLAIN` set to a part of
 //! its name (`written profile: add ttl`): each change whose name holds it is printed with what
-//! generation 2 says of it as the update and as the stored contract, or why it does not
-//! register.
+//! generation 2 says of it as the update and as the stored contract, or why it is not paired:
+//! what of it is no definition, or why either contract of the pair does not build.
 
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::BasicError;
@@ -201,8 +201,24 @@ struct Judged {
     pair: Pair,
     oracle: Verdict,
     oracle_kinds: Vec<Kind>,
+    /// What the typed check says of the pair with every rule in place.
+    typed: Verdict,
+    typed_kinds: Vec<Kind>,
     /// The typed rules that refused the pair.
     refused_by: BTreeSet<Rule>,
+}
+
+impl Judged {
+    /// Whether the typed check, with every rule in place, judges the pair as the oracle does.
+    fn is_judged_alike(&self) -> bool {
+        difference(
+            &self.oracle,
+            &self.oracle_kinds,
+            &self.typed,
+            &self.typed_kinds,
+        )
+        .is_none()
+    }
 }
 
 impl Pair {
@@ -945,7 +961,12 @@ fn written_format(contract: &WrittenContract) -> DataContractInSerializationForm
         &empty,
         &json!({ "types": contract.types, "defs": contract.defs }),
     )
-    .unwrap_or_else(|| panic!("the written contract {} does not read", contract.name))
+    .unwrap_or_else(|error| {
+        panic!(
+            "the written contract {} does not read: {error}",
+            contract.name
+        )
+    })
 }
 
 // ---- a contract as JSON, to change it ----
@@ -962,26 +983,30 @@ fn definitions_json(format: &DataContractInSerializationFormatV3) -> JsonValue {
     })
 }
 
-/// `format` with the document types and `$defs` of `json`. `None` when they are not
-/// definitions.
+/// `format` with the document types and `$defs` of `json`, or what of `json` is not a
+/// definition.
 fn with_definitions_of(
     format: &DataContractInSerializationFormatV3,
     json: &JsonValue,
-) -> Option<DataContractInSerializationFormatV3> {
+) -> Result<DataContractInSerializationFormatV3, String> {
     let document_definitions = json["types"]
-        .as_object()?
+        .as_object()
+        .ok_or_else(|| "the document types are no map".to_string())?
         .iter()
         .map(|(name, schema)| {
             serde_json::from_value::<DocumentTypeDefinition>(schema.clone())
-                .ok()
                 .map(|definition| (name.clone(), definition))
+                .map_err(|error| format!("the document type {name} is no definition: {error}"))
         })
-        .collect::<Option<BTreeMap<_, _>>>()?;
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let definitions = match &json["defs"] {
         JsonValue::Null => None,
-        defs => Some(serde_json::from_value::<SchemaDefinitions>(defs.clone()).ok()?),
+        defs => Some(
+            serde_json::from_value::<SchemaDefinitions>(defs.clone())
+                .map_err(|error| format!("the `$defs` are no definitions: {error}"))?,
+        ),
     };
-    Some(DataContractInSerializationFormatV3 {
+    Ok(DataContractInSerializationFormatV3 {
         definitions,
         document_definitions,
         ..format.clone()
@@ -2005,51 +2030,69 @@ impl Base {
             generated.changes += 1;
             let mut changed = json.clone();
             apply(&mut changed);
-            let Some(format) =
-                with_definitions_of(&self.format, &changed).filter(|format| *format != self.format)
-            else {
-                generated.not_definitions += 1;
-                continue;
-            };
-            if let Ok(explained) = std::env::var("TYPED_UPDATE_EXPLAIN") {
-                let label = format!("{}: {what}", self.label);
-                if label.contains(&explained) {
-                    println!(
-                        "EXPLAIN {label}\n  as the update: {:?}\n  as the stored contract: {:?}",
-                        try_built(&next_version(&format), true)
-                            .map(|new| Pair {
-                                label: String::new(),
-                                old: self.stored.clone(),
-                                new: Arc::new(new),
+            let label = format!("{}: {what}", self.label);
+            let explained = std::env::var("TYPED_UPDATE_EXPLAIN")
+                .is_ok_and(|explained| label.contains(&explained));
+            let format = match with_definitions_of(&self.format, &changed) {
+                Ok(format) if format != self.format => format,
+                read => {
+                    if explained {
+                        println!(
+                            "EXPLAIN {label}\n  not paired: {}",
+                            match read {
+                                Ok(_) => "it leaves the definitions as they were".to_string(),
+                                Err(error) => error,
                             }
-                            .oracle()
-                            .0)
-                            .map_err(|error| error.to_string()),
-                        try_built(&format, false)
-                            .ok()
-                            .zip(self.updated.clone())
-                            .map(|(old, new)| Pair {
-                                label: String::new(),
-                                old: Arc::new(old),
-                                new,
-                            }
-                            .oracle()
-                            .0),
-                    );
+                        );
+                    }
+                    generated.not_definitions += 1;
+                    continue;
                 }
+            };
+            // The change as the update of the contract, and as the stored contract the
+            // contract is the update of: a pair either of whose contracts does not build is
+            // not judged, and the explanation says why it does not
+            let new = try_built(&next_version(&format), true).map(Arc::new);
+            let old = try_built(&format, false).map(Arc::new);
+            if explained {
+                let judged = |old: &Arc<Built>, new: &Arc<Built>| {
+                    Pair {
+                        label: String::new(),
+                        old: old.clone(),
+                        new: new.clone(),
+                    }
+                    .oracle()
+                    .0
+                };
+                println!(
+                    "EXPLAIN {label}\n  as the update: {:?}\n  as the stored contract: {:?}",
+                    new.as_ref()
+                        .map(|new| judged(&self.stored, new))
+                        .map_err(|error| format!("it does not register: {error}")),
+                    match (&old, &self.updated) {
+                        (Ok(old), Some(new)) => Ok(judged(old, new)),
+                        (Err(error), _) => Err(format!("it does not build: {error}")),
+                        (Ok(_), None) => Err(format!(
+                            "the contract does not register as an update: {:?}",
+                            try_built(&next_version(&self.format), true)
+                                .err()
+                                .map(|error| error.to_string())
+                        )),
+                    },
+                );
             }
-            match built(&next_version(&format), true) {
-                Some(new) => pairs.push(Pair {
-                    label: format!("{}: {what}", self.label),
+            match new {
+                Ok(new) => pairs.push(Pair {
+                    label,
                     old: self.stored.clone(),
-                    new: Arc::new(new),
+                    new,
                 }),
-                None => generated.not_built += 1,
+                Err(_) => generated.not_built += 1,
             }
-            match (built(&format, false), &self.updated) {
-                (Some(old), Some(new)) => pairs.push(Pair {
+            match (old, &self.updated) {
+                (Ok(old), Some(new)) => pairs.push(Pair {
                     label: format!("{}: undo {what}", self.label),
-                    old: Arc::new(old),
+                    old,
                     new: new.clone(),
                 }),
                 _ => generated.not_built += 1,
@@ -2157,6 +2200,8 @@ fn judge(pairs: Vec<Pair>, judgement: &mut Judgement) {
             pair,
             oracle,
             oracle_kinds,
+            typed,
+            typed_kinds,
             refused_by,
         });
     }
@@ -2414,7 +2459,11 @@ fn outcome() -> &'static Outcome {
             judgement.versions, judgement.unwritten, judgement.compared, judgement.compared_alike
         ));
 
-        // Each rule left out alone must change the verdict of a pair it refused
+        // Each rule left out alone must change the verdict of a pair it refused. Only a pair
+        // the two checks judge alike with every rule in place can show it, and it shows it
+        // when the typed check without the rule says something else than with it, compared as
+        // the two checks are: a pair the typed check refuses and the oracle accepts would
+        // differ from the oracle whichever rule is left out
         let mut unheld = BTreeSet::new();
         let mut never_held = BTreeSet::new();
         let mut listed = Vec::new();
@@ -2426,10 +2475,16 @@ fn outcome() -> &'static Outcome {
             let noticed = judgement
                 .judged
                 .iter()
-                .filter(|judged| judged.refused_by.contains(rule))
+                .filter(|judged| judged.refused_by.contains(rule) && judged.is_judged_alike())
                 .find(|judged| {
-                    let (typed, typed_kinds) = harness::without(*rule, || judged.pair.typed());
-                    difference(&judged.oracle, &judged.oracle_kinds, &typed, &typed_kinds).is_some()
+                    let (without, without_kinds) = harness::without(*rule, || judged.pair.typed());
+                    difference(
+                        &judged.typed,
+                        &judged.typed_kinds,
+                        &without,
+                        &without_kinds,
+                    )
+                    .is_some()
                 });
             listed.push(format!(
                 "{name} (held {}, refused {}){}",

@@ -20,17 +20,32 @@ use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{Identifier, Value};
 use serde_json::Value as JsonValue;
 
+/// `contract` as a node builds it from the schemas its definitions write back to: its format
+/// version 1, each document type's schema and the `$defs` written back, read as a contract of
+/// schemas is loaded, without validation. Every document type is parsed from its schema and
+/// holds validators of its own. A clone of `contract` made to hold its schemas
+/// (`DataContract::into_schema_holding`) is not that: a clone keeps the validators built so
+/// far, so it would check documents, and compile, with a validator built from a definition.
+pub(crate) fn built_from_written_back_schemas(
+    contract: &DataContract,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    let format = DataContractInSerializationFormatV1::from(contract.clone().into_schema_holding());
+    DataContract::try_from_platform_versioned(format.into(), false, &mut vec![], platform_version)
+}
+
 /// The bytes of `contract` in format version 2: each document type holding the schema its
 /// definition writes back to, the contract the `$defs` its definitions write back to, and
-/// each document type compiled from them.
+/// each document type compiled from them, with nothing built from a definition
+/// ([`built_from_written_back_schemas`]).
 pub(crate) fn schema_storage_bytes(
     contract: &DataContract,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let schema_holding = contract.clone().into_schema_holding();
+    let from_schemas = built_from_written_back_schemas(contract, platform_version)?;
     let format = DataContractInSerializationFormat::V2(
         DataContractInSerializationFormatV2::try_from_data_contract(
-            &schema_holding,
+            &from_schemas,
             platform_version,
         )?,
     );
@@ -86,4 +101,76 @@ pub(crate) fn contract_of_schemas(
         &mut vec![],
         platform_version,
     )
+}
+
+#[cfg(all(test, feature = "validation"))]
+mod tests {
+    use super::{built_from_written_back_schemas, contract_of_schemas};
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::data_contract::DataContract;
+    use crate::version::PlatformVersion;
+    use serde_json::json;
+
+    /// Whether the native validator of the contract's `note` is built.
+    fn holds_a_built_validator(contract: &DataContract) -> bool {
+        contract
+            .document_types()
+            .get("note")
+            .expect("expected the document type")
+            .json_schema_validator_ref()
+            .native(0)
+            .is_some_and(|slot| slot.get().is_some())
+    }
+
+    /// Storing a contract held as definitions builds each document type's validator from its
+    /// definition, and the same contract made to hold its schemas keeps that validator. The
+    /// oracle is built from the schemas instead, so what it compiles each document type with
+    /// is built from the schema.
+    #[test]
+    fn should_build_the_schema_oracle_with_no_validator_built_from_a_definition() {
+        let platform_version = PlatformVersion::latest();
+        let from_schemas = contract_of_schemas(
+            60,
+            1,
+            json!({
+                "note": {
+                    "type": "object",
+                    "properties": {
+                        "message": { "type": "string", "maxLength": 100, "position": 0 },
+                    },
+                    "additionalProperties": false,
+                },
+            }),
+            None,
+            false,
+        )
+        .expect("expected the contract to build from its schemas");
+        let built = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &from_schemas,
+                platform_version,
+            )
+            .expect("expected the contract as definitions"),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to build from its definitions");
+        assert!(built.is_held_as_definitions());
+        assert!(!holds_a_built_validator(&built));
+        built
+            .serialize_to_storage_bytes(platform_version)
+            .expect("expected the contract to be stored");
+        assert!(holds_a_built_validator(&built));
+        assert!(holds_a_built_validator(
+            &built.clone().into_schema_holding()
+        ));
+
+        let oracle = built_from_written_back_schemas(&built, platform_version)
+            .expect("expected the contract to build from the schemas written back");
+        assert!(!oracle.is_held_as_definitions());
+        assert!(!holds_a_built_validator(&oracle));
+    }
 }

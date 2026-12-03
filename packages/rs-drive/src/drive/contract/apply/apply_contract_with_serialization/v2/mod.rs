@@ -232,8 +232,10 @@ impl Drive {
     /// definitions are compared in format version 3. Two held as JSON schemas, a contract
     /// stored before protocol version 16 or a system contract built from its JSON applied
     /// again, are compared as generation 1 compares them, by their format version 1 bytes. A
-    /// contract held in one form is not the contract applied in the other: the one applied is
-    /// written, in the form it is held in.
+    /// contract held in one form is not the contract applied in the other: the one applied
+    /// counts as changed, and goes through the rules of an update as any changed contract
+    /// does. They write it in the form it is held in, and refuse to change a read-only
+    /// contract (`UpdatingReadOnlyImmutableContract`), which stays stored as it was.
     fn original_contract_changed_by_v2(
         stored: &[u8],
         contract: &DataContract,

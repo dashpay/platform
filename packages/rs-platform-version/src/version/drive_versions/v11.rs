@@ -41,7 +41,10 @@ use crate::version::drive_versions::{
 ///   definitions when their typed definitions and other fields are the same, where
 ///   generation 1 compared the two in format version 1, which writes every schema back, and
 ///   two held as schemas when they are the same in format version 1, as in generation 1. A
-///   contract applied in the other form than the stored one is held in is written.
+///   contract applied in the other form than the stored one is held in counts as changed, and
+///   goes through the rules of an update as any changed contract does: it is written in the
+///   form it is held in, unless the stored contract is read-only, which an update refuses to
+///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {

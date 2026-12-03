@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "05d68f67572e2110ce101c5a662bdb094abc1ae6cf50d6082e4ccc722a5da69e"
+        "5d9b1c00d1ee2a98e676383066dc1b9cd0cc70d7a5c7b48891e7225bde9c766f"
     );
     assert_eq!(
         pool.platform
@@ -2205,6 +2205,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         )
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
+        // A document type built from a schema holds no typed definition
+        .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "");
         let result = process(&pool.platform, &transition);
         let root_after = pool
@@ -2237,10 +2239,14 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         );
         // The settled hashes cover GroveDB roots, which differ per protocol version: they are
         // pinned at `PlatformVersion::latest()` and change when a new latest version is added.
+        // From protocol version 16 a contract with no document type and no `$defs`, as the
+        // token contract of every case but the payments is, holds no schema and is stored as
+        // typed definitions (format version 4), so the roots of those cases are the ones of
+        // that stored form. The payment cases' contract holds a schema and is stored as before.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "6a823c2db94612652926e6b9c1ae7feec9c2547dfd4cfc4e474318da1c16d59c",
-                "73975678034ca3507708d476109366412642715f35a2b384529fae634dc19e0c",
+                "7bb12fff5a2446171e93a58a677f157edb240572ab107d14d27dd05e7c24c8cb",
             ),
             "valid-payment" => (
                 "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
@@ -2252,27 +2258,27 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "2623e646e9d90a26020a596d59e7656ce79e3c19f8c7c4864ae3a0fd64a13be6",
+                "b4d2c6cb7641b0ec045b67a88d360cd3335bf126699f8f54e9a22045ab06e21a",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "5dfb139964533eadf5d64b1c09717ff4bc470dd0201b559d21730e93f0b7b61d",
+                "9021706771724a18e5f2ee3e9c7db15c904a3e9f0d56518eddaf371ad9bbad3f",
             ),
             "open-mint-group" => (
                 "5c68381297c9bf68c5e85ebe6bb9e0f1289e2c07718eecfb5e6773d6009455bb",
-                "0a799bab6ead14df1f7a22ca33a05ce895fcb9ffab15b05695cf472641c10007",
+                "78aead3948d3954b6706adeffbad6266124bb1357ae0aae9f0616303450e2503",
             ),
             "closing-mint-group" => (
                 "2cedc16732c76e0605b5f46085db3d69c12936a5af55a2a82f52ec9e9ca67e38",
-                "1644e2c050b38682fc3acb8a56436972324cb73464cc8b779ffd4d3ecfaec7b7",
+                "376786d564b6bdf360d21b897679fbc9f564568871caa57fc7853ea883e3016e",
             ),
             "open-burn-group" => (
                 "e664a045f020ff84de1ca98f364fbabccfc141ad46aa82c79491a340bb0db5f8",
-                "bf09e89a2b8e77952bdbb4d263b36e129c4534df01df0a5aac21ac628fc9fcae",
+                "3df7836a23065b060f1863d400fceb6e20d7752f91c5f15bd0485856594dbf17",
             ),
             "closing-burn-group" => (
                 "93e1732286f168c4a91d2765931e181c5721bfca1bfd5f93b8baacca03e00b2b",
-                "fa56eb4c63103e2f20b0479c2000eeed663706a68490c32d05bfc1b8e9a77da7",
+                "bfe7490a1f9692a449198a3f4409ecde0f404f325d2f68d2738679154b606853",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

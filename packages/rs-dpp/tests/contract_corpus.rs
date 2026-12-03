@@ -8,7 +8,7 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
 use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use dpp::data_contract::document_type::DocumentType;
+use dpp::data_contract::document_type::{ContractSchemaDefinitions, DocumentType, HeldSchemaDefs};
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
@@ -603,6 +603,10 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
             SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
                 .unwrap_or_else(|error| panic!("{origin} `$defs` do not read: {error}"))
         });
+        // The typed definitions as a contract built from them holds them: a type built from
+        // its definition is compiled with these, and one built from its schema with the
+        // `$defs` of the loaded contract, so neither is compiled from the other's form
+        let held_definitions = definitions.clone().map(HeldSchemaDefs::from);
 
         for (name, schema) in format.document_schemas() {
             let definition = DocumentTypeDefinition::try_from_schema(schema, platform_version)
@@ -634,19 +638,24 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
                     &mut vec![],
                     platform_version,
                 );
-                let compiled = |document_type: &DocumentType| {
-                    DocumentTypeInSerializationFormat::try_from_document_type(
-                        document_type.as_ref(),
-                        loaded.contract_definitions(),
-                        platform_version,
-                    )
-                    .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
-                };
+                let compiled =
+                    |document_type: &DocumentType,
+                     contract_definitions: ContractSchemaDefinitions| {
+                        DocumentTypeInSerializationFormat::try_from_document_type(
+                            document_type.as_ref(),
+                            contract_definitions,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
+                    };
                 match (from_schema, from_definition) {
                     (Ok(from_schema), Ok(from_definition)) => {
                         assert_eq!(
-                            compiled(&from_definition),
-                            compiled(&from_schema),
+                            compiled(
+                                &from_definition,
+                                ContractSchemaDefinitions::of_held(held_definitions.as_ref())
+                            ),
+                            compiled(&from_schema, loaded.contract_definitions()),
                             "{origin} {name} is another document type from its definition \
                              (full validation: {full_validation})"
                         );

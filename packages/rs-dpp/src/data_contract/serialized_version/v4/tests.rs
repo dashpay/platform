@@ -393,6 +393,7 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
     let mut contracts = 0;
     let mut document_types = 0;
     let mut fully_validated = 0;
+    let mut refused_under_full_validation = 0;
     let mut held_as_schemas = 0;
     for (label, contract) in every_contract() {
         let (written_back, stored) = stored(&label, &contract);
@@ -483,13 +484,35 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
             stored.built,
             "{label}"
         );
-        // Fully validated, a contract today's rules admit is the same contract; the rules of
-        // registration refuse some contracts stored before them
-        if let Ok(validated) =
-            DataContract::versioned_deserialize_trusted(&stored.bytes, true, platform_version)
-        {
-            assert_eq!(validated, stored.built, "{label}");
-            fully_validated += 1;
+        // Under full validation the stored contract is read as its format version 3, the
+        // definitions alone, is built. A contract today's rules admit is the same contract.
+        // The rules of registration refuse some contracts stored before them: such a
+        // contract is refused read back too, with the same error
+        let from_base = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(base.clone()),
+            true,
+            &mut vec![],
+            platform_version,
+        );
+        let validated =
+            DataContract::versioned_deserialize_trusted(&stored.bytes, true, platform_version);
+        match (from_base, validated) {
+            (Ok(from_base), Ok(validated)) => {
+                assert_eq!(validated, from_base, "{label}");
+                assert_eq!(validated, stored.built, "{label}");
+                fully_validated += 1;
+            }
+            (Err(from_base), Err(validated)) => {
+                assert_eq!(validated.to_string(), from_base.to_string(), "{label}");
+                refused_under_full_validation += 1;
+            }
+            (from_base, validated) => panic!(
+                "{label}: fully validated, its definitions are {:?} and its stored bytes {:?}",
+                from_base
+                    .map(|_| "built")
+                    .map_err(|error| error.to_string()),
+                validated.map(|_| "read").map_err(|error| error.to_string()),
+            ),
         }
 
         // A query without proof answers with the bytes it answered with before
@@ -543,13 +566,18 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
     }
     println!(
         "{contracts} contracts, {document_types} document types, {fully_validated} read back \
-         under full validation"
+         under full validation, {refused_under_full_validation} refused"
     );
     assert_eq!(
         contracts,
         SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS + written_contracts().len()
     );
+    assert_eq!(fully_validated + refused_under_full_validation, contracts);
     assert!(fully_validated > contracts / 2, "{fully_validated}");
+    assert!(
+        refused_under_full_validation > 0,
+        "no contract is refused under full validation"
+    );
     assert!(held_as_schemas > contracts / 2, "{held_as_schemas}");
 }
 

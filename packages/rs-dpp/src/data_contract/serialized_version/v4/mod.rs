@@ -13,7 +13,10 @@
 //! Only a contract held as definitions is stored in this format: one registered or updated
 //! from protocol version 16. A contract held as JSON schemas, a system contract built from its
 //! JSON or a contract stored before protocol version 16 that is stored again, keeps format
-//! version 2 (`DataContractInSerializationFormat::try_from_data_contract_for_storage`).
+//! version 2. A contract with no document type and no `$defs` holds no schema, so it is held
+//! as definitions, none, and stored in this format wherever it was read from, a contract
+//! stored before protocol version 16 too
+//! (`DataContractInSerializationFormat::try_from_data_contract_for_storage`).
 
 #[cfg(all(
     test,
