@@ -37,12 +37,14 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
+use crate::support::{
+    guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError, PWFFI_CODE_OFFSET,
+};
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jobject};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
-use platform_wallet_ffi::error::PlatformWalletFFIResult;
+use platform_wallet_ffi::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_transfer::PlatformAddressCreditOutputFFI;
@@ -535,7 +537,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
             let _ = env.exception_clear();
             throw_sdk_exception(
                 env,
-                20,
+                PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed as i32
+                    + PWFFI_CODE_OFFSET,
                 "the top-up's asset lock outpoint could not be returned; do not re-send",
             );
             return 0;

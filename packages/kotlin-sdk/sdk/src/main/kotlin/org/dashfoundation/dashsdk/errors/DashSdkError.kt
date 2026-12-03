@@ -264,8 +264,12 @@ sealed class DashSdkError(
          * Also an unbound identity top-up lock resumed or assigned to a different
          * identity than the one its row recorded
          * (`PlatformWalletError::AssetLockIdentityRecipientMismatch`,
-         * dashpay/platform#5924): nothing was submitted; resume to the recorded
-         * identity ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient]).
+         * dashpay/platform#5924): this call submitted nothing new. Resume to the
+         * recorded identity
+         * ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient])
+         * only while the lock is held; a lock recovered from the chain is
+         * reported as maybe sent with no held lock and needs reconciliation
+         * instead.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
@@ -291,9 +295,10 @@ sealed class DashSdkError(
          * records none, whatever its status, without
          * `acknowledgeUnknownConsumption`. Such a lock was not built with a
          * recipient, so whether Platform already used it is unknown and no
-         * query tells the wallet. Nothing was assigned and the lock stays
-         * tracked. Retryable with the acknowledgement once the user has been
-         * told the lock may already be spent: Platform uses an outpoint once,
+         * query tells the wallet. Nothing was assigned or sent and the lock
+         * stays tracked. Not retryable as is: the same call is refused again,
+         * while the assignment made with the acknowledgement, once the user
+         * has been told the lock may already be spent, proceeds. Platform uses an outpoint once,
          * so a spent lock is refused on the resume
          * ([AssetLockAlreadyConsumed], 24) and nothing is paid twice. Unlike
          * that code the use is unknown, not confirmed: the funds may still be
@@ -301,6 +306,19 @@ sealed class DashSdkError(
          */
         class AssetLockConsumptionUnknown(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
+
+        /**
+         * Code 93 (`ErrorAssetLockAbandonedBeforeSend`, dashpay/platform#5924):
+         * an asset lock was built, but its row could not be made durable
+         * before the broadcast, so the row was removed and its inputs
+         * released. Nothing was sent and nothing can send it, so this **is**
+         * retryable: a new call builds another lock and cannot pay twice. The
+         * external top-up reports its built outpoint as all zero for it.
+         */
+        class AssetLockAbandonedBeforeSend(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause) {
+            override val isRetryable: Boolean get() = true
+        }
 
         /**
          * Code 63: a key of the DashPay invitation claim is already
@@ -1202,6 +1220,7 @@ sealed class DashSdkError(
             61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
             89 -> PlatformWallet.AssetLockRecipientUnknown(message, cause) // ErrorAssetLockRecipientUnknown
             90 -> PlatformWallet.AssetLockConsumptionUnknown(message, cause) // ErrorAssetLockConsumptionUnknown
+            93 -> PlatformWallet.AssetLockAbandonedBeforeSend(message, cause) // ErrorAssetLockAbandonedBeforeSend
             63 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InvitationKeysAlreadyRegistered(

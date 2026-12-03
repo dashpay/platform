@@ -516,7 +516,8 @@ class IdentityCredits internal constructor(
      * called when native reports no lock (an all-zero outpoint): nothing was
      * built, or the lock was built but its row could not be stored and it
      * was removed, with its inputs released, before anything was sent
-     * (native reports that as an unknown error, code 99). Either way nothing
+     * ([AssetLockAbandonedBeforeSend][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend], code 93).
+     * Either way nothing
      * was paid, and a failure without the callback is safe to retry.
      *
      * After it is called, a failure may leave the lock tracked, recording
