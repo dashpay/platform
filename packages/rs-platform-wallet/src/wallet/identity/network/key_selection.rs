@@ -135,7 +135,8 @@ impl SigningScope<'_> {
 }
 
 /// The key of `identity` that should sign in `scope`: one of `purpose`, at one of
-/// `security_levels`, of one of `key_types`, that Platform would accept now AND that `signer`
+/// `security_levels`, of one of `key_types` that is also one of [`PLATFORM_SIGNING_KEY_TYPES`],
+/// that Platform would accept now AND that `signer`
 /// reports it can sign with. For batch scopes, the key must also satisfy the batch
 /// signature security levels for its purpose, in addition to `security_levels`.
 ///
@@ -212,7 +213,8 @@ fn usable_signing_key_at<'a>(
 /// applies, so an explicit choice is refused before anything is built or signed.
 ///
 /// Each refusal is the consensus signature error Platform itself returns for it, checked in
-/// Drive's order: a key type outside `key_types`, a purpose outside `purposes`, a security
+/// Drive's order: a key type outside `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose
+/// outside `purposes`, a security
 /// level outside the batch signature levels (or `security_levels` for non-batches), a disabled
 /// key (identity-signed validation); then the batch operation `security_levels` and contract
 /// bounds that do not cover `scope` (structure validation); then an expired key (fee
@@ -249,8 +251,9 @@ pub(super) fn check_signing_key_eligibility(
     scope: SigningScope<'_>,
 ) -> Result<(), dash_sdk::Error> {
     // Drive's identity-signed validation checks in this order: key type, purpose, security
-    // level, disabled.
-    if !key_types.contains(&key.key_type()) {
+    // level, disabled. `key_types` narrows the types Platform verifies; it never widens them.
+    if !key_types.contains(&key.key_type()) || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
+    {
         return Err(signature_refusal(
             SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(key.key_type()),
@@ -1279,6 +1282,80 @@ pub(super) mod tests {
             ),
             "{refusal:?}"
         );
+    }
+
+    /// Drive verifies an identity signature only by these key types; any other is refused with
+    /// `InvalidIdentityPublicKeyTypeError`. No `_` arm: a new `KeyType` breaks the build here.
+    fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
+        match key_type {
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::ML_DSA_65 => true,
+            KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => false,
+        }
+    }
+
+    #[test]
+    fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies() {
+        for key_type in KeyType::all_key_types() {
+            assert_eq!(
+                PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
+                platform_verifies_signatures_by(key_type),
+                "{key_type:?}"
+            );
+        }
+        for key_type in WALLET_SIGNING_KEY_TYPES {
+            assert!(
+                PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
+                "{key_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_key_type_platform_does_not_verify_even_when_the_caller_allows_it() {
+        for key_type in KeyType::all_key_types() {
+            if platform_verifies_signatures_by(key_type) {
+                continue;
+            }
+            let mut subject = key(1, SecurityLevel::HIGH);
+            subject.set_key_type(key_type);
+            let refusal = check_signing_key(
+                &subject,
+                &KeyFilter(|_| true),
+                &[Purpose::AUTHENTICATION],
+                &LEVELS,
+                &KeyType::all_key_types(),
+                document_scope(),
+            );
+            assert!(
+                matches!(
+                    refusal.as_ref().err().and_then(signature_refusal_of),
+                    Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
+                ),
+                "{key_type:?}: {refusal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_not_select_a_key_type_platform_does_not_verify_even_when_the_caller_allows_it() {
+        let mut eddsa = key(1, SecurityLevel::HIGH);
+        eddsa.set_key_type(KeyType::EDDSA_25519_HASH160);
+        eddsa.set_data(BinaryData::new(vec![1; 20]));
+        let subject = identity(vec![eddsa, hash160(key(2, SecurityLevel::HIGH))]);
+        let chosen = usable_signing_key(
+            &subject,
+            &KeyFilter(|_| true),
+            Purpose::AUTHENTICATION,
+            &LEVELS,
+            &KeyType::all_key_types(),
+            document_scope(),
+        )
+        .unwrap()
+        .map(|key| key.id());
+        assert_eq!(chosen, Some(2));
     }
 
     #[test]
