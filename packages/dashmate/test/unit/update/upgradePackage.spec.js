@@ -1,4 +1,5 @@
 import { promises as fsPromises } from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -30,6 +31,8 @@ const NODE_EXEC_PATH = `${NPM_PREFIX}/bin/node`;
 
 const VERSION = '4.2.0';
 const DEB_VERSION = '4.2.0-1';
+const REGISTRY_URL = 'https://registry.npmjs.org/';
+const NPM_INSTALL_MANUALLY = `npm install -g --prefix ${NPM_PREFIX} --registry ${REGISTRY_URL} dashmate@${VERSION}`;
 
 /**
  * The complete argv of the privileged apt invocation, written out rather than derived.
@@ -446,7 +449,9 @@ describe('upgradePackage', () => {
 
       const [npm] = invocationsOf(NPM_PATH);
 
-      expect(npm.args).to.deep.equal(['install', '-g', `dashmate@${VERSION}`]);
+      expect(npm.args).to.deep.equal([
+        'install', '-g', '--prefix', NPM_PREFIX, '--registry', REGISTRY_URL, `dashmate@${VERSION}`,
+      ]);
     });
 
     it('should verify the upgrade by running the installed binary when the manifest cannot be read', async () => {
@@ -458,6 +463,33 @@ describe('upgradePackage', () => {
 
       expect(result.installedVersion).to.equal(VERSION);
       expect(result.verifiedBy).to.equal(`${NPM_BIN_PATH} --version`);
+      expect(invocationsOf(NPM_BIN_PATH)[0].options.env.PATH.split(':')[0]).to.equal(path.dirname(NODE_EXEC_PATH));
+    });
+
+    it('should install from the selected registry in the prefix verification reads', async () => {
+      readFile.withArgs(NPM_MANIFEST_PATH).resolves(JSON.stringify({ version: VERSION }));
+      const registryUrl = 'https://mirror.example.com/npm/';
+
+      await upgradeNpm({ registryUrl });
+
+      expect(invocationsOf(NPM_PATH)[0].args).to.deep.equal([
+        'install', '-g', '--prefix', NPM_PREFIX, '--registry', registryUrl, `dashmate@${VERSION}`,
+      ]);
+      expect(readFile).to.have.been.calledOnceWith(NPM_MANIFEST_PATH);
+    });
+
+    it('should preserve a prefix containing spaces and Unicode in npm arguments and recovery', async () => {
+      const prefix = '/home/dash/Préfixe npm';
+      pathExists.withArgs(path.join(prefix, 'bin', 'npm')).resolves(true);
+      runCommand.withArgs(path.join(prefix, 'bin', 'npm')).resolves(commandResult({ exitCode: 1 }));
+
+      const error = await expect(upgradeNpm({ npmGlobalPrefix: prefix, binPath: null }))
+        .to.be.rejectedWith(PackageUpgradeError);
+
+      expect(error.instructions).to.include(
+        `npm install -g --prefix '${prefix}' --registry ${REGISTRY_URL} dashmate@${VERSION}`,
+      );
+      expect(runCommand.firstCall.args[1]).to.include(prefix);
     });
 
     it('should allow npm upgrades as root', async () => {
@@ -480,7 +512,7 @@ describe('upgradePackage', () => {
     });
 
     it('should not report an upgrade it could not verify as done, and not call it broken either', async () => {
-      const error = await expect(upgradeNpm({ npmGlobalPrefix: null, binPath: null }))
+      const error = await expect(upgradeNpm({ binPath: null }))
         .to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.step).to.equal(UPGRADE_STEP.VERIFY_INSTALLED_VERSION);
@@ -498,8 +530,8 @@ describe('upgradePackage', () => {
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.step).to.equal(UPGRADE_STEP.NPM_INSTALL);
-      expect(error.instructions).to.deep.equal([`sudo npm install -g dashmate@${VERSION}`]);
-      expect(error.message).to.include(`sudo npm install -g dashmate@${VERSION}`);
+      expect(error.instructions).to.deep.equal([`sudo ${NPM_INSTALL_MANUALLY}`]);
+      expect(error.message).to.include(`sudo ${NPM_INSTALL_MANUALLY}`);
       // an operator whose node came from a version manager must not be told to use sudo blindly
       expect(error.message).to.include('nvm');
       expect(error.packageState).to.equal(PACKAGE_STATE.INTACT);
@@ -514,7 +546,7 @@ describe('upgradePackage', () => {
 
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.instructions).to.deep.equal([`sudo npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([`sudo ${NPM_INSTALL_MANUALLY}`]);
     });
 
     it('should print the plain form of the command when npm failed for another reason', async () => {
@@ -526,7 +558,7 @@ describe('upgradePackage', () => {
 
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.instructions).to.deep.equal([`npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
       expect(error.message).to.include('No matching version found');
     });
 
@@ -537,7 +569,7 @@ describe('upgradePackage', () => {
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.packageState).to.equal(PACKAGE_STATE.UNCERTAIN);
-      expect(error.instructions).to.deep.equal([`npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
     });
 
     it('should never retry a failed global install', async () => {
@@ -558,15 +590,47 @@ describe('upgradePackage', () => {
       expect(runInteractiveCommand).to.have.not.been.called();
     });
 
-    it('should fall back to the npm beside the running node when the global prefix is unknown', async () => {
-      pathExists.withArgs(NPM_PATH).resolves(false);
-      pathExists.withArgs(path.join(path.dirname(NODE_EXEC_PATH), 'npm')).resolves(true);
+    it('should never install globally without a detected destination', async () => {
+      const error = await expect(upgradeNpm({ npmGlobalPrefix: null }))
+        .to.be.rejectedWith(PackageUpgradeError);
 
-      runCommand.withArgs(NPM_BIN_PATH).resolves(commandResult({ stdout: 'dashmate/4.2.0' }));
+      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
+      expect(runCommand).to.have.not.been.called();
+    });
 
-      const result = await upgradeNpm({ npmGlobalPrefix: null });
+    it('should reject an invalid install registry before running npm', async () => {
+      const error = await expect(upgradeNpm({ registryUrl: 'http://mirror.example.com/npm/' }))
+        .to.be.rejectedWith(PackageUpgradeError);
 
-      expect(result.installedVersion).to.equal(VERSION);
+      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
+      expect(runCommand).to.have.not.been.called();
+    });
+
+    it('should let verbose npm finish and keep the end of its diagnostic', async () => {
+      const prefix = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'dashmate-npm-test-'));
+
+      try {
+        const bin = path.join(prefix, 'bin');
+        await fsPromises.mkdir(bin);
+        await fsPromises.writeFile(path.join(bin, 'npm'), `#!${process.execPath}
+const verbose = 'x'.repeat(9 * 1024 * 1024);
+process.stdout.write(verbose);
+process.stderr.write(verbose + '\\nfinal npm diagnostic');
+process.exitCode = 17;
+`, { mode: 0o755 });
+        pathExists.withArgs(path.join(bin, 'npm')).resolves(true);
+
+        const error = await expect(upgradeNpm({
+          npmGlobalPrefix: prefix, binPath: null, runCommand: undefined,
+        })).to.be.rejectedWith(PackageUpgradeError);
+
+        expect(error.exitCode).to.equal(17);
+        expect(error.packageState).to.equal(PACKAGE_STATE.UNVERIFIED);
+        expect(error.output).to.include('final npm diagnostic');
+        expect(error.output.length).to.be.below(5000);
+      } finally {
+        await fsPromises.rm(prefix, { recursive: true });
+      }
     });
 
     it('should refuse to look npm up on PATH when it cannot be found beside the installation', async () => {
@@ -577,7 +641,7 @@ describe('upgradePackage', () => {
 
       expect(error.step).to.equal(UPGRADE_STEP.LOCATE_NPM);
       expect(error.packageState).to.equal(PACKAGE_STATE.UNCHANGED);
-      expect(error.instructions).to.deep.equal([`npm install -g dashmate@${VERSION}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
     });
   });
 
@@ -658,6 +722,14 @@ describe('upgradePackage', () => {
       const result = await upgrade({ version: '4.2.0-rc.3', expectedDebVersion: '4.2.0~rc.3-1' });
 
       expect(result.installedVersion).to.equal('4.2.0~rc.3-1');
+    });
+
+    it('should reject a Debian prerelease when the caller approved the stable release', async () => {
+      const error = await expect(upgrade({ expectedDebVersion: '4.2.0~rc.3-1' }))
+        .to.be.rejectedWith(PackageUpgradeError);
+
+      expect(error.step).to.equal(UPGRADE_STEP.VALIDATE_INPUT);
+      expect(runCommand).to.have.not.been.called();
     });
 
     it('should refuse an install method it cannot drive', async () => {
@@ -797,6 +869,35 @@ describe('upgradePackage', () => {
         SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV,
       ]);
       expect(runInteractiveCommand).to.have.not.been.called();
+    });
+
+    it('should authenticate interactively even when sudo lists permitted commands without a password', async () => {
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+    });
+
+    it('should allow a permitted apt command when sudo validation separately requires a password', async () => {
+      runInteractiveCommand.withArgs(SUDO, ['-v']).resolves(commandResult({ exitCode: 1 }));
+
+      const rootAccess = await preflight({ interactive: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+      expect(invocationsOf(SUDO).map(({ args }) => args)).to.deep.equal([
+        SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV, ['-v'],
+      ]);
+    });
+
+    it('should stop on interrupted sudo validation even when the permission probe passed', async () => {
+      runInteractiveCommand.withArgs(SUDO, ['-v'])
+        .resolves(commandResult({ exitCode: null, signal: 'SIGINT' }));
+
+      const error = await expect(preflight({ interactive: true, isTTY: true }))
+        .to.be.rejectedWith(PackageUpgradeError);
+
+      expect(error.step).to.equal(UPGRADE_STEP.ROOT_ACCESS);
     });
 
     it('should probe the fixed refresh argv before the refreshed candidate is known', async () => {
@@ -1135,11 +1236,11 @@ describe('upgradePackage', () => {
     });
 
     it('should keep the newlines that make output readable', async () => {
-      stubFailingApt({ exitCode: 100, stderr: 'E: first line\nE: second line' });
+      stubFailingApt({ exitCode: 100, stderr: 'E: first\u202e line\nE:\tsecond \u2066line\u2069' });
 
       const error = await expect(upgrade()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.output).to.equal('E: first line\nE: second line');
+      expect(error.output).to.equal('E: first line\nE:\tsecond line');
     });
 
     it('should bound how much package manager output it repeats', async () => {

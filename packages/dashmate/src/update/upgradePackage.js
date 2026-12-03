@@ -5,6 +5,10 @@ import { promisify } from 'util';
 import semver from 'semver';
 
 import AbstractError from '../errors/AbstractError.js';
+import quoteShellArgument from '../util/quoteShellArgument.js';
+import { UNPRINTABLE } from '../util/sanitizeRemoteText.js';
+import { debVersionToApplicationVersion } from './debVersion.js';
+import { DEFAULT_NPM_REGISTRY, normalizeNpmRegistry } from './npmRegistry.js';
 import { INSTALL_METHOD_DEB, INSTALL_METHOD_NPM } from './detectInstallMethod.js';
 
 /**
@@ -14,7 +18,7 @@ import { INSTALL_METHOD_DEB, INSTALL_METHOD_NPM } from './detectInstallMethod.js
  * masternodes, so every input is treated as hostile and every invocation is built from
  * constants plus values that were re-validated here:
  *
- * - `execFile` with an argv array only. No `exec`, no `shell`, no command string is ever
+ * - Subprocesses receive an argv array. No `exec`, no `shell`, no command string is ever
  *   assembled, so nothing in a version, a path or an environment variable can become a shell
  *   token.
  * - Absolute paths for every executable. A package manager resolved through PATH would turn a
@@ -253,37 +257,6 @@ const ESCAPE_CHARACTER = String.fromCharCode(27);
  */
 const ANSI_SEQUENCE_PATTERN = new RegExp(`${ESCAPE_CHARACTER}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
 
-const TAB_CODE = 9;
-const NEWLINE_CODE = 10;
-
-/**
- * @param {number} code
- * @return {boolean}
- */
-function isPrintableCode(code) {
-  return code >= 32 && code !== 127 && (code < 128 || code > 159);
-}
-
-/**
- * Keep the characters a report can be written in, and nothing else.
- *
- * Tab and newline are the only control characters that survive. A carriage return in particular
- * must not: `dashd is half-installed<CR>Everything is fine.` prints as "Everything is fine." on
- * a terminal, with the first clause overwritten and gone.
- *
- * @param {string} text
- * @return {string}
- */
-function stripControlCharacters(text) {
-  return Array.from(text)
-    .filter((character) => {
-      const code = character.codePointAt(0);
-
-      return code === TAB_CODE || code === NEWLINE_CODE || isPrintableCode(code);
-    })
-    .join('');
-}
-
 /**
  * Remove anything that could rewrite the operator's terminal, and keep the tail.
  *
@@ -299,7 +272,9 @@ function sanitizeOutput(...chunks) {
     .join('\n');
 
   // Sequences first, so removing the escape character cannot leave a bare "[0m" behind
-  const sanitized = stripControlCharacters(joined.replace(ANSI_SEQUENCE_PATTERN, '')).trim();
+  const sanitized = joined.replace(ANSI_SEQUENCE_PATTERN, '')
+    .replace(UNPRINTABLE, (character) => (character === '\t' || character === '\n' ? character : ''))
+    .trim();
 
   if (sanitized.length <= MAX_REPORTED_OUTPUT) {
     return sanitized;
@@ -340,25 +315,9 @@ function isValidDebVersion(debVersion) {
 }
 
 /**
- * Whether every character of a value is printable ASCII.
- *
- * Applied to values that become argv option tokens. Written as the range that is accepted
- * rather than a class of control characters to reject, so it cannot quietly let through
- * something nobody thought to list.
- *
- * @param {string} value
- * @return {boolean}
- */
-function isPrintableAscii(value) {
-  return !/[^ -~]/.test(value);
-}
-
-/**
  * Whether a value is usable as a filesystem path we will execute or read.
  *
- * Non-ASCII is allowed, unlike in an option token: an operator's home directory is a legitimate
- * place for an npm prefix and is not ours to reject. Control characters are not allowed, and
- * neither is a path that is not already normalized.
+ * A normalized absolute path can contain printable Unicode, including in an npm prefix.
  *
  * @param {*} value
  * @return {boolean}
@@ -368,36 +327,7 @@ function isUsableAbsolutePath(value) {
     && value.length > 0
     && path.isAbsolute(value)
     && value === path.normalize(value)
-    && !Array.from(value).some((character) => !isPrintableCode(character.codePointAt(0)));
-}
-
-/**
- * The `major.minor.patch` a Debian version was built from.
- *
- * Debian version ordering and application semver are different orderings over different
- * strings - `4.1.0~rc.3-1` against `4.1.0-rc.3` - so they are never compared directly. This
- * extracts the one part both spellings share, which is enough to reject a caller that paired a
- * Debian version with an application version from a different release.
- *
- * @param {string} debVersion
- * @return {string|null}
- */
-function debUpstreamCore(debVersion) {
-  const withoutEpoch = debVersion.replace(/^\d+:/, '');
-  const revisionAt = withoutEpoch.lastIndexOf('-');
-  const upstream = revisionAt === -1 ? withoutEpoch : withoutEpoch.slice(0, revisionAt);
-
-  const matched = upstream.match(/^(\d+)\.(\d+)\.(\d+)/);
-
-  return matched === null ? null : `${matched[1]}.${matched[2]}.${matched[3]}`;
-}
-
-/**
- * @param {string} version
- * @return {string}
- */
-function semverCore(version) {
-  return `${semver.major(version)}.${semver.minor(version)}.${semver.patch(version)}`;
+    && value.search(UNPRINTABLE) === -1;
 }
 
 /**
@@ -418,7 +348,7 @@ export function assertArgv(file, args) {
   }
 
   if (!Array.isArray(args)
-    || args.some((arg) => typeof arg !== 'string' || !isPrintableAscii(arg))) {
+    || args.some((arg) => typeof arg !== 'string' || arg.search(UNPRINTABLE) !== -1)) {
     throw new TypeError(`Refusing to run ${file}: arguments must be plain single-line strings`);
   }
 }
@@ -499,6 +429,64 @@ async function defaultRunCommand(file, args, { env, timeout = 0 }) {
       exitCode: null, stdout, stderr, signal: null, spawnError: e,
     };
   }
+}
+
+/**
+ * @param {Error|null} error
+ * @return {boolean}
+ */
+function isLaunchFailure(error) {
+  return error?.code === 'ENOENT' || error?.code === 'EACCES';
+}
+
+/**
+ * Drain transaction output while retaining only the end of each stream.
+ *
+ * @param {string} file
+ * @param {string[]} args
+ * @param {Object} options
+ * @return {Promise<CommandResult>}
+ */
+function defaultRunTransaction(file, args, { env, timeout }) {
+  return new Promise((resolve) => {
+    const child = childProcess.spawn(file, args, {
+      env,
+      timeout,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let started = false;
+    let spawnError = null;
+    let ioError = null;
+    let stdout = '';
+    let stderr = '';
+    const tail = (previous, chunk) => (previous + chunk).slice(-(MAX_REPORTED_OUTPUT + 1));
+
+    child.once('spawn', () => { started = true; });
+    child.on('error', (error) => {
+      if (!started && isLaunchFailure(error)) {
+        spawnError = error;
+      } else {
+        ioError = error;
+      }
+    });
+
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout = tail(stdout, chunk); });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = tail(stderr, chunk); });
+    [child.stdout, child.stderr].forEach((stream) => stream.on('error', (error) => {
+      ioError = error;
+    }));
+
+    child.once('close', (exitCode, signal) => resolve({
+      exitCode: ioError !== null && exitCode === 0 ? null : exitCode,
+      stdout,
+      stderr,
+      signal,
+      spawnError,
+      ioError,
+    }));
+  });
 }
 
 /**
@@ -730,6 +718,7 @@ function aptManualInstructions(expectedDebVersion) {
  * @param {Object} [options]
  * @param {number|null} [options.euid]
  * @param {boolean} [options.interactive] - allow a password prompt
+ * @param {boolean} [options.allowPrompt] - overrides interactive when supplied
  * @param {boolean} [options.isTTY]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {number} [options.lockTimeoutSeconds]
@@ -744,12 +733,13 @@ export async function ensureRootAccess(options = {}) {
    * @typedef {Object} RootAccess
    * @property {string} elevation - one of ROOT_ACCESS
    * @property {number|null} euid
-   * @property {boolean} authenticated - sudo will run the command without asking for a password
+   * @property {boolean} authenticated - root or sudo preflight passed
    * @property {string[]} warnings
    */
   const {
     euid = readEuid(),
     interactive = false,
+    allowPrompt = interactive,
     isTTY = Boolean(process.stdin?.isTTY && process.stderr?.isTTY),
     env = process.env,
     lockTimeoutSeconds = DEFAULT_LOCK_TIMEOUT_SECONDS,
@@ -812,52 +802,47 @@ export async function ensureRootAccess(options = {}) {
 
   const probe = await probeCommands();
 
-  if (probe === null) {
-    return { elevation: ROOT_ACCESS.SUDO, euid, authenticated: true, warnings: [] };
-  }
-
-  if (probe.spawnError !== null) {
+  if (probe?.spawnError) {
     throw fail(`Could not run ${SUDO_PATH}: ${probe.spawnError.message}`);
   }
 
-  const probeOutput = sanitizeOutput(probe.stdout, probe.stderr);
-  const refusal = classifySudoRefusal(probeOutput);
+  if (probe !== null) {
+    const output = sanitizeOutput(probe.stdout, probe.stderr);
+    const refusal = classifySudoRefusal(output);
 
-  if (refusal === 'refused') {
-    throw fail(
-      'sudo does not permit this account to run the package upgrade. That is a sudoers policy rather than'
-      + ` a password prompt, so authenticating will not help.\n${probeOutput}`,
-    );
+    if (refusal === 'refused') {
+      throw fail(`The host sudoers policy does not permit this account to run the package upgrade.\n${output}`);
+    }
+
+    if (refusal === 'unknown') {
+      throw fail(`sudo refused the pre-flight check for a reason dashmate does not recognise.\n${output}`);
+    }
+
+    if (!allowPrompt || !isTTY) {
+      throw fail('Replacing the dashmate package needs root privileges, and sudo would ask for a password.'
+        + ' This invocation has no terminal available for a password prompt.');
+    }
   }
 
-  if (refusal === 'unknown') {
-    throw fail(`sudo refused the pre-flight check for a reason dashmate does not recognise.\n${probeOutput}`);
+  // A permission listing may succeed without authenticating the requested command.
+  if (allowPrompt && isTTY) {
+    const prompted = await runInteractiveCommand(SUDO_PATH, ['-v'], { env: probeEnv });
+
+    // sudo -v has separate policy from sudo for a specific command. If listing the
+    // command succeeded, its own sudo -n invocation can still authorize it.
+    const validationRefused = prompted.exitCode === 1 && prompted.spawnError === null
+      && prompted.signal === null;
+
+    if (prompted.exitCode !== 0 && (probe !== null || !validationRefused)) {
+      throw fail('sudo authentication failed or was cancelled.');
+    }
+
+    if (probe !== null && await probeCommands() !== null) {
+      throw fail('sudo still requires authentication to run the upgrade.');
+    }
   }
 
-  if (!interactive) {
-    throw fail('Replacing the dashmate package needs root privileges, and sudo would ask for a password.'
-      + ' Nothing here can prompt for one without a terminal to prompt on.');
-  }
-
-  if (!isTTY) {
-    throw fail('Replacing the dashmate package needs root privileges, and sudo would ask for a password,'
-      + ' but this process has no terminal to ask on.');
-  }
-
-  // Authenticate on the terminal, then go back to -n for the work itself
-  const prompted = await runInteractiveCommand(SUDO_PATH, ['-v'], { env: probeEnv });
-
-  if (prompted.exitCode !== 0) {
-    throw fail('sudo authentication failed or was cancelled.');
-  }
-
-  if (await probeCommands() !== null) {
-    throw fail('sudo accepted the password but still refuses to run the upgrade without one.');
-  }
-
-  return {
-    elevation: ROOT_ACCESS.SUDO, euid, authenticated: true, warnings: [],
-  };
+  return { elevation: ROOT_ACCESS.SUDO, euid, authenticated: true, warnings: [] };
 }
 
 /**
@@ -869,7 +854,7 @@ export async function ensureRootAccess(options = {}) {
  * @param {function} [options.runCommand]
  * @return {Promise<Object>} refreshed, or unknown with manual recovery instructions
  */
-export async function refreshAptLists({ rootAccess, runCommand = defaultRunCommand }) {
+export async function refreshAptLists({ rootAccess, runCommand = defaultRunTransaction }) {
   const { file, args, env } = buildPrivilegedInvocation(rootAccess, APT_REFRESH_COMMAND);
 
   const unknown = (...output) => ({
@@ -882,11 +867,15 @@ export async function refreshAptLists({ rootAccess, runCommand = defaultRunComma
   try {
     const refresh = await runCommand(file, args, { env, timeout: APT_REFRESH_TIMEOUT_MS });
 
-    if (refresh.exitCode === 0 && refresh.spawnError === null) {
+    if (refresh.exitCode === 0 && !refresh.spawnError && !refresh.ioError) {
       return { state: 'refreshed' };
     }
 
-    return unknown(refresh.stdout, refresh.stderr, refresh.spawnError?.message, refresh.signal);
+    return unknown(
+      refresh.stdout,
+      refresh.stderr,
+      refresh.spawnError?.message ?? refresh.ioError?.message ?? refresh.signal,
+    );
   } catch (error) {
     return unknown(error?.message);
   }
@@ -898,14 +887,15 @@ export async function refreshAptLists({ rootAccess, runCommand = defaultRunComma
  * @param {Object} context
  * @param {string} step
  * @param {Object} invocation
+ * @param {function} [run]
  * @return {Promise<CommandResult>}
  */
 async function runStep(context, step, {
   file, args, env, timeout = QUICK_TIMEOUT_MS,
-}) {
+}, run = context.runCommand) {
   assertArgv(file, args);
 
-  const result = await context.runCommand(file, args, { env, timeout });
+  const result = await run(file, args, { env, timeout });
 
   context.commands.push({
     step, file, args: [...args], exitCode: result.exitCode,
@@ -946,7 +936,9 @@ async function verifyDashmateRuns(context) {
   const result = await runStep(context, UPGRADE_STEP.VERIFY_BINARY, {
     file: binPath,
     args: ['--version'],
-    env: context.probeEnv,
+    env: context.installMethod === INSTALL_METHOD_NPM
+      ? buildNpmEnv(context.env, context.nodeExecPath)
+      : context.probeEnv,
     timeout: VERSION_CHECK_TIMEOUT_MS,
   });
 
@@ -1150,9 +1142,9 @@ async function upgradeDebPackage(context) {
   const install = await runStep(context, UPGRADE_STEP.APT_INSTALL, {
     ...invocation,
     timeout: context.installTimeoutMs,
-  });
+  }, context.runTransaction);
 
-  if (install.spawnError !== null) {
+  if (isLaunchFailure(install.spawnError)) {
     throw new PackageUpgradeError({
       step: UPGRADE_STEP.APT_INSTALL,
       summary: `Could not run ${invocation.file}: ${install.spawnError.message}`,
@@ -1163,8 +1155,12 @@ async function upgradeDebPackage(context) {
     });
   }
 
-  if (install.exitCode !== 0) {
-    const output = sanitizeOutput(install.stdout, install.stderr);
+  if (install.exitCode !== 0 || install.spawnError || install.ioError) {
+    const output = sanitizeOutput(
+      install.stdout,
+      install.stderr,
+      install.spawnError?.message ?? install.ioError?.message ?? install.signal,
+    );
 
     await failAfterPackageManager(context, {
       step: UPGRADE_STEP.APT_INSTALL,
@@ -1237,9 +1233,9 @@ async function upgradeDebPackage(context) {
  */
 async function locateNpm(context) {
   const candidates = [
-    context.npmGlobalPrefix === null ? null : path.join(context.npmGlobalPrefix, 'bin', 'npm'),
+    path.join(context.npmGlobalPrefix, 'bin', 'npm'),
     path.join(path.dirname(context.nodeExecPath), 'npm'),
-  ].filter((candidate) => candidate !== null);
+  ];
 
   const found = await candidates.reduce(async (previousPromise, candidate) => {
     const previous = await previousPromise;
@@ -1269,31 +1265,28 @@ async function locateNpm(context) {
  * Read the version npm has installed globally.
  *
  * The package manifest is read first because it is what npm just wrote, and executing the
- * freshly installed binary is the fallback for layouts where the global prefix could not be
- * derived.
+ * freshly installed binary is the fallback if the manifest cannot be read.
  *
  * @param {Object} context
  * @return {Promise<{version: string|null, verifiedBy: string|null, reason: string}>}
  */
 async function readNpmInstalledVersion(context) {
-  if (context.npmGlobalPrefix !== null) {
-    const manifestPath = path.join(
-      context.npmGlobalPrefix,
-      'lib',
-      'node_modules',
-      PACKAGE_NAME,
-      'package.json',
-    );
+  const manifestPath = path.join(
+    context.npmGlobalPrefix,
+    'lib',
+    'node_modules',
+    PACKAGE_NAME,
+    'package.json',
+  );
 
-    try {
-      const manifest = JSON.parse(await context.readFile(manifestPath));
+  try {
+    const manifest = JSON.parse(await context.readFile(manifestPath));
 
-      if (isValidVersion(manifest?.version)) {
-        return { version: manifest.version, verifiedBy: manifestPath, reason: '' };
-      }
-    } catch (e) {
-      context.warnings.push(`Could not read ${manifestPath}: ${e.message}`);
+    if (isValidVersion(manifest?.version)) {
+      return { version: manifest.version, verifiedBy: manifestPath, reason: '' };
     }
+  } catch (e) {
+    context.warnings.push(`Could not read ${manifestPath}: ${e.message}`);
   }
 
   const health = await verifyDashmateRuns(context);
@@ -1327,12 +1320,12 @@ async function upgradeNpmPackage(context) {
 
   const install = await runStep(context, UPGRADE_STEP.NPM_INSTALL, {
     file: npmPath,
-    args: ['install', '-g', `${PACKAGE_NAME}@${version}`],
+    args: context.npmInstallArgs,
     env: buildNpmEnv(context.env, context.nodeExecPath),
     timeout: context.installTimeoutMs,
-  });
+  }, context.runTransaction);
 
-  if (install.spawnError !== null) {
+  if (isLaunchFailure(install.spawnError)) {
     throw new PackageUpgradeError({
       step: UPGRADE_STEP.NPM_INSTALL,
       summary: `Could not run ${npmPath}: ${install.spawnError.message}`,
@@ -1343,8 +1336,12 @@ async function upgradeNpmPackage(context) {
     });
   }
 
-  if (install.exitCode !== 0) {
-    const output = sanitizeOutput(install.stdout, install.stderr);
+  if (install.exitCode !== 0 || install.spawnError || install.ioError) {
+    const output = sanitizeOutput(
+      install.stdout,
+      install.stderr,
+      install.spawnError?.message ?? install.ioError?.message ?? install.signal,
+    );
 
     // A global prefix owned by root is the usual reason an npm upgrade fails, and it is the one
     // case where the command to run by hand is not the command we just ran.
@@ -1363,7 +1360,7 @@ async function upgradeNpmPackage(context) {
       output,
       exitCode: install.exitCode,
       instructions: permissionDenied
-        ? [`sudo npm install -g ${PACKAGE_NAME}@${version}`]
+        ? [`sudo ${context.manualInstructions[0]}`]
         : context.manualInstructions,
     });
   }
@@ -1420,6 +1417,7 @@ async function upgradeNpmPackage(context) {
  * @param {string|null} [options.npmGlobalPrefix] - from detectInstallMethod's evidence, which
  *   derives it from the running package root. Never from config or the environment: npm is
  *   executed out of it.
+ * @param {string} [options.registryUrl] - the registry URL returned with the npm candidate
  * @param {RootAccess} [options.rootAccess] - from ensureRootAccess. When omitted, root access is
  *   established here without a prompt, so a caller that forgot cannot end up asking for a
  *   password from inside a progress renderer.
@@ -1459,6 +1457,7 @@ export default async function upgradePackage(options = {}) {
     expectedDebVersion = null,
     binPath = null,
     npmGlobalPrefix = null,
+    registryUrl = DEFAULT_NPM_REGISTRY,
     rootAccess = null,
     lockTimeoutSeconds = DEFAULT_LOCK_TIMEOUT_SECONDS,
     installTimeoutMs = DEFAULT_INSTALL_TIMEOUT_MS,
@@ -1466,7 +1465,7 @@ export default async function upgradePackage(options = {}) {
     platform = process.platform,
     env = process.env,
     nodeExecPath = process.execPath,
-    runCommand = defaultRunCommand,
+    runCommand,
     runInteractiveCommand = defaultRunInteractiveCommand,
     pathExists = defaultPathExists,
     readFile = defaultReadFile,
@@ -1502,7 +1501,7 @@ export default async function upgradePackage(options = {}) {
         + ' the only thing that knows which Debian version was approved.');
     }
 
-    if (debUpstreamCore(expectedDebVersion) !== semverCore(version)) {
+    if (debVersionToApplicationVersion(expectedDebVersion) !== version) {
       throw invalidInput(`The Debian version "${expectedDebVersion}" was not built from dashmate ${version}.`);
     }
   }
@@ -1511,8 +1510,9 @@ export default async function upgradePackage(options = {}) {
     throw invalidInput('The dashmate executable path must be a normalized absolute path.');
   }
 
-  if (npmGlobalPrefix !== null && !isUsableAbsolutePath(npmGlobalPrefix)) {
-    throw invalidInput('The npm global prefix must be a normalized absolute path.');
+  if ((installMethod === INSTALL_METHOD_NPM || npmGlobalPrefix !== null)
+    && !isUsableAbsolutePath(npmGlobalPrefix)) {
+    throw invalidInput('An npm upgrade requires a detected global prefix with a normalized absolute path.');
   }
 
   if (!isUsableAbsolutePath(nodeExecPath)) {
@@ -1532,9 +1532,18 @@ export default async function upgradePackage(options = {}) {
       + ' Pass the result of ensureRootAccess unchanged, or omit it.');
   }
 
+  const npmRegistry = installMethod === INSTALL_METHOD_NPM ? normalizeNpmRegistry(registryUrl) : null;
+
+  if (installMethod === INSTALL_METHOD_NPM && npmRegistry === null) {
+    throw invalidInput('An npm upgrade requires an HTTPS registry URL without credentials, a query, or a fragment.');
+  }
+
+  const npmInstallArgs = [
+    'install', '-g', '--prefix', npmGlobalPrefix, '--registry', npmRegistry, `${PACKAGE_NAME}@${version}`,
+  ];
   const manualInstructions = installMethod === INSTALL_METHOD_DEB
     ? aptManualInstructions(expectedDebVersion)
-    : [`npm install -g ${PACKAGE_NAME}@${version}`];
+    : [`npm ${npmInstallArgs.map(quoteShellArgument).join(' ')}`];
 
   const context = {
     installMethod,
@@ -1542,18 +1551,20 @@ export default async function upgradePackage(options = {}) {
     expectedDebVersion,
     binPath,
     npmGlobalPrefix,
+    npmInstallArgs,
     lockTimeoutSeconds,
     installTimeoutMs,
     env,
     nodeExecPath,
-    runCommand,
+    runCommand: runCommand ?? defaultRunCommand,
+    runTransaction: runCommand ?? defaultRunTransaction,
     pathExists,
     readFile,
     probeEnv: buildProbeEnv(env),
     manualInstructions,
     recoveryInstructions: installMethod === INSTALL_METHOD_DEB
       ? ['sudo dpkg --configure -a', `sudo apt-get install --reinstall ${PACKAGE_NAME}`]
-      : [`npm install -g ${PACKAGE_NAME}@${version}`],
+      : manualInstructions,
     commands: [],
     warnings: [],
     packageManagerRan: false,

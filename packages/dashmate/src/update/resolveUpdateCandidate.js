@@ -10,6 +10,10 @@ import {
   sanitizeForLog,
 } from '../util/remoteInput.js';
 import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
+import { debVersionToApplicationVersion, DEB_VERSION_REGEX } from './debVersion.js';
+import { DEFAULT_NPM_REGISTRY, normalizeNpmRegistry } from './npmRegistry.js';
+
+export { debVersionToApplicationVersion } from './debVersion.js';
 
 /**
  * Which version the channel that installed dashmate would install next, and whether it is
@@ -24,10 +28,8 @@ import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
  *
  * Two orderings are involved and they are deliberately kept apart. apt reports Debian versions
  * (`4.1.0~rc.3-1`), which order under dpkg's rules; dashmate has an application version
- * (`4.1.0-rc.3`), which orders under semver. Debian versions are translated to application
- * versions here for one purpose only — deciding whether the candidate is newer than what is
- * running — and no Debian version is ever compared with semver, nor an application version
- * with dpkg. Package ordering stays the package manager's job.
+ * (`4.1.0-rc.3`), which orders under semver. For an apt candidate, dpkg compares the
+ * package versions and the application version is used for display and consent.
  *
  * Every version string is validated at the boundary before it is returned, printed or could
  * reach a package-manager argument. npm accepts `git+https://…`, `file:…`, `https://….tgz` and
@@ -63,6 +65,7 @@ export const CANDIDATE_REASON = {
   UNSUPPORTED_PLATFORM: 'unsupported-platform',
   // apt
   APT_MISSING: 'apt-missing',
+  APT_AMBIGUOUS_SOURCE: 'apt-ambiguous-source',
   APT_SOURCES_MISSING: 'apt-sources-missing',
   APT_FAILED: 'apt-failed',
   APT_OUTPUT_MALFORMED: 'apt-output-malformed',
@@ -71,6 +74,7 @@ export const CANDIDATE_REASON = {
   PACKAGE_REBUILD_UNDETERMINED: 'package-rebuild-undetermined',
   PACKAGE_HELD: 'package-held',
   // npm registry
+  REGISTRY_INVALID: 'registry-invalid',
   REGISTRY_UNREACHABLE: 'registry-unreachable',
   REGISTRY_ERROR: 'registry-error',
   REGISTRY_RATE_LIMITED: 'registry-rate-limited',
@@ -106,7 +110,6 @@ const DPKG_STATUS_FORMAT = '-f=${db:Status-Abbrev}';
 
 const DASH_APT_REPOSITORY = 'https://apt.services.dash.org/dashmate';
 
-const NPM_REGISTRY_URL = 'https://registry.npmjs.org';
 const NPM_DIST_TAG = 'latest';
 
 const APT_CACHE_TIMEOUT_MS = 15000;
@@ -114,12 +117,6 @@ const DPKG_TIMEOUT_MS = 5000;
 const COMMAND_MAX_BUFFER = 1024 * 1024;
 
 const REGISTRY_TIMEOUT_MS = 5000;
-
-/**
- * Characters Debian policy allows in a version, so anything else in apt's output is not a
- * version at all and is refused before it is stored or printed.
- */
-const DEB_VERSION_REGEX = /^[0-9][A-Za-z0-9.+~:-]*$/;
 
 /**
  * Environment handed to every subprocess.
@@ -151,55 +148,6 @@ export const FETCH_STATUS = {
   TOO_LARGE: 'too-large',
   MALFORMED: 'malformed',
 };
-
-/**
- * Translate a Debian version into the application version it packages.
- *
- * apt speaks Debian versions and dashmate speaks semver, and they are different strings under
- * different orderings: `4.1.0~rc.3-1` is the package, `4.1.0-rc.3` is the application. The
- * translation is mechanical and one-way:
- *
- * - an epoch (`1:`) is a packaging device with no application meaning, so it is dropped;
- * - the Debian revision is everything after the last hyphen — it identifies a rebuild of the
- *   same application version, so it is dropped too;
- * - `~` is Debian's prerelease idiom, sorting below the release it precedes, which is exactly
- *   what a semver prerelease tag means, so the two map onto each other.
- *
- * Anything the result cannot be validated as is refused rather than approximated. In
- * particular the legacy scheme oclif emitted, `4.1.0.bfc80249b9-1`, has no application version
- * to recover: truncating it to `4.1.0` would silently equate a release with a random build of
- * it. Callers get an unknown carrying the raw string instead of a wrong number.
- *
- * @param {string} debVersion
- * @return {string|null} application version, or null when the package version does not carry one
- */
-export function debVersionToApplicationVersion(debVersion) {
-  if (typeof debVersion !== 'string' || !DEB_VERSION_REGEX.test(debVersion)) {
-    return null;
-  }
-
-  let remainder = debVersion;
-
-  const epochSeparatorIndex = remainder.indexOf(':');
-
-  if (epochSeparatorIndex !== -1) {
-    const epoch = remainder.slice(0, epochSeparatorIndex);
-
-    if (!/^\d+$/.test(epoch)) {
-      return null;
-    }
-
-    remainder = remainder.slice(epochSeparatorIndex + 1);
-  }
-
-  const revisionSeparatorIndex = remainder.lastIndexOf('-');
-  const upstreamVersion = revisionSeparatorIndex === -1
-    ? remainder
-    : remainder.slice(0, revisionSeparatorIndex);
-
-  // The release script uses two tildes for dev builds and one for other prereleases.
-  return parseVersion(upstreamVersion.replace(/~~?/, '-'));
-}
 
 /**
  * The options every subprocess is spawned with.
@@ -287,11 +235,9 @@ export async function defaultFetchJson(url) {
 /**
  * The one place a result is built.
  *
- * `installableVersion` is derived here rather than passed in, and that is the point: it is the
- * only field a caller should ever hand to a package manager, and deriving it from the state
- * makes it structurally impossible for a version the module refused to act on — a downgrade, a
- * held package, an unknown — to leave through it. `candidateVersion` still reports whatever the
- * channel offers, for display.
+ * `installableVersion` is set only for a candidate that can be installed. On the apt path,
+ * pass its exact `packageVersion` to the installer after checking that gate.
+ * `candidateVersion` also reports non-actionable versions for display.
  *
  * @param {Object} base - method, currentVersion, updateInstructions and evidence of the resolution
  * @param {string} state
@@ -328,33 +274,22 @@ function result(base, state, reason, message, properties = {}) {
 }
 
 /**
- * Decide what a validated candidate version means for the version that is running.
- *
- * `semver.gt` against the running version is the whole rule. There is no record of the highest
- * version ever seen: it would matter only once a downgrade had already become the baseline,
- * while permanently blocking an operator who deliberately installs an older release after a
- * broken one.
- *
- * A candidate lower than the running version is an answer, not a failure — the channel has
- * nothing to offer, so the state is up to date, with its own reason so the caller can say why.
+ * Describe the package manager's candidate using the application version.
  *
  * @param {Object} base
  * @param {string} candidateVersion - already validated
+ * @param {number} ordering - candidate compared with installed
  * @param {Object} properties - source, packageVersion and details of the resolution
  * @return {UpdateCandidate}
  */
-function compareWithRunningVersion(base, candidateVersion, properties) {
+function describeCandidate(base, candidateVersion, ordering, properties) {
   const common = {
     ...properties,
     candidateVersion,
     prerelease: semver.prerelease(candidateVersion) !== null,
   };
 
-  if (semver.gt(candidateVersion, base.currentVersion)) {
-    // A prerelease gets its own reason rather than a flag on the same one. Prereleases and
-    // stable releases share a flat repository, so whatever sorts highest is what the channel
-    // offers, and a stable node is one upgrade away from sitting on a release candidate. A
-    // caller decides on `reason`, so the distinction has to live there to be actionable.
+  if (ordering > 0) {
     const isPrerelease = common.prerelease;
 
     return result(
@@ -370,12 +305,12 @@ function compareWithRunningVersion(base, candidateVersion, properties) {
     );
   }
 
-  if (semver.eq(candidateVersion, base.currentVersion)) {
+  if (ordering === 0) {
     return result(
       base,
       CANDIDATE_STATE.UP_TO_DATE,
       CANDIDATE_REASON.ALREADY_CURRENT,
-      `dashmate ${base.currentVersion} is the version this channel offers`,
+      `dashmate ${candidateVersion} is the version this channel offers`,
       common,
     );
   }
@@ -411,20 +346,21 @@ function readPolicyField(stdout, field) {
 }
 
 /**
- * Check only the source rows under the exact candidate in the version table.
+ * Read the repository rows under the exact candidate in the version table.
  *
  * @param {string} stdout
  * @param {string} candidate
- * @return {boolean}
+ * @return {string[]}
  */
-function candidateHasDashSource(stdout, candidate) {
+function candidateSources(stdout, candidate) {
   const lines = stdout.split('\n');
   const versionTable = lines.findIndex((line) => line.trim() === 'Version table:');
 
   if (versionTable === -1) {
-    return false;
+    return [];
   }
 
+  const sources = [];
   let isCandidate = false;
 
   for (const line of lines.slice(versionTable + 1)) {
@@ -438,12 +374,16 @@ function candidateHasDashSource(stdout, candidate) {
 
     if (version !== null) {
       isCandidate = version[1] === candidate;
-    } else if (isCandidate && /^ {7,}-?\d+\s+(\S+)/.exec(line)?.[1] === DASH_APT_REPOSITORY) {
-      return true;
+    } else if (isCandidate) {
+      const source = /^ {7,}-?\d+\s+(\S+)/.exec(line)?.[1];
+
+      if (source !== undefined && source !== '/var/lib/dpkg/status') {
+        sources.push(source);
+      }
     }
   }
 
-  return false;
+  return sources;
 }
 
 /**
@@ -499,67 +439,53 @@ async function isPackageHeld(runCommand) {
 }
 
 /**
- * Whether apt is offering a rebuild of the application version that is already running.
- *
- * The Debian revision (`-1` → `-2`) identifies a rebuild of the same application version, so it
- * maps to the version running here and the application-version comparison finds nothing. A
- * rebuild is how a fix to anything packaged alongside dashmate ships — the bundled Node runtime
- * above all — so reporting it as up to date tells an operator they are patched while a patch is
- * waiting.
- *
- * Only the ordering of the two package versions is delegated to dpkg; the decision of what that
- * means stays here. An unorderable pair is reported as unknown rather than guessed, because the
- * candidate can legitimately sort *below* what is installed once a pool prunes old versions.
+ * Compare Debian versions before offering a package upgrade.
  *
  * @param {Object} base
- * @param {string} candidateVersion - the application version both package versions carry
- * @param {string} candidatePackageVersion
+ * @param {string} candidateVersion
  * @param {Object} properties
  * @param {function} runCommand
- * @return {Promise<UpdateCandidate|null>} null when there is no rebuild to report
+ * @return {Promise<UpdateCandidate>}
  */
-async function resolvePackageRebuild(
-  base,
-  candidateVersion,
-  candidatePackageVersion,
-  properties,
-  runCommand,
-) {
+async function compareAptCandidate(base, candidateVersion, properties, runCommand) {
   const { installedPackageVersion } = properties.details;
-
-  if (installedPackageVersion === null || installedPackageVersion === candidatePackageVersion) {
-    return null;
-  }
-
+  const { packageVersion } = properties;
+  const sameApplication = debVersionToApplicationVersion(installedPackageVersion) === candidateVersion;
   const common = { ...properties, candidateVersion, prerelease: semver.prerelease(candidateVersion) !== null };
 
-  const isNewer = await isDebVersionGreater(
-    runCommand,
-    candidatePackageVersion,
-    installedPackageVersion,
-  );
+  if (installedPackageVersion === packageVersion) {
+    return describeCandidate(base, candidateVersion, 0, properties);
+  }
 
-  if (isNewer === true) {
+  const isNewer = installedPackageVersion === null
+    ? null
+    : await isDebVersionGreater(runCommand, packageVersion, installedPackageVersion);
+
+  if (isNewer === null) {
     return result(
       base,
-      CANDIDATE_STATE.UPDATE_AVAILABLE,
-      CANDIDATE_REASON.PACKAGE_REBUILD_AVAILABLE,
-      `apt offers package ${candidatePackageVersion}, a rebuild of the dashmate ${candidateVersion} installed as ${installedPackageVersion}`,
+      CANDIDATE_STATE.UNKNOWN,
+      CANDIDATE_REASON.PACKAGE_REBUILD_UNDETERMINED,
+      `apt offers package ${packageVersion}, but its order against the installed package could not be determined`,
       common,
     );
   }
 
-  if (isNewer === false) {
-    return null;
+  if (!isNewer) {
+    return describeCandidate(base, candidateVersion, sameApplication ? 0 : -1, properties);
   }
 
-  return result(
-    base,
-    CANDIDATE_STATE.UNKNOWN,
-    CANDIDATE_REASON.PACKAGE_REBUILD_UNDETERMINED,
-    `apt offers package ${candidatePackageVersion} where ${installedPackageVersion} is installed, and dpkg could not be asked which is newer`,
-    common,
-  );
+  if (sameApplication) {
+    return result(
+      base,
+      CANDIDATE_STATE.UPDATE_AVAILABLE,
+      CANDIDATE_REASON.PACKAGE_REBUILD_AVAILABLE,
+      `apt offers package ${packageVersion}, a rebuild of dashmate ${candidateVersion} installed as ${installedPackageVersion}`,
+      common,
+    );
+  }
+
+  return describeCandidate(base, candidateVersion, 1, properties);
 }
 
 /**
@@ -658,12 +584,24 @@ async function resolveFromApt(base, { runCommand }) {
     );
   }
 
-  if (!candidateHasDashSource(stdout, candidateField)) {
+  const sources = candidateSources(stdout, candidateField);
+
+  if (!sources.includes(DASH_APT_REPOSITORY)) {
     return result(
       base,
       CANDIDATE_STATE.UNKNOWN,
       CANDIDATE_REASON.APT_SOURCES_MISSING,
       "Dash's apt repository is not enabled on this host",
+      { source: CANDIDATE_SOURCE.APT, details },
+    );
+  }
+
+  if (sources.some((source) => source !== DASH_APT_REPOSITORY)) {
+    return result(
+      base,
+      CANDIDATE_STATE.UNKNOWN,
+      CANDIDATE_REASON.APT_AMBIGUOUS_SOURCE,
+      'More than one repository offers the selected dashmate package version',
       { source: CANDIDATE_SOURCE.APT, details },
     );
   }
@@ -686,11 +624,7 @@ async function resolveFromApt(base, { runCommand }) {
     );
   }
 
-  const rebuild = semver.eq(candidateVersion, base.currentVersion)
-    ? await resolvePackageRebuild(base, candidateVersion, candidateField, properties, runCommand)
-    : null;
-
-  const candidate = rebuild ?? compareWithRunningVersion(base, candidateVersion, properties);
+  const candidate = await compareAptCandidate(base, candidateVersion, properties, runCommand);
 
   if (candidate.state !== CANDIDATE_STATE.UPDATE_AVAILABLE) {
     return candidate;
@@ -717,53 +651,22 @@ async function resolveFromApt(base, { runCommand }) {
 }
 
 /**
- * Which registry to ask.
+ * Resolve the registry URL to forward unchanged to the installer.
  *
- * npm reads `npm_config_registry` from the environment for its own resolution, so a host
- * pointed at a private mirror or a caching proxy installs from there — and asking the public
- * registry would then answer about a different set of packages than the upgrade would install.
- * Honouring it grants nothing new to whoever sets it: they already control what `npm install`
- * resolves. The version string coming back is validated exactly as strictly either way.
- *
- * https only, and no credentials in the URL: a value that cannot be one is ignored rather than
- * followed, and reported so the answer's provenance is visible.
- *
- * The gap this does not close: npm also reads a registry from `.npmrc`, which is a file this
- * module deliberately does not parse, so a host configured that way is still answered for by
- * the public registry.
- *
- * @param {string|null} explicitUrl - injected by a caller, wins over the environment
+ * @param {string|null} explicitUrl
  * @param {NodeJS.ProcessEnv} env
- * @return {{url: string, source: string, ignored: string|null}}
+ * @return {{url: string|null, source: string}}
  */
 function resolveRegistryUrl(explicitUrl, env) {
-  if (typeof explicitUrl === 'string' && explicitUrl.length > 0) {
-    return { url: explicitUrl, source: 'caller', ignored: null };
+  if (explicitUrl !== null) {
+    return { url: normalizeNpmRegistry(explicitUrl), source: 'caller' };
   }
 
   const configured = env?.npm_config_registry ?? env?.NPM_CONFIG_REGISTRY;
 
-  if (typeof configured !== 'string' || configured.length === 0) {
-    return { url: NPM_REGISTRY_URL, source: 'default', ignored: null };
-  }
-
-  let parsed;
-
-  try {
-    parsed = new URL(configured);
-  } catch {
-    return { url: NPM_REGISTRY_URL, source: 'default', ignored: sanitizeForLog(configured) };
-  }
-
-  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
-    return { url: NPM_REGISTRY_URL, source: 'default', ignored: sanitizeForLog(configured) };
-  }
-
-  return {
-    url: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, ''),
-    source: 'environment',
-    ignored: null,
-  };
+  return configured === undefined || configured === ''
+    ? { url: DEFAULT_NPM_REGISTRY, source: 'default' }
+    : { url: normalizeNpmRegistry(configured), source: 'environment' };
 }
 
 /**
@@ -804,15 +707,24 @@ async function resolveFromNpmRegistry(base, options) {
 
   const registry = resolveRegistryUrl(registryUrl, env);
 
-  const url = `${registry.url}/${PACKAGE_NAME}/${distTag}`;
   const details = {
     registryUrl: registry.url,
     registryUrlSource: registry.source,
-    registryUrlIgnored: registry.ignored,
+    registryUrlIgnored: registry.url === null ? 'invalid-registry-url' : null,
     distTag,
   };
 
-  const response = await fetchJson(url);
+  if (registry.url === null) {
+    return result(
+      base,
+      CANDIDATE_STATE.UNKNOWN,
+      CANDIDATE_REASON.REGISTRY_INVALID,
+      'The configured npm registry must be an HTTPS URL without credentials, a query, or a fragment',
+      { source: CANDIDATE_SOURCE.NPM_REGISTRY, details },
+    );
+  }
+
+  const response = await fetchJson(`${registry.url}${PACKAGE_NAME}/${distTag}`);
 
   if (response?.status !== FETCH_STATUS.OK) {
     if (response?.status === FETCH_STATUS.NETWORK_ERROR) {
@@ -908,7 +820,7 @@ async function resolveFromNpmRegistry(base, options) {
     );
   }
 
-  return compareWithRunningVersion(base, candidateVersion, {
+  return describeCandidate(base, candidateVersion, semver.compare(candidateVersion, base.currentVersion), {
     source: CANDIDATE_SOURCE.NPM_REGISTRY,
     packageVersion: rawVersion,
     details,
@@ -927,9 +839,9 @@ async function resolveFromNpmRegistry(base, options) {
  * @property {string} currentVersion - the version running now
  * @property {string|null} candidateVersion - validated application version the channel offers,
  *   for display; it is populated on states that must not be acted on, such as a downgrade
- * @property {string|null} installableVersion - the only field a package-manager argument may be
- *   built from; non-null exactly when the state is update-available
- * @property {string|null} packageVersion - the channel's own version string, as it reported it
+ * @property {string|null} installableVersion - application version, only for update-available
+ * @property {string|null} packageVersion - use the exact Debian version here for apt installs
+ *   only when installableVersion is present
  * @property {boolean|null} prerelease - whether the candidate is a prerelease
  * @property {string} updateInstructions - how this channel is upgraded by hand
  * @property {Object} details - what the channel reported, for diagnostics
@@ -1009,6 +921,16 @@ export default async function resolveUpdateCandidate(options = {}) {
     }
 
     if (installMethod.method === INSTALL_METHODS.NPM) {
+      if (!installMethod.evidence?.npmGlobalPrefix) {
+        return result(
+          base,
+          CANDIDATE_STATE.UNKNOWN,
+          CANDIDATE_REASON.UNSUPPORTED_INSTALL_METHOD,
+          'No global npm prefix was detected for this dashmate installation',
+          { updateInstructions: 'Update this copy of Dashmate through the package manager that installed it' },
+        );
+      }
+
       return await resolveFromNpmRegistry(base, {
         fetchJson, registryUrl, distTag, env,
       });
