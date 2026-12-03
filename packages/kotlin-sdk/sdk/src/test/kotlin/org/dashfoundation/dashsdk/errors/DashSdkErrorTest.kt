@@ -41,7 +41,7 @@ class DashSdkErrorTest {
     }
 
     @Test
-    fun shouldTypeAnAbandonedLockAsAssetLockAbandonedBeforeSendAndRetryable() {
+    fun shouldTypeAnAbandonedLockAsAssetLockAbandonedBeforeSend() {
         val native = DashSDKException(
             DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93,
             "asset lock was not sent and its row was removed",
@@ -49,7 +49,6 @@ class DashSdkErrorTest {
         val mapped = DashSdkError.fromNative(native)
         assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
         assertEquals(native.message, mapped.message)
-        assertTrue(mapped.isRetryable)
     }
 
     @Test

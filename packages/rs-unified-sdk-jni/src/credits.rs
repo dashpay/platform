@@ -460,7 +460,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
 /// every outcome, success, error or panic, before any exception is thrown.
 /// All zero means nothing was sent and a retry is safe: nothing was built, or
 /// the lock was built but removed with its inputs released before it was sent
-/// (an `ErrorUnknown` (99) with a zeroed outpoint). Non-zero with an error
+/// (`ErrorAssetLockAbandonedBeforeSend` (93) with a zeroed outpoint). Non-zero with an error
 /// means reconcile or resume that outpoint, never pay again. It is checked
 /// before the call, so a malformed one builds nothing.
 ///

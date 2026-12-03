@@ -266,10 +266,12 @@ sealed class DashSdkError(
          * (`PlatformWalletError::AssetLockIdentityRecipientMismatch`,
          * dashpay/platform#5924): this call submitted nothing new. Resume to the
          * recorded identity
-         * ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient])
-         * only while the lock is held; a lock recovered from the chain is
-         * reported as maybe sent with no held lock and needs reconciliation
-         * instead.
+         * ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient]).
+         * On a resume the native result names the lock as held only while it
+         * is resumable: a resume of a lock recovered from the chain is maybe
+         * sent, with no held lock, and needs reconciliation instead. An
+         * assignment that names another identity is refused with the lock
+         * held.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
@@ -311,14 +313,14 @@ sealed class DashSdkError(
          * Code 93 (`ErrorAssetLockAbandonedBeforeSend`, dashpay/platform#5924):
          * an asset lock was built, but its row could not be made durable
          * before the broadcast, so the row was removed and its inputs
-         * released. Nothing was sent and nothing can send it, so this **is**
-         * retryable: a new call builds another lock and cannot pay twice. The
-         * external top-up reports its built outpoint as all zero for it.
+         * released. Nothing was sent and nothing can send it: a new call
+         * builds another lock and cannot pay twice. The external top-up
+         * reports its built outpoint as all zero for it. [isRetryable] stays
+         * the default: the wallet's own retry decision reaches Kotlin once
+         * the JNI carries it (dashpay/platform#6381), not from this code.
          */
         class AssetLockAbandonedBeforeSend(message: String, cause: Throwable? = null) :
-            PlatformWallet(message, cause) {
-            override val isRetryable: Boolean get() = true
-        }
+            PlatformWallet(message, cause)
 
         /**
          * Code 63: a key of the DashPay invitation claim is already

@@ -156,14 +156,15 @@ class RecipientTopUpTest {
 
     /**
      * A lock built but removed before anything was sent (its row could not be
-     * stored) comes back as an unknown error with an all-zero outpoint: the
-     * callback is not called, which tells the host a retry is safe.
+     * stored) comes back as [DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend]
+     * (code 93) with an all-zero outpoint: the callback is not called, which
+     * tells the host a retry is safe.
      */
     @Test
     fun shouldNotReportAnOutpointForALockAbandonedBeforeItWasSent() = runTest {
         val native = FakeNative(
             failure = DashSDKException(
-                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99,
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93,
                 "asset lock abandoned before it was sent",
             ),
             built = ByteArray(36),
@@ -175,7 +176,7 @@ class RecipientTopUpTest {
                 }
         }.exceptionOrNull()
 
-        assertTrue(failure is DashSdkError)
+        assertTrue(failure is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
     }
 
     /**
