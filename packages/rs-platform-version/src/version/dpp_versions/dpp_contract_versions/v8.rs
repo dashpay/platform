@@ -10,10 +10,16 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   through `try_from_schema` 4, unchanged.
 /// - `create_document_types_from_definitions`, `Some(0)` rather than `None`: the document types
 ///   of a contract can be built from their typed definitions, as a contract in serialization
-///   format version 3 holds them. No state transition carries that format yet.
+///   format version 3 holds them.
+/// - `contract_transition_serialization_version`, 3 rather than 1: a contract create or update
+///   transition carries its contract in format version 3, the document types and `$defs` as
+///   typed definitions. From this version a transition carrying format version 0 or 1 is not
+///   active, so a contract is registered and updated from its definitions only. Query
+///   responses and clients keep format version 1 (`contract_serialization_version`).
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
+    contract_transition_serialization_version: 3,
     document_type_versions: DocumentTypeVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
             try_from_definition: Some(0),

@@ -39,7 +39,7 @@ const CORPUS_CONTRACTS: usize = 55 + 694;
 const CORPUS_DOCUMENT_TYPES: usize = 106 + 1397;
 
 /// Every contract of the corpus, as Drive loads it at the latest protocol version.
-fn corpus_contracts() -> Vec<(String, DataContract)> {
+pub(super) fn corpus_contracts() -> Vec<(String, DataContract)> {
     let platform_version = PlatformVersion::latest();
     let lines = include_str!("../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
         .lines()
@@ -67,7 +67,7 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
 }
 
 /// Every system contract the latest protocol version has.
-fn system_contracts() -> Vec<(String, DataContract)> {
+pub(super) fn system_contracts() -> Vec<(String, DataContract)> {
     let platform_version = PlatformVersion::latest();
     SystemDataContract::ALL
         .into_iter()
@@ -81,14 +81,17 @@ fn system_contracts() -> Vec<(String, DataContract)> {
         .collect()
 }
 
-fn every_contract() -> Vec<(String, DataContract)> {
+pub(super) fn every_contract() -> Vec<(String, DataContract)> {
     let mut contracts = system_contracts();
     contracts.extend(corpus_contracts());
     contracts
 }
 
 /// `contract` in format version 3 at the latest protocol version.
-fn with_definitions(origin: &str, contract: &DataContract) -> DataContractInSerializationFormat {
+pub(super) fn with_definitions(
+    origin: &str,
+    contract: &DataContract,
+) -> DataContractInSerializationFormat {
     DataContractInSerializationFormat::try_from_data_contract_with_definitions(
         contract,
         PlatformVersion::latest(),
@@ -97,7 +100,10 @@ fn with_definitions(origin: &str, contract: &DataContract) -> DataContractInSeri
 }
 
 /// `contract` in format version 1 at the latest protocol version, as transitions carry it.
-fn with_schemas(origin: &str, contract: &DataContract) -> DataContractInSerializationFormat {
+pub(super) fn with_schemas(
+    origin: &str,
+    contract: &DataContract,
+) -> DataContractInSerializationFormat {
     DataContractInSerializationFormat::try_from_platform_versioned(
         contract,
         PlatformVersion::latest(),

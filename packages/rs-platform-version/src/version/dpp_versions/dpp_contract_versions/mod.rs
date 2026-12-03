@@ -22,6 +22,13 @@ pub struct DPPContractVersions {
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
     pub contract_storage_serialization_version: FeatureVersion,
+    /// The format a contract create or update transition built at this protocol version
+    /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
+    /// transition did before protocol version 16. 3 carries format version 3, the document
+    /// types and `$defs` as typed definitions. It is the format a transition is built in, not
+    /// the one it is checked against: which formats a node accepts is the transition's active
+    /// version range.
+    pub contract_transition_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a

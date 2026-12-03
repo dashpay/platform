@@ -9,6 +9,8 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
 use v0::DefinitionsCount;
+#[cfg(test)]
+pub(crate) use v0::{pattern_walk_of_definitions, pattern_walk_of_schemas};
 
 impl DataContract {
     /// Holds the regular expressions a contract's schemas carry to a bound, before anything
@@ -62,12 +64,11 @@ impl DataContract {
     /// typed definitions: the patterns each definition holds bounded as the schema it declares
     /// would be, by the same rule, so that a contract is refused from its definitions exactly
     /// where it is refused from the schemas they declare. A definition says what its schema
-    /// says, keyword for keyword, so the patterns are found in the schema each definition
-    /// writes back to ([`DocumentTypeDefinition::to_schema`]); writing compiles no pattern.
+    /// says, keyword for keyword, so the walk of its typed fields finds every pattern, `$ref`
+    /// and key the walk of that schema finds, in the same order, without writing the schema.
     ///
-    /// A definition, or the `$defs`, that does not write as a schema (one nested deeper than a
-    /// schema registers) is not counted here: building its document type refuses it before any
-    /// of its patterns is compiled, and what the others hold is bounded without it.
+    /// Every definition is counted, one nested deeper than a schema registers too, which
+    /// building its document type then refuses.
     pub fn validate_definition_patterns(
         document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
         definitions: Option<&SchemaDefinitions>,
@@ -80,32 +81,38 @@ impl DataContract {
             .validate_schema_patterns
         {
             None => Ok(SimpleConsensusValidationResult::new()),
-            Some(0) => {
-                let document_schemas: BTreeMap<DocumentName, Value> = document_definitions
-                    .iter()
-                    .filter_map(|(name, definition)| {
-                        definition
-                            .to_schema(platform_version)
-                            .ok()
-                            .map(|schema| (name.clone(), schema))
-                    })
-                    .collect();
-                let schema_defs = definitions
-                    .and_then(|definitions| definitions.to_schema_defs(platform_version).ok());
-                Ok(Self::validate_schema_patterns_v0(
-                    &document_schemas,
-                    schema_defs.as_ref(),
-                    DefinitionsCount::OncePerDocumentType,
-                    false,
-                    platform_version,
-                ))
-            }
+            Some(0) => Ok(Self::validate_definition_patterns_v0(
+                document_definitions,
+                definitions,
+                DefinitionsCount::OncePerDocumentType,
+                false,
+                platform_version,
+            )),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_definition_patterns".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),
         }
+    }
+
+    /// [`Self::validate_schema_patterns_for_mempool`] for a contract whose document types and
+    /// `$defs` are typed definitions, as [`Self::validate_definition_patterns`] is to
+    /// [`Self::validate_schema_patterns`].
+    pub fn validate_definition_patterns_for_mempool(
+        document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
+        definitions: Option<&SchemaDefinitions>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let (definitions_count, refuse_regex_format) =
+            Self::mempool_pattern_rule(platform_version)?;
+        Ok(Self::validate_definition_patterns_v0(
+            document_definitions,
+            definitions,
+            definitions_count,
+            refuse_regex_format,
+            platform_version,
+        ))
     }
 
     /// What a mempool holds a contract's patterns to: the bound of
@@ -129,22 +136,8 @@ impl DataContract {
         schema_defs: Option<&BTreeMap<String, Value>>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
-        let (definitions_count, refuse_regex_format) = match platform_version
-            .dpp
-            .contract_versions
-            .methods
-            .validate_schema_patterns
-        {
-            None => (DefinitionsCount::OncePerReference, true),
-            Some(0) => (DefinitionsCount::OncePerDocumentType, false),
-            Some(version) => {
-                return Err(ProtocolError::UnknownVersionMismatch {
-                    method: "DataContract::validate_schema_patterns_for_mempool".to_string(),
-                    known_versions: vec![0],
-                    received: version,
-                })
-            }
-        };
+        let (definitions_count, refuse_regex_format) =
+            Self::mempool_pattern_rule(platform_version)?;
         Ok(Self::validate_schema_patterns_v0(
             document_schemas,
             schema_defs,
@@ -152,6 +145,27 @@ impl DataContract {
             refuse_regex_format,
             platform_version,
         ))
+    }
+
+    /// How the mempool counts the patterns of `$defs`, and whether it refuses `format: regex`,
+    /// at `platform_version`.
+    fn mempool_pattern_rule(
+        platform_version: &PlatformVersion,
+    ) -> Result<(DefinitionsCount, bool), ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .methods
+            .validate_schema_patterns
+        {
+            None => Ok((DefinitionsCount::OncePerReference, true)),
+            Some(0) => Ok((DefinitionsCount::OncePerDocumentType, false)),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::validate_schema_patterns_for_mempool".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
     }
 }
 

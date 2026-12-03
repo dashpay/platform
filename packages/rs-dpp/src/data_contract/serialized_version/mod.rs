@@ -1,10 +1,17 @@
 use super::EMPTY_KEYWORDS;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
-use crate::data_contract::config::moderation::document_schema_grants_moderator_abilities;
+use crate::data_contract::config::moderation::{
+    document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
+};
+use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
+};
+use crate::data_contract::document_type::schema::{
+    DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
@@ -22,9 +29,12 @@ use crate::serialization::JsonConvertible;
 #[cfg(feature = "value-conversion")]
 use crate::serialization::ValueConvertible;
 use crate::validation::operations::ProtocolValidationOperation;
+use crate::validation::SimpleConsensusValidationResult;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use bincode::error::{AllowedEnumVariants, DecodeError};
 use bincode::{Decode, DecodeUntrusted, Encode};
+use dashcore::Network;
 use derive_more::From;
 use platform_value::{Identifier, Value};
 use platform_version::{IntoPlatformVersioned, TryFromPlatformVersioned};
@@ -39,6 +49,9 @@ pub(in crate::data_contract) mod v1;
 pub(in crate::data_contract) mod v2;
 pub(in crate::data_contract) mod v3;
 
+#[cfg(all(test, feature = "validation"))]
+pub(crate) mod reader_parity;
+
 pub mod property_names {
     pub const ID: &str = "id";
     pub const OWNER_ID: &str = "ownerId";
@@ -50,6 +63,18 @@ pub const CONTRACT_DESERIALIZATION_LIMIT: usize = 15000;
 
 /// The document schemas of a format that holds none.
 static EMPTY_DOCUMENT_SCHEMAS: BTreeMap<DocumentName, Value> = BTreeMap::new();
+
+/// A property of a contract being created whose `requiredSince` names a contract version other
+/// than 1 ([`DataContractInSerializationFormat::first_property_required_since_after_creation`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequiredSinceAtCreation<'a> {
+    /// The document type the property belongs to.
+    pub document_type_name: &'a DocumentName,
+    /// The property, empty where a schema names it with a key that is no text.
+    pub property_name: &'a str,
+    /// The contract version its `requiredSince` names.
+    pub required_since: u32,
+}
 
 /// Represents a field mismatch between two `DataContractInSerializationFormat::V1`
 /// variants, or indicates a format version mismatch.
@@ -136,7 +161,9 @@ pub enum DataContractInSerializationFormat {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "2"))]
     V2(DataContractInSerializationFormatV2),
     /// The document types and `$defs` as typed definitions, where format version 1 holds JSON
-    /// schemas. No protocol version carries, stores or selects it yet.
+    /// schemas. Contract create and update transitions carry it from protocol version 16
+    /// (`contract_transition_serialization_version`); nothing stores it, and query responses
+    /// keep format version 1.
     #[cfg_attr(feature = "serde-conversion", serde(rename = "3"))]
     V3(DataContractInSerializationFormatV3),
 }
@@ -147,9 +174,16 @@ pub enum DataContractInSerializationFormat {
 /// version 2, the stored format, which only state holds. Both refuse that format at its tag, as
 /// software without the format refuses it, so none of its compiled types is built: bincode before
 /// reading any of the contract, the tag coming first; serde on reaching `$formatVersion`, having
-/// kept as generic values only the entries the input puts before it, as for formats 0 and 1.
+/// kept as generic values only the entries the input puts before it, as for formats 0, 1 and 3.
 /// What this crate serializes puts the tag first.
-#[derive(Decode, DecodeUntrusted)]
+///
+/// Which of the formats a transition may carry at a protocol version is not decided here: every
+/// one decodes at every version, and the transition's active version range refuses the others
+/// (format version 3 from protocol version 16, formats 0 and 1 before it).
+///
+/// Its bincode decoders are written out ([`transition_contract_format_decoder`]), so that
+/// format version 3 is read at tag 3 with nothing at tag 2: a derived decoder numbers the
+/// variants in order.
 #[cfg_attr(
     feature = "serde-conversion",
     derive(Deserialize),
@@ -160,13 +194,70 @@ pub(crate) enum TransitionContractFormat {
     V0(DataContractInSerializationFormatV0),
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
     V1(DataContractInSerializationFormatV1),
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "3"))]
+    V3(DataContractInSerializationFormatV3),
 }
+
+/// The tags [`TransitionContractFormat`] reads: those of the formats a transition may carry.
+const TRANSITION_CONTRACT_FORMAT_TAGS: AllowedEnumVariants =
+    AllowedEnumVariants::Allowed(&[0, 1, 3]);
+
+/// Implements a bincode decoder of [`TransitionContractFormat`]: the tag, then the format it
+/// names, each read with the decoder's own method. A tag of no format a transition carries,
+/// format version 2's among them, is refused before any of the contract is read.
+macro_rules! transition_contract_format_decoder {
+    ([$($generics:tt)*], $trait:path, $decoder:path, $method:ident) => {
+        impl<$($generics)*> $trait for TransitionContractFormat {
+            fn $method<D: $decoder>(decoder: &mut D) -> Result<Self, DecodeError> {
+                match <u32 as $trait>::$method(decoder)? {
+                    0 => <DataContractInSerializationFormatV0 as $trait>::$method(decoder)
+                        .map(Self::V0),
+                    1 => <DataContractInSerializationFormatV1 as $trait>::$method(decoder)
+                        .map(Self::V1),
+                    3 => <DataContractInSerializationFormatV3 as $trait>::$method(decoder)
+                        .map(Self::V3),
+                    found => Err(DecodeError::UnexpectedVariant {
+                        type_name: "TransitionContractFormat",
+                        allowed: &TRANSITION_CONTRACT_FORMAT_TAGS,
+                        found,
+                    }),
+                }
+            }
+        }
+    };
+}
+
+transition_contract_format_decoder!(
+    [Context],
+    bincode::Decode<Context>,
+    bincode::de::Decoder<Context = Context>,
+    decode
+);
+transition_contract_format_decoder!(
+    ['de, Context],
+    bincode::BorrowDecode<'de, Context>,
+    bincode::de::BorrowDecoder<'de, Context = Context>,
+    borrow_decode
+);
+transition_contract_format_decoder!(
+    [Context],
+    bincode::DecodeUntrusted<Context>,
+    bincode::de::UntrustedDecoder<Context = Context>,
+    decode_untrusted
+);
+transition_contract_format_decoder!(
+    ['de, Context],
+    bincode::BorrowDecodeUntrusted<'de, Context>,
+    bincode::de::BorrowUntrustedDecoder<'de, Context = Context>,
+    borrow_decode_untrusted
+);
 
 impl From<TransitionContractFormat> for DataContractInSerializationFormat {
     fn from(format: TransitionContractFormat) -> Self {
         match format {
             TransitionContractFormat::V0(v0) => DataContractInSerializationFormat::V0(v0),
             TransitionContractFormat::V1(v1) => DataContractInSerializationFormat::V1(v1),
+            TransitionContractFormat::V3(v3) => DataContractInSerializationFormat::V3(v3),
         }
     }
 }
@@ -252,16 +343,171 @@ impl DataContractInSerializationFormat {
         }
     }
 
-    /// Whether any document schema gives the contract's moderators an ability
+    /// Whether any document type gives the contract's moderators an ability
     /// (`moderatorAbilities` deleting documents or changing their fields), read from the raw
-    /// schemas: a contract in this format has no parsed document types. Used where a
-    /// moderation declaration is validated before the contract is parsed, since a
-    /// declaration that keeps no list is only valid with such a document type. Format version 3
-    /// holds no schemas, so this finds no such document type in it.
+    /// schemas, or from the typed definitions of format version 3: a contract in this format has
+    /// no parsed document types. Used where a moderation declaration is validated before the
+    /// contract is parsed, since a declaration that keeps no list is only valid with such a
+    /// document type.
     pub fn has_document_type_with_moderator_abilities(&self) -> bool {
+        match self.document_definitions() {
+            Some(definitions) => definitions
+                .values()
+                .any(DocumentTypeModeratorAbilities::grants_moderator_abilities),
+            None => self
+                .document_schemas()
+                .values()
+                .any(document_schema_grants_moderator_abilities),
+        }
+    }
+
+    /// Whether the contract has a document type named `name`, whichever form it holds its
+    /// document types in.
+    pub fn has_document_type(&self, name: &str) -> bool {
+        match self.document_definitions() {
+            Some(definitions) => definitions.contains_key(name),
+            None => self.document_schemas().contains_key(name),
+        }
+    }
+
+    /// The first property of a contract being created whose `requiredSince` names a contract
+    /// version other than 1, the version a created contract has: of the document types in name
+    /// order, each one's own properties in the order it lists them (the members of an object,
+    /// and a definition a `$ref` reaches, are not read). A `requiredSince` that is no integer
+    /// within `u32` is passed over, as the parse refuses it. Read from the raw schemas, or from
+    /// the typed definitions of format version 3, with the same answer for a definition and the
+    /// schema it writes back to.
+    pub fn first_property_required_since_after_creation(
+        &self,
+    ) -> Option<RequiredSinceAtCreation<'_>> {
+        const PROPERTIES: &str = "properties";
+        const REQUIRED_SINCE: &str = "requiredSince";
+        let required_since_of = |document_type_name, property_name, required_since| {
+            (required_since != 1).then_some(RequiredSinceAtCreation {
+                document_type_name,
+                property_name,
+                required_since,
+            })
+        };
+        if let Some(definitions) = self.document_definitions() {
+            return definitions
+                .iter()
+                .find_map(|(document_type_name, definition)| {
+                    let DocumentTypeDefinition::V0(definition) = definition;
+                    definition
+                        .properties
+                        .iter()
+                        .find_map(|(property_name, property)| {
+                            required_since_of(
+                                document_type_name,
+                                property_name,
+                                property.required_since?,
+                            )
+                        })
+                });
+        }
         self.document_schemas()
-            .values()
-            .any(document_schema_grants_moderator_abilities)
+            .iter()
+            .find_map(|(document_type_name, schema)| {
+                let properties = schema
+                    .get_optional_value(PROPERTIES)
+                    .ok()
+                    .flatten()
+                    .and_then(|properties| properties.as_map())?;
+                properties
+                    .iter()
+                    .find_map(|(property_name, property_schema)| {
+                        let required_since = property_schema
+                            .as_map()
+                            .and_then(|map| {
+                                map.iter()
+                                    .find(|(key, _)| key.as_text() == Some(REQUIRED_SINCE))
+                            })
+                            .and_then(|(_, value)| value.as_integer::<u32>())?;
+                        required_since_of(
+                            document_type_name,
+                            property_name.as_text().unwrap_or_default(),
+                            required_since,
+                        )
+                    })
+            })
+    }
+
+    /// The name of the first document type, in name order, whose `actionFees` charge a
+    /// moderators part
+    /// ([`DocumentActionFees::first_document_type_charging_moderators`]), read from the raw
+    /// schemas or from the typed definitions of format version 3.
+    pub fn first_document_type_charging_moderators(&self) -> Option<&DocumentName> {
+        match self.document_definitions() {
+            Some(definitions) => {
+                DocumentActionFees::first_document_type_defined_charging_moderators(definitions)
+            }
+            None => {
+                DocumentActionFees::first_document_type_charging_moderators(self.document_schemas())
+            }
+        }
+    }
+
+    /// The first object of the contract, being registered, whose members are not listed at
+    /// consecutive positions, or whose `$ref` is refused
+    /// ([`MemberPositionOrder::first_error_of_registration`]): read from the raw schemas and
+    /// `$defs`, or from the typed definitions of format version 3
+    /// ([`DefinitionMemberPositionOrder`]).
+    pub fn first_member_position_order_error_of_registration(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Option<MemberPositionOrderError> {
+        match self.document_definitions() {
+            Some(document_definitions) => {
+                DefinitionMemberPositionOrder::new(self.definitions(), platform_version)
+                    .first_error_of_registration(document_definitions.values())
+            }
+            None => MemberPositionOrder::new(None, self.schema_defs(), platform_version)
+                .first_error_of_registration(self.document_schemas().values()),
+        }
+    }
+
+    /// The pattern bound a mempool holds the contract to
+    /// ([`DataContract::validate_schema_patterns_for_mempool`]), read from the raw schemas and
+    /// `$defs`, or from the typed definitions of format version 3
+    /// ([`DataContract::validate_definition_patterns_for_mempool`]).
+    #[cfg(feature = "validation")]
+    pub fn validate_schema_patterns_for_mempool(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        match self.document_definitions() {
+            Some(document_definitions) => DataContract::validate_definition_patterns_for_mempool(
+                document_definitions,
+                self.definitions(),
+                platform_version,
+            ),
+            None => DataContract::validate_schema_patterns_for_mempool(
+                self.document_schemas(),
+                self.schema_defs(),
+                platform_version,
+            ),
+        }
+    }
+
+    /// The checks of the contract's moderation declaration that need no state
+    /// ([`ContractModerationConfig::validate`]), its document types read from the raw schemas
+    /// or from the typed definitions of format version 3. Valid for a contract declaring no
+    /// moderation.
+    pub fn validate_moderation_declaration(
+        &self,
+        network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let Some(moderation) = self.config().moderation() else {
+            return Ok(SimpleConsensusValidationResult::new());
+        };
+        match self.document_definitions() {
+            Some(definitions) => {
+                moderation.validate_document_types(definitions, network, platform_version)
+            }
+            None => moderation.validate(self.document_schemas(), network, platform_version),
+        }
     }
 
     /// The raw document schemas, to change. Refuses a contract in format version 2, the stored
@@ -461,9 +707,11 @@ impl DataContractInSerializationFormat {
     /// definition with the [`ProtocolError`] of its reading
     /// (`DataContractError::InvalidContractStructure`), the document type, or `$defs`, named.
     /// That is no consensus error: this runs in clients and proof verification, never while a
-    /// block executes. No protocol version selects format version 3:
+    /// block executes. A transition built at a protocol version whose
+    /// `contract_transition_serialization_version` is 3 carries what this writes
+    /// ([`Self::try_from_data_contract_for_transition`]);
     /// `contract_serialization_version` and `contract_storage_serialization_version` never
-    /// name it, and nothing else writes it.
+    /// name it.
     #[cfg(feature = "json-conversion")]
     pub fn try_from_data_contract_with_definitions(
         contract: &DataContract,
@@ -471,6 +719,42 @@ impl DataContractInSerializationFormat {
     ) -> Result<Self, ProtocolError> {
         DataContractInSerializationFormatV3::try_from_data_contract(contract, platform_version)
             .map(Self::V3)
+    }
+
+    /// `contract` in the format a contract create or update transition built at
+    /// `platform_version` carries (`contract_transition_serialization_version`): where that is 0
+    /// or 1, exactly what [`Self::try_from_platform_versioned`] gives, the format
+    /// `contract_serialization_version` selects; where it is 3, format version 3
+    /// ([`Self::try_from_data_contract_with_definitions`]), refusing a contract whose schemas do
+    /// not read as definitions with the error of that reading.
+    ///
+    /// Format version 3 is written from the schemas with the `json-conversion` feature only:
+    /// without it a version that selects format version 3 refuses every contract.
+    pub fn try_from_data_contract_for_transition(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .contract_transition_serialization_version
+        {
+            0 | 1 => Self::try_from_platform_versioned(contract, platform_version),
+            #[cfg(feature = "json-conversion")]
+            3 => Self::try_from_data_contract_with_definitions(contract, platform_version),
+            #[cfg(not(feature = "json-conversion"))]
+            3 => Err(ProtocolError::NotSupported(
+                "a contract is written as typed definitions with the json-conversion feature \
+                 only"
+                    .to_string(),
+            )),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContractInSerializationFormat::try_from_data_contract_for_transition"
+                    .to_string(),
+                known_versions: vec![0, 1, 3],
+                received: version,
+            }),
+        }
     }
 
     /// Refuses a contract in format version 3 that `bytes`, the bytes it was decoded from, are

@@ -22,8 +22,8 @@ use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
 };
 use platform_version::version::feature_initial_protocol_versions::{
-    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION, ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION,
-    YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+    CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
+    ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
@@ -92,7 +92,7 @@ use crate::prelude::{AddressNonce, AssetLockProof, UserFeeIncrease};
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
 use crate::serialization::ValueConvertible;
-use crate::serialization::{PlatformDeserializableUntrusted, Signable};
+use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
 use crate::state_transition::address_credit_withdrawal_transition::{
     AddressCreditWithdrawalTransition, AddressCreditWithdrawalTransitionSignable,
 };
@@ -1143,19 +1143,28 @@ fn active_version_range_for_keys_in_creation(
 /// Format version 2, the stored format, is active at no protocol version, whatever its config:
 /// only state holds it, and decoding a contract transition refuses one carrying it.
 ///
-/// Format version 3, which carries typed definitions, is active at no protocol version yet: no
-/// transition carries it. The change that lets transitions carry it opens it from protocol
-/// version 16.
+/// Format version 3, which carries the document types as typed definitions, is active from
+/// protocol version 16 (`CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION`), whatever its config:
+/// binaries from before it cannot decode the format, so an earlier version rejects it without
+/// charging, as they do. From that version a contract is registered and updated from its
+/// definitions only, so formats 0 and 1, which carry JSON schemas, are active up to the version
+/// before it, whatever their config.
 fn active_version_range_for_contract(
     contract: &DataContractInSerializationFormat,
 ) -> RangeInclusive<ProtocolVersion> {
+    let last_version_carrying_schemas = CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
     match contract {
-        DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V3(_) => {
-            NO_VERSION
+        DataContractInSerializationFormat::V2(_) => NO_VERSION,
+        DataContractInSerializationFormat::V3(_) => {
+            CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
         }
-        _ if matches!(contract.config(), DataContractConfig::V2(_)) => 14..=LATEST_VERSION,
-        DataContractInSerializationFormat::V0(_) => ALL_VERSIONS,
-        DataContractInSerializationFormat::V1(_) => 9..=LATEST_VERSION,
+        _ if matches!(contract.config(), DataContractConfig::V2(_)) => {
+            14..=last_version_carrying_schemas
+        }
+        DataContractInSerializationFormat::V0(_) => {
+            *ALL_VERSIONS.start()..=last_version_carrying_schemas
+        }
+        DataContractInSerializationFormat::V1(_) => 9..=last_version_carrying_schemas,
     }
 }
 
@@ -1218,6 +1227,7 @@ impl StateTransition {
             .map(usize::from);
         let state_transition =
             platform_value::with_value_decode_depth_limit(max_value_depth, || decode(bytes))?;
+        state_transition.ensure_carried_definitions_in_one_form(bytes)?;
         #[cfg(all(feature = "state-transitions", feature = "validation"))]
         {
             let active_version_range = state_transition.active_version_range();
@@ -1240,6 +1250,33 @@ impl StateTransition {
         }
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
         Ok(state_transition)
+    }
+
+    /// Refuses a contract create or update transition carrying format version 3 that `bytes`,
+    /// the bytes it was decoded from, do not start with the bytes of: the platform bincode
+    /// configuration reads an integer from a longer form than the one it writes, which the
+    /// definitions of format version 3 are never read from, so such a transition has one form
+    /// and one id. Every other transition is passed as decoded, as it always was. Bytes after
+    /// the transition are the decoder's to judge.
+    fn ensure_carried_definitions_in_one_form(&self, bytes: &[u8]) -> Result<(), ProtocolError> {
+        let contract = match self {
+            StateTransition::DataContractCreate(transition) => transition.data_contract(),
+            StateTransition::DataContractUpdate(transition) => transition.data_contract(),
+            _ => return Ok(()),
+        };
+        if !matches!(contract, DataContractInSerializationFormat::V3(_)) {
+            return Ok(());
+        }
+        let encoded = self.serialize_to_bytes()?;
+        if bytes.starts_with(&encoded) {
+            Ok(())
+        } else {
+            Err(ProtocolError::PlatformDeserializationError(
+                "unable to deserialize StateTransition: a contract transition carrying typed \
+                 definitions is not in the one form it is written in"
+                    .to_string(),
+            ))
+        }
     }
 
     pub fn active_version_range(&self) -> RangeInclusive<ProtocolVersion> {
@@ -4138,18 +4175,19 @@ mod tests {
 
     // --- active_version_range uses different branches per transition
     // "group". Exercises the contract-format V1 branch for
-    // DataContractCreate/Update (9..=LATEST), the BatchTransitionV0 branch
+    // DataContractCreate/Update (9..=15, the JSON schemas being carried up to the
+    // version before typed definitions), the BatchTransitionV0 branch
     // (ALL_VERSIONS), and the shielded range (12..=LATEST).
     #[test]
     fn test_active_version_range_contract_and_shielded_branches() {
-        // DataContractCreate/Update on PlatformVersion::latest use the V1
-        // contract serialization format, which restricts active range.
-        let contract_v1_range = 9..=LATEST_VERSION;
+        // The samples carry the V1 contract serialization format, which restricts
+        // the active range.
+        let contract_v1_range = 9..=CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
         assert_eq!(
             sample_data_contract_create_st().active_version_range(),
             contract_v1_range
         );
-        let contract_v1_range = 9..=LATEST_VERSION;
+        let contract_v1_range = 9..=CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
         assert_eq!(
             sample_data_contract_update_st().active_version_range(),
             contract_v1_range
@@ -4924,7 +4962,12 @@ mod tests {
         use crate::serialization::PlatformSerializable;
 
         let original = sample_data_contract_create_v1_st();
-        assert_eq!(original.active_version_range(), 14..=LATEST_VERSION);
+        // Up to the version before transitions carry typed definitions: the sample carries
+        // the JSON schemas
+        assert_eq!(
+            original.active_version_range(),
+            14..=CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1
+        );
 
         let bytes =
             PlatformSerializable::serialize_to_bytes(&original).expect("serialize succeeds");

@@ -7570,3 +7570,143 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
         "expected the fixture and deployed-contract corpus, got {count}"
     );
 }
+
+/// The readers of a contract that is not parsed yet (`requiredSince` at creation, moderator
+/// abilities and the moderation declarations that read them, the action fees charging
+/// moderators, member order, the registration cost and the pattern bound) answer a contract
+/// holding the definition of a document type as they answer the schema it writes back to: on
+/// the written document types, the corpus and the changes generated on both, wherever the
+/// schema and its `$defs` read as definitions.
+#[cfg(feature = "validation")]
+#[test]
+fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_its_schema() {
+    use crate::data_contract::serialized_version::reader_parity::{answers, written_back};
+    use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+
+    let platform_version = PlatformVersion::latest();
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(18);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..100)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().map(|case| mutated(case, &mut rng, &values)));
+
+    let mut compared = 0;
+    // How many cases each reader answered with something other than nothing
+    let mut reached: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for case in &cases {
+        let schema = Value::from(case.schema.clone());
+        let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+        else {
+            continue;
+        };
+        let definitions = match case.schema_defs() {
+            None => continue,
+            Some(None) => None,
+            Some(Some(defs)) => {
+                match SchemaDefinitions::try_from_schema_defs(&defs, platform_version) {
+                    Ok(definitions) => Some(definitions),
+                    Err(_) => continue,
+                }
+            }
+        };
+        // What does not write back has no schema to compare with
+        if definition.to_schema(platform_version).is_err()
+            || definitions
+                .as_ref()
+                .is_some_and(|definitions| definitions.to_schema_defs(platform_version).is_err())
+        {
+            continue;
+        }
+        let format: DataContractInSerializationFormat = DataContractInSerializationFormatV3 {
+            id: case.contract_id,
+            config: case.config.clone(),
+            version: 1,
+            owner_id: Identifier::from([8; 32]),
+            definitions,
+            document_definitions: BTreeMap::from([(case.name.clone(), definition)]),
+            created_at: None,
+            updated_at: None,
+            created_at_block_height: None,
+            updated_at_block_height: None,
+            created_at_epoch: None,
+            updated_at_epoch: None,
+            groups: Default::default(),
+            tokens: case.tokens.clone(),
+            keywords: vec![],
+            description: None,
+        }
+        .into();
+        compared += 1;
+        let from_definitions = answers(&format);
+        let from_schemas = answers(&written_back(&format));
+        for (reader, answered) in [
+            ("requiredSince", from_definitions.required_since.is_some()),
+            (
+                "moderator abilities",
+                from_definitions.has_document_type_with_moderator_abilities,
+            ),
+            (
+                "charging moderators",
+                from_definitions.charging_moderators.is_some(),
+            ),
+            (
+                "member order",
+                from_definitions.member_position_order.is_some(),
+            ),
+            (
+                "pattern refusal",
+                from_definitions
+                    .patterns
+                    .iter()
+                    .any(|errors| !errors.is_empty()),
+            ),
+        ] {
+            *reached.entry(reader).or_default() += usize::from(answered);
+        }
+        if from_definitions != from_schemas {
+            let difference = format!("{from_definitions:?}\n  !=\n{from_schemas:?}");
+            let entry = differences
+                .entry(
+                    case.origin
+                        .split(' ')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+                .or_insert((0, format!("{}: {difference}", case.origin)));
+            entry.0 += 1;
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} kinds of difference over {compared} cases:\n{}",
+        differences.len(),
+        differences
+            .values()
+            .map(|(count, first)| format!("{count} x {first}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    assert!(compared > corpus.len() + written.len() + 300, "{compared}");
+    assert_eq!(compared, 1856);
+    assert_eq!(
+        reached,
+        BTreeMap::from([
+            ("charging moderators", 6),
+            ("member order", 5),
+            ("moderator abilities", 16),
+            ("pattern refusal", 2),
+            ("requiredSince", 18),
+        ]),
+        "the answers reached over {compared} cases"
+    );
+}

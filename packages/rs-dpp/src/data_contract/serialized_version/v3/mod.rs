@@ -2,10 +2,14 @@
 //! definitions ([`DocumentTypeDefinition`]) and whose `$defs` as [`SchemaDefinitions`], where
 //! format version 1 carries both as JSON schemas. Every other field is format version 1's.
 //!
-//! Nothing carries, stores or selects this format yet: no state transition decodes it, no
-//! protocol version stores it, and `contract_serialization_version` never names it. A contract
-//! is written in it only through
-//! [`DataContractInSerializationFormat::try_from_data_contract_with_definitions`].
+//! Contract create and update transitions carry this format from protocol version 16, and
+//! only it from then: a transition built there converts its contract with
+//! [`DataContractInSerializationFormat::try_from_data_contract_for_transition`], which writes
+//! it through [`DataContractInSerializationFormat::try_from_data_contract_with_definitions`],
+//! and one carrying it is not active before 16. No protocol version stores it, and
+//! `contract_serialization_version`, which query responses follow, never names it.
+//!
+//! [`DataContractInSerializationFormat::try_from_data_contract_for_transition`]: super::DataContractInSerializationFormat::try_from_data_contract_for_transition
 //!
 //! Its bytes hold each definition to what a definition's own bytes are held to: decoding counts
 //! every level of nesting against
@@ -19,6 +23,9 @@
 
 #[cfg(all(test, feature = "validation", feature = "system_contracts"))]
 mod tests;
+
+#[cfg(all(test, feature = "validation", feature = "system_contracts"))]
+mod reader_tests;
 
 use super::v1::{deserialize_u16_group_map, deserialize_u16_token_configuration_map};
 use crate::block::epoch::EpochIndex;

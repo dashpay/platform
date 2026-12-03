@@ -27,7 +27,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::Value;
-use dpp::prelude::{AddressNonce, Identifier};
+use dpp::prelude::{AddressNonce, DataContract, Identifier};
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -87,6 +87,30 @@ use crate::error::Error;
 use crate::error::proof::ProofError;
 use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus};
 
+/// The proved `contract` in the format `carried`, the contract a create or update transition
+/// carries, is in, so the two are compared field by field: format version 3, the document types
+/// as typed definitions, for a transition carrying it, and otherwise the format
+/// `contract_serialization_version` selects, as before.
+fn in_carried_format(
+    contract: &DataContract,
+    carried: &DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+) -> Result<DataContractInSerializationFormat, Error> {
+    Ok(match carried {
+        DataContractInSerializationFormat::V3(_) => {
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                contract,
+                platform_version,
+            )?
+        }
+        DataContractInSerializationFormat::V0(_)
+        | DataContractInSerializationFormat::V1(_)
+        | DataContractInSerializationFormat::V2(_) => contract
+            .clone()
+            .try_into_platform_versioned(platform_version)?,
+    })
+}
+
 impl Drive {
     /// The verification of generations 0 and 1 of
     /// `verify_state_transition_was_executed_with_proof`. With
@@ -123,9 +147,11 @@ impl Drive {
                     platform_version,
                 )?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (create)", data_contract_create.data_contract().id()))))?;
-                let contract_for_serialization: DataContractInSerializationFormat = contract
-                    .clone()
-                    .try_into_platform_versioned(platform_version)?;
+                let contract_for_serialization = in_carried_format(
+                    &contract,
+                    data_contract_create.data_contract(),
+                    platform_version,
+                )?;
 
                 if let Some(mismatch) =
                     contract_for_serialization.first_mismatch(data_contract_create.data_contract())
@@ -150,9 +176,11 @@ impl Drive {
                     platform_version,
                 )?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (update", data_contract_update.data_contract().id()))))?;
-                let contract_for_serialization: DataContractInSerializationFormat = contract
-                    .clone()
-                    .try_into_platform_versioned(platform_version)?;
+                let contract_for_serialization = in_carried_format(
+                    &contract,
+                    data_contract_update.data_contract(),
+                    platform_version,
+                )?;
                 if let Some(mismatch) =
                     contract_for_serialization.first_mismatch(data_contract_update.data_contract())
                 {
@@ -3721,6 +3749,9 @@ fn verify_contract_document_change_execution(
 
 #[cfg(test)]
 mod group_burn_tests;
+
+#[cfg(test)]
+mod carried_contract_format_tests;
 
 #[cfg(test)]
 mod tests {
