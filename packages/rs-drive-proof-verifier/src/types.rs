@@ -29,6 +29,8 @@ pub mod groups;
 pub mod identity_keys_remaining_budgets;
 /// Identity token balance
 pub mod identity_token_balance;
+/// Authenticated enrollment and policy for registered masternode payouts.
+pub mod masternode_payout_policy;
 /// A page of the entries of a private document type's store
 pub mod private_document_entries;
 /// Token contract info

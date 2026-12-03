@@ -1,6 +1,9 @@
 use crate::drive::balances::{TOTAL_SYSTEM_CREDITS_STORAGE_KEY, TOTAL_TOKEN_SUPPLIES_STORAGE_KEY};
 use crate::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
 use crate::drive::initialization::genesis_core_height::GENESIS_CORE_HEIGHT_KEY;
+use crate::drive::masternode_payout_policies::paths::{
+    MASTERNODE_PAYOUT_POLICIES_KEY, PAYOUT_POLICY_KEY,
+};
 use crate::drive::system::core_fork_activations::CORE_FORK_V24_ACTIVATION_KEY;
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -17,6 +20,30 @@ pub(crate) fn structure() -> StructureNode {
              to expire.",
         )
         .children(vec![
+            StructureNode::fixed(
+                "masternode_payout_policies",
+                MASTERNODE_PAYOUT_POLICIES_KEY,
+                "MasternodePayoutPolicies",
+                "MASTERNODE_PAYOUT_POLICIES_KEY",
+            )
+            .ascii()
+            .kind(ElementKind::Tree)
+            .since(16)
+            .source("packages/rs-drive/src/drive/masternode_payout_policies/paths.rs")
+            .describe("Registered withdrawal policies for single-owner masternodes.")
+            .child(
+                StructureNode::identifier("owner", "owner_id", "Canonical owner identity ID")
+                    .kind(ElementKind::Tree)
+                    .lazy()
+                    .describe("An enrollment marker retained even after masternode removal.")
+                    .child(
+                        StructureNode::fixed("policy", PAYOUT_POLICY_KEY, "Policy", "PAYOUT_POLICY_KEY")
+                            .ascii()
+                            .kind(ElementKind::Item)
+                            .describe("The current ordered Core output scripts and reward shares.")
+                            .value("v0, count, then script length, script bytes, and u16 LE share for each entry"),
+                    ),
+            ),
             StructureNode::fixed(
                 "genesis_core_height",
                 GENESIS_CORE_HEIGHT_KEY,

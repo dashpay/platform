@@ -590,6 +590,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getVotePollsByEndDate",
                 "getYesNoVotePollState",
                 "getMasternodeYesNoVote",
+                "getMasternodePayoutPolicy",
                 "getEmergencySwitches",
                 "getEmergencySwitchFlips",
                 "getPrefundedSpecializedBalance",

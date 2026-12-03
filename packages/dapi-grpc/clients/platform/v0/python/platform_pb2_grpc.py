@@ -244,6 +244,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetEmergencySwitchesRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetEmergencySwitchesResponse.FromString,
                 )
+        self.getMasternodePayoutPolicy = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getMasternodePayoutPolicy',
+                request_serializer=platform__pb2.GetMasternodePayoutPolicyRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetMasternodePayoutPolicyResponse.FromString,
+                )
         self.getEmergencySwitchFlips = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getEmergencySwitchFlips',
                 request_serializer=platform__pb2.GetEmergencySwitchFlipsRequest.SerializeToString,
@@ -722,6 +727,14 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getMasternodePayoutPolicy(self, request, context):
+        """Get a masternode's enrolled payout policy or proof of non-enrollment
+        (protocol version 16 and later).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getEmergencySwitchFlips(self, request, context):
         """Which evonodes voted on an emergency switch, and how? (protocol version 16
         and later)
@@ -1181,6 +1194,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getEmergencySwitches,
                     request_deserializer=platform__pb2.GetEmergencySwitchesRequest.FromString,
                     response_serializer=platform__pb2.GetEmergencySwitchesResponse.SerializeToString,
+            ),
+            'getMasternodePayoutPolicy': grpc.unary_unary_rpc_method_handler(
+                    servicer.getMasternodePayoutPolicy,
+                    request_deserializer=platform__pb2.GetMasternodePayoutPolicyRequest.FromString,
+                    response_serializer=platform__pb2.GetMasternodePayoutPolicyResponse.SerializeToString,
             ),
             'getEmergencySwitchFlips': grpc.unary_unary_rpc_method_handler(
                     servicer.getEmergencySwitchFlips,
@@ -2151,6 +2169,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getEmergencySwitches',
             platform__pb2.GetEmergencySwitchesRequest.SerializeToString,
             platform__pb2.GetEmergencySwitchesResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getMasternodePayoutPolicy(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getMasternodePayoutPolicy',
+            platform__pb2.GetMasternodePayoutPolicyRequest.SerializeToString,
+            platform__pb2.GetMasternodePayoutPolicyResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

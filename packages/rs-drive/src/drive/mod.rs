@@ -50,6 +50,10 @@ pub mod protocol_upgrade;
 #[cfg(feature = "server")]
 pub mod system;
 
+/// Authenticated registered masternode payout policies.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod masternode_payout_policies;
+
 #[cfg(feature = "server")]
 mod asset_lock;
 #[cfg(feature = "server")]

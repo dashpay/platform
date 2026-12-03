@@ -860,6 +860,15 @@ impl_transport_request_grpc!(
     get_masternode_yes_no_vote
 );
 
+impl_transport_request_grpc!(
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetMasternodePayoutPolicyRequest,
+    platform_proto::GetMasternodePayoutPolicyResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_masternode_payout_policy
+);
+
 // rpc getEmergencySwitches(GetEmergencySwitchesRequest) returns (GetEmergencySwitchesResponse);
 impl_transport_request_grpc!(
     // A 5.1 node does not know the method.

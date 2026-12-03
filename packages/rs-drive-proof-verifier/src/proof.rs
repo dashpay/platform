@@ -45,6 +45,7 @@ pub mod emergency_switches;
 pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
+pub mod masternode_payout_policy;
 pub mod private_document_entries;
 pub mod state_before_block;
 pub mod token_contract_info;

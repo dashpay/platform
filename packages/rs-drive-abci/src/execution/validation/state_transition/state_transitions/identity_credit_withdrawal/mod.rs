@@ -1,4 +1,6 @@
 mod nonce;
+#[cfg(test)]
+mod registered_payout_tests;
 pub(crate) mod signature_purpose_matches_requirements;
 mod structure;
 mod transform_into_action;

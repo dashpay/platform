@@ -9,7 +9,7 @@ use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERI
 use crate::version::drive_versions::drive_vote_method_versions::v5::DRIVE_VOTE_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::v10::DRIVE_VERSION_V10;
 use crate::version::drive_versions::{
-    DriveInitializationMethodVersions, DriveMethodVersions,
+    DriveInitializationMethodVersions, DriveMethodVersions, DrivePlatformSystemMethodVersions,
     DrivePrefundedSpecializedMethodVersions, DriveVersion,
 };
 
@@ -32,6 +32,8 @@ use crate::version::drive_versions::{
 ///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
+/// * **Registered masternode payouts**: genesis initializes the payout policy store, and
+///   the payout policy store and proof verifier select generation 0.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -60,6 +62,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {
             estimated_cost_for_prefunded_specialized_balance_update: 2, // changed in v11: keeps a deeper layer description
             ..DRIVE_VERSION_V10.methods.prefunded_specialized_balances
+        },
+        platform_system: DrivePlatformSystemMethodVersions {
+            masternode_payout_policies: Some(0),
+            ..DRIVE_VERSION_V10.methods.platform_system
         },
         ..DRIVE_VERSION_V10.methods
     },

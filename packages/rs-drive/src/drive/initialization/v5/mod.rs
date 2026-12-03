@@ -29,6 +29,7 @@ impl Drive {
         // and the flips trees, empty. Through the helper the upgrade to that version uses too,
         // so a chain born at it and one upgraded to it build the same `[Votes]` subtree.
         self.insert_emergency_switch_trees(transaction, platform_version)?;
+        self.insert_masternode_payout_policies_tree(transaction, platform_version)?;
 
         Ok(())
     }

@@ -1,5 +1,4 @@
 use crate::drive::Drive;
-use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::state_transition_action::identity::identity_credit_withdrawal::v0::IdentityCreditWithdrawalTransitionActionV0;
 use crate::state_transition_action::identity::identity_credit_withdrawal::IdentityCreditWithdrawalTransitionAction;
@@ -40,10 +39,15 @@ impl IdentityCreditWithdrawalTransitionAction {
                     consensus_validation_result.map(|withdrawal| withdrawal.into())
                 })
             }
-            IdentityCreditWithdrawalTransition::V2(_) => {
-                Err(Error::Drive(DriveError::NotSupported(
-                    "registered payout withdrawal execution is not yet available",
-                )))
+            IdentityCreditWithdrawalTransition::V2(v2) => {
+                IdentityCreditWithdrawalTransitionActionV0::try_from_registered_payout_withdrawal(
+                    drive,
+                    tx,
+                    v2,
+                    block_info,
+                    platform_version,
+                )
+                .map(|result| result.map(Into::into))
             }
         }
     }

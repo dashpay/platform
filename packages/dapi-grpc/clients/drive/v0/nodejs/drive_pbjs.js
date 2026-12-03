@@ -3624,6 +3624,39 @@ $root.org = (function() {
                          */
 
                         /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getMasternodePayoutPolicy}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getMasternodePayoutPolicyCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse} [response] GetMasternodePayoutPolicyResponse
+                         */
+
+                        /**
+                         * Calls getMasternodePayoutPolicy.
+                         * @function getMasternodePayoutPolicy
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyRequest} request GetMasternodePayoutPolicyRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getMasternodePayoutPolicyCallback} callback Node-style callback called with the error, if any, and GetMasternodePayoutPolicyResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getMasternodePayoutPolicy = function getMasternodePayoutPolicy(request, callback) {
+                            return this.rpcCall(getMasternodePayoutPolicy, $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest, $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse, request, callback);
+                        }, "name", { value: "getMasternodePayoutPolicy" });
+
+                        /**
+                         * Calls getMasternodePayoutPolicy.
+                         * @function getMasternodePayoutPolicy
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyRequest} request GetMasternodePayoutPolicyRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
                          * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getEmergencySwitchFlips}.
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @typedef getEmergencySwitchFlipsCallback
@@ -78467,6 +78500,1347 @@ $root.org = (function() {
                         })();
 
                         return GetMasternodeYesNoVoteResponse;
+                    })();
+
+                    v0.GetMasternodePayoutPolicyRequest = (function() {
+
+                        /**
+                         * Properties of a GetMasternodePayoutPolicyRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetMasternodePayoutPolicyRequest
+                         * @property {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.IGetMasternodePayoutPolicyRequestV0|null} [v0] GetMasternodePayoutPolicyRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetMasternodePayoutPolicyRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetMasternodePayoutPolicyRequest.
+                         * @implements IGetMasternodePayoutPolicyRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyRequest=} [properties] Properties to set
+                         */
+                        function GetMasternodePayoutPolicyRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetMasternodePayoutPolicyRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.IGetMasternodePayoutPolicyRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @instance
+                         */
+                        GetMasternodePayoutPolicyRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetMasternodePayoutPolicyRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetMasternodePayoutPolicyRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetMasternodePayoutPolicyRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest} GetMasternodePayoutPolicyRequest instance
+                         */
+                        GetMasternodePayoutPolicyRequest.create = function create(properties) {
+                            return new GetMasternodePayoutPolicyRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetMasternodePayoutPolicyRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyRequest} message GetMasternodePayoutPolicyRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetMasternodePayoutPolicyRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetMasternodePayoutPolicyRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyRequest} message GetMasternodePayoutPolicyRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetMasternodePayoutPolicyRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetMasternodePayoutPolicyRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest} GetMasternodePayoutPolicyRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetMasternodePayoutPolicyRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetMasternodePayoutPolicyRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest} GetMasternodePayoutPolicyRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetMasternodePayoutPolicyRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetMasternodePayoutPolicyRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetMasternodePayoutPolicyRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetMasternodePayoutPolicyRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest} GetMasternodePayoutPolicyRequest
+                         */
+                        GetMasternodePayoutPolicyRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetMasternodePayoutPolicyRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest} message GetMasternodePayoutPolicyRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetMasternodePayoutPolicyRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetMasternodePayoutPolicyRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetMasternodePayoutPolicyRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetMasternodePayoutPolicyRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                             * @interface IGetMasternodePayoutPolicyRequestV0
+                             * @property {Uint8Array|null} [ownerId] GetMasternodePayoutPolicyRequestV0 ownerId
+                             * @property {boolean|null} [prove] GetMasternodePayoutPolicyRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetMasternodePayoutPolicyRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest
+                             * @classdesc Represents a GetMasternodePayoutPolicyRequestV0.
+                             * @implements IGetMasternodePayoutPolicyRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.IGetMasternodePayoutPolicyRequestV0=} [properties] Properties to set
+                             */
+                            function GetMasternodePayoutPolicyRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetMasternodePayoutPolicyRequestV0 ownerId.
+                             * @member {Uint8Array} ownerId
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @instance
+                             */
+                            GetMasternodePayoutPolicyRequestV0.prototype.ownerId = $util.newBuffer([]);
+
+                            /**
+                             * GetMasternodePayoutPolicyRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @instance
+                             */
+                            GetMasternodePayoutPolicyRequestV0.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetMasternodePayoutPolicyRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.IGetMasternodePayoutPolicyRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0} GetMasternodePayoutPolicyRequestV0 instance
+                             */
+                            GetMasternodePayoutPolicyRequestV0.create = function create(properties) {
+                                return new GetMasternodePayoutPolicyRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetMasternodePayoutPolicyRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.IGetMasternodePayoutPolicyRequestV0} message GetMasternodePayoutPolicyRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetMasternodePayoutPolicyRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.ownerId != null && Object.hasOwnProperty.call(message, "ownerId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.ownerId);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetMasternodePayoutPolicyRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.IGetMasternodePayoutPolicyRequestV0} message GetMasternodePayoutPolicyRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetMasternodePayoutPolicyRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetMasternodePayoutPolicyRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0} GetMasternodePayoutPolicyRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetMasternodePayoutPolicyRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.ownerId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetMasternodePayoutPolicyRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0} GetMasternodePayoutPolicyRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetMasternodePayoutPolicyRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetMasternodePayoutPolicyRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetMasternodePayoutPolicyRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.ownerId != null && message.hasOwnProperty("ownerId"))
+                                    if (!(message.ownerId && typeof message.ownerId.length === "number" || $util.isString(message.ownerId)))
+                                        return "ownerId: buffer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetMasternodePayoutPolicyRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0} GetMasternodePayoutPolicyRequestV0
+                             */
+                            GetMasternodePayoutPolicyRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0();
+                                if (object.ownerId != null)
+                                    if (typeof object.ownerId === "string")
+                                        $util.base64.decode(object.ownerId, message.ownerId = $util.newBuffer($util.base64.length(object.ownerId)), 0);
+                                    else if (object.ownerId.length >= 0)
+                                        message.ownerId = object.ownerId;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetMasternodePayoutPolicyRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0} message GetMasternodePayoutPolicyRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetMasternodePayoutPolicyRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.ownerId = "";
+                                    else {
+                                        object.ownerId = [];
+                                        if (options.bytes !== Array)
+                                            object.ownerId = $util.newBuffer(object.ownerId);
+                                    }
+                                    object.prove = false;
+                                }
+                                if (message.ownerId != null && message.hasOwnProperty("ownerId"))
+                                    object.ownerId = options.bytes === String ? $util.base64.encode(message.ownerId, 0, message.ownerId.length) : options.bytes === Array ? Array.prototype.slice.call(message.ownerId) : message.ownerId;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetMasternodePayoutPolicyRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetMasternodePayoutPolicyRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetMasternodePayoutPolicyRequestV0;
+                        })();
+
+                        return GetMasternodePayoutPolicyRequest;
+                    })();
+
+                    v0.GetMasternodePayoutPolicyResponse = (function() {
+
+                        /**
+                         * Properties of a GetMasternodePayoutPolicyResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetMasternodePayoutPolicyResponse
+                         * @property {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.IGetMasternodePayoutPolicyResponseV0|null} [v0] GetMasternodePayoutPolicyResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetMasternodePayoutPolicyResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetMasternodePayoutPolicyResponse.
+                         * @implements IGetMasternodePayoutPolicyResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyResponse=} [properties] Properties to set
+                         */
+                        function GetMasternodePayoutPolicyResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetMasternodePayoutPolicyResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.IGetMasternodePayoutPolicyResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @instance
+                         */
+                        GetMasternodePayoutPolicyResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetMasternodePayoutPolicyResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetMasternodePayoutPolicyResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetMasternodePayoutPolicyResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse} GetMasternodePayoutPolicyResponse instance
+                         */
+                        GetMasternodePayoutPolicyResponse.create = function create(properties) {
+                            return new GetMasternodePayoutPolicyResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetMasternodePayoutPolicyResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyResponse} message GetMasternodePayoutPolicyResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetMasternodePayoutPolicyResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetMasternodePayoutPolicyResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetMasternodePayoutPolicyResponse} message GetMasternodePayoutPolicyResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetMasternodePayoutPolicyResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetMasternodePayoutPolicyResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse} GetMasternodePayoutPolicyResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetMasternodePayoutPolicyResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetMasternodePayoutPolicyResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse} GetMasternodePayoutPolicyResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetMasternodePayoutPolicyResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetMasternodePayoutPolicyResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetMasternodePayoutPolicyResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetMasternodePayoutPolicyResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse} GetMasternodePayoutPolicyResponse
+                         */
+                        GetMasternodePayoutPolicyResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetMasternodePayoutPolicyResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse} message GetMasternodePayoutPolicyResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetMasternodePayoutPolicyResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetMasternodePayoutPolicyResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetMasternodePayoutPolicyResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetMasternodePayoutPolicyResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                             * @interface IGetMasternodePayoutPolicyResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEnrollment|null} [enrollment] GetMasternodePayoutPolicyResponseV0 enrollment
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetMasternodePayoutPolicyResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetMasternodePayoutPolicyResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetMasternodePayoutPolicyResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse
+                             * @classdesc Represents a GetMasternodePayoutPolicyResponseV0.
+                             * @implements IGetMasternodePayoutPolicyResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.IGetMasternodePayoutPolicyResponseV0=} [properties] Properties to set
+                             */
+                            function GetMasternodePayoutPolicyResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetMasternodePayoutPolicyResponseV0 enrollment.
+                             * @member {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEnrollment|null|undefined} enrollment
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @instance
+                             */
+                            GetMasternodePayoutPolicyResponseV0.prototype.enrollment = null;
+
+                            /**
+                             * GetMasternodePayoutPolicyResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @instance
+                             */
+                            GetMasternodePayoutPolicyResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetMasternodePayoutPolicyResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @instance
+                             */
+                            GetMasternodePayoutPolicyResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetMasternodePayoutPolicyResponseV0 result.
+                             * @member {"enrollment"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetMasternodePayoutPolicyResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["enrollment", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetMasternodePayoutPolicyResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.IGetMasternodePayoutPolicyResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0} GetMasternodePayoutPolicyResponseV0 instance
+                             */
+                            GetMasternodePayoutPolicyResponseV0.create = function create(properties) {
+                                return new GetMasternodePayoutPolicyResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetMasternodePayoutPolicyResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.IGetMasternodePayoutPolicyResponseV0} message GetMasternodePayoutPolicyResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetMasternodePayoutPolicyResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.enrollment != null && Object.hasOwnProperty.call(message, "enrollment"))
+                                    $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.encode(message.enrollment, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetMasternodePayoutPolicyResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.IGetMasternodePayoutPolicyResponseV0} message GetMasternodePayoutPolicyResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetMasternodePayoutPolicyResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetMasternodePayoutPolicyResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0} GetMasternodePayoutPolicyResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetMasternodePayoutPolicyResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.enrollment = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetMasternodePayoutPolicyResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0} GetMasternodePayoutPolicyResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetMasternodePayoutPolicyResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetMasternodePayoutPolicyResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetMasternodePayoutPolicyResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.enrollment != null && message.hasOwnProperty("enrollment")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.verify(message.enrollment);
+                                        if (error)
+                                            return "enrollment." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetMasternodePayoutPolicyResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0} GetMasternodePayoutPolicyResponseV0
+                             */
+                            GetMasternodePayoutPolicyResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0();
+                                if (object.enrollment != null) {
+                                    if (typeof object.enrollment !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.enrollment: object expected");
+                                    message.enrollment = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.fromObject(object.enrollment);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetMasternodePayoutPolicyResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0} message GetMasternodePayoutPolicyResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetMasternodePayoutPolicyResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.enrollment != null && message.hasOwnProperty("enrollment")) {
+                                    object.enrollment = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.toObject(message.enrollment, options);
+                                    if (options.oneofs)
+                                        object.result = "enrollment";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetMasternodePayoutPolicyResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetMasternodePayoutPolicyResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetMasternodePayoutPolicyResponseV0.Entry = (function() {
+
+                                /**
+                                 * Properties of an Entry.
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                                 * @interface IEntry
+                                 * @property {Uint8Array|null} [script] Entry script
+                                 * @property {number|null} [shareBps] Entry shareBps
+                                 */
+
+                                /**
+                                 * Constructs a new Entry.
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                                 * @classdesc Represents an Entry.
+                                 * @implements IEntry
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEntry=} [properties] Properties to set
+                                 */
+                                function Entry(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Entry script.
+                                 * @member {Uint8Array} script
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @instance
+                                 */
+                                Entry.prototype.script = $util.newBuffer([]);
+
+                                /**
+                                 * Entry shareBps.
+                                 * @member {number} shareBps
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @instance
+                                 */
+                                Entry.prototype.shareBps = 0;
+
+                                /**
+                                 * Creates a new Entry instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEntry=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry} Entry instance
+                                 */
+                                Entry.create = function create(properties) {
+                                    return new Entry(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Entry message. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEntry} message Entry message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Entry.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.script != null && Object.hasOwnProperty.call(message, "script"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.script);
+                                    if (message.shareBps != null && Object.hasOwnProperty.call(message, "shareBps"))
+                                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.shareBps);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Entry message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEntry} message Entry message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Entry.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an Entry message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry} Entry
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Entry.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.script = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.shareBps = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an Entry message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry} Entry
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Entry.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an Entry message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Entry.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.script != null && message.hasOwnProperty("script"))
+                                        if (!(message.script && typeof message.script.length === "number" || $util.isString(message.script)))
+                                            return "script: buffer expected";
+                                    if (message.shareBps != null && message.hasOwnProperty("shareBps"))
+                                        if (!$util.isInteger(message.shareBps))
+                                            return "shareBps: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an Entry message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry} Entry
+                                 */
+                                Entry.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry();
+                                    if (object.script != null)
+                                        if (typeof object.script === "string")
+                                            $util.base64.decode(object.script, message.script = $util.newBuffer($util.base64.length(object.script)), 0);
+                                        else if (object.script.length >= 0)
+                                            message.script = object.script;
+                                    if (object.shareBps != null)
+                                        message.shareBps = object.shareBps >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an Entry message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry} message Entry
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Entry.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.script = "";
+                                        else {
+                                            object.script = [];
+                                            if (options.bytes !== Array)
+                                                object.script = $util.newBuffer(object.script);
+                                        }
+                                        object.shareBps = 0;
+                                    }
+                                    if (message.script != null && message.hasOwnProperty("script"))
+                                        object.script = options.bytes === String ? $util.base64.encode(message.script, 0, message.script.length) : options.bytes === Array ? Array.prototype.slice.call(message.script) : message.script;
+                                    if (message.shareBps != null && message.hasOwnProperty("shareBps"))
+                                        object.shareBps = message.shareBps;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Entry to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Entry.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Entry;
+                            })();
+
+                            GetMasternodePayoutPolicyResponseV0.Enrollment = (function() {
+
+                                /**
+                                 * Properties of an Enrollment.
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                                 * @interface IEnrollment
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEntry>|null} [entries] Enrollment entries
+                                 */
+
+                                /**
+                                 * Constructs a new Enrollment.
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0
+                                 * @classdesc Represents an Enrollment.
+                                 * @implements IEnrollment
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEnrollment=} [properties] Properties to set
+                                 */
+                                function Enrollment(properties) {
+                                    this.entries = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Enrollment entries.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEntry>} entries
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @instance
+                                 */
+                                Enrollment.prototype.entries = $util.emptyArray;
+
+                                /**
+                                 * Creates a new Enrollment instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEnrollment=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment} Enrollment instance
+                                 */
+                                Enrollment.create = function create(properties) {
+                                    return new Enrollment(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Enrollment message. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEnrollment} message Enrollment message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Enrollment.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.entries != null && message.entries.length)
+                                        for (var i = 0; i < message.entries.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.encode(message.entries[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Enrollment message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.IEnrollment} message Enrollment message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Enrollment.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an Enrollment message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment} Enrollment
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Enrollment.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.entries && message.entries.length))
+                                                message.entries = [];
+                                            message.entries.push($root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an Enrollment message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment} Enrollment
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Enrollment.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an Enrollment message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Enrollment.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.entries != null && message.hasOwnProperty("entries")) {
+                                        if (!Array.isArray(message.entries))
+                                            return "entries: array expected";
+                                        for (var i = 0; i < message.entries.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.verify(message.entries[i]);
+                                            if (error)
+                                                return "entries." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an Enrollment message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment} Enrollment
+                                 */
+                                Enrollment.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment();
+                                    if (object.entries) {
+                                        if (!Array.isArray(object.entries))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.entries: array expected");
+                                        message.entries = [];
+                                        for (var i = 0; i < object.entries.length; ++i) {
+                                            if (typeof object.entries[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.entries: object expected");
+                                            message.entries[i] = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.fromObject(object.entries[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an Enrollment message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment} message Enrollment
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Enrollment.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.entries = [];
+                                    if (message.entries && message.entries.length) {
+                                        object.entries = [];
+                                        for (var j = 0; j < message.entries.length; ++j)
+                                            object.entries[j] = $root.org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.toObject(message.entries[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Enrollment to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Enrollment.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Enrollment;
+                            })();
+
+                            return GetMasternodePayoutPolicyResponseV0;
+                        })();
+
+                        return GetMasternodePayoutPolicyResponse;
                     })();
 
                     v0.GetEmergencySwitchesRequest = (function() {

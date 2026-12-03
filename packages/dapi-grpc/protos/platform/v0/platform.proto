@@ -118,6 +118,10 @@ service Platform {
   // (protocol version 16 and later)
   rpc getEmergencySwitches(GetEmergencySwitchesRequest)
       returns (GetEmergencySwitchesResponse);
+  // Get a masternode's enrolled payout policy or proof of non-enrollment
+  // (protocol version 16 and later).
+  rpc getMasternodePayoutPolicy(GetMasternodePayoutPolicyRequest)
+      returns (GetMasternodePayoutPolicyResponse);
   // Which evonodes voted on an emergency switch, and how? (protocol version 16
   // and later)
   rpc getEmergencySwitchFlips(GetEmergencySwitchFlipsRequest)
@@ -3246,6 +3250,38 @@ message GetMasternodeYesNoVoteResponse {
   }
 
   oneof version { GetMasternodeYesNoVoteResponseV0 v0 = 1; }
+}
+
+message GetMasternodePayoutPolicyRequest {
+  message GetMasternodePayoutPolicyRequestV0 {
+    // Owner identity ID in canonical ProTxHash byte order.
+    bytes owner_id = 1;
+    bool prove = 2;
+  }
+
+  oneof version { GetMasternodePayoutPolicyRequestV0 v0 = 1; }
+}
+
+message GetMasternodePayoutPolicyResponse {
+  message GetMasternodePayoutPolicyResponseV0 {
+    message Entry {
+      bytes script = 1;
+      uint32 share_bps = 2;
+    }
+
+    message Enrollment {
+      // Empty for an owner that has never enrolled. Otherwise in Core order.
+      repeated Entry entries = 1;
+    }
+
+    oneof result {
+      Enrollment enrollment = 1;
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3;
+  }
+
+  oneof version { GetMasternodePayoutPolicyResponseV0 v0 = 1; }
 }
 
 message GetEmergencySwitchesRequest {

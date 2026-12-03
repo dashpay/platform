@@ -11,6 +11,7 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 };
 
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
+    masternode_payout_policy: None,
     contract: DriveVerifyContractMethodVersions {
         verify_contract: 0,
         verify_contract_history: 0,

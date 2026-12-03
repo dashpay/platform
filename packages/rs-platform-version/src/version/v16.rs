@@ -2,6 +2,7 @@ use crate::version::dpp_versions::dpp_document_versions::v6::DOCUMENT_VERSIONS_V
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
+use crate::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_ABCI_QUERY_VERSIONS_V4;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
@@ -87,10 +88,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// 3. **Registered masternode payouts**: the withdrawals contract v3 appends the
 ///    payout commitment, fee and outputs to the withdrawal queue format. Document
 ///    conversion generation 2 builds registered payouts from those frozen outputs.
+///    The genesis and upgrade paths initialize the payout policy tree. An enabled owner
+///    key can authorize a V2 withdrawal against the enrolled policy, and the payout
+///    policy query proves enrollment or non-enrollment.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: enables the masternode payout policy query (note 3)
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
         ..PLATFORM_V15.drive_abci

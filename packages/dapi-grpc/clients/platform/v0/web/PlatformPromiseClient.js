@@ -314,6 +314,20 @@ class PlatformPromiseClient {
   }
 
   /**
+   * @param {!GetMasternodePayoutPolicyRequest} getMasternodePayoutPolicyRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetMasternodePayoutPolicyResponse>}
+   */
+  getMasternodePayoutPolicy(getMasternodePayoutPolicyRequest, metadata = {}) {
+    return promisify(
+      this.client.getMasternodePayoutPolicy.bind(this.client),
+    )(
+      getMasternodePayoutPolicyRequest,
+      metadata,
+    );
+  }
+
+  /**
    * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
    * @param {?Object<string, string>} metadata
    * @return {Promise<!GetEmergencySwitchFlipsResponse>}

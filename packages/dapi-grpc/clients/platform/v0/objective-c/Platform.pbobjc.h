@@ -309,6 +309,10 @@ CF_EXTERN_C_BEGIN
 @class GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenIdentityInfoEntry;
 @class GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenInfoEntry;
 @class GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenInfos;
+@class GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0;
+@class GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0;
+@class GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment;
+@class GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry;
 @class GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0;
 @class GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0;
 @class GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote;
@@ -9894,6 +9898,133 @@ GPB_FINAL @interface GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteRespon
 @property(nonatomic, readwrite, strong, null_resettable) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote *vote;
 /** Test to see if @c vote has been set. */
 @property(nonatomic, readwrite) BOOL hasVote;
+
+@end
+
+#pragma mark - GetMasternodePayoutPolicyRequest
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyRequest_FieldNumber) {
+  GetMasternodePayoutPolicyRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyRequest_Version_OneOfCase) {
+  GetMasternodePayoutPolicyRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetMasternodePayoutPolicyRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetMasternodePayoutPolicyRequest : GPBMessage
+
+@property(nonatomic, readonly) GetMasternodePayoutPolicyRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetMasternodePayoutPolicyRequest_ClearVersionOneOfCase(GetMasternodePayoutPolicyRequest *message);
+
+#pragma mark - GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0_FieldNumber) {
+  GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0_FieldNumber_OwnerId = 1,
+  GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0_FieldNumber_Prove = 2,
+};
+
+GPB_FINAL @interface GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0 : GPBMessage
+
+/** Owner identity ID in canonical ProTxHash byte order. */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *ownerId;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetMasternodePayoutPolicyResponse
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyResponse_FieldNumber) {
+  GetMasternodePayoutPolicyResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyResponse_Version_OneOfCase) {
+  GetMasternodePayoutPolicyResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetMasternodePayoutPolicyResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetMasternodePayoutPolicyResponse : GPBMessage
+
+@property(nonatomic, readonly) GetMasternodePayoutPolicyResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetMasternodePayoutPolicyResponse_ClearVersionOneOfCase(GetMasternodePayoutPolicyResponse *message);
+
+#pragma mark - GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber) {
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber_Enrollment = 1,
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber_Proof = 2,
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Result_OneOfCase) {
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Result_OneOfCase_Enrollment = 1,
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment *enrollment;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_ClearResultOneOfCase(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 *message);
+
+#pragma mark - GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry_FieldNumber) {
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry_FieldNumber_Script = 1,
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry_FieldNumber_ShareBps = 2,
+};
+
+GPB_FINAL @interface GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *script;
+
+@property(nonatomic, readwrite) uint32_t shareBps;
+
+@end
+
+#pragma mark - GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment
+
+typedef GPB_ENUM(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment_FieldNumber) {
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment_FieldNumber_EntriesArray = 1,
+};
+
+GPB_FINAL @interface GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment : GPBMessage
+
+/** Empty for an owner that has never enrolled. Otherwise in Core order. */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry*> *entriesArray;
+/** The number of items in @c entriesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger entriesArray_Count;
 
 @end
 

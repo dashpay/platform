@@ -60,6 +60,7 @@ pub mod tokens;
 pub mod voting;
 
 mod bounded_decode;
+mod masternode_payout_policy;
 
 /// Represents the root hash of the grovedb tree
 pub type RootHash = [u8; 32];

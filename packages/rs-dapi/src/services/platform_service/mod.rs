@@ -806,6 +806,12 @@ impl Platform for PlatformServiceImpl {
     );
 
     drive_method!(
+        get_masternode_payout_policy,
+        dapi_grpc::platform::v0::GetMasternodePayoutPolicyRequest,
+        dapi_grpc::platform::v0::GetMasternodePayoutPolicyResponse
+    );
+
+    drive_method!(
         get_emergency_switch_flips,
         dapi_grpc::platform::v0::GetEmergencySwitchFlipsRequest,
         dapi_grpc::platform::v0::GetEmergencySwitchFlipsResponse

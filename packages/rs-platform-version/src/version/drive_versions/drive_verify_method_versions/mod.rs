@@ -8,6 +8,7 @@ pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveVerifyMethodVersions {
+    pub masternode_payout_policy: OptionalFeatureVersion,
     pub contract: DriveVerifyContractMethodVersions,
     pub document: DriveVerifyDocumentMethodVersions,
     pub chained_document: DriveVerifyChainedDocumentMethodVersions,

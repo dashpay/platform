@@ -20,6 +20,7 @@ pub mod max_identity_public_key_limit_reached_error;
 pub mod missing_identity_public_key_ids_error;
 pub mod missing_transfer_key_error;
 pub mod no_transfer_key_for_core_withdrawal_available_error;
+pub mod registered_payout_withdrawal_error;
 
 pub mod gas_sponsor_insufficient_balance_error;
 pub mod identity_for_token_configuration_not_found_error;

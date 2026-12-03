@@ -70,6 +70,8 @@ const {
             GetMasternodeYesNoVoteResponse: PBJSGetMasternodeYesNoVoteResponse,
             GetEmergencySwitchesRequest: PBJSGetEmergencySwitchesRequest,
             GetEmergencySwitchesResponse: PBJSGetEmergencySwitchesResponse,
+            GetMasternodePayoutPolicyRequest: PBJSGetMasternodePayoutPolicyRequest,
+            GetMasternodePayoutPolicyResponse: PBJSGetMasternodePayoutPolicyResponse,
             GetEmergencySwitchFlipsRequest: PBJSGetEmergencySwitchFlipsRequest,
             GetEmergencySwitchFlipsResponse: PBJSGetEmergencySwitchFlipsResponse,
             GetPrivateDocumentEntriesRequest: PBJSGetPrivateDocumentEntriesRequest,
@@ -112,6 +114,7 @@ const {
   GetYesNoVotePollStateResponse: ProtocGetYesNoVotePollStateResponse,
   GetMasternodeYesNoVoteResponse: ProtocGetMasternodeYesNoVoteResponse,
   GetEmergencySwitchesResponse: ProtocGetEmergencySwitchesResponse,
+  GetMasternodePayoutPolicyResponse: ProtocGetMasternodePayoutPolicyResponse,
   GetEmergencySwitchFlipsResponse: ProtocGetEmergencySwitchFlipsResponse,
   GetPrivateDocumentEntriesResponse: ProtocGetPrivateDocumentEntriesResponse,
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
@@ -230,6 +233,10 @@ class PlatformPromiseClient {
 
     this.client.getEmergencySwitches = promisify(
       this.client.getEmergencySwitches.bind(this.client),
+    );
+
+    this.client.getMasternodePayoutPolicy = promisify(
+      this.client.getMasternodePayoutPolicy.bind(this.client),
     );
 
     this.client.getEmergencySwitchFlips = promisify(
@@ -954,6 +961,41 @@ class PlatformPromiseClient {
             ),
             protobufToJsonFactory(
               PBJSGetEmergencySwitchesRequest,
+            ),
+          ),
+        ],
+        ...options,
+      },
+    );
+  }
+
+  /**
+   * @param {!GetMasternodePayoutPolicyRequest} getMasternodePayoutPolicyRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetMasternodePayoutPolicyResponse>}
+   */
+  getMasternodePayoutPolicy(
+    getMasternodePayoutPolicyRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    return this.client.getMasternodePayoutPolicy(
+      getMasternodePayoutPolicyRequest,
+      convertObjectToMetadata(metadata),
+      {
+        interceptors: [
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetMasternodePayoutPolicyResponse,
+              PBJSGetMasternodePayoutPolicyResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetMasternodePayoutPolicyRequest,
             ),
           ),
         ],

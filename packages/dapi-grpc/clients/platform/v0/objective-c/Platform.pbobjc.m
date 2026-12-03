@@ -413,6 +413,12 @@ GPBObjCClassDeclaration(GetIdentityTokenInfosResponse_GetIdentityTokenInfosRespo
 GPBObjCClassDeclaration(GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenIdentityInfoEntry);
 GPBObjCClassDeclaration(GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenInfoEntry);
 GPBObjCClassDeclaration(GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenInfos);
+GPBObjCClassDeclaration(GetMasternodePayoutPolicyRequest);
+GPBObjCClassDeclaration(GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0);
+GPBObjCClassDeclaration(GetMasternodePayoutPolicyResponse);
+GPBObjCClassDeclaration(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0);
+GPBObjCClassDeclaration(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment);
+GPBObjCClassDeclaration(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry);
 GPBObjCClassDeclaration(GetMasternodeYesNoVoteRequest);
 GPBObjCClassDeclaration(GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0);
 GPBObjCClassDeclaration(GetMasternodeYesNoVoteResponse);
@@ -21095,6 +21101,359 @@ typedef struct GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_M
                                    storageSize:sizeof(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetMasternodePayoutPolicyRequest
+
+@implementation GetMasternodePayoutPolicyRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetMasternodePayoutPolicyRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0 *v0;
+} GetMasternodePayoutPolicyRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0),
+        .number = GetMasternodePayoutPolicyRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetMasternodePayoutPolicyRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetMasternodePayoutPolicyRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetMasternodePayoutPolicyRequest_ClearVersionOneOfCase(GetMasternodePayoutPolicyRequest *message) {
+  GPBDescriptor *descriptor = [GetMasternodePayoutPolicyRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0
+
+@implementation GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0
+
+@dynamic ownerId;
+@dynamic prove;
+
+typedef struct GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *ownerId;
+} GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "ownerId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0_FieldNumber_OwnerId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0__storage_, ownerId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0_FieldNumber_Prove,
+        .hasIndex = 1,
+        .offset = 2,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetMasternodePayoutPolicyRequest_GetMasternodePayoutPolicyRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodePayoutPolicyRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetMasternodePayoutPolicyResponse
+
+@implementation GetMasternodePayoutPolicyResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetMasternodePayoutPolicyResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 *v0;
+} GetMasternodePayoutPolicyResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0),
+        .number = GetMasternodePayoutPolicyResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetMasternodePayoutPolicyResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetMasternodePayoutPolicyResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetMasternodePayoutPolicyResponse_ClearVersionOneOfCase(GetMasternodePayoutPolicyResponse *message) {
+  GPBDescriptor *descriptor = [GetMasternodePayoutPolicyResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0
+
+@implementation GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic enrollment;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment *enrollment;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "enrollment",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment),
+        .number = GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber_Enrollment,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0__storage_, enrollment),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodePayoutPolicyResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_ClearResultOneOfCase(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry
+
+@implementation GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry
+
+@dynamic script;
+@dynamic shareBps;
+
+typedef struct GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t shareBps;
+  NSData *script;
+} GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "script",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry_FieldNumber_Script,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry__storage_, script),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "shareBps",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry_FieldNumber_ShareBps,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry__storage_, shareBps),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment
+
+@implementation GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment
+
+@dynamic entriesArray, entriesArray_Count;
+
+typedef struct GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *entriesArray;
+} GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "entriesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Entry),
+        .number = GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment_FieldNumber_EntriesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment__storage_, entriesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0_Enrollment__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetMasternodePayoutPolicyResponse_GetMasternodePayoutPolicyResponseV0)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG

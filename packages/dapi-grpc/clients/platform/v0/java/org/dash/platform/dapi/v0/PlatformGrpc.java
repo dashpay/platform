@@ -1441,6 +1441,37 @@ public final class PlatformGrpc {
     return getGetEmergencySwitchesMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse> getGetMasternodePayoutPolicyMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getMasternodePayoutPolicy",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse> getGetMasternodePayoutPolicyMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse> getGetMasternodePayoutPolicyMethod;
+    if ((getGetMasternodePayoutPolicyMethod = PlatformGrpc.getGetMasternodePayoutPolicyMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetMasternodePayoutPolicyMethod = PlatformGrpc.getGetMasternodePayoutPolicyMethod) == null) {
+          PlatformGrpc.getGetMasternodePayoutPolicyMethod = getGetMasternodePayoutPolicyMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getMasternodePayoutPolicy"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getMasternodePayoutPolicy"))
+              .build();
+        }
+      }
+    }
+    return getGetMasternodePayoutPolicyMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod;
 
@@ -2968,6 +2999,17 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * Get a masternode's enrolled payout policy or proof of non-enrollment
+     * (protocol version 16 and later).
+     * </pre>
+     */
+    public void getMasternodePayoutPolicy(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetMasternodePayoutPolicyMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
      * Which evonodes voted on an emergency switch, and how? (protocol version 16
      * and later)
      * </pre>
@@ -3561,6 +3603,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>(
                   this, METHODID_GET_EMERGENCY_SWITCHES)))
+          .addMethod(
+            getGetMasternodePayoutPolicyMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse>(
+                  this, METHODID_GET_MASTERNODE_PAYOUT_POLICY)))
           .addMethod(
             getGetEmergencySwitchFlipsMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -4236,6 +4285,18 @@ public final class PlatformGrpc {
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncUnaryCall(
           getChannel().newCall(getGetEmergencySwitchesMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Get a masternode's enrolled payout policy or proof of non-enrollment
+     * (protocol version 16 and later).
+     * </pre>
+     */
+    public void getMasternodePayoutPolicy(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetMasternodePayoutPolicyMethod(), getCallOptions()), request, responseObserver);
     }
 
     /**
@@ -4919,6 +4980,17 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetEmergencySwitchesMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Get a masternode's enrolled payout policy or proof of non-enrollment
+     * (protocol version 16 and later).
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse getMasternodePayoutPolicy(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetMasternodePayoutPolicyMethod(), getCallOptions(), request);
     }
 
     /**
@@ -5617,6 +5689,18 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * Get a masternode's enrolled payout policy or proof of non-enrollment
+     * (protocol version 16 and later).
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse> getMasternodePayoutPolicy(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetMasternodePayoutPolicyMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
      * Which evonodes voted on an emergency switch, and how? (protocol version 16
      * and later)
      * </pre>
@@ -5955,42 +6039,43 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_YES_NO_VOTE_POLL_STATE = 43;
   private static final int METHODID_GET_MASTERNODE_YES_NO_VOTE = 44;
   private static final int METHODID_GET_EMERGENCY_SWITCHES = 45;
-  private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 46;
-  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 47;
-  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 48;
-  private static final int METHODID_GET_PATH_ELEMENTS = 49;
-  private static final int METHODID_GET_STATUS = 50;
-  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 51;
-  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 52;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 53;
-  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 54;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 55;
-  private static final int METHODID_GET_TOKEN_STATUSES = 56;
-  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 57;
-  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 58;
-  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 59;
-  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 60;
-  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 61;
-  private static final int METHODID_GET_GROUP_INFO = 62;
-  private static final int METHODID_GET_GROUP_INFOS = 63;
-  private static final int METHODID_GET_GROUP_ACTIONS = 64;
-  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 65;
-  private static final int METHODID_GET_ADDRESS_INFO = 66;
-  private static final int METHODID_GET_ADDRESSES_INFOS = 67;
-  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 68;
-  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 69;
-  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 70;
-  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 71;
-  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 72;
-  private static final int METHODID_GET_SHIELDED_ANCHORS = 73;
-  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 74;
-  private static final int METHODID_GET_SHIELDED_POOL_STATE = 75;
-  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 76;
-  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 77;
-  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 78;
-  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 79;
-  private static final int METHODID_GET_BLOCKS = 80;
-  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 81;
+  private static final int METHODID_GET_MASTERNODE_PAYOUT_POLICY = 46;
+  private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 47;
+  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 48;
+  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 49;
+  private static final int METHODID_GET_PATH_ELEMENTS = 50;
+  private static final int METHODID_GET_STATUS = 51;
+  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 52;
+  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 53;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 54;
+  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 55;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 56;
+  private static final int METHODID_GET_TOKEN_STATUSES = 57;
+  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 58;
+  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 59;
+  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 60;
+  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 61;
+  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 62;
+  private static final int METHODID_GET_GROUP_INFO = 63;
+  private static final int METHODID_GET_GROUP_INFOS = 64;
+  private static final int METHODID_GET_GROUP_ACTIONS = 65;
+  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 66;
+  private static final int METHODID_GET_ADDRESS_INFO = 67;
+  private static final int METHODID_GET_ADDRESSES_INFOS = 68;
+  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 69;
+  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 70;
+  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 71;
+  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 72;
+  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 73;
+  private static final int METHODID_GET_SHIELDED_ANCHORS = 74;
+  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 75;
+  private static final int METHODID_GET_SHIELDED_POOL_STATE = 76;
+  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 77;
+  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 78;
+  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 79;
+  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 80;
+  private static final int METHODID_GET_BLOCKS = 81;
+  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 82;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -6192,6 +6277,10 @@ public final class PlatformGrpc {
         case METHODID_GET_EMERGENCY_SWITCHES:
           serviceImpl.getEmergencySwitches((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>) responseObserver);
+          break;
+        case METHODID_GET_MASTERNODE_PAYOUT_POLICY:
+          serviceImpl.getMasternodePayoutPolicy((org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodePayoutPolicyResponse>) responseObserver);
           break;
         case METHODID_GET_EMERGENCY_SWITCH_FLIPS:
           serviceImpl.getEmergencySwitchFlips((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest) request,
@@ -6444,6 +6533,7 @@ public final class PlatformGrpc {
               .addMethod(getGetYesNoVotePollStateMethod())
               .addMethod(getGetMasternodeYesNoVoteMethod())
               .addMethod(getGetEmergencySwitchesMethod())
+              .addMethod(getGetMasternodePayoutPolicyMethod())
               .addMethod(getGetEmergencySwitchFlipsMethod())
               .addMethod(getGetPrefundedSpecializedBalanceMethod())
               .addMethod(getGetTotalCreditsInPlatformMethod())

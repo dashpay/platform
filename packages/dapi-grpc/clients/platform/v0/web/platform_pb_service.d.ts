@@ -418,6 +418,15 @@ type PlatformgetEmergencySwitches = {
   readonly responseType: typeof platform_pb.GetEmergencySwitchesResponse;
 };
 
+type PlatformgetMasternodePayoutPolicy = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetMasternodePayoutPolicyRequest;
+  readonly responseType: typeof platform_pb.GetMasternodePayoutPolicyResponse;
+};
+
 type PlatformgetEmergencySwitchFlips = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -790,6 +799,7 @@ export class Platform {
   static readonly getYesNoVotePollState: PlatformgetYesNoVotePollState;
   static readonly getMasternodeYesNoVote: PlatformgetMasternodeYesNoVote;
   static readonly getEmergencySwitches: PlatformgetEmergencySwitches;
+  static readonly getMasternodePayoutPolicy: PlatformgetMasternodePayoutPolicy;
   static readonly getEmergencySwitchFlips: PlatformgetEmergencySwitchFlips;
   static readonly getPrefundedSpecializedBalance: PlatformgetPrefundedSpecializedBalance;
   static readonly getTotalCreditsInPlatform: PlatformgetTotalCreditsInPlatform;
@@ -1273,6 +1283,15 @@ export class PlatformClient {
   getEmergencySwitches(
     requestMessage: platform_pb.GetEmergencySwitchesRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchesResponse|null) => void
+  ): UnaryResponse;
+  getMasternodePayoutPolicy(
+    requestMessage: platform_pb.GetMasternodePayoutPolicyRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetMasternodePayoutPolicyResponse|null) => void
+  ): UnaryResponse;
+  getMasternodePayoutPolicy(
+    requestMessage: platform_pb.GetMasternodePayoutPolicyRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetMasternodePayoutPolicyResponse|null) => void
   ): UnaryResponse;
   getEmergencySwitchFlips(
     requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,

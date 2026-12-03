@@ -1037,6 +1037,8 @@ where
         // `[Votes]` subtree.
         self.drive
             .insert_emergency_switch_trees(Some(transaction), platform_version)?;
+        self.drive
+            .insert_masternode_payout_policies_tree(Some(transaction), platform_version)?;
 
         // Token market contract: the open listings and offers of the token marketplace, one
         // system contract id on every network from this version. Fresh chains register it at
@@ -4919,7 +4921,7 @@ mod tests {
     }
 
     #[test]
-    fn should_upgrade_the_stored_withdrawals_contract_on_transition_to_version_16() {
+    fn should_activate_registered_payout_state_on_transition_to_version_16() {
         let platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(15)
             .build_with_mock_rpc()
@@ -4950,6 +4952,17 @@ mod tests {
             .transition_to_version_16(&BlockInfo::default(), &transaction, version)
             .unwrap();
         assert_eq!(contract_version(version), 3);
+        assert_eq!(
+            platform
+                .drive
+                .fetch_masternode_payout_policy(
+                    &Identifier::new([7; 32]),
+                    Some(&transaction),
+                    version,
+                )
+                .unwrap(),
+            None
+        );
     }
 
     /// CONSENSUS-CRITICAL equivalence guard for the v11→v12 boundary.

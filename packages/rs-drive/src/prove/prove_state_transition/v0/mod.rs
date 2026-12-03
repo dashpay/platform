@@ -2,6 +2,7 @@ use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
 };
 use crate::drive::identity::key::fetch::IdentityKeysRequest;
+use crate::drive::masternode_payout_policies::withdrawal::registered_withdrawal_query;
 use crate::drive::votes::emergency_switch::paths::emergency_switch_flip_path_query;
 use crate::drive::{Drive, RootTree};
 use crate::error::drive::DriveError;
@@ -277,15 +278,8 @@ impl Drive {
                 )?
             }
             StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(
-                _,
-            )) => {
-                return Ok(ProofCreationResult::new_with_error(
-                    ProofError::InvalidTransition(
-                        "registered payout withdrawal execution proofs are not yet available"
-                            .to_string(),
-                    ),
-                ));
-            }
+                transition,
+            )) => registered_withdrawal_query(transition).construct_path_query(platform_version)?,
             StateTransition::IdentityCreditWithdrawal(st) => {
                 Drive::identity_balance_query(&st.identity_id().to_buffer())
             }

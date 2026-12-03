@@ -9776,6 +9776,177 @@ export namespace GetMasternodeYesNoVoteResponse {
   }
 }
 
+export class GetMasternodePayoutPolicyRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0 | undefined;
+  setV0(value?: GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0): void;
+
+  getVersionCase(): GetMasternodePayoutPolicyRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetMasternodePayoutPolicyRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetMasternodePayoutPolicyRequest): GetMasternodePayoutPolicyRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetMasternodePayoutPolicyRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetMasternodePayoutPolicyRequest;
+  static deserializeBinaryFromReader(message: GetMasternodePayoutPolicyRequest, reader: jspb.BinaryReader): GetMasternodePayoutPolicyRequest;
+}
+
+export namespace GetMasternodePayoutPolicyRequest {
+  export type AsObject = {
+    v0?: GetMasternodePayoutPolicyRequest.GetMasternodePayoutPolicyRequestV0.AsObject,
+  }
+
+  export class GetMasternodePayoutPolicyRequestV0 extends jspb.Message {
+    getOwnerId(): Uint8Array | string;
+    getOwnerId_asU8(): Uint8Array;
+    getOwnerId_asB64(): string;
+    setOwnerId(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetMasternodePayoutPolicyRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetMasternodePayoutPolicyRequestV0): GetMasternodePayoutPolicyRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetMasternodePayoutPolicyRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetMasternodePayoutPolicyRequestV0;
+    static deserializeBinaryFromReader(message: GetMasternodePayoutPolicyRequestV0, reader: jspb.BinaryReader): GetMasternodePayoutPolicyRequestV0;
+  }
+
+  export namespace GetMasternodePayoutPolicyRequestV0 {
+    export type AsObject = {
+      ownerId: Uint8Array | string,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetMasternodePayoutPolicyResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0 | undefined;
+  setV0(value?: GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0): void;
+
+  getVersionCase(): GetMasternodePayoutPolicyResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetMasternodePayoutPolicyResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetMasternodePayoutPolicyResponse): GetMasternodePayoutPolicyResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetMasternodePayoutPolicyResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetMasternodePayoutPolicyResponse;
+  static deserializeBinaryFromReader(message: GetMasternodePayoutPolicyResponse, reader: jspb.BinaryReader): GetMasternodePayoutPolicyResponse;
+}
+
+export namespace GetMasternodePayoutPolicyResponse {
+  export type AsObject = {
+    v0?: GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.AsObject,
+  }
+
+  export class GetMasternodePayoutPolicyResponseV0 extends jspb.Message {
+    hasEnrollment(): boolean;
+    clearEnrollment(): void;
+    getEnrollment(): GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment | undefined;
+    setEnrollment(value?: GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetMasternodePayoutPolicyResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetMasternodePayoutPolicyResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetMasternodePayoutPolicyResponseV0): GetMasternodePayoutPolicyResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetMasternodePayoutPolicyResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetMasternodePayoutPolicyResponseV0;
+    static deserializeBinaryFromReader(message: GetMasternodePayoutPolicyResponseV0, reader: jspb.BinaryReader): GetMasternodePayoutPolicyResponseV0;
+  }
+
+  export namespace GetMasternodePayoutPolicyResponseV0 {
+    export type AsObject = {
+      enrollment?: GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Enrollment.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class Entry extends jspb.Message {
+      getScript(): Uint8Array | string;
+      getScript_asU8(): Uint8Array;
+      getScript_asB64(): string;
+      setScript(value: Uint8Array | string): void;
+
+      getShareBps(): number;
+      setShareBps(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Entry.AsObject;
+      static toObject(includeInstance: boolean, msg: Entry): Entry.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Entry, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Entry;
+      static deserializeBinaryFromReader(message: Entry, reader: jspb.BinaryReader): Entry;
+    }
+
+    export namespace Entry {
+      export type AsObject = {
+        script: Uint8Array | string,
+        shareBps: number,
+      }
+    }
+
+    export class Enrollment extends jspb.Message {
+      clearEntriesList(): void;
+      getEntriesList(): Array<GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry>;
+      setEntriesList(value: Array<GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry>): void;
+      addEntries(value?: GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry, index?: number): GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Enrollment.AsObject;
+      static toObject(includeInstance: boolean, msg: Enrollment): Enrollment.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Enrollment, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Enrollment;
+      static deserializeBinaryFromReader(message: Enrollment, reader: jspb.BinaryReader): Enrollment;
+    }
+
+    export namespace Enrollment {
+      export type AsObject = {
+        entriesList: Array<GetMasternodePayoutPolicyResponse.GetMasternodePayoutPolicyResponseV0.Entry.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ENROLLMENT = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetEmergencySwitchesRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;

@@ -1626,6 +1626,34 @@ mod fixtures {
         conformance_of(&drive, "emergency_switches", run);
     }
 
+    fn registered_masternode_payouts(run: &mut FixtureRun) {
+        use dpp::dashcore::{PubkeyHash, ScriptBuf};
+        use dpp::withdrawal::payout_policy::{PayoutPolicy, PayoutPolicyEntry};
+
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let policy = PayoutPolicy::new(vec![PayoutPolicyEntry {
+            script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([2; 20])),
+            share_bps: 10_000,
+        }])
+        .unwrap();
+        let transaction = drive.grove.start_transaction();
+        drive
+            .store_masternode_payout_policy(
+                &dpp::identifier::Identifier::new([3; 32]),
+                &policy,
+                &transaction,
+                platform_version,
+            )
+            .unwrap();
+        drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .unwrap();
+        conformance_of(&drive, "registered_masternode_payouts", run);
+    }
+
     fn apply_operations(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
         drive
             .apply_batch_low_level_drive_operations(
@@ -2128,6 +2156,7 @@ mod fixtures {
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
         emergency_switches(&mut run);
+        registered_masternode_payouts(&mut run);
         token_distributions(&mut run);
         contract_groups_and_bound_keys(&mut run);
         spent_nullifiers(&mut run);

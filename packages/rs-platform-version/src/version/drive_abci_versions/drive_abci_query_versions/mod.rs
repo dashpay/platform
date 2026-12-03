@@ -2,6 +2,7 @@ pub mod v0;
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 use versioned_feature_core::{FeatureVersion, FeatureVersionBounds, OptionalFeatureVersion};
 
@@ -180,6 +181,8 @@ pub struct DriveAbciQueryAddressFundsVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveAbciQueryIdentityVersions {
+    /// Wire versions served once payout policy enrollment is available.
+    pub masternode_payout_policy: Option<FeatureVersionBounds>,
     pub identity: FeatureVersionBounds,
     pub identities_contract_keys: FeatureVersionBounds,
     pub keys: FeatureVersionBounds,

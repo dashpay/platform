@@ -65,7 +65,8 @@ use dapi_grpc::platform::v0::{
     GetIdentityKeysRequest, GetIdentityKeysResponse, GetIdentityNonceRequest,
     GetIdentityNonceResponse, GetIdentityRequest, GetIdentityResponse,
     GetIdentityTokenBalancesRequest, GetIdentityTokenBalancesResponse,
-    GetIdentityTokenInfosRequest, GetIdentityTokenInfosResponse, GetMasternodeYesNoVoteRequest,
+    GetIdentityTokenInfosRequest, GetIdentityTokenInfosResponse, GetMasternodePayoutPolicyRequest,
+    GetMasternodePayoutPolicyResponse, GetMasternodeYesNoVoteRequest,
     GetMasternodeYesNoVoteResponse, GetMostRecentShieldedAnchorRequest,
     GetMostRecentShieldedAnchorResponse, GetOwnerTransactionsInBlockRequest,
     GetOwnerTransactionsInBlockResponse, GetPathElementsRequest, GetPathElementsResponse,
@@ -809,6 +810,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_emergency_switches,
             "get_emergency_switches",
+        )
+        .await
+    }
+
+    async fn get_masternode_payout_policy(
+        &self,
+        request: Request<GetMasternodePayoutPolicyRequest>,
+    ) -> Result<Response<GetMasternodePayoutPolicyResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_masternode_payout_policy,
+            "get_masternode_payout_policy",
         )
         .await
     }
