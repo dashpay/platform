@@ -897,6 +897,10 @@ impl SpvRuntime {
     /// ([`Self::is_ready`]). Fails with
     /// [`PlatformWalletError::MasternodeListUnavailable`] otherwise, or when
     /// SPV restarted during the read.
+    ///
+    /// Readiness is checked when the call starts. If the tip moves on while
+    /// the read is pending, the list returned can already lag behind it; the
+    /// returned height shows by how much.
     pub async fn current_masternode_list(
         &self,
     ) -> Result<CurrentMasternodeList, PlatformWalletError> {
