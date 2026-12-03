@@ -8,6 +8,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
+use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, CoreBlockHeight};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -114,6 +115,23 @@ pub enum PlatformWalletError {
 
     #[error("Invalid identity data: {0}")]
     InvalidIdentityData(String),
+
+    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
+    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
+    /// its contract bounds.
+    /// It stays so until an identity update adds such a key. A key that qualifies but that the
+    /// signer cannot use is the signer-unavailable error instead.
+    #[error(
+        "identity {identity_id} has no usable key with purpose in {purposes:?} \
+         of type {key_types:?} at security level {security_levels:?} to sign {transition}"
+    )]
+    NoUsableSigningKey {
+        identity_id: Identifier,
+        purposes: Vec<Purpose>,
+        security_levels: Vec<SecurityLevel>,
+        key_types: Vec<KeyType>,
+        transition: String,
+    },
 
     /// A DashPay invitation link's voucher key is for the other network (a
     /// testnet link opened in a mainnet wallet, or the reverse). Definitive:
@@ -1846,6 +1864,7 @@ impl PlatformWalletError {
             | Self::IdentityBalanceUnavailable(_)
             | Self::IdentityLookupFailed { .. }
             | Self::NoPrimaryIdentity
+            | Self::NoUsableSigningKey { .. }
             | Self::InvitationNetworkMismatch { .. }
             | Self::ContactRequestNotFound(_)
             | Self::IdentityIndexNotSet(_)
@@ -2235,6 +2254,7 @@ impl PlatformWalletError {
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
                 | Self::NoPrimaryIdentity
+                | Self::NoUsableSigningKey { .. }
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
                 | Self::ContactRequestNotFound(_)
@@ -3382,7 +3402,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3523,6 +3543,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::NoUsableSigningKey { .. } => 132,
         }
     }
 
@@ -3564,6 +3585,16 @@ mod payment_delivery_tests {
             ),
             (E::NoPrimaryIdentity, NotSent),
             (E::InvalidIdentityData(s()), MaybeSent),
+            (
+                E::NoUsableSigningKey {
+                    identity_id: id(),
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: vec![SecurityLevel::CRITICAL],
+                    key_types: vec![KeyType::ECDSA_SECP256K1],
+                    transition: s(),
+                },
+                NotSent,
+            ),
             (
                 E::InvitationNetworkMismatch {
                     invitation: Network::Testnet,
