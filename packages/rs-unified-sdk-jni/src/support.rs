@@ -127,18 +127,28 @@ pub fn take_pwffi_error(env: &mut JNIEnv, mut result: PlatformWalletFFIResult) -
 /// from the message or from lists of codes.
 pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
     let message = pwffi_message(result);
-    // A payment that may have left the wallet must keep its no-retry signal
-    // even when the JVM cannot build this exception (heap pressure after the
-    // dispatch): fall back to the exception prepared at load, not to a
-    // classless `RuntimeException` that would read as a refusal.
-    let fallback = if result.payment_delivery == PlatformWalletFFIPaymentDelivery::NotSent {
-        Fallback::Runtime
-    } else {
-        Fallback::HandbackPrepared
-    };
+    let fallback = fallback_for(result.payment_delivery);
     throw_built_sdk_exception_or(env, &message, fallback, |env| {
         build_pwffi_exception(env, result, &message)
     });
+}
+
+/// What [`throw_pwffi_result`] throws for a result of class `delivery` when
+/// the JVM cannot build its exception (heap pressure): each class keeps its
+/// meaning through an exception prepared at load. A payment that may have
+/// left the wallet keeps its no-retry signal, and an unclassified failure (a
+/// read, a refusal at the boundary) stays unclassified instead of reading as
+/// a payment. Only a NOT_SENT refusal, which invites nothing either way,
+/// falls back to a plain `RuntimeException`.
+fn fallback_for(delivery: PlatformWalletFFIPaymentDelivery) -> Fallback {
+    match delivery {
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+        | PlatformWalletFFIPaymentDelivery::LockHeld => Fallback::Prepared(&HANDBACK_PREPARED),
+        PlatformWalletFFIPaymentDelivery::Unknown => Fallback::Prepared(&UNCLASSIFIED_PREPARED),
+        PlatformWalletFFIPaymentDelivery::NotSent | PlatformWalletFFIPaymentDelivery::None => {
+            Fallback::Runtime
+        }
+    }
 }
 
 /// The message `result` carries, or one naming its code when it has none.
@@ -193,30 +203,63 @@ const HANDBACK_MESSAGE: &str = "the call succeeded but its result could not be h
 /// class when the JVM cannot build a fresh exception after the dispatch.
 static HANDBACK_PREPARED: OnceLock<GlobalRef> = OnceLock::new();
 
-/// Build [`HANDBACK_PREPARED`]; called from [`crate::JNI_OnLoad`]. Without
-/// the Kotlin SDK's exception class (the library loaded on its own) nothing
-/// is prepared, and the fallback stays a plain `RuntimeException`.
+/// The message of the unclassified failure JNI throws for a failure the
+/// native wallet did not class when the JVM cannot build its exception.
+const UNCLASSIFIED_MESSAGE: &str =
+    "the call failed and its error could not be reported (out of memory)";
+
+/// An unclassified failure (`Unknown`, not retryable, under `ErrorUnknown`),
+/// built once in [`crate::JNI_OnLoad`] like [`HANDBACK_PREPARED`], for a
+/// failure that no wallet error classed: it never reads as a payment.
+static UNCLASSIFIED_PREPARED: OnceLock<GlobalRef> = OnceLock::new();
+
+/// Build [`HANDBACK_PREPARED`] and [`UNCLASSIFIED_PREPARED`]; called from
+/// [`crate::JNI_OnLoad`]. Without the Kotlin SDK's exception class (the
+/// library loaded on its own) nothing is prepared, and the fallback stays a
+/// plain `RuntimeException`.
 pub(crate) fn prepare_handback_failure(env: &mut JNIEnv) {
-    let failure = PlatformWalletFFIResult::handback_failure(
-        PlatformWalletFFIResultCode::ErrorSerialization,
+    prepare(
+        env,
+        PlatformWalletFFIResult::handback_failure(
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            HANDBACK_MESSAGE,
+        ),
         HANDBACK_MESSAGE,
+        &HANDBACK_PREPARED,
     );
-    let prepared = build_pwffi_exception(env, &failure, HANDBACK_MESSAGE)
+    prepare(
+        env,
+        PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorUnknown,
+            UNCLASSIFIED_MESSAGE,
+        ),
+        UNCLASSIFIED_MESSAGE,
+        &UNCLASSIFIED_PREPARED,
+    );
+}
+
+/// Build the exception for `result` into `slot`, freeing `result`.
+fn prepare(
+    env: &mut JNIEnv,
+    mut result: PlatformWalletFFIResult,
+    message: &str,
+    slot: &OnceLock<GlobalRef>,
+) {
+    let prepared = build_pwffi_exception(env, &result, message)
         .and_then(|exception| env.new_global_ref(exception));
-    let mut failure = failure;
-    // SAFETY: `failure` owns its message; it is freed once, here.
-    unsafe { platform_wallet_ffi_result_free(&mut failure) };
+    // SAFETY: `result` owns its message; it is freed once, here.
+    unsafe { platform_wallet_ffi_result_free(&mut result) };
     match prepared {
         Ok(global) => {
-            let _ = HANDBACK_PREPARED.set(global);
+            let _ = slot.set(global);
         }
         Err(error) => {
             let _ = env.exception_clear();
-            // Every handback that cannot be built later falls back to a
+            // Every such failure that cannot be built later falls back to a
             // classless RuntimeException: say so once, where it is decided.
             log::warn!(
-                "handback failure not prepared ({error}); a paid call's output \
-                 the JVM cannot hold will reach Kotlin without its payment class"
+                "fallback exception \"{message}\" not prepared ({error}); a failure the \
+                 JVM cannot hold will reach Kotlin without its payment class"
             );
         }
     }
@@ -227,8 +270,8 @@ pub(crate) fn prepare_handback_failure(env: &mut JNIEnv) {
 enum Fallback {
     /// A plain `RuntimeException` with the message.
     Runtime,
-    /// [`HANDBACK_PREPARED`] when it exists, else a `RuntimeException`.
-    HandbackPrepared,
+    /// The prepared exception when it exists, else a `RuntimeException`.
+    Prepared(&'static OnceLock<GlobalRef>),
 }
 
 /// Throw the wallet's handback failure (`MaybeSent`, not retryable) for the
@@ -375,8 +418,8 @@ fn throw_built_sdk_exception_or<'local>(
         return;
     }
     let _ = env.exception_clear();
-    if let Fallback::HandbackPrepared = fallback {
-        if let Some(prepared) = HANDBACK_PREPARED.get() {
+    if let Fallback::Prepared(slot) = fallback {
+        if let Some(prepared) = slot.get() {
             let rethrown = env
                 .new_local_ref(prepared.as_obj())
                 .and_then(|local| env.throw(JThrowable::from(local)));
@@ -631,9 +674,38 @@ pub fn guard<T>(env: &mut JNIEnv, default: T, f: impl FnOnce(&mut JNIEnv) -> T) 
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_utf16_strict, encode_c_string_strict, net_from_ord, JCStringError, JStringError,
+        decode_utf16_strict, encode_c_string_strict, fallback_for, net_from_ord, Fallback,
+        JCStringError, JStringError, HANDBACK_PREPARED, UNCLASSIFIED_PREPARED,
     };
+    use platform_wallet_ffi::PlatformWalletFFIPaymentDelivery;
     use rs_sdk_ffi::FFINetwork;
+
+    /// Under heap pressure only a possibly sent payment falls back to the
+    /// prepared handback failure; an unclassified failure keeps its own
+    /// prepared exception, so a failed read never reads as a payment.
+    #[test]
+    fn should_fall_back_to_the_prepared_exception_of_the_result_class() {
+        let prepared = |delivery| match fallback_for(delivery) {
+            Fallback::Prepared(slot) => Some(slot as *const _),
+            Fallback::Runtime => None,
+        };
+        let handback = &HANDBACK_PREPARED as *const _;
+        let unclassified = &UNCLASSIFIED_PREPARED as *const _;
+        assert_eq!(
+            prepared(PlatformWalletFFIPaymentDelivery::MaybeSent),
+            Some(handback)
+        );
+        assert_eq!(
+            prepared(PlatformWalletFFIPaymentDelivery::LockHeld),
+            Some(handback)
+        );
+        assert_eq!(
+            prepared(PlatformWalletFFIPaymentDelivery::Unknown),
+            Some(unclassified)
+        );
+        assert_eq!(prepared(PlatformWalletFFIPaymentDelivery::NotSent), None);
+        assert_eq!(prepared(PlatformWalletFFIPaymentDelivery::None), None);
+    }
 
     #[test]
     fn net_from_ord_matches_kotlin_ffi_values() {
