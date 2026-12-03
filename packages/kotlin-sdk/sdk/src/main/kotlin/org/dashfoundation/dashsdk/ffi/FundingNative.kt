@@ -232,8 +232,11 @@ internal object FundingNative {
      * the same flat registration-key blob ID-08 uses; [fallbackAddress] is
      * the REQUIRED 21-byte PlatformAddress that receives the value (minus a
      * penalty) if creation fails a stateful check. [signerAddressHandle] is
-     * the Keystore identity signer. Blocks for the ~30s Halo 2 proof; returns
-     * the new 32-byte identity id.
+     * the Keystore identity signer. Blocks for the ~30s Halo 2 proof. Returns
+     * a tagged array, the tag one byte: `0` and the new 32-byte identity id on
+     * success; `1`, the 32-byte derived id and an optional UTF-8 diagnostic on
+     * an unconfirmed create (native code 17). Every other failure throws,
+     * code 91 included. `decodeShieldedCreatePayload` reads it.
      */
     external fun shieldedIdentityCreateFromPool(
         managerHandle: Long,

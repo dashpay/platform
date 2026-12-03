@@ -64,6 +64,19 @@ macro_rules! names {
             }
         }
 
+        #[cfg(feature = "validation")]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                $crate::data_contract::document_type::definition::v0::written::Written::Scalar(
+                    Some(self.name()),
+                )
+            }
+        }
+
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
@@ -151,6 +164,17 @@ macro_rules! codes {
             }
         }
 
+        #[cfg(feature = "validation")]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                $crate::data_contract::document_type::definition::v0::written::Written::Scalar(None)
+            }
+        }
+
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
@@ -173,6 +197,19 @@ macro_rules! codes {
                             other => Err(E::custom(format!(
                                 concat!("{} is not one of", $(" ", stringify!($code),)+),
                                 other
+                            ))),
+                        }
+                    }
+
+                    // A source that holds integers signed, as a `platform_value::Value` read
+                    // from a JavaScript number does, hands a code over as an `i64`: the same
+                    // code, read as JSON reads it
+                    fn visit_i64<E: serde::de::Error>(self, code: i64) -> Result<$name, E> {
+                        match u64::try_from(code) {
+                            Ok(code) => self.visit_u64(code),
+                            Err(_) => Err(E::custom(format!(
+                                concat!("{} is not one of", $(" ", stringify!($code),)+),
+                                code
                             ))),
                         }
                     }
@@ -218,6 +255,38 @@ macro_rules! shapes {
                 $(#[$variant_meta])*
                 $variant($held),
             )+
+        }
+
+        // Written as the value its variant holds
+        #[cfg(feature = "validation")]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                match self {
+                    $(
+                        $name::$variant(held) =>
+                            $crate::data_contract::document_type::definition::v0::written::WrittenShape::written(held),
+                    )+
+                }
+            }
+
+            fn child(
+                &self,
+                segment: &str,
+            ) -> Option<(
+                usize,
+                $crate::data_contract::document_type::definition::v0::written::Written<'_>,
+            )> {
+                match self {
+                    $(
+                        $name::$variant(held) =>
+                            $crate::data_contract::document_type::definition::v0::written::WrittenShape::child(held, segment),
+                    )+
+                }
+            }
         }
 
         #[cfg(test)]

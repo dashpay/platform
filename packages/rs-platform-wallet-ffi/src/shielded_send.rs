@@ -1331,7 +1331,14 @@ fn map_asset_lock_funding_result(
 /// expose). If identity creation fails a stateful check (a public-key hash already registered to
 /// another identity) the spend is still finalized and the value is credited to this address minus a
 /// penalty, exactly like the asset-lock / address-funded identity-create penalties. It is bound into
-/// the transition sighash, so it cannot be redirected after signing.
+/// the transition sighash, so it cannot be redirected after signing. A create whose every published
+/// nullifier (a padding action's included) proven reads show spent by a height, and whose identity
+/// they show absent at that height or later, returns
+/// [`ErrorShieldedIdentityCreateInputsConsumed`]: that path is one possible cause and, for a create
+/// of two or more notes, the same notes spent by another transition is another; the result does not
+/// say which. A single-note create also carries a padding nullifier no other transition spends.
+///
+/// [`ErrorShieldedIdentityCreateInputsConsumed`]: crate::error::PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
 ///
 /// `mnemonic_resolver_handle` supplies the per-operation Orchard spend authority (see
 /// `platform_wallet_manager_shielded_transfer`).
@@ -1512,6 +1519,9 @@ fn map_identity_create_result(
                 ),
             )
         }
+        // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
+        // No id is returned, as the identity does not exist.
+        Err(e @ PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -6468,6 +6478,15 @@ mod tests {
                 PlatformWalletFFIPaymentDelivery::MaybeSent,
             ),
             (
+                PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                    identity_id: dpp::prelude::Identifier::from([5; 32]),
+                    consumed_by_height: 12,
+                    reason: "timeout".into(),
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed,
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+            ),
+            (
                 PlatformWalletError::ShieldedNoRecordedAnchor("mid-block".into()),
                 PlatformWalletFFIResultCode::ErrorShieldedNoRecordedAnchor,
                 PlatformWalletFFIPaymentDelivery::NotSent,
@@ -6562,6 +6581,11 @@ mod tests {
             PlatformWalletError::ShieldedNoRecordedAnchor("mid-block".into()),
             PlatformWalletError::ShieldedBroadcastFailed("refused".into()),
             PlatformWalletError::ShieldedBroadcastMaybeDelivered("transport".into()),
+            PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                identity_id: dpp::prelude::Identifier::from([5; 32]),
+                consumed_by_height: 12,
+                reason: "timeout".into(),
+            },
         ] {
             let rendered = format!("{error:?}");
             let (_, id) = map_identity_create_result(Err(error));

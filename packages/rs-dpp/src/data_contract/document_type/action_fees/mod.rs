@@ -15,6 +15,7 @@ use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_value_error,
 };
 use crate::data_contract::document_type::definition::v0::abilities as definition;
+use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::property_names::ACTION_FEES;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
@@ -446,6 +447,28 @@ impl DocumentActionFees {
                 matches!(
                     Self::try_from_document_schema(schema, name),
                     Ok(Some(fees)) if fees.charges_moderators_part()
+                )
+            })
+            .map(|(name, _)| name)
+    }
+
+    /// [`Self::first_document_type_charging_moderators`] for typed definitions: the name of the
+    /// first document type, in name order, whose definition charges a moderators part, its
+    /// `actionFees` read by the rules the schema's are read by (`Self::try_from_definition`).
+    /// A definition whose declaration those rules refuse is skipped, as a schema is.
+    pub fn first_document_type_defined_charging_moderators<'a>(
+        document_definitions: impl IntoIterator<Item = (&'a String, &'a DocumentTypeDefinition)>,
+    ) -> Option<&'a String> {
+        document_definitions
+            .into_iter()
+            .find(|(name, definition)| {
+                let DocumentTypeDefinition::V0(definition) = definition;
+                matches!(
+                    definition
+                        .action_fees
+                        .as_ref()
+                        .map(|action_fees| Self::try_from_definition(action_fees, name)),
+                    Some(Ok(fees)) if fees.charges_moderators_part()
                 )
             })
             .map(|(name, _)| name)
