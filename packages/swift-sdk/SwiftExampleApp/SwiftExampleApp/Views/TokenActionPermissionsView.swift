@@ -58,6 +58,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     case updateNewTokensDestination
     case updateMintingDestinationChoice
     case updateMainControlGroup
+    case updatePermissions
     case changeDistribution
 
     var id: String { rawValue }
@@ -81,6 +82,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .updateNewTokensDestination: return "Update Mint Destination"
         case .updateMintingDestinationChoice: return "Update Mint Recipient Choice"
         case .updateMainControlGroup: return "Update Main Control Group"
+        case .updatePermissions: return "Change Permissions"
         case .changeDistribution: return "Change Distribution Rules"
         }
     }
@@ -104,6 +106,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .updateNewTokensDestination: return "Change where newly minted tokens go"
         case .updateMintingDestinationChoice: return "Let a mint name its recipient, or not"
         case .updateMainControlGroup: return "Change the group that main-group rules refer to"
+        case .updatePermissions: return "Change who may do something, or who may change that rule"
         case .changeDistribution: return "Change perpetual / pre-programmed distribution"
         }
     }
@@ -127,6 +130,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .updateNewTokensDestination: return "tray.and.arrow.down"
         case .updateMintingDestinationChoice: return "arrow.triangle.branch"
         case .updateMainControlGroup: return "person.3"
+        case .updatePermissions: return "person.badge.key"
         case .changeDistribution: return "slider.horizontal.3"
         }
     }
@@ -513,16 +517,12 @@ enum TokenActionResolver {
             ))
         }
 
-        // Conventions
+        // Conventions. Not gated on the cached rule: the wallet builds the
+        // update from the live contract and Platform decides whether this
+        // identity may make the change.
         rows.append(ResolvedTokenAction(
             kind: .setConventions,
-            permission: TokenActionEvaluator.evaluate(
-                rule: token.conventionsChangeRules,
-                feature: "Conventions change",
-                identity: identity,
-                contract: contract,
-                token: token
-            )
+            permission: .allowed
         ))
 
         // Max supply
@@ -546,13 +546,14 @@ enum TokenActionResolver {
             permission: .allowed
         ))
 
-        // The mint destination, the mint recipient choice and the main
-        // control group. Not gated on the cached rules, for the same reason
-        // as the trade mode.
+        // The mint destination, the mint recipient choice, the main control
+        // group and the rules themselves. Not gated on the cached rules, for
+        // the same reason as the trade mode.
         for kind in [
             TokenActionKind.updateNewTokensDestination,
             .updateMintingDestinationChoice,
             .updateMainControlGroup,
+            .updatePermissions,
         ] {
             rows.append(ResolvedTokenAction(kind: kind, permission: .allowed))
         }
@@ -1262,12 +1263,14 @@ struct TokenActionPermissionsView: View {
             TokenUpdateMintingDestinationChoiceActionView(token: token, identity: identity)
         case .updateMainControlGroup:
             TokenUpdateMainControlGroupActionView(token: token, identity: identity)
-        case .setConventions, .changeDistribution:
-            // Set Conventions / Change Distribution editors are out of
-            // scope for the current wave — full localization tables
-            // and distribution-schedule editors aren't ready yet.
-            // Surface that explicitly so the row doesn't read like a
-            // bug.
+        case .updatePermissions:
+            TokenUpdateActionTakersActionView(token: token, identity: identity)
+        case .setConventions:
+            TokenUpdateConventionsActionView(token: token, identity: identity)
+        case .changeDistribution:
+            // No editor: Platform refuses a change of the perpetual
+            // distribution as an unsupported feature, and there is no
+            // configuration item for the pre-programmed one.
             TokenActionPlaceholderView(kind: row.kind, status: .deferredToFutureRelease)
         }
     }

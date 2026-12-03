@@ -79,6 +79,10 @@ loop {
     match subscription.next().await? {
         SubscriptionEvent::StateTransition(event) => handle(event),
         SubscriptionEvent::Checkpoint { block_height } => save_cursor(block_height + 1),
+        // No source could stream for a few attempts in a row: poll proved queries meanwhile.
+        SubscriptionEvent::Interrupted => start_polling(),
+        // A source streams again; what was committed in between follows.
+        SubscriptionEvent::Resumed => stop_polling(),
     }
 }
 ```
@@ -127,15 +131,47 @@ word: code that relies on a particular filter evaluates the proved transition it
 
 What no proof shows is that nothing was left out: a node can still skip a match below a
 checkpoint. A client that must not miss one streams from more than one node, or reads what it
-acts on with a proved query. Delivery is at least once. A transition shows what executed, not
-the state now: act on it after reading the state it changed with a proved query, and catch up
-after being offline from a proved read's `metadata.height + 1`.
+acts on with a proved query. Streaming from several nodes, it delivers a transition whichever
+node sends it, and takes a checkpoint as the lowest the streams have reached: as long as every
+height below it was scanned by at least one honest node, nothing below it was left out. A
+stream that moves to another node resumes from its own checkpoint, so the heights below it
+count as scanned by the node it left. Each stream sends its node the whole list of filters, so
+every node read from sees what the client watches together.
+
+Delivery is at least once: a client that must not act on a transition twice keys what it does
+by block height and `stateTransitionHash`. A transition shows what executed, not the state
+now: act on it after reading the state it changed with a proved query, and catch up after
+being offline from a proved read's `metadata.height + 1`.
 
 The Rust SDK verifies every proof when it verifies proofs (the default), fetching the key of a
 quorum its context provider has not cached as every other proved read does, and bans a node
-that sends a proof that does not hold, or none where one is due. A transition the quorum signed that the
-SDK cannot decode ends the subscription: no node can send one it reads, and the SDK must be
-upgraded.
+that sends a proof that does not hold, or none where one is due. A transition the quorum signed
+that the SDK cannot decode ends the subscription: no node can send one it reads, and the SDK
+must be upgraded. It reads two streams at once by default (`SubscriptionConfig::sources`, 1 to
+4), each resumed on its own, and merges them as above. It does not deliver again a transition
+another stream sent while it remembers that transition: it remembers up to 10,000 delivered
+above the checkpoint, and forgets the one delivered first when it is full. Every stream starts at the same height: the one asked for, or when none is, the
+block after the newest one a proved read shows, so no node's opening checkpoint decides where
+the streams start. Nothing below that height is delivered. A stream that opens on a node
+another stream reads from opens again, up to 4 times in a row, and then shares that node, so
+streams share one when the SDK's active set of nodes is smaller than the number of streams, or
+the opens keep landing on taken ones. Once a node refused the height a stream resumes from, an
+open on a taken node is held, unread, while the stream probes for a node of its own: once for
+each distinct node that refused that height, until the height moves, and not after 4 refusals
+of it, repeats included, half the refusals that end the subscription. A probe that reaches a
+node of its own reads from it, and the held stream is dropped once that node moves the height.
+A probe that gives no node of its own (refused, failing or ending without moving the height,
+or landing on a taken node) has the stream read the held one at once, rather than open it
+again, once no other stream reads from the held node, without spending a probe. Otherwise the
+stream probes again while a probe is left, a node refusing the height for the first time giving
+one more, and reads the held one when none is, as a node near the edge of its replay window may
+not admit the height a second time. The nodes come from one rotation
+that every request of the SDK moves on, so streams reading from distinct nodes is best effort.
+Nodes differ in how far their state has come: once a node
+has opened another stream of the subscription, a node that refuses a stream with `NOT_FOUND` or
+`OUT_OF_RANGE` is passed over like one that lacks the heights, up to 8 nodes in a row. The read
+for a live start asks for a proof even when the SDK does not verify proofs, as the protocol
+gate's probe does.
 
 ## Internal Implementation
 

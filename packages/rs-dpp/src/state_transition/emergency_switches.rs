@@ -349,6 +349,45 @@ mod tests {
         );
     }
 
+    /// An ML_DSA_65 key has its own switch, so the evonodes can stop the scheme without
+    /// touching the ECDSA and BLS keys: it gates a transition signed with such a key and one
+    /// adding such a key, and nothing signed with and adding other key types.
+    #[test]
+    fn should_gate_an_ml_dsa_65_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65)),
+            vec![EmergencySwitch::KeyTypeMlDsa65]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65),
+                Some(KeyType::ECDSA_SECP256K1)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeEcdsaSecp256k1,
+                EmergencySwitch::KeyTypeMlDsa65
+            ]
+        );
+        assert!(!switches(
+            &update_adding(KeyType::BLS12_381),
+            Some(KeyType::ECDSA_SECP256K1)
+        )
+        .contains(&EmergencySwitch::KeyTypeMlDsa65));
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
