@@ -80,10 +80,12 @@ export default function stopNodeTaskFactory(
    * Stop node
    * @typedef stopNodeTask
    * @param {Config} config
+   * @param {Object} [options]
+   * @param {function} [options.beforeStop] Synchronous check immediately before stopping
    *
    * @return {Listr}
    */
-  function stopNodeTask(config) {
+  function stopNodeTask(config, { beforeStop } = {}) {
     return new Listr([
       {
         title: 'Check node is running',
@@ -180,6 +182,7 @@ export default function stopNodeTaskFactory(
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
 
+          beforeStop?.();
           await dockerCompose.stop(config, { profiles });
 
           if (config.get('network') === NETWORK_LOCAL && config.get('core.miner.enable')) {

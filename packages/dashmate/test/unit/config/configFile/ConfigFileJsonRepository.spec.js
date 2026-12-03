@@ -763,6 +763,21 @@ describe('ConfigFileJsonRepository', () => {
       expect(fs.existsSync(lockPath)).to.be.false();
     });
 
+    it('should refuse a contended lease on the first attempt when waiting is disabled', function it() {
+      seedConfigFile();
+      const repository = new ConfigFileJsonRepository(identityMigration, homeDir, createDefaults);
+      const lock = this.sinon.stub(lockfile, 'lockSync');
+      lock.onFirstCall().throws(Object.assign(new Error('already locked'), { code: 'ELOCKED' }));
+      lock.onSecondCall().returns(() => {});
+
+      try {
+        expect(() => repository.acquire({ wait: false })).to.throw('configuration lock');
+        expect(lock).to.have.been.calledOnce();
+      } finally {
+        repository.release();
+      }
+    });
+
     // Release runs from several exit paths - normal finish, command failure and
     // graceful shutdown - so calling it when nothing is held has to be harmless.
     it('should tolerate release without acquire, and repeated release', () => {

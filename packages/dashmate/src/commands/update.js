@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
 import CertificateUnresolvedError from '../ssl/errors/CertificateUnresolvedError.js';
-import { describeStatus } from '../ssl/checkGatewayCertificateFactory.js';
+import { describeStatus, gatewayCannotLoadCertificate } from '../ssl/checkGatewayCertificateFactory.js';
 import {
   reportUnresolved as reportUnresolved_,
   writeDiagnostics,
@@ -77,6 +78,47 @@ function writeBeforeExit(message) {
  */
 const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
+/**
+ * Resolve the Dashmate home for root without following symlinks.
+ *
+ * @return {string}
+ */
+function rootApplyHome() {
+  const home = path.resolve(process.env.DASHMATE_HOME_DIR ?? path.join(os.homedir(), '.dashmate'));
+  const { root } = path.parse(home);
+  const ancestors = home.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
+
+  for (const component of ['', ...ancestors]) {
+    current = path.join(current, component);
+    const directory = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!directory && current === home) {
+      // A sticky parent can accept new entries from other users. Create the
+      // leaf ourselves so it cannot be substituted before initialization.
+      fs.mkdirSync(home, { mode: 0o700 });
+      break;
+    }
+    if (!directory?.isDirectory()) {
+      throw new Error(`Dashmate home requires a real directory at ${current}.`);
+    }
+    if (directory.uid !== 0) {
+      throw new Error(`Dashmate home path ${current} belongs to uid ${directory.uid}. Run dashmate as that user.`);
+    }
+    // Other users may create entries in sticky ancestors, but only root may
+    // replace an existing root-owned entry. The home itself holds config files.
+    // eslint-disable-next-line no-bitwise
+    if ((directory.mode & 0o022) && (current === home || !(directory.mode & 0o1000))) {
+      throw new Error(`Dashmate home path ${current} allows writes by other users.`);
+    }
+  }
+
+  return home;
+}
+
+function configDigest(repository) {
+  return createHash('sha256').update(fs.readFileSync(repository.configFilePath)).digest('hex');
+}
+
 export default class UpdateCommand extends ConfigBaseCommand {
   // The certificate check can obtain a certificate and record the provider that
   // issued it. Apply releases the configuration lock before a restart wait.
@@ -102,8 +144,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
       options: Object.values(OUTPUT_FORMATS),
     }),
     'skip-certificate-check': Flags.boolean({
-      description: 'do not act on the gateway certificate check. It still runs and still reports,'
-        + ' but nothing is prompted, obtained or blocked. Also DASHMATE_SKIP_CERTIFICATE_CHECK',
+      description: 'skip certificate enforcement. The check still runs and reports.'
+        + ' Apply still requires loadable gateway certificate files. Also DASHMATE_SKIP_CERTIFICATE_CHECK',
       default: false,
     }),
     'non-interactive': Flags.boolean({
@@ -119,32 +161,24 @@ export default class UpdateCommand extends ConfigBaseCommand {
     if (packageFlag || terminal) {
       const { flags } = await this.parse(this.constructor);
       this.parsedFlags = flags;
-      // BaseCommand also loads .env before resolving the home directory.
+
+      if (flags.apply && process.geteuid?.() === 0) {
+        const home = rootApplyHome();
+        await super.init({
+          loadDotenv: false,
+          environment: { ...process.env, DASHMATE_HOME_DIR: home },
+        });
+        return;
+      }
+
       dotenv.config();
-      if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
+      if ((flags.upgrade || (!flags.apply && isInteractiveSession({ flags })))
         && process.geteuid?.() === 0) {
-        this.assertHomeOwnership();
+        rootApplyHome();
       }
     }
 
     await super.init();
-  }
-
-  assertHomeOwnership() {
-    const home = process.env.DASHMATE_HOME_DIR ?? path.resolve(os.homedir(), '.dashmate');
-    const owner = fs.statSync(home, { throwIfNoEntry: false });
-    if (owner && owner.uid !== 0) {
-      let user = `UID ${owner.uid}`;
-      try {
-        user = childProcess.execFileSync('/usr/bin/id', ['-nu', String(owner.uid)], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }).trim() || user;
-      } catch {
-        // A deleted or unavailable account can still own the directory.
-      }
-      throw new Error(`Dashmate home ${home} belongs to ${user}. Please run as ${user}; dashmate asks for sudo itself.`);
-    }
   }
 
   get isApplying() {
@@ -185,8 +219,11 @@ export default class UpdateCommand extends ConfigBaseCommand {
       process.stderr.write(`${failure.message}\n`);
     }
     if (this.parsedFlags.format === OUTPUT_FORMATS.JSON) {
-      const previousVersion = this.parsedFlags.apply
+      const versionHint = this.parsedFlags.apply
         ? semver.valid(process.env.DASHMATE_UPDATED_FROM)
+        : null;
+      const previousVersion = versionHint && !semver.eq(versionHint, DASHMATE_VERSION)
+        ? versionHint
         : null;
       this.log(JSON.stringify({
         ok,
@@ -206,13 +243,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   async applyUpdate(config, {
-    docker, dockerCompose, assertPlatformCanStart, flags,
+    docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, flags,
   }) {
     const repository = this.container.resolve('configFileRepository');
     // Save the authoritative config before rendering. On a lost lock, write
     // preserves a rescue copy and throws before any service file is touched.
     repository.write(this.container.resolve('configFile'));
     this.container.resolve('writeConfigTemplates')(config);
+    const savedDigest = configDigest(repository);
     repository.release();
     this.holdsConfigLock = false;
 
@@ -223,15 +261,48 @@ export default class UpdateCommand extends ConfigBaseCommand {
       throw new Error('The node was not restarted because some images failed to pull.');
     }
 
-    return restartUpdatedNode(config, {
-      docker,
-      dockerCompose,
-      assertPlatformCanStart,
-      getServiceList: this.container.resolve('getServiceList'),
-      homeDir: this.container.resolve('homeDir'),
-      restartNodeTask: this.container.resolve('restartNodeTask'),
-      flags,
-    });
+    const assertGatewayCanStart = () => {
+      if (config.get('platform.enable') && gatewayCannotLoadCertificate(checkGatewayCertificate(config))) {
+        throw new Error('The gateway cannot load its certificate files. Repair them before applying the update.');
+      }
+    };
+    let holdsRestartConfigLock = false;
+
+    try {
+      return await restartUpdatedNode(config, {
+        docker,
+        dockerCompose,
+        assertPlatformCanStart,
+        assertGatewayCanStart,
+        checkConfigBeforeStop: () => {
+          // The lease covers the stop and start only. A writer holding it at
+          // this point must not make the restart wait past the safe window.
+          repository.acquire({ wait: false });
+          holdsRestartConfigLock = true;
+          let currentDigest;
+          try {
+            currentDigest = configDigest(repository);
+          } catch (e) {
+            if (e.code !== 'ENOENT') {
+              throw e;
+            }
+          }
+          if (currentDigest !== savedDigest) {
+            throw new Error('The configuration changed while preparing the restart. Run dashmate update --apply again.');
+          }
+        },
+        createRpcClient: this.container.resolve('createRpcClient'),
+        getConnectionHost: this.container.resolve('getConnectionHost'),
+        getServiceList: this.container.resolve('getServiceList'),
+        homeDir: this.container.resolve('homeDir'),
+        restartNodeTask: this.container.resolve('restartNodeTask'),
+        flags,
+      });
+    } finally {
+      if (holdsRestartConfigLock) {
+        repository.release();
+      }
+    }
   }
 
   async offerUpdate(config, { docker, dockerCompose, candidate, isDeb }) {
@@ -452,6 +523,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       flags,
       docker,
       updateNode,
+      checkGatewayCertificate,
       // The task captures the config file when it is resolved.
       gatewayCertificateTask: this.container.resolve('gatewayCertificateTask'),
       dockerCompose,
@@ -462,7 +534,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   async updateNodeSoftware(config, {
-    flags, docker, updateNode, gatewayCertificateTask, dockerCompose,
+    flags, docker, updateNode, checkGatewayCertificate, gatewayCertificateTask, dockerCompose,
     renewalRecordRepository, assertPlatformCanStart, interactive,
   }) {
     const { format, verbose: isVerbose } = flags;
@@ -482,7 +554,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // certificate. The certificate check is skipped until then: its remedies
     // (an obtain, `ssl obtain`) would configure TLS behind setup's back, and
     // setup would then refuse to run.
-    const platformSetupError = await assertPlatformCanStart.findPendingSetup(config);
+    const platformSetupError = apply
+      ? await assertPlatformCanStart.findPendingSetup(config, { willRender: true })
+      : await assertPlatformCanStart.findPendingSetup(config);
 
     if (platformSetupError !== null) {
       const heading = platformSetupError.canStart
@@ -680,7 +754,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
 
     if (apply) {
       this.appliedNode = await this.applyUpdate(config, {
-        docker, dockerCompose, assertPlatformCanStart, flags,
+        docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, flags,
       });
       const packageFailed = this.packageOutcome === 'unknown' || this.packageOutcome === 'failed';
       process.exitCode = unresolved || packageFailed ? 1 : 0;

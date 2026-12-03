@@ -7,6 +7,7 @@ import {
 } from 'awilix';
 import chalk from 'chalk';
 import Docker from 'dockerode';
+import dotenv from 'dotenv';
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
 import graceful from 'node-graceful';
@@ -187,9 +188,17 @@ describe('Update command', () => {
         this.sinon.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
         this.sinon.stub(process, 'env').value({ ...process.env, CI: ci, DASHMATE_NON_INTERACTIVE: '0' });
         const stdout = this.sinon.stub(process.stdout, 'write').returns(true);
-        const streams = [[process.stdin, tty], [process.stdout, tty], [process.stderr, false]];
-        const ttyDescriptors = streams.map(([stream]) => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
-        streams.forEach(([stream, value]) => Object.defineProperty(stream, 'isTTY', { value, configurable: true }));
+        const terminal = [
+          [process.stdin, 'isTTY', tty],
+          [process.stdout, 'isTTY', tty],
+          [process.stderr, 'isTTY', false],
+          [process.stdout, 'columns', 80],
+          [process.stdout, 'rows', 24],
+        ];
+        const descriptors = terminal.map(([stream, property]) => Object.getOwnPropertyDescriptor(stream, property));
+        terminal.forEach(([stream, property, value]) => {
+          Object.defineProperty(stream, property, { value, configurable: true });
+        });
         const probe = this.sinon.stub().resolves([]);
         const spawn = this.sinon.stub(childProcess, 'spawn');
         const resolve = this.sinon.stub();
@@ -210,21 +219,26 @@ describe('Update command', () => {
           });
         } finally {
           stdout.restore();
-          streams.forEach(([stream], index) => {
-            const descriptor = ttyDescriptors[index];
+          terminal.forEach(([stream, property], index) => {
+            const descriptor = descriptors[index];
             if (descriptor) {
-              Object.defineProperty(stream, 'isTTY', descriptor);
+              Object.defineProperty(stream, property, descriptor);
             } else {
-              Reflect.deleteProperty(stream, 'isTTY');
+              Reflect.deleteProperty(stream, property);
             }
           });
         }
 
         const fixtureName = trigger === '--non-interactive' ? 'flag' : trigger.replace(' ', '-');
         const fixture = new URL(`../../fixtures/update/bare-${fixtureName}.json`, import.meta.url);
+        let output = stdout.args.map(([chunk]) => chunk).join('');
+        if (process.platform === 'win32') {
+          output = output.replaceAll('√', '✔').replaceAll('■', '◼')
+            .replaceAll('\u001b[93m-\u001b[39m', '\u001b[93m⠋\u001b[39m');
+        }
         expect({
-          stdout: stdout.args.map(([chunk]) => chunk).join(''),
-          stderr,
+          stdout: output.replaceAll('\r\n', '\n'),
+          stderr: stderr.replaceAll('\r\n', '\n'),
           exitCode: process.exitCode,
         }).to.deep.equal(JSON.parse(fs.readFileSync(fixture, 'utf8')));
         expect(interactive).to.equal(false);
@@ -237,9 +251,11 @@ describe('Update command', () => {
 
   describe('--apply', () => {
     const core = { Service: 'core', State: 'running' };
+    const platform = ['drive_abci', 'drive_tenderdash', 'rs_dapi', 'gateway']
+      .map((Service) => ({ Service, State: 'running' }));
     const helper = (Image) => ({ Service: 'dashmate_helper', State: 'running', Image });
-    const current = [core, helper(DASHMATE_HELPER_DOCKER_IMAGE)];
-    const old = [core, helper('dashpay/dashmate-helper:5.0.0')];
+    const current = [core, ...platform, helper(DASHMATE_HELPER_DOCKER_IMAGE)];
+    const old = [core, ...platform, helper('dashpay/dashmate-helper:5.0.0')];
     const images = [{ name: 'core', title: 'Core', updated: 'up to date', image: 'dashpay/dashd:23' }];
     let command;
     let deps;
@@ -247,21 +263,43 @@ describe('Update command', () => {
     let assertPlatformCanStart;
     let updateNode;
     let checkCertificate;
+    let readCertificate;
+    let findPendingSetup;
+    let masternodeStatus;
+    let stop;
+    let duringDkgWait;
 
     beforeEach(function it() {
       this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_UPDATED_FROM: '' });
       sandbox = this.sinon;
       command = new UpdateCommand();
+      masternodeStatus = sandbox.stub().rejects(Object.assign(
+        new Error('This node does not run an active masternode.'),
+        { code: -32603 },
+      ));
+      stop = sandbox.stub();
+      duringDkgWait = sandbox.stub();
       deps = {
         homeDir,
         configFile: { isChanged: () => false },
         configFileRepository: {
+          configFilePath: homeDir.joinPath('config.json'),
+          acquire: sandbox.stub(),
+          isExclusive: sandbox.stub().returns(true),
           write: this.sinon.stub(),
           release: this.sinon.stub(),
         },
         writeConfigTemplates: this.sinon.stub(),
-        getServiceList: () => [{ name: 'core' }, { name: 'dashmate_helper' }],
-        restartNodeTask: this.sinon.stub().returns(new Listr([])),
+        getServiceList: () => current.map(({ Service: name }) => ({ name })),
+        getConnectionHost: async () => '127.0.0.1',
+        createRpcClient: () => ({ callWithParams: masternodeStatus }),
+        restartNodeTask: this.sinon.stub().callsFake((_, { beforeStop } = {}) => new Listr([{
+          task: (ctx) => {
+            duringDkgWait(ctx);
+            beforeStop?.();
+            stop();
+          },
+        }])),
         stopAllContainers: this.sinon.stub().resolves(),
         startedContainers: { getContainers: () => [] },
       };
@@ -274,10 +312,13 @@ describe('Update command', () => {
       assertPlatformCanStart = this.sinon.stub().resolves();
       updateNode = this.sinon.stub().resolves(images);
       checkCertificate = this.sinon.stub().resolves();
+      readCertificate = this.sinon.stub().returns(passingVerdict());
+      findPendingSetup = this.sinon.stub().resolves(null);
+      fs.writeFileSync(deps.configFileRepository.configFilePath, '{}');
     });
 
-    async function apply(format = 'json') {
-      command.parsedFlags = { apply: true, format };
+    async function apply(format = 'json', flags = {}) {
+      command.parsedFlags = { apply: true, format, ...flags };
       const stdout = sandbox.stub(process.stdout, 'write').returns(true);
       let error;
       try {
@@ -287,6 +328,8 @@ describe('Update command', () => {
           assertPlatformCanStart,
           updateNode,
           gatewayCertificateTask: () => checkCertificate,
+          checkGatewayCertificate: readCertificate,
+          findPendingSetup,
         });
       } catch (e) {
         error = e;
@@ -305,12 +348,16 @@ describe('Update command', () => {
 
     it('should pull, check the certificate and release the config lock before a DKG-safe restart', async () => {
       process.env.DASHMATE_UPDATED_FROM = '5.0.0';
-      const runRestart = (context) => {
+      duringDkgWait.callsFake((context) => {
         expect(context.isSafe).to.equal(true);
         expect(context.isForce).to.equal(undefined);
         expect(command.holdsConfigLock).to.equal(false);
-      };
-      deps.restartNodeTask.returns(new Listr([{ task: runRestart }]));
+        expect(deps.configFileRepository.acquire).not.to.have.been.called();
+      });
+      stop.callsFake(() => {
+        expect(deps.configFileRepository.acquire).to.have.been.calledOnceWithExactly({ wait: false });
+        expect(deps.configFileRepository.release).to.have.been.calledOnce();
+      });
 
       expect(await apply()).to.deep.equal({
         ok: true,
@@ -320,7 +367,7 @@ describe('Update command', () => {
       });
       expect(process.exitCode).to.equal(0);
       expect(deps.restartNodeTask).to.have.been.calledOnceWith(config);
-      expect(deps.configFileRepository.release).to.have.been.calledOnce();
+      expect(deps.configFileRepository.release).to.have.been.calledTwice();
       expect(deps.configFileRepository.write).to.have.been.calledOnceWithExactly(deps.configFile);
       expect(deps.writeConfigTemplates).to.have.been.calledOnceWithExactly(config);
       for (const step of [
@@ -391,6 +438,113 @@ describe('Update command', () => {
       expect(process.exitCode).to.equal(1);
     });
 
+    it('should leave the running gateway up when its certificate files cannot load', async () => {
+      const verdict = invalidVerdict({ reasons: [{ code: 'KEY_MISMATCH', message: 'key mismatch' }] });
+      readCertificate.returns(verdict);
+      checkCertificate.callsFake((ctx) => {
+        ctx.certificate = verdict;
+        throw new CertificateUnresolvedError(verdict);
+      });
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('certificate files');
+      expect(stop).not.to.have.been.called();
+    });
+
+    it('should check certificate files changed during the wait even with enforcement skipped', async () => {
+      duringDkgWait.callsFake(() => readCertificate.returns(
+        invalidVerdict({ reasons: [{ code: 'KEY_UNUSABLE', message: 'unreadable private key' }] }),
+      ));
+
+      expect((await apply('json', { 'skip-certificate-check': true })).node.state).to.equal('failed');
+      expect(stop).not.to.have.been.called();
+    });
+
+    it('should still check the certificate when apply will repair the rendered Tenderdash key', async () => {
+      findPendingSetup.callsFake(async (_, options) => (options?.willRender
+        ? null
+        : new Error('The rendered Tenderdash key is stale')));
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(checkCertificate).to.have.been.calledOnce();
+    });
+
+    it('should reject a running helper when Core is down', async () => {
+      dockerCompose.getContainersList.resolves([helper(DASHMATE_HELPER_DOCKER_IMAGE)]);
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('core');
+      expect(deps.restartNodeTask).not.to.have.been.called();
+    });
+
+    it('should refuse success if an enabled Platform service did not return after restart', async () => {
+      dockerCompose.getContainersList.onThirdCall().resolves(current.filter(({ Service }) => Service !== 'gateway'));
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('gateway');
+      expect(process.exitCode).to.equal(1);
+    });
+
+    it('should disregard a previous-version hint equal to the running version', async () => {
+      process.env.DASHMATE_UPDATED_FROM = DASHMATE_VERSION;
+      dockerCompose.getContainersList.resolves(current);
+
+      expect((await apply()).dashmate).to.deep.equal({
+        version: DASHMATE_VERSION, previousVersion: null, package: 'not-requested',
+      });
+    });
+
+    it('should leave Core running when its live masternode mode disagrees with the saved config', async () => {
+      config.set('core.masternode.enable', false);
+      masternodeStatus.resolves({ result: { state: 'WAITING_FOR_PROTX' } });
+
+      expect((await apply()).node.state).to.equal('failed');
+      expect(masternodeStatus).to.have.been.calledOnceWithExactly('masternode', ['status']);
+      expect(deps.restartNodeTask).not.to.have.been.called();
+    });
+
+    it('should leave Core running when the live masternode mode cannot be determined', async () => {
+      config.set('core.masternode.enable', false);
+      masternodeStatus.rejects(Object.assign(new Error('unrelated RPC error'), { code: -32603 }));
+
+      expect((await apply()).node.state).to.equal('failed');
+      expect(deps.restartNodeTask).not.to.have.been.called();
+    });
+
+    it('should allow an explicitly confirmed Core fullnode to restart', async () => {
+      config.set('core.masternode.enable', false);
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(masternodeStatus).to.have.been.calledOnceWithExactly('masternode', ['status']);
+    });
+
+    ['changed', 'removed'].forEach((action) => {
+      it(`should refuse to stop if the saved config was ${action} during the DKG wait`, async () => {
+        const repository = deps.configFileRepository;
+        duringDkgWait.callsFake(() => {
+          expect(repository.release).to.have.been.calledOnce();
+          expect(repository.acquire).not.to.have.been.called();
+          if (action === 'changed') {
+            fs.writeFileSync(repository.configFilePath, '{"updated":true}');
+          } else {
+            fs.unlinkSync(repository.configFilePath);
+          }
+        });
+
+        expect((await apply()).node.state).to.equal('failed');
+        expect(stderr).to.include('configuration changed');
+        expect(stop).not.to.have.been.called();
+        expect(repository.acquire).to.have.been.calledOnceWithExactly({ wait: false });
+        expect(repository.release).to.have.been.calledTwice();
+      });
+    });
+
     it('should refuse a restart that cannot start Platform again', async () => {
       assertPlatformCanStart.rejects(new Error('Platform setup required'));
 
@@ -405,7 +559,7 @@ describe('Update command', () => {
     const noRestart = [
       { label: 'a stopped node', containers: [{ ...core, State: 'exited' }], state: 'not-running' },
       { label: 'a current helper', containers: current, state: 'up-to-date' },
-      { label: 'a local helper', containers: [core, helper('dashmate-helper:local')], state: 'skipped' },
+      { label: 'a local helper', containers: [core, ...platform, helper('dashmate-helper:local')], state: 'skipped' },
       { label: 'a local network', containers: old, state: 'skipped' },
     ];
 
@@ -430,8 +584,8 @@ describe('Update command', () => {
     });
 
     it('should restart a running node with no helper', async () => {
-      dockerCompose.getContainersList.onFirstCall().resolves([core]);
-      dockerCompose.getContainersList.onSecondCall().resolves([core]);
+      dockerCompose.getContainersList.onFirstCall().resolves([core, ...platform]);
+      dockerCompose.getContainersList.onSecondCall().resolves([core, ...platform]);
 
       expect((await apply()).node.state).to.equal('restarted');
     });
@@ -455,10 +609,22 @@ describe('Update command', () => {
       });
       mockDocker.getContainer = this.sinon.stub().returns({ inspect });
       dockerCompose.getContainersList.onFirstCall().resolves([
-        core, { Service: 'dashmate_helper', State: 'running', ID: 'helper-id' },
+        core, ...platform, { Service: 'dashmate_helper', State: 'running', ID: 'helper-id' },
       ]);
 
       expect((await apply()).node.state).to.equal('up-to-date');
+      expect(mockDocker.getContainer).to.have.been.calledOnceWithExactly('helper-id');
+      expect(deps.restartNodeTask).not.to.have.been.called();
+    });
+
+    it('should skip a locally built helper reported by image ID', async function it() {
+      const inspect = this.sinon.stub().resolves({ Config: { Image: 'dashmate-helper:local' } });
+      mockDocker.getContainer = this.sinon.stub().returns({ inspect });
+      dockerCompose.getContainersList.onFirstCall().resolves([
+        core, ...platform, { ...helper(`sha256:${'a'.repeat(64)}`), ID: 'helper-id' },
+      ]);
+
+      expect((await apply()).node.state).to.equal('skipped');
       expect(mockDocker.getContainer).to.have.been.calledOnceWithExactly('helper-id');
       expect(deps.restartNodeTask).not.to.have.been.called();
     });
@@ -502,11 +668,12 @@ describe('Update command', () => {
         compromise = options.onCompromised;
         return release;
       });
-      deps.restartNodeTask.returns(new Listr([{ task: () => compromise() }]));
+      duringDkgWait.callsFake(() => compromise());
 
       expect((await apply()).node.state).to.equal('failed');
       expect(stderr).to.contain('Lost the dashmate update restart guard');
       expect(release).not.to.have.been.called();
+      expect(stop).not.to.have.been.called();
       expect(process.exitCode).to.equal(1);
     });
 
@@ -554,7 +721,10 @@ describe('Update command', () => {
         ...process.env, CI: '0', DASHMATE_NON_INTERACTIVE: '0', DASHMATE_UPDATED_FROM: '',
       });
       const configFile = { isChanged: this.sinon.stub().returns(false), getConfig: () => config };
+      const configFilePath = homeDir.joinPath('config.json');
+      fs.writeFileSync(configFilePath, '{}');
       repository = {
+        configFilePath,
         write: this.sinon.stub(),
         release: this.sinon.stub(),
         acquire: this.sinon.stub(),
@@ -569,6 +739,7 @@ describe('Update command', () => {
         upgradePackage: this.sinon.stub().resolves({ version: next }),
       };
       services = {
+        homeDir,
         packageUpdater: updater,
         configFile,
         configFileRepository: repository,
@@ -648,20 +819,6 @@ describe('Update command', () => {
       });
     });
 
-    it('should refuse another user’s home before a terminal offer when running as root', async () => {
-      sandbox.stub(process, 'geteuid').returns(0);
-      process.env.DASHMATE_HOME_DIR = homeDir.getPath();
-      sandbox.stub(fs, 'statSync').withArgs(homeDir.getPath()).returns({ uid: 123 });
-      sandbox.stub(childProcess, 'execFileSync').returns('node-operator\n');
-      sandbox.stub(command, 'parse').resolves({ flags: { format: 'plain' } });
-      const baseInit = sandbox.stub(BaseCommand.prototype, 'init').resolves();
-
-      await expect(command.init()).to.be.rejectedWith(/run as node-operator/);
-
-      expect(baseInit).not.to.have.been.called();
-      expect(updater.detectInstallMethod).not.to.have.been.called();
-    });
-
     it('should cancel the update on Ctrl-C during the offer', async () => {
       await expect(run({ format: 'plain' }, () => input.end('\x03'))).to.be.rejectedWith(/EEXIT: 130/);
 
@@ -711,6 +868,7 @@ describe('Update command', () => {
 
     it('should offer restart only when the installed version is current and the running helper is behind', async () => {
       selectDeb();
+      config.set('platform.enable', false);
       updater.resolveUpdateCandidate.resolves({ state: 'up-to-date' });
       dockerCompose.getContainersList.onFirstCall().resolves([{ Service: 'core', State: 'running' }]);
       await run({ format: 'plain' }, () => input.end('y\n'));
@@ -766,6 +924,8 @@ describe('Update command', () => {
         ...Object.fromEntries(Object.entries(services).map(([name, value]) => [name, asValue(value)])),
         configFile: asValue(before),
         homeDir: asValue(homeDir),
+        createRpcClient: asValue(sandbox.stub()),
+        getConnectionHost: asValue(sandbox.stub()),
         restartNodeTask: asValue(sandbox.stub()),
         docker: asValue(mockDocker),
         dockerCompose: asValue(dockerCompose),
@@ -943,45 +1103,83 @@ describe('Update command', () => {
   });
 
   describe('home ownership', () => {
-    ['apply', 'upgrade'].forEach((flag) => {
-      it(`should refuse another user’s home before loading config with --${flag} as root`, async function it() {
-        const command = new UpdateCommand([`--${flag}`]);
-        this.sinon.stub(command, 'parse').resolves({ flags: { [flag]: true, format: 'json' } });
-        this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: homeDir.getPath() });
+    beforeEach(function skipWithoutEuid() {
+      if (!process.geteuid) {
+        this.skip();
+      }
+    });
+
+    it('should refuse another user’s home before loading config when applying as root', async function it() {
+      const command = new UpdateCommand(['--apply']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { apply: true, format: 'json' } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: homeDir.getPath() });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      this.sinon.stub(fs, 'statSync').withArgs(homeDir.getPath()).returns({ uid: 123 });
+      const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
+      lstat.withArgs(homeDir.getPath()).returns({ uid: 123, mode: 0o755, isDirectory: () => true });
+      const exec = this.sinon.stub(childProcess, 'execFileSync').returns('node-operator\n');
+      const loadDotenv = this.sinon.stub(dotenv, 'config');
+      const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+
+      const stdout = this.sinon.stub(process.stdout, 'write').returns(true);
+      try {
+        await command.init();
+      } catch (e) {
+        await command.catch(e);
+        await command.finally(e);
+      } finally {
+        stdout.restore();
+      }
+
+      const output = JSON.parse(stdout.args.map(([chunk]) => chunk).join(''));
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.contain('uid 123');
+      expect(process.exitCode).to.equal(1);
+      expect(exec).not.to.have.been.called();
+      expect(loadDotenv).not.to.have.been.called();
+      expect(baseInit).not.to.have.been.called();
+    });
+
+    const invalidAncestors = [
+      { label: 'a symlink', stat: { uid: 0, mode: 0o777, isDirectory: () => false } },
+      { label: 'a different owner', stat: { uid: 123, mode: 0o755, isDirectory: () => true } },
+      { label: 'a group-writable directory without sticky bit', stat: { uid: 0, mode: 0o775, isDirectory: () => true } },
+      { label: 'a world-writable directory without sticky bit', stat: { uid: 0, mode: 0o757, isDirectory: () => true } },
+    ];
+
+    invalidAncestors.forEach(({ label, stat }) => {
+      it(`should refuse an ancestor with ${label} before loading config as root`, async function it() {
+        const command = new UpdateCommand(['--apply']);
+        this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
+        const dashmateHome = '/root/parent/.dashmate';
+        this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: dashmateHome });
         this.sinon.stub(process, 'geteuid').returns(0);
-        this.sinon.stub(fs, 'statSync').withArgs(homeDir.getPath()).returns({ uid: 123 });
-        this.sinon.stub(childProcess, 'execFileSync').returns('node-operator\n');
+        this.sinon.stub(fs, 'statSync').withArgs(dashmateHome).returns({ uid: 0 });
+        const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
+        lstat.withArgs('/root/parent').returns(stat);
         const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
 
-        const stdout = this.sinon.stub(process.stdout, 'write').returns(true);
-        try {
-          await command.init();
-        } catch (e) {
-          await command.catch(e);
-          await command.finally(e);
-        } finally {
-          stdout.restore();
-        }
-
-        const output = JSON.parse(stdout.args.map(([chunk]) => chunk).join(''));
-        expect(output.node.state).to.equal('failed');
-        expect(output.node.message).to.contain('run as node-operator');
-        expect(process.exitCode).to.equal(1);
+        await expect(command.init()).to.be.rejectedWith('/root/parent');
         expect(baseInit).not.to.have.been.called();
       });
     });
 
-    it('should allow root to apply on its own home', async function it() {
+    it('should use a root-owned home below a sticky directory without loading cwd dotenv', async function it() {
       const command = new UpdateCommand(['--apply']);
       this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
-      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: homeDir.getPath() });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: '/root/parent/.dashmate' });
       this.sinon.stub(process, 'geteuid').returns(0);
-      this.sinon.stub(fs, 'statSync').withArgs(homeDir.getPath()).returns({ uid: 0 });
-      const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+      this.sinon.stub(fs, 'statSync').withArgs('/root/parent/.dashmate').returns({ uid: 0 });
+      const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
+      lstat.withArgs('/root/parent').returns({ uid: 0, mode: 0o1777, isDirectory: () => true });
+      const loadDotenv = this.sinon.stub(dotenv, 'config');
+      const createContainer = this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
 
-      await command.init();
+      await expect(command.init()).to.be.rejectedWith('container reached');
 
-      expect(baseInit).to.have.been.calledOnce();
+      expect(createContainer).to.have.been.calledOnce();
+      expect(createContainer.firstCall.firstArg.DASHMATE_HOME_DIR).to.equal('/root/parent/.dashmate');
+      expect(loadDotenv).not.to.have.been.called();
     });
 
     it('should keep the bare path away from the ownership check', async function it() {

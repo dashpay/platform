@@ -32,6 +32,8 @@ Confirm the new version with `dashmate --version`, then apply it as the user who
 dashmate update --apply
 ```
 
+When applying as root, use a root-owned Dashmate home. Set `DASHMATE_HOME_DIR` in the environment to use a custom location. Apply as root ignores the working directory's `.env` file.
+
 If the running helper is missing or uses a different release, Dashmate pulls the images, renders the service files, and waits for a DKG-safe window before restarting the node. The wait can take minutes and has no upper bound. Use tmux or screen for remote sessions and avoid wrapping the command in `timeout`. If you interrupt the restart and the node is down, run `dashmate start`.
 
 For a host with multiple configs, run the command once per config using `--config=<name>`. Stopped nodes stay stopped. Helpers built from local sources skip the restart. For a local network, follow [Local Network Updates](#local-network-updates).
