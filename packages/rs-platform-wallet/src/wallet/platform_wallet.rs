@@ -1709,7 +1709,11 @@ impl PlatformWallet {
         }
 
         match install.restore(&start.shielded).await {
-            Ok(()) => install.mark_hydrated(true).await,
+            Ok(corrections) => {
+                install.mark_hydrated(true).await;
+                drop(_shield_guard);
+                install.persist_restored_spends(corrections).await;
+            }
             Err(e) => {
                 install.mark_hydrated(false).await;
                 tracing::warn!(

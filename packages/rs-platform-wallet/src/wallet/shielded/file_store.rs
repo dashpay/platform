@@ -22,6 +22,7 @@ use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retention};
 use rusqlite::OptionalExtension;
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
@@ -31,6 +32,7 @@ use super::store::{
     SubwalletState,
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
+use crate::changeset::ShieldedSubwalletStartState;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -41,6 +43,54 @@ const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielde
 /// A private payment journal row: the entry's commitment, which keys it, and
 /// the record's bytes ([`PrivatePaymentRecord::to_bytes`]).
 type JournalRow = ([u8; 32], Vec<u8>);
+
+fn scan_ledger_digest(
+    fvk: &[u8; 96],
+    index: u64,
+    notes: &[ShieldedNote],
+    outgoing: &[ShieldedOutgoingNote],
+) -> [u8; 32] {
+    let receipts: BTreeSet<_> = notes
+        .iter()
+        .filter(|note| note.position < index)
+        .map(|note| (note.position, note.cmx, note.nullifier))
+        .collect();
+    let mut digest = Sha256::new();
+    digest.update(fvk);
+    digest.update((receipts.len() as u64).to_le_bytes());
+    for (position, cmx, nullifier) in receipts {
+        digest.update(position.to_le_bytes());
+        digest.update(cmx);
+        digest.update(nullifier);
+    }
+    let outgoing: BTreeSet<_> = outgoing.iter().map(|note| note.cmx).collect();
+    for cmx in outgoing {
+        digest.update(cmx);
+    }
+    digest.finalize().into()
+}
+
+fn spent_nullifiers_below(notes: &[ShieldedNote], index: u64) -> impl Iterator<Item = &[u8; 32]> {
+    notes
+        .iter()
+        .filter(move |note| note.position < index && note.is_spent)
+        .map(|note| &note.nullifier)
+}
+
+fn read_rebuild_scan(
+    conn: &rusqlite::Connection,
+    id: SubwalletId,
+) -> Result<Option<(u64, [u8; 32])>, FileShieldedStoreError> {
+    conn.query_row(
+        "SELECT end_index, digest FROM shielded_scan_coverage
+         WHERE wallet_id = ?1 AND account_index = ?2 AND typeof(end_index) = 'integer'
+         AND end_index BETWEEN 0 AND ?3 AND typeof(digest) = 'blob' AND length(digest) = 32",
+        rusqlite::params![id.wallet_id, id.account_index, u32::MAX],
+        |row| Ok((u64::from(row.get::<_, u32>(0)?), row.get(1)?)),
+    )
+    .optional()
+    .map_err(|e| FileShieldedStoreError::Storage(format!("read scan coverage: {e}")))
+}
 
 /// Error type for [`FileBackedShieldedStore`].
 #[derive(Debug)]
@@ -121,6 +171,18 @@ impl SignalledSubwallets {
             signal: Arc::new(watch::Sender::new(0)),
         }
     }
+
+    fn load_spends(&mut self, conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        let mut stmt = conn
+            .prepare("SELECT wallet_id, account_index, nullifier FROM shielded_spent_nullifiers")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = SubwalletId::new(row.get(0)?, row.get(1)?);
+            let state = self.map.entry(id).or_default();
+            state.recorded_spends.insert(row.get(2)?);
+        }
+        Ok(())
+    }
 }
 
 impl Deref for SignalledSubwallets {
@@ -164,6 +226,8 @@ pub struct FileBackedShieldedStore {
     ///
     /// [`reset_commitment_tree`]: ShieldedStore::reset_commitment_tree
     max_checkpoints: usize,
+    /// A reset invalidated host cursors until their ledgers can be checked.
+    tree_was_reset: bool,
     /// Per-subwallet notes + sync state, keyed by `(wallet_id,
     /// account_index)`. Lazily populated on first use of an id. Every
     /// mutable access raises the balance change signal
@@ -535,6 +599,36 @@ impl FileBackedShieldedStore {
         })
     }
 
+    pub(super) fn has_recorded_spend(&self, id: SubwalletId, nullifier: &[u8; 32]) -> bool {
+        self.subwallets
+            .get(&id)
+            .is_some_and(|s| s.recorded_spends.contains(nullifier))
+    }
+
+    /// Return the completed cursor whose receipt digest matches the host snapshot.
+    pub(super) fn verified_restore_index(
+        &self,
+        id: SubwalletId,
+        fvk: &[u8; 96],
+        snapshot: &ShieldedSubwalletStartState,
+    ) -> Result<Option<u64>, FileShieldedStoreError> {
+        if !self.tree_was_reset {
+            return Ok(Some(snapshot.last_synced_index));
+        }
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("scan coverage mutex: {e}")))?;
+        let Some((index, digest)) = read_rebuild_scan(&conn, id)? else {
+            return Ok(None);
+        };
+        if index > snapshot.last_synced_index {
+            return Ok(None);
+        }
+        let host_digest = scan_ledger_digest(fvk, index, &snapshot.notes, &snapshot.outgoing_notes);
+        Ok((digest == host_digest).then_some(index))
+    }
+
     /// Add restore provenance without downgrading a live scan or rewinding it.
     /// A positive legacy watermark also proves a prior scan even when an older
     /// Rust persister did not supply the new row-presence metadata.
@@ -554,6 +648,20 @@ impl FileBackedShieldedStore {
             && (has_notes || has_sync_state || index > 0)
         {
             state.balance_source = ShieldedBalanceSource::Restored;
+        }
+    }
+
+    /// Rewind all scan cursors without discarding receipts or spend guards.
+    /// The tree reset invalidates coverage; retained notes count as restored.
+    pub(super) fn rewind_scan_watermarks(&mut self) {
+        for state in self.subwallets.values_mut() {
+            state.last_synced_index = 0;
+            state.last_scanned_index = None;
+            state.balance_source = if state.notes.is_empty() {
+                ShieldedBalanceSource::NoHistory
+            } else {
+                ShieldedBalanceSource::Restored
+            };
         }
     }
 
@@ -619,6 +727,19 @@ impl FileBackedShieldedStore {
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("create pending_spends table: {e}"))
+            })?;
+        // The bound shares the tree's database/WAL: committing it before an
+        // append prevents a restart from pairing new leaves with an old bound.
+        pending_conn
+            .execute(
+                "CREATE TABLE IF NOT EXISTS shielded_tree_sync_height (
+                id INTEGER PRIMARY KEY CHECK (id = 0),
+                height INTEGER NOT NULL CHECK (height >= 0)
+            )",
+                [],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("create tree sync height: {e}"))
             })?;
         // Additive, idempotent migration: old guards remain active.
         let columns = {
@@ -702,14 +823,34 @@ impl FileBackedShieldedStore {
         // The largest commitment tree the store has held, raised at every open
         // and before every reset: never purged.
         pending_conn
-            .execute(
+            .execute_batch(
                 "CREATE TABLE IF NOT EXISTS shielded_store_meta (
                     key   TEXT    NOT NULL PRIMARY KEY,
                     value INTEGER NOT NULL
-                )",
-                [],
+                );
+                DROP TABLE IF EXISTS shielded_rebuild_scan;
+                CREATE TABLE IF NOT EXISTS shielded_spent_nullifiers (
+                    wallet_id     BLOB    NOT NULL,
+                    account_index INTEGER NOT NULL,
+                    nullifier     BLOB    NOT NULL CHECK(length(nullifier) = 32),
+                    PRIMARY KEY (wallet_id, account_index, nullifier)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS shielded_scan_coverage (
+                    wallet_id     BLOB    NOT NULL,
+                    account_index INTEGER NOT NULL,
+                    end_index     INTEGER NOT NULL,
+                    digest        BLOB    NOT NULL CHECK(length(digest) = 32),
+                    PRIMARY KEY (wallet_id, account_index)
+                );",
             )
             .map_err(|e| FileShieldedStoreError::Storage(format!("create store meta: {e}")))?;
+        let tree_was_reset = pending_conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = 'tree_scan_reset')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read tree reset marker: {e}")))?;
         super::token_pool::create_tables(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create token pool tables: {e}"))
         })?;
@@ -718,11 +859,18 @@ impl FileBackedShieldedStore {
         tip_recipients::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
         })?;
+        let mut subwallets = SignalledSubwallets::new();
+        if tree_was_reset {
+            subwallets.load_spends(&pending_conn).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("load recorded spends: {e}"))
+            })?;
+        }
         let mut store = Self {
             tree: Mutex::new(tree),
             path,
             max_checkpoints,
-            subwallets: SignalledSubwallets::new(),
+            tree_was_reset,
+            subwallets,
             pending_conn: Mutex::new(pending_conn),
             private_contact_payments: BTreeMap::new(),
             unloaded_private_contact_payments: BTreeSet::new(),
@@ -1914,12 +2062,94 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(size)
     }
 
+    fn tree_sync_height(&self) -> Result<Option<u64>, Self::Error> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("tree sync height mutex: {e}")))?;
+        let height: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(height) FROM shielded_tree_sync_height",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read tree sync height: {e}")))?;
+        height
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("invalid tree sync height: {e}")))
+    }
+
+    fn set_tree_sync_height(&mut self, height: u64) -> Result<(), Self::Error> {
+        let height = i64::try_from(height).map_err(|e| {
+            FileShieldedStoreError::Storage(format!(
+                "tree sync height exceeds SQLite integer range: {e}"
+            ))
+        })?;
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("tree sync height mutex: {e}")))?;
+        conn.execute(
+            "INSERT INTO shielded_tree_sync_height (id, height) VALUES (0, ?1)
+             ON CONFLICT(id) DO UPDATE SET height = MAX(height, excluded.height)",
+            [height],
+        )
+        .map_err(|e| FileShieldedStoreError::Storage(format!("write tree sync height: {e}")))?;
+        Ok(())
+    }
+
     fn last_synced_note_index(&self, id: SubwalletId) -> Result<u64, Self::Error> {
         Ok(self
             .subwallets
             .get(&id)
             .map(|sw| sw.last_synced_index)
             .unwrap_or(0))
+    }
+
+    fn record_rebuild_scan(
+        &mut self,
+        id: SubwalletId,
+        index: u64,
+        fvk: &[u8; 96],
+    ) -> Result<(), Self::Error> {
+        if !self.tree_was_reset {
+            return Ok(());
+        }
+        let Some(state) = self.subwallets.get_mut(&id) else {
+            return Ok(());
+        };
+        let digest = scan_ledger_digest(fvk, index, &state.notes, &state.outgoing_notes);
+        let index = u32::try_from(index).map_err(|e| {
+            FileShieldedStoreError::Storage(format!("scan coverage exceeds checkpoint range: {e}"))
+        })?;
+        let mut conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("scan coverage mutex: {e}")))?;
+        let spent: Vec<_> = spent_nullifiers_below(&state.notes, u64::from(index))
+            .filter(|nf| !state.recorded_spends.contains(*nf))
+            .copied()
+            .collect();
+        let sql_error = |e| FileShieldedStoreError::Storage(format!("write scan coverage: {e}"));
+        let tx = conn.transaction().map_err(sql_error)?;
+        {
+            let sql = "INSERT OR IGNORE INTO shielded_spent_nullifiers VALUES (?1, ?2, ?3)";
+            let mut insert = tx.prepare_cached(sql).map_err(sql_error)?;
+            for nf in &spent {
+                insert
+                    .execute(rusqlite::params![id.wallet_id, id.account_index, nf])
+                    .map_err(sql_error)?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO shielded_scan_coverage VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![id.wallet_id, id.account_index, index, digest],
+        )
+        .map_err(sql_error)?;
+        tx.commit().map_err(sql_error)?;
+        state.recorded_spends.extend(spent);
+        Ok(())
     }
 
     fn set_last_synced_note_index(
@@ -1942,9 +2172,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         // wallet_id — SQL before memory, so an Err return means neither
         // store was touched (fail-atomic) rather than a memory purge
         // the caller can't distinguish from a no-op.
-        // The wallet's saved spends and the recipients it confirmed for its
-        // tips go in one transaction: a failure leaves both, never the
-        // recipients of a wallet whose spend records are gone.
+        // Delete the wallet's durable spend data and tip recipients together.
         {
             let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
             let tx = conn
@@ -1957,17 +2185,28 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending spends for wallet: {e}"))
             })?;
+            tx.execute(
+                "DELETE FROM shielded_spent_nullifiers WHERE wallet_id = ?1",
+                [wallet_id.as_slice()],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge wallet spend evidence: {e}"))
+            })?;
+            tx.execute(
+                "DELETE FROM shielded_scan_coverage WHERE wallet_id = ?1",
+                [wallet_id.as_slice()],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge wallet scan coverage: {e}"))
+            })?;
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
             })?;
+            super::token_pool::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge token pools for wallet: {e}"))
+            })?;
             tx.commit().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("commit wallet purge: {e}"))
-            })?;
-        }
-        {
-            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_wallet(&mut conn, wallet_id).map_err(|e| {
-                FileShieldedStoreError::Storage(format!("purge token pools for wallet: {e}"))
             })?;
         }
         // Per-subwallet note / watermark / checkpoint state is
@@ -1989,8 +2228,11 @@ impl ShieldedStore for FileBackedShieldedStore {
         // debit remains executable after its recipient account is re-bound, so
         // retain those rows and their minimal in-memory state.
         {
-            let conn = self.pending_conn.lock().expect("pending_conn mutex");
-            conn.execute(
+            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
+            let tx = conn.transaction().map_err(|e| {
+                FileShieldedStoreError::Storage(format!("begin account purge: {e}"))
+            })?;
+            tx.execute(
                 "DELETE FROM shielded_pending_spends \
                  WHERE wallet_id = ?1 AND account_index = ?2 \
                    AND length(nullifiers) > 0",
@@ -1999,11 +2241,25 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending spends for subwallet: {e}"))
             })?;
-        }
-        {
-            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_subwallet(&mut conn, id).map_err(|e| {
+            tx.execute(
+                "DELETE FROM shielded_spent_nullifiers WHERE wallet_id = ?1 AND account_index = ?2",
+                rusqlite::params![id.wallet_id.as_slice(), id.account_index],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge account spend evidence: {e}"))
+            })?;
+            tx.execute(
+                "DELETE FROM shielded_scan_coverage WHERE wallet_id = ?1 AND account_index = ?2",
+                rusqlite::params![id.wallet_id.as_slice(), id.account_index],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge account scan coverage: {e}"))
+            })?;
+            super::token_pool::purge_subwallet(&tx, id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge token pools for subwallet: {e}"))
+            })?;
+            tx.commit().map_err(|e| {
+                FileShieldedStoreError::Storage(format!("commit account purge: {e}"))
             })?;
         }
         let identity_redrives = self
@@ -2027,17 +2283,22 @@ impl ShieldedStore for FileBackedShieldedStore {
         // purge; SQL first for the same fail-atomic reason as
         // `purge_wallet`.
         {
-            let conn = self.pending_conn.lock().expect("pending_conn mutex");
-            conn.execute("DELETE FROM shielded_pending_spends", [])
-                .map_err(|e| {
-                    FileShieldedStoreError::Storage(format!("purge all pending spends: {e}"))
-                })?;
-        }
-        {
             let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_all(&mut conn).map_err(|e| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| FileShieldedStoreError::Storage(format!("begin full purge: {e}")))?;
+            tx.execute_batch(
+                "DELETE FROM shielded_pending_spends; DELETE FROM shielded_scan_coverage;
+                 DELETE FROM shielded_spent_nullifiers;",
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge all spend records: {e}"))
+            })?;
+            super::token_pool::purge_all(&tx).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge all token pools: {e}"))
             })?;
+            tx.commit()
+                .map_err(|e| FileShieldedStoreError::Storage(format!("commit full purge: {e}")))?;
         }
         self.subwallets.clear();
         self.private_contact_payments.clear();
@@ -2060,60 +2321,116 @@ impl ShieldedStore for FileBackedShieldedStore {
         // The `ClientPersistentCommitmentTree` wrapper owns its
         // `Connection` and exposes no public truncate (only the inner
         // `SqliteShardStore` has `truncate_shards`). A full reset
-        // therefore (1) wipes the four `commitment_tree_*` tables on a
-        // fresh connection, then (2) rebuilds the wrapper over the now
-        // empty DB so the in-memory shardtree frontier/cap reflect the
-        // empty state. Reopening — rather than mutating the live tree —
-        // is what guarantees `tree_size()` reads back 0: the wrapper
-        // caches frontier nodes that a bare `DELETE` wouldn't clear.
+        // therefore wipes the tree tables on a fresh connection and
+        // rebuilds the wrapper over the now empty DB, so the in-memory
+        // shardtree frontier/cap reflect the empty state. Reopening —
+        // rather than mutating the live tree — is what guarantees
+        // `tree_size()` reads back 0: the wrapper caches frontier nodes
+        // that a bare `DELETE` wouldn't clear.
+        //
+        // The reset is atomic: the deletes and the replacement wrapper are
+        // staged in ONE transaction and the live wrapper is swapped only
+        // after it commits. Any failure before that rolls back, leaving the
+        // disk and the live tree exactly as they were — a half-emptied tree
+        // under a stale frontier would let the next sync append onto
+        // leaves the disk no longer holds. The replacement opens on the
+        // staging connection (shared mode) so it reads the uncommitted
+        // empty state; this function drops its own handle before
+        // returning, so the wrapper is that connection's only user.
         let mut tree = self
             .tree
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
-
-        {
-            let conn = Self::open_tuned_connection(&self.path)?;
-            // `commitment_tree_cap` is included alongside the three
-            // shard/checkpoint tables: it caches upper-level tree nodes,
-            // so leaving it populated while the shards are empty would
-            // reopen into an inconsistent (non-empty) tree state.
-            conn.execute_batch(
-                "DELETE FROM commitment_tree_checkpoint_marks_removed;
-                 DELETE FROM commitment_tree_checkpoints;
-                 DELETE FROM commitment_tree_shards;
-                 DELETE FROM commitment_tree_cap;",
-            )
-            .map_err(|e| {
-                FileShieldedStoreError::Storage(format!("reset commitment tree tables: {e}"))
-            })?;
-
-            // Durably flush the DELETEs into the main database file with a
-            // TRUNCATE checkpoint before this connection is dropped.
-            //
-            // Without this, Clear is a no-op across a hard kill. The store
-            // runs `synchronous=NORMAL` in WAL mode (see `open_tuned_connection`),
-            // so a committed transaction lands in the `-wal` file but is NOT
-            // fsync'd until a checkpoint. Two other connections (`tree` and
-            // `pending_conn`) stay open on the same file, so SQLite's
-            // last-connection-close auto-checkpoint never fires when this
-            // transient connection drops — the emptied tables live only in the
-            // WAL. On Android the "Clear" button is routinely followed by a
-            // force-stop (non-graceful SIGKILL, no checkpoint), so the WAL
-            // frames are discarded and the next launch reopens the OLD full
-            // tree (the 771/771 "Clear did nothing" symptom). A TRUNCATE
-            // checkpoint rewrites the main db and resets the WAL, making the
-            // emptied state durable regardless of how the process later dies.
-            // The prior graceful `drop(store)` in the unit test masked this —
-            // a clean close checkpoints, a SIGKILL does not.
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        let conn = Arc::new(Mutex::new(Self::open_tuned_connection(&self.path)?));
+        // Locks only per statement: the wrapper takes the same mutex.
+        let run = |sql: &str, what: &str| -> Result<(), FileShieldedStoreError> {
+            conn.lock()
                 .map_err(|e| {
-                    FileShieldedStoreError::Storage(format!("checkpoint after tree reset: {e}"))
-                })?;
-        }
+                    FileShieldedStoreError::Storage(format!("reset connection poisoned: {e}"))
+                })?
+                .execute_batch(sql)
+                .map_err(|e| FileShieldedStoreError::Storage(format!("{what}: {e}")))
+        };
 
-        let conn = Self::open_tuned_connection(&self.path)?;
-        *tree = ClientPersistentCommitmentTree::open(conn, self.max_checkpoints)
-            .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))?;
+        run("BEGIN IMMEDIATE;", "begin commitment tree reset")?;
+        // `commitment_tree_cap` is included alongside the three
+        // shard/checkpoint tables: it caches upper-level tree nodes,
+        // so leaving it populated while the shards are empty would
+        // reopen into an inconsistent (non-empty) tree state.
+        let staged = run(
+            "DELETE FROM commitment_tree_checkpoint_marks_removed;
+             DELETE FROM commitment_tree_checkpoints;
+             DELETE FROM commitment_tree_shards;
+             DELETE FROM commitment_tree_cap;
+             DELETE FROM shielded_tree_sync_height;
+             DELETE FROM shielded_scan_coverage;
+             INSERT OR IGNORE INTO shielded_store_meta (key, value) VALUES ('tree_scan_reset', 1);",
+            "reset commitment tree tables",
+        )
+        .and_then(|()| {
+            ClientPersistentCommitmentTree::open_on_shared_connection(
+                Arc::clone(&conn),
+                self.max_checkpoints,
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))
+        })
+        .and_then(|replacement| {
+            run("COMMIT;", "commit commitment tree reset")?;
+            Ok(replacement)
+        });
+        let replacement = match staged {
+            Ok(replacement) => replacement,
+            Err(e) => {
+                // A failed COMMIT may already have rolled back on its own.
+                if let Err(rollback) = run("ROLLBACK;", "roll back commitment tree reset") {
+                    tracing::debug!(error = %rollback, "commitment tree reset rollback");
+                }
+                return Err(e);
+            }
+        };
+        *tree = replacement;
+        self.tree_was_reset = true;
+
+        // Durably flush the DELETEs into the main database file with a
+        // TRUNCATE checkpoint. This runs after COMMIT, outside the atomic
+        // reset: a failed or busy checkpoint leaves the reset committed and
+        // the live tree consistent with it, so the caller sees an error for a
+        // reset that took effect. Only durability against a power loss or OS
+        // crash is at stake, and a retry just resets again.
+        //
+        // The store runs `synchronous=NORMAL` in WAL mode (see
+        // `open_tuned_connection`), so a committed transaction lands in the
+        // `-wal` file but is NOT fsync'd until a checkpoint. Other connections
+        // (`pending_conn`) stay open on the same file, so SQLite's
+        // last-connection-close auto-checkpoint never fires — the emptied
+        // tables live only in the WAL. A process kill keeps those frames,
+        // because the OS still holds them and the next open recovers them; a
+        // power loss or OS crash can lose them and bring back the OLD full
+        // tree. A completed TRUNCATE checkpoint rewrites and syncs the main db
+        // and resets the WAL, closing that window. SQLite reports one blocked
+        // by another connection as a `busy=1` row, not as an error, so that
+        // row must be read; `execute_batch` would discard it.
+        //
+        // This checkpoint was added for a "Clear did nothing" report (tree
+        // frozen at 771/771 after a Clear and an Android force-stop). A kill
+        // alone does not lose committed frames, so that report's cause is not
+        // established here.
+        let busy: i64 = conn
+            .lock()
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("reset connection poisoned: {e}"))
+            })?
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| row.get(0))
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("checkpoint after tree reset: {e}"))
+            })?;
+        if busy != 0 {
+            return Err(FileShieldedStoreError::Storage(
+                "checkpoint after tree reset was busy: the reset is committed but may not \
+                 survive a power loss or OS crash; retry to reset again"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -2130,6 +2447,163 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("shielded_tree_test_{tag}_{nanos}.sqlite"))
+    }
+
+    #[test]
+    fn should_delete_only_the_purged_wallet_and_accounts_rebuild_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let wallet = [7; 32];
+        let other = [8; 32];
+        {
+            let conn = store.pending_conn.lock().unwrap();
+            for (wallet, account) in [(wallet, 0), (wallet, 1), (other, 0)] {
+                conn.execute(
+                    "INSERT INTO shielded_scan_coverage VALUES (?1, ?2, 1, ?3)",
+                    rusqlite::params![wallet.as_slice(), account, [3u8; 32].as_slice()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO shielded_spent_nullifiers VALUES (?1, ?2, zeroblob(32))",
+                    rusqlite::params![wallet.as_slice(), account],
+                )
+                .unwrap();
+            }
+        }
+        let rows = |store: &FileBackedShieldedStore| -> Vec<(Vec<u8>, u32)> {
+            let conn = store.pending_conn.lock().unwrap();
+            let mut query = conn
+                .prepare("SELECT wallet_id, account_index FROM shielded_scan_coverage
+                          UNION ALL SELECT wallet_id, account_index FROM shielded_spent_nullifiers ORDER BY 1, 2")
+                .unwrap();
+            query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        store.purge_subwallet(SubwalletId::new(wallet, 0)).unwrap();
+        let after_account = rows(&store);
+        store.purge_wallet(wallet).unwrap();
+        drop(store);
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert_eq!(
+            after_account,
+            vec![
+                (wallet.to_vec(), 1),
+                (wallet.to_vec(), 1),
+                (other.to_vec(), 0),
+                (other.to_vec(), 0)
+            ]
+        );
+        assert_eq!(rows(&store), vec![(other.to_vec(), 0); 2]);
+        store.purge_all_subwallets().unwrap();
+        assert!(rows(&store).is_empty());
+    }
+
+    #[test]
+    fn should_commit_recorded_spends_and_coverage_together_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let id = SubwalletId::new([7; 32], 0);
+        let fvk = [1; 96];
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [2; 32],
+            nullifier: [3; 32],
+            block_height: 1,
+            value: 100,
+            is_spent: true,
+            note_data: vec![],
+        };
+        store.reset_commitment_tree().unwrap();
+        store.save_note(id, &note).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_coverage BEFORE INSERT ON shielded_scan_coverage
+                            BEGIN SELECT RAISE(ABORT, 'injected coverage failure'); END;",
+        )
+        .unwrap();
+        let error = store.record_rebuild_scan(id, 1, &fvk).unwrap_err();
+        assert!(
+            error.to_string().contains("injected coverage failure"),
+            "{error}"
+        );
+        assert!(!store.has_recorded_spend(id, &note.nullifier));
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM shielded_spent_nullifiers",
+                [],
+                |row| row.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert!(read_rebuild_scan(&conn, id).unwrap().is_none());
+
+        conn.execute_batch("DROP TRIGGER reject_coverage").unwrap();
+        store.record_rebuild_scan(id, 1, &fvk).unwrap();
+        // Shorter coverage can replace the cursor without forgetting a spend.
+        store.record_rebuild_scan(id, 0, &fvk).unwrap();
+        drop(store);
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.has_recorded_spend(id, &note.nullifier));
+        assert_eq!(
+            read_rebuild_scan(&conn, id).unwrap(),
+            Some((0, scan_ledger_digest(&fvk, 0, &[], &[])))
+        );
+    }
+
+    #[test]
+    fn should_keep_recorded_spends_when_token_pool_purge_fails() {
+        let purges: [fn(&mut FileBackedShieldedStore, SubwalletId) -> _; 3] = [
+            |store, _| store.purge_all_subwallets(),
+            |store, id| store.purge_wallet(id.wallet_id),
+            FileBackedShieldedStore::purge_subwallet,
+        ];
+        let mut missing_evidence = Vec::new();
+        for (scope, purge) in ["all", "wallet", "account"].into_iter().zip(purges) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tree.sqlite");
+            let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            let id = SubwalletId::new([7; 32], 0);
+            let spent = [8; 32];
+            store.reset_commitment_tree().unwrap();
+            {
+                let conn = store.pending_conn.lock().unwrap();
+                conn.execute(
+                    "INSERT INTO shielded_spent_nullifiers VALUES (?1, ?2, ?3)",
+                    rusqlite::params![id.wallet_id.as_slice(), id.account_index, spent],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO shielded_token_pool_watermarks VALUES (?1, ?2, zeroblob(32), 1)",
+                    rusqlite::params![id.wallet_id.as_slice(), id.account_index],
+                )
+                .unwrap();
+                conn.execute_batch(
+                    "CREATE TRIGGER reject_token_pool_delete
+                     BEFORE DELETE ON shielded_token_pool_watermarks
+                     BEGIN SELECT RAISE(ABORT, 'injected token pool purge failure'); END;",
+                )
+                .unwrap();
+            }
+            let error = purge(&mut store, id).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("injected token pool purge failure"));
+            drop(store);
+            let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            if !reopened.has_recorded_spend(id, &spent) {
+                missing_evidence.push(scope);
+            }
+        }
+        assert!(
+            missing_evidence.is_empty(),
+            "recorded spend lost after {missing_evidence:?} purge"
+        );
     }
 
     /// A [`PendingRedrive`] survives a store reopen — record, attempt
@@ -3393,27 +3867,56 @@ mod tests {
         );
     }
 
-    /// Durability regression guard for the "Clear did nothing after a
-    /// force-stop" bug: `reset_commitment_tree` must land the emptied
-    /// tables in the MAIN database file, not merely in the `-wal` file of
-    /// the store's own connections.
+    /// SQLite reports a checkpoint blocked by a reader as a `busy=1` row, not
+    /// as an error, so a reset must read that row: otherwise it reports success
+    /// with the emptied state still only in the WAL. Waits out the store's
+    /// 5 s busy timeout.
+    #[test]
+    fn reset_commitment_tree_reports_a_busy_checkpoint_and_stays_applied() {
+        let path = temp_tree_path("reset_busy_checkpoint");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+        store.append_commitment(&[1u8; 32], false).expect("append");
+        store.checkpoint_tree(1).expect("checkpoint");
+
+        let reader = rusqlite::Connection::open(&path).expect("reader");
+        reader.execute_batch("BEGIN;").expect("begin read");
+        let _: i64 = reader
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+            .expect("hold a read snapshot");
+
+        let result = store.reset_commitment_tree();
+
+        assert!(
+            matches!(&result, Err(FileShieldedStoreError::Storage(reason)) if reason.contains("busy")),
+            "{result:?}"
+        );
+        assert_eq!(store.tree_size().expect("tree size"), 0, "COMMIT stands");
+
+        reader.execute_batch("COMMIT;").expect("end read");
+        store
+            .reset_commitment_tree()
+            .expect("the retry resets again");
+        drop(store);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Durability regression guard: `reset_commitment_tree` must land the
+    /// emptied tables in the MAIN database file, not merely in the `-wal` file
+    /// of the store's own connections.
     ///
     /// The store runs `synchronous=NORMAL` in WAL mode and keeps multiple
     /// connections open, so SQLite's last-connection-close auto-checkpoint
     /// never fires on the transient reset connection — without an explicit
-    /// checkpoint the DELETEs live only in the WAL. On Android the Clear
-    /// button is routinely followed by a force-stop (SIGKILL, no graceful
-    /// close, no checkpoint), which discards those WAL frames and reopens
-    /// the OLD full tree (the 771/771 symptom).
+    /// checkpoint the DELETEs live only in the WAL, which a power loss or OS
+    /// crash can lose. A process kill alone keeps them.
     ///
-    /// This test proves the fix WITHOUT dropping the store (a graceful drop
-    /// would checkpoint and mask the bug — exactly what the prior test's
-    /// `drop(store)` did): it opens an INDEPENDENT read-only connection that
-    /// deliberately does NOT attach the `-wal` (`?immutable=1`), so it can
-    /// only see rows already written to the main db file. If the reset left
-    /// the shard rows in the WAL, this connection would still see the old
-    /// leaves; seeing zero proves the checkpoint flushed them to the main db,
-    /// where they survive any later process death.
+    /// This test proves the checkpoint WITHOUT dropping the store (a graceful
+    /// drop would checkpoint and mask a missing one): it opens an INDEPENDENT
+    /// read-only connection that deliberately does NOT attach the `-wal`
+    /// (`?immutable=1`), so it can only see rows already written to the main db
+    /// file. If the reset left the shard rows in the WAL, this connection would
+    /// still see the old leaves; seeing zero proves the checkpoint flushed them
+    /// to the main db.
     #[test]
     fn reset_commitment_tree_flushes_to_main_db_file_not_just_wal() {
         let path = temp_tree_path("reset_durable");
@@ -3431,7 +3934,7 @@ mod tests {
         assert_eq!(store.tree_size().unwrap(), N);
 
         // Reset. The store's connections stay open (mirroring a live
-        // process that hasn't been force-stopped yet).
+        // process).
         store.reset_commitment_tree().unwrap();
         assert_eq!(store.tree_size().unwrap(), 0);
 
@@ -3457,7 +3960,7 @@ mod tests {
             shard_rows, 0,
             "reset must checkpoint the emptied tables into the MAIN db file; \
              a non-zero count means the DELETEs sit only in the WAL and a \
-             force-stop before checkpoint would resurrect the old tree"
+             power loss or OS crash before a checkpoint could resurrect the old tree"
         );
     }
 

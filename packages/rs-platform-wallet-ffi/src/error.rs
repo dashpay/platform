@@ -715,6 +715,14 @@ pub enum PlatformWalletFFIResultCode {
     /// sent, so check the invitation's identity before claiming again.
     ErrorAssetLockNotChainLocked = 66,
 
+    /// Maps `PlatformWalletError::ShieldedTreeInconsistent`: the local shielded
+    /// commitment tree holds more leaves than a sufficiently fresh sync proves.
+    /// Resyncing cannot repair it; call
+    /// `platform_wallet_manager_shielded_rebuild_tree`, which keeps notes and
+    /// spent status. Register `on_shielded_sync_outcomes_fn` in
+    /// `EventHandlerCallbacksExtension` to receive this code per wallet.
+    ErrorShieldedTreeInconsistent = 67,
+
     /// Maps `PlatformWalletError::PrivateContactRequestNeedsPrivateReply`:
     /// the contact requests with that identity came or went privately
     /// (protocol version 15), so a public `contactRequest` to it, in reply or
@@ -885,16 +893,10 @@ pub enum PlatformWalletFFIResultCode {
     /// branches hold 77 to 82 (see `ERROR_CODE_REGISTRY.md`).
     ErrorBalanceHistoryInconsistentHeights = 83,
 
-    /// Maps `PlatformWalletError::ShieldedOperationInProgress`: a shielded
-    /// Clear was refused because a shielded operation (a bind, an account
-    /// being added, a token pool transfer or unshield, a DashPay profile
-    /// write, a tip address preparation or a shielded tip being sent, or
-    /// another Clear) is in flight.
-    /// Clear does not wait for it: it returned at once and changed nothing,
-    /// so the sync loop keeps running and the host must not wipe its own
-    /// rows. Retryable once the operation has finished. Returned by
-    /// `platform_wallet_manager_shielded_clear`. Not the reverse case, an
-    /// operation refused because a Clear holds the wallet.
+    /// Maps `PlatformWalletError::ShieldedOperationInProgress`. Clear or a
+    /// commitment-tree rebuild was refused because a shielded operation
+    /// holds the wallet. Keep the host rows and retry the same call once
+    /// the active operation finishes.
     ErrorShieldedOperationInProgress = 84,
 
     /// Maps `PlatformWalletError::ShieldedTipPending`: a shielded tip was
@@ -1521,6 +1523,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::ShieldedNoRecordedAnchor(..) => {
                 PlatformWalletFFIResultCode::ErrorShieldedNoRecordedAnchor
+            }
+            PlatformWalletError::ShieldedTreeInconsistent { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent
             }
             // Raised before the proof and the broadcast: nothing was sent, so
             // it keeps a retryable code instead of the catch-all a host must
@@ -3174,6 +3179,25 @@ mod tests {
         assert_eq!(
             retry.code,
             PlatformWalletFFIResultCode::ErrorShutdownIncomplete
+        );
+    }
+
+    /// Hosts offer the tree rebuild by code alone, so the inconsistent-tree
+    /// verdict must keep its own pinned code rather than flatten.
+    #[test]
+    fn should_map_shielded_tree_inconsistent_to_pinned_code_67() {
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent as i32,
+            67
+        );
+        let result: PlatformWalletFFIResult = PlatformWalletError::ShieldedTreeInconsistent {
+            local_leaf_count: 3,
+            chain_leaf_count: 2,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent
         );
     }
 

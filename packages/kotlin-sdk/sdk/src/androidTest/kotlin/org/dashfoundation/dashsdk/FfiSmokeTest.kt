@@ -21,7 +21,9 @@ import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeLoader
+import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
 import org.dashfoundation.dashsdk.ffi.SdkNative
+import org.dashfoundation.dashsdk.ffi.ShieldedSyncTestHook
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
@@ -889,6 +891,18 @@ class FfiSmokeTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun shieldedSyncOutcomeBridgeDescriptorsResolve() {
+        var deliveredCount = 0
+        val bridge = object : NativeWalletEventBridge() {
+            override fun onShieldedSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
+                deliveredCount = walletCount
+            }
+        }
+        ShieldedSyncTestHook.deliverTreeInconsistency(bridge)
+        assertEquals(1, deliveredCount)
     }
 }
 

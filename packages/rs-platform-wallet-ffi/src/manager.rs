@@ -5,7 +5,7 @@ use crate::error::*;
 use crate::event_handler::{
     DpnsMarketplaceSyncCompletedFn, EventExtensionCallbacks, EventHandlerCallbacks,
     EventHandlerCallbacksExtension, FFIEventHandler, ShieldedBalanceChangedFn,
-    PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+    ShieldedSyncOutcomesFn, PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
 use crate::persistence::{
@@ -458,6 +458,7 @@ unsafe fn event_extension_callbacks(
             DpnsMarketplaceSyncCompletedFn
         ),
         shielded_balance_changed: slot!(on_shielded_balance_changed_fn, ShieldedBalanceChangedFn),
+        shielded_sync_outcomes: slot!(on_shielded_sync_outcomes_fn, ShieldedSyncOutcomesFn),
     }
 }
 
@@ -909,6 +910,7 @@ pub unsafe extern "C" fn platform_wallet_manager_get_wallet(
 /// handle. Shutdown waits are bounded except for SPV's waits for a
 /// concurrent start/stop and in-flight client queries. Always returns
 /// `Success` for a live handle.
+/// Before shutdown, destroy waits without a deadline on any in-flight shielded rebuild's lease.
 ///
 /// A non-clean shutdown — a worker that outlived its join budget — is
 /// logged, **not** surfaced as an error, because it is no longer a
@@ -923,6 +925,10 @@ pub unsafe extern "C" fn platform_wallet_manager_destroy(
     handle: Handle,
 ) -> PlatformWalletFFIResult {
     if let Some(manager) = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle) {
+        // Removal closes lease admission. Finish any admitted rebuild before
+        // teardown, without holding the registry or delaying other managers.
+        #[cfg(feature = "shielded")]
+        let _rebuilds = runtime().block_on(manager.rebuilds.write());
         // Before the teardown's SPV stop: an SPV start that is still
         // constructing its client checks this under the runtime's shutdown
         // lock and, finding its owner gone, stops that client instead of
@@ -1720,6 +1726,45 @@ mod tests {
         assert!(read_unknown.wallet_changeset_chain_lock_height.is_none());
         assert!(read_unknown.wallet_changeset_utxo_verdicts.is_none());
         assert!(read_unknown.wallet_dashpay_backfill.is_none());
+    }
+
+    /// A host built before the typed shielded slot declares a struct ending
+    /// after the DPNS slot: it keeps DPNS and the shielded slot is never read.
+    #[test]
+    fn a_dpns_era_event_extension_refuses_the_shielded_outcomes_slot() {
+        unsafe extern "C" fn dpns(
+            _: *mut c_void,
+            _: *const crate::event_handler::DpnsSyncWalletResultFFI,
+            _: usize,
+            _: u64,
+        ) {
+        }
+        unsafe extern "C" fn outcomes(
+            _: *mut c_void,
+            _: *const crate::shielded_types::ShieldedSyncWalletOutcomeFFI,
+            _: usize,
+            _: u64,
+        ) {
+        }
+        let full = EventHandlerCallbacksExtension {
+            on_dpns_marketplace_sync_completed_fn: Some(dpns),
+            on_shielded_sync_outcomes_fn: Some(outcomes),
+            ..Default::default()
+        };
+        let dpns_era = EventHandlerCallbacksExtension {
+            struct_size: std::mem::offset_of!(
+                EventHandlerCallbacksExtension,
+                on_shielded_sync_outcomes_fn
+            ),
+            ..full
+        };
+
+        let read = unsafe { event_extension_callbacks(&dpns_era) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_sync_outcomes.is_none());
+        let read = unsafe { event_extension_callbacks(&full) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_sync_outcomes.is_some());
     }
 
     /// A host whose `struct_size` stops right after the identity

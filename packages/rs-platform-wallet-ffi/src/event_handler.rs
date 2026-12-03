@@ -1,5 +1,7 @@
 //! FFI callback-based implementation of PlatformEventHandler.
 
+#[cfg(feature = "shielded")]
+use crate::error::PlatformWalletFFIResultCode;
 use crate::platform_address_sync::{
     PlatformAddressSyncMetricsFFI, PlatformAddressSyncWalletResultFFI,
 };
@@ -7,7 +9,9 @@ use crate::platform_address_sync::{
 use crate::shielded_types::{
     ShieldedBalanceAccountFFI, ShieldedBalanceSourceFFI, ShieldedLocalBalanceStatusFFI,
 };
-use crate::shielded_types::{ShieldedBalanceUpdateFFI, ShieldedSyncWalletResultFFI};
+use crate::shielded_types::{
+    ShieldedBalanceUpdateFFI, ShieldedSyncWalletOutcomeFFI, ShieldedSyncWalletResultFFI,
+};
 use platform_wallet::events::{EventHandler, PlatformEventHandler, WalletEvent};
 use platform_wallet::manager::dpns_sync::{DpnsSyncPassSummary, WalletDpnsSyncOutcome};
 #[cfg(feature = "shielded")]
@@ -16,6 +20,8 @@ use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShi
 use platform_wallet::wallet::shielded::{
     ShieldedBalanceSource, ShieldedBalanceUpdate, ShieldedLocalBalanceState,
 };
+#[cfg(feature = "shielded")]
+use platform_wallet::PlatformWalletError;
 use platform_wallet::{PlatformAddressSyncSummary, WalletSyncOutcome};
 use std::os::raw::{c_char, c_void};
 
@@ -59,6 +65,12 @@ pub type DpnsMarketplaceSyncCompletedFn = unsafe extern "C" fn(
 
 pub type ShieldedBalanceChangedFn =
     unsafe extern "C" fn(context: *mut c_void, update: *const ShieldedBalanceUpdateFFI);
+pub type ShieldedSyncOutcomesFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    results: *const ShieldedSyncWalletOutcomeFFI,
+    count: usize,
+    sync_unix_seconds: u64,
+);
 
 /// Size/version-tagged event extension. It shares the legacy event
 /// vtable's context and destructor; only callback pointers are copied.
@@ -103,6 +115,22 @@ pub struct EventHandlerCallbacksExtension {
     /// the slot existed keeps its earlier callbacks.
     pub on_shielded_balance_changed_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, update: *const ShieldedBalanceUpdateFFI)>,
+    /// Typed successor of `EventHandlerCallbacks::on_shielded_sync_completed_fn`:
+    /// each element adds the failure's result code. When set, Rust calls it
+    /// instead of the legacy slot. Fires only when the `shielded` feature is
+    /// enabled in the FFI.
+    ///
+    /// The results array and each `error_message` pointer are valid only
+    /// until this call returns. Copy any data you keep. This runs inside the
+    /// sync pass, so schedule a rebuild after returning to let the pass drain.
+    pub on_shielded_sync_outcomes_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            results: *const ShieldedSyncWalletOutcomeFFI,
+            count: usize,
+            sync_unix_seconds: u64,
+        ),
+    >,
 }
 
 impl Default for EventHandlerCallbacksExtension {
@@ -113,6 +141,7 @@ impl Default for EventHandlerCallbacksExtension {
             reserved: 0,
             on_dpns_marketplace_sync_completed_fn: None,
             on_shielded_balance_changed_fn: None,
+            on_shielded_sync_outcomes_fn: None,
         }
     }
 }
@@ -127,6 +156,11 @@ pub(crate) struct EventExtensionCallbacks {
     /// features; only a `shielded` build has a balance update to deliver.
     #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
     pub(crate) shielded_balance_changed: Option<ShieldedBalanceChangedFn>,
+    #[cfg_attr(
+        not(any(feature = "shielded", test)),
+        expect(dead_code, reason = "shielded sync events need the `shielded` feature")
+    )]
+    pub(crate) shielded_sync_outcomes: Option<ShieldedSyncOutcomesFn>,
 }
 
 /// C callback vtable for event handling.
@@ -435,40 +469,52 @@ impl PlatformEventHandler for FFIEventHandler {
 
     #[cfg(feature = "shielded")]
     fn on_shielded_sync_completed(&self, summary: &ShieldedSyncPassSummary) {
-        let Some(cb) = self.callbacks.on_shielded_sync_completed_fn else {
-            return;
-        };
-
-        if summary.wallet_results.is_empty() {
-            unsafe {
-                cb(
-                    self.callbacks.context,
-                    std::ptr::null(),
-                    0,
-                    summary.sync_unix_seconds,
-                );
-            }
+        let typed = self.extension.shielded_sync_outcomes;
+        let legacy = self.callbacks.on_shielded_sync_completed_fn;
+        if typed.is_none() && legacy.is_none() {
             return;
         }
 
         let mut owned_errors = Vec::new();
-        let mut results = Vec::with_capacity(summary.wallet_results.len());
+        let mut outcomes = Vec::with_capacity(summary.wallet_results.len());
         for (&wallet_id, outcome) in &summary.wallet_results {
             // Conversion can reject a wallet-wide sum even when each account
             // balance was valid. Report it through the existing error outcome
             // and retain its message for the entire callback invocation.
             let result = match outcome {
                 WalletShieldedOutcome::Ok(result) => {
-                    ShieldedSyncWalletResultFFI::ok(wallet_id, result).map_err(|e| e.to_string())
+                    ShieldedSyncWalletResultFFI::ok(wallet_id, result).map_err(|e| {
+                        (
+                            PlatformWalletFFIResultCode::ErrorWalletOperation,
+                            e.to_string(),
+                        )
+                    })
                 }
                 WalletShieldedOutcome::Skipped => {
                     Ok(ShieldedSyncWalletResultFFI::skipped(wallet_id))
                 }
-                WalletShieldedOutcome::Err(error) => Err(error.clone()),
+                WalletShieldedOutcome::Err(error) => Err((
+                    PlatformWalletFFIResultCode::ErrorWalletOperation,
+                    error.clone(),
+                )),
+                WalletShieldedOutcome::TreeInconsistent {
+                    local_leaf_count,
+                    chain_leaf_count,
+                } => Err((
+                    PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent,
+                    PlatformWalletError::ShieldedTreeInconsistent {
+                        local_leaf_count: *local_leaf_count,
+                        chain_leaf_count: *chain_leaf_count,
+                    }
+                    .to_string(),
+                )),
             };
-            match result {
-                Ok(result) => results.push(result),
-                Err(error) => {
+            outcomes.push(match result {
+                Ok(result) => ShieldedSyncWalletOutcomeFFI {
+                    result,
+                    error_code: PlatformWalletFFIResultCode::Success,
+                },
+                Err((error_code, error)) => {
                     let error_message = std::ffi::CString::new(error).ok();
                     let error_ptr = error_message
                         .as_ref()
@@ -476,18 +522,42 @@ impl PlatformEventHandler for FFIEventHandler {
                     if let Some(error_message) = error_message {
                         owned_errors.push(error_message);
                     }
-                    results.push(ShieldedSyncWalletResultFFI::err(wallet_id, error_ptr));
+                    ShieldedSyncWalletOutcomeFFI {
+                        result: ShieldedSyncWalletResultFFI::err(wallet_id, error_ptr),
+                        error_code,
+                    }
                 }
-            }
+            });
         }
 
-        unsafe {
-            cb(
-                self.callbacks.context,
-                results.as_ptr(),
-                results.len(),
-                summary.sync_unix_seconds,
-            );
+        // An empty pass is reported with a NULL array, never a dangling one.
+        fn array_ptr<T>(items: &[T]) -> *const T {
+            if items.is_empty() {
+                std::ptr::null()
+            } else {
+                items.as_ptr()
+            }
+        }
+        if let Some(cb) = typed {
+            unsafe {
+                cb(
+                    self.callbacks.context,
+                    array_ptr(&outcomes),
+                    outcomes.len(),
+                    summary.sync_unix_seconds,
+                );
+            }
+        } else if let Some(cb) = legacy {
+            let results: Vec<ShieldedSyncWalletResultFFI> =
+                outcomes.iter().map(|outcome| outcome.result).collect();
+            unsafe {
+                cb(
+                    self.callbacks.context,
+                    array_ptr(&results),
+                    results.len(),
+                    summary.sync_unix_seconds,
+                );
+            }
         }
     }
 
@@ -579,6 +649,43 @@ impl PlatformEventHandler for FFIEventHandler {
 mod release_tests {
     use super::*;
 
+    /// A host compiled against an older header indexes the legacy
+    /// completion array with the original element stride; every field it
+    /// reads must stay where that header put it.
+    #[test]
+    fn should_keep_the_legacy_shielded_result_layout() {
+        #[repr(C)]
+        struct PublishedShieldedSyncWalletResultFFI {
+            wallet_id: [u8; 32],
+            success: bool,
+            skipped: bool,
+            cooldown_skip: bool,
+            new_notes: u32,
+            total_scanned: u64,
+            newly_spent: u32,
+            balance: u64,
+            error_message: *const c_char,
+        }
+        type Published = PublishedShieldedSyncWalletResultFFI;
+        type Current = ShieldedSyncWalletResultFFI;
+        assert_eq!(
+            std::mem::size_of::<Current>(),
+            std::mem::size_of::<Published>()
+        );
+        assert_eq!(
+            std::mem::align_of::<Current>(),
+            std::mem::align_of::<Published>()
+        );
+        assert_eq!(
+            std::mem::offset_of!(Current, balance),
+            std::mem::offset_of!(Published, balance)
+        );
+        assert_eq!(
+            std::mem::offset_of!(Current, error_message),
+            std::mem::offset_of!(Published, error_message)
+        );
+    }
+
     #[cfg(feature = "shielded")]
     #[test]
     fn should_report_wallet_balance_overflow_through_the_sync_callback() {
@@ -660,6 +767,109 @@ mod release_tests {
         assert_eq!(
             received[2],
             ([3; 32], false, 0, Some("other wallet failed".to_string()))
+        );
+    }
+
+    /// Background sync is the path hosts actually run, so an inconsistent
+    /// tree must reach them as a result code, not only as message text.
+    /// A host registering both slots gets each pass once, typed.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_report_typed_error_codes_through_the_shielded_sync_callback() {
+        use platform_wallet::wallet::shielded::ShieldedSyncSummary;
+        use std::collections::BTreeMap;
+        use std::ffi::CStr;
+
+        type Received = Vec<([u8; 32], PlatformWalletFFIResultCode, Option<String>)>;
+        unsafe extern "C" fn capture(
+            context: *mut c_void,
+            outcomes: *const ShieldedSyncWalletOutcomeFFI,
+            count: usize,
+            _: u64,
+        ) {
+            let received = &mut *(context as *mut Received);
+            for outcome in std::slice::from_raw_parts(outcomes, count) {
+                let result = &outcome.result;
+                received.push((
+                    result.wallet_id,
+                    outcome.error_code,
+                    (!result.error_message.is_null()).then(|| {
+                        CStr::from_ptr(result.error_message)
+                            .to_string_lossy()
+                            .into_owned()
+                    }),
+                ));
+            }
+        }
+        // Recorded so the equality below fails if the legacy slot also fires.
+        unsafe extern "C" fn legacy(
+            context: *mut c_void,
+            _: *const ShieldedSyncWalletResultFFI,
+            _: usize,
+            _: u64,
+        ) {
+            let received = &mut *(context as *mut Received);
+            received.push(([0; 32], PlatformWalletFFIResultCode::Success, None));
+        }
+        let mut received = Received::new();
+        let handler = FFIEventHandler::new(
+            EventHandlerCallbacks {
+                context: &mut received as *mut Received as *mut c_void,
+                on_wallet_event_fn: None,
+                on_error_fn: None,
+                on_platform_address_sync_completed_fn: None,
+                on_shielded_sync_completed_fn: Some(legacy),
+                on_shielded_sync_progress_fn: None,
+                on_shielded_tree_progress_fn: None,
+                release_fn: None,
+            },
+            EventExtensionCallbacks {
+                shielded_sync_outcomes: Some(capture),
+                ..EventExtensionCallbacks::default()
+            },
+        );
+        handler.on_shielded_sync_completed(&ShieldedSyncPassSummary {
+            wallet_results: BTreeMap::from([
+                (
+                    [1; 32],
+                    WalletShieldedOutcome::Ok(ShieldedSyncSummary::default()),
+                ),
+                ([2; 32], WalletShieldedOutcome::Skipped),
+                (
+                    [3; 32],
+                    WalletShieldedOutcome::Err("transport failed".to_string()),
+                ),
+                (
+                    [4; 32],
+                    WalletShieldedOutcome::TreeInconsistent {
+                        local_leaf_count: 3,
+                        chain_leaf_count: 2,
+                    },
+                ),
+            ]),
+            sync_unix_seconds: 100,
+        });
+        let inconsistent = PlatformWalletError::ShieldedTreeInconsistent {
+            local_leaf_count: 3,
+            chain_leaf_count: 2,
+        }
+        .to_string();
+        assert_eq!(
+            received,
+            vec![
+                ([1; 32], PlatformWalletFFIResultCode::Success, None),
+                ([2; 32], PlatformWalletFFIResultCode::Success, None),
+                (
+                    [3; 32],
+                    PlatformWalletFFIResultCode::ErrorWalletOperation,
+                    Some("transport failed".to_string())
+                ),
+                (
+                    [4; 32],
+                    PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent,
+                    Some(inconsistent)
+                ),
+            ]
         );
     }
 

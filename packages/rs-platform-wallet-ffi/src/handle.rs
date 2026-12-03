@@ -1,7 +1,9 @@
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Handle type for FFI objects
 pub type Handle = u64;
@@ -29,9 +31,9 @@ impl<T> HandleStorage<T> {
         }
     }
 
-    pub fn insert(&self, item: T) -> Handle {
+    pub fn insert(&self, item: impl Into<T>) -> Handle {
         let handle = next_handle();
-        self.items.write().insert(handle, item);
+        self.items.write().insert(handle, item.into());
         handle
     }
 
@@ -158,13 +160,36 @@ pub static PLATFORM_ADDRESS_WALLET_STORAGE: Lazy<
     HandleStorage<platform_wallet::wallet::platform_addresses::PlatformAddressWallet>,
 > = Lazy::new(HandleStorage::new);
 
+type FFIWalletManager = platform_wallet::PlatformWalletManager<crate::persistence::FFIPersister>;
+
+/// A manager entry with a per-handle lease for rebuilds that outlive lookup.
+pub struct WalletManagerHandle {
+    pub(crate) manager: Arc<FFIWalletManager>,
+    #[cfg(feature = "shielded")]
+    pub(crate) rebuilds: Arc<tokio::sync::RwLock<()>>,
+}
+
+impl From<FFIWalletManager> for WalletManagerHandle {
+    fn from(manager: FFIWalletManager) -> Self {
+        Self {
+            manager: Arc::new(manager),
+            #[cfg(feature = "shielded")]
+            rebuilds: Arc::default(),
+        }
+    }
+}
+
+impl Deref for WalletManagerHandle {
+    type Target = FFIWalletManager;
+
+    fn deref(&self) -> &Self::Target {
+        &self.manager
+    }
+}
+
 /// Storage for PlatformWalletManager handles.
-///
-/// The manager is generic over the persister type; the FFI binds it
-/// to the callback-based [`FFIPersister`](crate::persistence::FFIPersister).
-pub static PLATFORM_WALLET_MANAGER_STORAGE: Lazy<
-    HandleStorage<platform_wallet::PlatformWalletManager<crate::persistence::FFIPersister>>,
-> = Lazy::new(HandleStorage::new);
+pub static PLATFORM_WALLET_MANAGER_STORAGE: Lazy<HandleStorage<WalletManagerHandle>> =
+    Lazy::new(HandleStorage::new);
 
 /// Storage for PlatformWallet handles
 pub static PLATFORM_WALLET_STORAGE: Lazy<

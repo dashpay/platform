@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use super::activity::ShieldedActivityEntry;
 use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
 use super::keys::AccountViewingKeys;
+use super::operations::mark_notes_spent;
 use super::{
     FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore, SubwalletId,
 };
@@ -40,6 +41,8 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     ShieldedChangeSet, ShieldedSubwalletStartState, ShieldedSyncStartState,
 };
+use crate::error::PlatformWalletError;
+use crate::manager::shielded_sync::WalletShieldedOutcome;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -568,6 +571,422 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_recover_a_missing_receipt_after_an_interrupted_rebuild() {
+    assert_rebuild_after_restart(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_a_complete_ledger_without_duplicates_after_an_interrupted_rebuild() {
+    assert_rebuild_after_restart(false).await;
+}
+
+#[tokio::test]
+async fn should_exclude_recorded_spends_from_a_stale_host_snapshot_after_restart() {
+    assert_recorded_spend_excluded_after_restart(false).await;
+}
+
+#[tokio::test]
+async fn should_keep_a_rediscovered_receipt_spent_when_the_host_saved_no_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
+    let mut spend = opaque_note(1);
+    spend.nullifier = spent.to_vec();
+    let (sdk, _) = chunked_pool(&[vec![receipt.clone(), spend]]).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(sdk, &path, &keys, host.clone()).await;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    assert_eq!(
+        coordinator
+            .sync(true, &CancellationToken::new())
+            .await
+            .success_count(),
+        1
+    );
+    assert!(host.start_state().per_subwallet[&sub].notes[0].is_spent);
+    // The restarted wallet's source is behind the persisted tree height.
+    coordinator
+        .store()
+        .write()
+        .await
+        .set_tree_sync_height(u64::from(u32::MAX))
+        .unwrap();
+    drop(coordinator);
+
+    let (lagging_sdk, _) = chunked_pool(&[vec![receipt]]).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(lagging_sdk, &path, &keys, host.clone()).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .unwrap();
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1, "{pass:?}");
+    let store = coordinator.store().read().await;
+    let note = store.get_note(sub, &spent).unwrap().unwrap();
+    let snapshot = host.start_state();
+    let emitted = &snapshot.per_subwallet[&sub].notes;
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].nullifier, spent);
+    assert_eq!(
+        (
+            note.is_spent,
+            emitted[0].is_spent,
+            store.spendable_balance(sub).unwrap()
+        ),
+        (true, true, 0)
+    );
+}
+
+#[tokio::test]
+async fn should_keep_recorded_spends_when_coverage_is_unreadable() {
+    assert_recorded_spend_excluded_after_restart(true).await;
+}
+
+async fn assert_recorded_spend_excluded_after_restart(damage_coverage: bool) {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
+    let mut spend = opaque_note(1);
+    spend.nullifier = spent.to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, _) = chunked_pool(&[vec![receipt, spend]]).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    assert_eq!(
+        coordinator
+            .sync(true, &CancellationToken::new())
+            .await
+            .success_count(),
+        1
+    );
+    assert!(host.start_state().per_subwallet[&sub].notes[0].is_spent);
+    // Model a host that saved the receipt and cursor but missed its spend.
+    for changeset in host.changesets.lock().unwrap().iter_mut() {
+        changeset.nullifiers_spent.remove(&sub);
+        if let Some(notes) = changeset.notes_saved.get_mut(&sub) {
+            for note in notes {
+                note.is_spent = false;
+            }
+        }
+    }
+    let snapshot = host.start_state();
+    let state = &snapshot.per_subwallet[&sub];
+    assert!(!state.notes[0].is_spent);
+    let end_index = state.last_synced_index;
+    drop(coordinator);
+    if damage_coverage {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        assert_eq!(
+            conn.execute("UPDATE shielded_scan_coverage SET digest = x'ff'", [])
+                .unwrap(),
+            1
+        );
+    }
+
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .unwrap();
+    let store = coordinator.store().read().await;
+    assert_eq!(store.spendable_balance(sub).unwrap(), 0);
+    assert!(store.get_note(sub, &spent).unwrap().unwrap().is_spent);
+    assert_eq!(
+        store.last_synced_note_index(sub).unwrap(),
+        if damage_coverage { 0 } else { end_index }
+    );
+    drop(store);
+    let repaired = host.start_state();
+    assert!(repaired.per_subwallet[&sub].notes[0].is_spent);
+    let rounds = host.recorded().len();
+    coordinator
+        .restore_for_wallet(WALLET, &repaired)
+        .await
+        .unwrap();
+    assert_eq!(host.recorded().len(), rounds);
+    if damage_coverage {
+        assert_eq!(
+            coordinator
+                .sync(true, &CancellationToken::new())
+                .await
+                .success_count(),
+            1
+        );
+        drop(coordinator);
+        let reopened = coordinator_at(sdk, &path, &keys, host).await;
+        reopened
+            .restore_for_wallet(WALLET, &snapshot)
+            .await
+            .unwrap();
+        let store = reopened.store().read().await;
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), end_index);
+        assert!(store.is_note_spent(sub, &spent).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn should_keep_recorded_spends_and_pending_guard_after_failed_clear() {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
+    let mut spend = opaque_note(1);
+    spend.nullifier = spent.to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, _) = chunked_pool(&[vec![receipt, spend]]).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    assert_eq!(
+        coordinator
+            .sync(true, &CancellationToken::new())
+            .await
+            .success_count(),
+        1
+    );
+    let mut snapshot = host.start_state();
+    let receipt = &mut snapshot.per_subwallet.get_mut(&sub).unwrap().notes[0];
+    assert!(receipt.is_spent);
+    receipt.is_spent = false;
+    let (mut guard, _) = super::coordinator::tests::identity_guard(&keys);
+    guard.identity_nonce_finalized = false;
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(sub, guard.clone())
+        .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO shielded_token_pool_watermarks VALUES (?1, 0, zeroblob(32), 1)",
+            [WALLET.as_slice()],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_delete BEFORE DELETE ON shielded_token_pool_watermarks
+                            BEGIN SELECT RAISE(ABORT, 'injected token pool purge failure'); END;",
+        )
+        .unwrap();
+    }
+    let error = coordinator.clear().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("injected token pool purge failure"),
+        "{error}"
+    );
+    drop(coordinator);
+    let coordinator = coordinator_at(sdk, &path, &keys, host).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .unwrap();
+    let store = coordinator.store().read().await;
+    assert_eq!(
+        (
+            store.get_note(sub, &spent).unwrap().unwrap().is_spent,
+            store.pending_redrives(sub).unwrap()
+        ),
+        (true, vec![guard])
+    );
+}
+
+#[tokio::test]
+async fn should_reject_a_recorded_spend_that_does_not_match_the_registered_key() {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (earlier_receipt, earlier_nullifier) = owned_note_with_nullifier(&keys, SECOND_VALUE);
+    let (receipt, spent) = owned_note_with_nullifier(&keys, FIRST_VALUE);
+    let mut spend = opaque_note(u64::MAX);
+    spend.nullifier = spent.to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, _) = chunked_pool(&[vec![earlier_receipt, receipt], vec![spend]]).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator.rebuild_shielded_tree().await.unwrap();
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1);
+    let mut snapshot = host.start_state();
+    let notes = &mut snapshot.per_subwallet.get_mut(&sub).unwrap().notes;
+    notes.sort_by_key(|note| note.position);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].nullifier, earlier_nullifier);
+    assert!(!notes[0].is_spent);
+    assert_eq!(notes[1].nullifier, spent);
+    assert!(notes[1].is_spent);
+    assert!(!snapshot.viewing_keys.contains_key(&sub));
+    drop(coordinator);
+
+    let other_keys = OrchardKeySet::from_seed(&[43; 64], dashcore::Network::Testnet, 0)
+        .unwrap()
+        .viewing_keys();
+    let coordinator = coordinator_at(sdk, &path, &other_keys, host).await;
+    let error = coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::ShieldedStoreError(ref message)
+                if message == "restored note does not match the registered key for a recorded spend"
+        ),
+        "{error:?}"
+    );
+    let store = coordinator.store().read().await;
+    assert!(
+        store.get_all_notes(sub).unwrap().is_empty(),
+        "a rejected snapshot must leave no earlier receipts in the store"
+    );
+    assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+}
+
+async fn assert_rebuild_after_restart(missing_receipt: bool) {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let first = owned_note(&keys, FIRST_VALUE);
+    let second = owned_note(&keys, SECOND_VALUE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let original_host = Arc::new(RecordingPersistence::default());
+    let (sdk, count) = two_chunk_pool(&first, &second).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, original_host.clone()).await;
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1);
+    let mut snapshot = original_host.start_state();
+    let state = snapshot.per_subwallet.get_mut(&sub).expect("host ledger");
+    assert_eq!(state.last_synced_index, count + 1);
+    if missing_receipt {
+        state.notes.retain(|note| note.value != FIRST_VALUE);
+    }
+
+    coordinator
+        .rebuild_shielded_tree()
+        .await
+        .expect("reset tree");
+    assert_eq!(cancelled_pass(&coordinator, 1).await.success_count(), 0);
+    {
+        let store = coordinator.store().read().await;
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert!(store.witness(0).expect("prefix checkpoint").is_some());
+    }
+    drop(coordinator);
+
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .expect("restore old cursor");
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    let WalletShieldedOutcome::Ok(summary) = &pass.wallet_results[&WALLET] else {
+        panic!("rescan failed: {pass:?}");
+    };
+    let store = coordinator.store().read().await;
+    let notes = store.get_all_notes(sub).expect("notes");
+    assert_eq!(notes.len(), 2, "both receipts must be in the ledger");
+    let receipt = notes
+        .iter()
+        .find(|note| note.value == FIRST_VALUE)
+        .expect("prefix receipt");
+    assert!(store
+        .witness(receipt.position)
+        .expect("witness lookup")
+        .is_some());
+    assert_eq!(store.tree_size().unwrap(), count + 1);
+    assert_eq!(
+        summary.notes_result.total_new_notes(),
+        usize::from(missing_receipt)
+    );
+    drop(store);
+    drop(coordinator);
+
+    let coordinator = coordinator_at(sdk, &path, &keys, host.clone()).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .expect("restore after completion");
+    let store = coordinator.store();
+    let index = store.read().await.last_synced_note_index(sub).unwrap();
+    assert_eq!(index, if missing_receipt { 0 } else { count + 1 });
+    let updated = host.start_state();
+    coordinator
+        .restore_for_wallet(WALLET, &updated)
+        .await
+        .expect("restore committed ledger");
+    assert_eq!(
+        store.read().await.last_synced_note_index(sub).unwrap(),
+        count + 1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_restore_completed_rebuild_cursor_after_local_spend() {
+    assert_completed_rebuild_cursor_on_restart(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_restore_completed_rebuild_cursor_without_local_spend() {
+    assert_completed_rebuild_cursor_on_restart(false).await;
+}
+
+async fn assert_completed_rebuild_cursor_on_restart(spend: bool) {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let first = owned_note(&keys, FIRST_VALUE);
+    let second = owned_note(&keys, SECOND_VALUE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(RecordingPersistence::default());
+    let (sdk, count) = two_chunk_pool(&first, &second).await;
+    let coordinator = coordinator_at(sdk.clone(), &path, &keys, host.clone()).await;
+    coordinator
+        .rebuild_shielded_tree()
+        .await
+        .expect("reset tree");
+    let pass = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(pass.success_count(), 1);
+    if spend {
+        let notes = coordinator.store().read().await.get_all_notes(sub).unwrap();
+        let note = notes
+            .into_iter()
+            .find(|note| note.value == FIRST_VALUE)
+            .unwrap();
+        let persister = WalletPersister::new(WALLET, host.clone());
+        mark_notes_spent(coordinator.store(), Some(&persister), WALLET, sub, &[note])
+            .await
+            .expect("mark spent");
+    }
+    let snapshot = host.start_state();
+    let state = &snapshot.per_subwallet[&sub];
+    assert_eq!(state.last_synced_index, count + 1);
+    let receipt = state
+        .notes
+        .iter()
+        .find(|note| note.value == FIRST_VALUE)
+        .unwrap();
+    assert_eq!(receipt.is_spent, spend);
+    drop(coordinator);
+
+    let coordinator = coordinator_at(sdk, &path, &keys, host).await;
+    coordinator
+        .restore_for_wallet(WALLET, &snapshot)
+        .await
+        .expect("restore");
+    let store = coordinator.store().read().await;
+    assert_eq!(store.last_synced_note_index(sub).unwrap(), count + 1);
+}
+
 /// The receipt is in chunk 0 and the action that spends it in chunk 1.
 /// Session 1 is cancelled after chunk 1 and session 2, after a restart,
 /// after chunk 0 — the one order in which a published prefix would have
@@ -591,6 +1010,10 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     {
         let (sdk, count) = chunked_pool(&layout).await;
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        coordinator
+            .rebuild_shielded_tree()
+            .await
+            .expect("reset tree");
         cancelled_pass(&coordinator, 2).await;
         let store = coordinator.store().read().await;
         assert_eq!(store.tree_size().expect("tree"), 2 * count);
@@ -652,5 +1075,21 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
         .nullifiers_spent
         .get(&sub)
         .is_some_and(|nfs| nfs.contains(&own_nullifier))));
+    let mut snapshot = host.start_state();
+    let state = snapshot.per_subwallet.get_mut(&sub).expect("host ledger");
+    let fvk = keys.to_fvk_bytes();
+    let store = coordinator.store().read().await;
+    assert_eq!(
+        store.verified_restore_index(sub, &fvk, state).unwrap(),
+        Some(state.last_synced_index)
+    );
+    for note in &mut state.notes {
+        note.is_spent = false;
+    }
+    assert_eq!(
+        store.verified_restore_index(sub, &fvk, state).unwrap(),
+        Some(state.last_synced_index)
+    );
+    drop(store);
     let _ = std::fs::remove_file(&path);
 }

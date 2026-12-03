@@ -95,6 +95,7 @@ use super::balance::{
 };
 use super::file_store::{raise_balance_change, BalanceChangeSignal, FileBackedShieldedStore};
 use super::keys::AccountViewingKeys;
+use super::operations::deserialize_note;
 use super::store::{
     IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, PrivatePaymentRecord, ShieldedStore,
     StalePendingSpend, SubwalletId,
@@ -610,10 +611,22 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, crate::error::PlatformWalletError> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
+    }
+
+    /// End the install before calling the host. A concurrent purge invalidates
+    /// the affected corrections just as it invalidates a completed scan.
+    pub async fn persist_restored_spends(self, corrections: ShieldedChangeSet) {
+        if corrections.is_empty() {
+            return;
+        }
+        let coordinator = self.coordinator;
+        let epoch = coordinator.store_epoch.watch();
+        drop(self);
+        coordinator.queue_pass_changeset(&epoch, corrections).await;
     }
 
     /// See [`is_hydrated`](NetworkShieldedCoordinator::is_hydrated).
@@ -627,6 +640,12 @@ impl ShieldedInstall<'_> {
             .mark_hydrated_locked(self.wallet_id, hydrated)
             .await
     }
+}
+
+/// A failed sync pass, with the subwallet snapshot it ran for.
+struct PassFailure {
+    subwallets: Vec<(SubwalletId, AccountViewingKeys)>,
+    error: PlatformWalletError,
 }
 
 impl NetworkShieldedCoordinator {
@@ -1735,7 +1754,10 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
     ) -> Result<(), crate::error::PlatformWalletError> {
-        self.begin_install(wallet_id).await.restore(snapshot).await
+        let install = self.begin_install(wallet_id).await;
+        let corrections = install.restore(snapshot).await?;
+        install.persist_restored_spends(corrections).await;
+        Ok(())
     }
 
     /// [`restore_for_wallet`](Self::restore_for_wallet)'s body, with the
@@ -1746,26 +1768,28 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, crate::error::PlatformWalletError> {
+        let mut corrections = ShieldedChangeSet::default();
         if snapshot.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
         // Snapshot of this wallet's registered subwallets and their
         // viewing keys. Cheaper than holding the accounts read lock
         // across the store write below.
-        let registered: BTreeMap<SubwalletId, [u8; 96]> = {
+        let registered: BTreeMap<_, _> = {
             let accounts = self.accounts.read().await;
             accounts
                 .iter()
                 .filter(|(id, _)| id.wallet_id == wallet_id)
-                .map(|(id, views)| (*id, views.to_fvk_bytes()))
+                .map(|(id, views)| (*id, views.full_viewing_key.clone()))
                 .collect()
         };
         if registered.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
 
         let mut store = self.store.write().await;
+        let mut restores = Vec::new();
         for (id, sub) in &snapshot.per_subwallet {
             // Only restore subwallets that are registered on this
             // coordinator — `registered` holds `wallet_id`'s alone, so
@@ -1773,13 +1797,14 @@ impl NetworkShieldedCoordinator {
             let Some(registered_fvk) = registered.get(id) else {
                 continue;
             };
+            let fvk_bytes = registered_fvk.to_bytes();
             // ...and whose snapshot was produced under the key that is
             // registered now. A mismatch means these rows belong to a
             // key this account no longer holds: restoring them would
             // surface unspendable notes and carry over a watermark that
             // hides the current key's own history.
             if let Some(snapshot_fvk) = snapshot.viewing_keys.get(id) {
-                if snapshot_fvk.as_slice() != registered_fvk.as_slice() {
+                if snapshot_fvk.as_slice() != fvk_bytes.as_slice() {
                     tracing::warn!(
                         wallet_id = %hex::encode(id.wallet_id),
                         account = id.account_index,
@@ -1789,6 +1814,20 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             }
+            let index = store.verified_restore_index(*id, &fvk_bytes, sub)?;
+            if sub.notes.iter().any(|note| {
+                store.has_recorded_spend(*id, &note.nullifier)
+                    && deserialize_note(&note.note_data).is_none_or(|parsed| {
+                        parsed.nullifier(registered_fvk).to_bytes() != note.nullifier
+                    })
+            }) {
+                return Err(PlatformWalletError::ShieldedStoreError(
+                    "restored note does not match the registered key for a recorded spend".into(),
+                ));
+            }
+            restores.push((id, sub, index));
+        }
+        for (id, sub, index) in restores {
             // This restore writes state an in-flight pass over the wallet
             // may have snapshotted (or be about to overwrite).
             self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1810,16 +1849,22 @@ impl NetworkShieldedCoordinator {
                 .map(|n| n.nullifier)
                 .collect();
             for note in &sub.notes {
-                if known_nullifiers.contains(&note.nullifier) {
+                let recorded_spent = store.has_recorded_spend(*id, &note.nullifier);
+                let known = known_nullifiers.contains(&note.nullifier);
+                if known && !recorded_spent {
                     continue;
                 }
-                store.save_note(*id, note).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                if note.is_spent {
-                    store.mark_spent(*id, &note.nullifier).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
+                if !known {
+                    store.save_note(*id, note)?;
+                }
+                if note.is_spent || recorded_spent {
+                    store.mark_spent(*id, &note.nullifier)?;
+                }
+                if recorded_spent && !note.is_spent {
+                    if let Some(stored) = store.get_note(*id, &note.nullifier)? {
+                        corrections.record_note(*id, stored);
+                    }
+                    corrections.record_nullifier_spent(*id, note.nullifier);
                 }
             }
             // Rehydrate recovered outgoing (sent) notes so send history
@@ -1859,18 +1904,15 @@ impl NetworkShieldedCoordinator {
             // carries the PRE-pass watermark; applying it unconditionally rewinds
             // the store below what the pass just scanned and forces a
             // full rescan on every subsequent pass until restart.
-            // The store's own value only ever comes from a completed
-            // scan or a prior restore, so taking the max is always
-            // safe; genuine rewinds (chain rollback handling, Clear)
-            // write the store directly rather than through restore.
+            // Accept host coverage only through a completed scan after a reset.
             store.restore_balance_metadata(
                 *id,
-                sub.last_synced_index,
-                sub.has_sync_state,
+                index.unwrap_or_default(),
+                index.is_some() && sub.has_sync_state,
                 !sub.notes.is_empty(),
             );
         }
-        Ok(())
+        Ok(corrections)
     }
 
     /// Drop every wallet registration, purge all per-subwallet
@@ -1921,7 +1963,10 @@ impl NetworkShieldedCoordinator {
     /// SwiftData rows) after `clear()` succeeds. If a reset fails
     /// silently the host could drop its rows while the shared tree
     /// stays populated, and the next cold resync would gate-skip every
-    /// re-downloaded position against the stale `tree_size`.
+    /// re-downloaded position against the stale `tree_size`. An error does not
+    /// prove the tree is unchanged: a reset whose post-commit durability
+    /// checkpoint failed or was busy has taken effect and the tree is empty.
+    /// Keep the rows and retry; a retry just resets again.
     ///
     /// Does not wait for a shielded operation in flight: while one is
     /// admitted this returns
@@ -1978,9 +2023,9 @@ impl NetworkShieldedCoordinator {
             }
             // Verify the reset actually landed to 0 leaves under the SAME
             // write guard. `reset_commitment_tree` can theoretically report
-            // Ok while leaving the on-disk tree populated (e.g. a checkpoint
-            // that didn't take, or a shardtree reopen that re-materialized a
-            // cached frontier). Without this check `clear()` would return Ok,
+            // Ok while leaving the on-disk tree populated (e.g. a shardtree
+            // reopen that re-materialized a cached frontier). Without this
+            // check `clear()` would return Ok,
             // the host would wipe its own Room/SwiftData rows, and the next
             // cold resync would gate-skip every re-downloaded position against
             // the still-full tree — the exact "Clear did nothing, tree frozen
@@ -2067,6 +2112,51 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
+    /// Empty only the commitment tree and rewind all subwallet scan cursors.
+    /// Notes, nullifiers, spent status, pending spends, and registrations survive.
+    /// The next sync performs a full rescan from zero, costing bandwidth and
+    /// trial decryption proportional to the entire pool. Never called automatically.
+    /// The reset itself is atomic: if it rolls back, the tree stays as it was,
+    /// and so do the cursors unless the tree was already empty, when they are
+    /// rewound. A durability checkpoint that fails or is busy after COMMIT also
+    /// returns an error, but the reset has then taken effect and the cursors
+    /// are rewound; a retry just resets again. An admitted shielded operation
+    /// prevents the reset and returns [`PlatformWalletError::ShieldedOperationInProgress`].
+    pub async fn rebuild_shielded_tree(&self) -> Result<(), PlatformWalletError> {
+        let _operations = self
+            .operation_admission
+            .try_write()
+            .map_err(|_| PlatformWalletError::ShieldedOperationInProgress)?;
+        let _lifecycle = self.lifecycle.lock().await;
+        let _pass = self.sync_pass.lock().await;
+        let mut store = self.store.write().await;
+        // The reset is atomic, so the cursors follow the live tree: rewound
+        // whenever it is empty (including a committed reset whose durability
+        // checkpoint failed, and a rollback on a tree that was already empty,
+        // which is harmless), untouched when a rollback leaves leaves behind,
+        // so the next pass reports the same inconsistency again.
+        let reset = store.reset_commitment_tree();
+        let remaining = store.tree_size();
+        if matches!(remaining, Ok(0)) {
+            self.store_epoch.bump_all(&mut store);
+            store.rewind_scan_watermarks();
+            self.anchor_cache.invalidate();
+            self.signal_balance_change();
+        }
+        // Either way the next pass runs at once: a rescan, or a fresh verdict.
+        if let Ok(mut caught_up) = self.last_caught_up_at.lock() {
+            *caught_up = None;
+        }
+        reset?;
+        let remaining = remaining?;
+        if remaining != 0 {
+            return Err(PlatformWalletError::ShieldedTreeUpdateFailed(format!(
+                "commitment tree still has {remaining} leaves after rebuild reset"
+            )));
+        }
+        Ok(())
+    }
+
     /// Discharge the private payment journal records of the private contact
     /// requests each registered wallet's private sync read back and recorded
     /// durably (`WalletPersister::note_read_back_private_entries`).
@@ -2117,7 +2207,10 @@ impl NetworkShieldedCoordinator {
     /// appended to the local tree and publishes nothing else (see
     /// [`sync_notes_across`]): the pass then returns the empty summary,
     /// so the manager reports no completion and the host sees no
-    /// partial ledger. A stop that lands after the scan completed skips
+    /// partial ledger. The exception is a consumed prefix that proves the
+    /// local tree inconsistent: that pass fails every wallet with
+    /// `TreeInconsistent` ([`Self::try_sync`] returns the error), as a
+    /// completed pass would. A stop that lands after the scan completed skips
     /// the remaining network work (spend re-drives, stranded releases,
     /// identity-shield re-drives) but still runs the store-only steps
     /// and flushes the completed scan to the host persisters. The
@@ -2137,6 +2230,33 @@ impl NetworkShieldedCoordinator {
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
     ///     crate::events::PlatformEventManager::on_shielded_sync_completed
     pub async fn sync(&self, force: bool, cancel: &CancellationToken) -> ShieldedSyncPassSummary {
+        match self.run_pass(force, cancel).await {
+            Ok(summary) => summary,
+            // Attribute the failure to the wallets the pass ran for, not to
+            // whatever the registry holds after a concurrent (un)register.
+            Err(PassFailure { subwallets, error }) => self.fail_all_wallets(&subwallets, &error),
+        }
+    }
+
+    /// Run the same pass as [`Self::sync`], preserving typed failures for callers
+    /// that need to distinguish an inconsistent tree from a transient sync error.
+    pub async fn try_sync(
+        &self,
+        force: bool,
+        cancel: &CancellationToken,
+    ) -> Result<ShieldedSyncPassSummary, PlatformWalletError> {
+        self.run_pass(force, cancel)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// Body of [`Self::sync`] / [`Self::try_sync`]; a failure carries the
+    /// pass's own subwallet snapshot.
+    async fn run_pass(
+        &self,
+        force: bool,
+        cancel: &CancellationToken,
+    ) -> Result<ShieldedSyncPassSummary, PassFailure> {
         // A stop that landed before any work: nothing to finalize, so
         // return the empty summary without touching Platform or the
         // store (the manager then skips the completion event). Checked
@@ -2144,7 +2264,7 @@ impl NetworkShieldedCoordinator {
         // report one caught-up wallet each for a pass that never ran.
         if cancel.is_cancelled() {
             tracing::debug!("Coordinator sync cancelled before it started");
-            return ShieldedSyncPassSummary::default();
+            return Ok(ShieldedSyncPassSummary::default());
         }
 
         // Every pass, cooldown or not: the private requests a private sync read
@@ -2152,7 +2272,7 @@ impl NetworkShieldedCoordinator {
         self.discharge_read_back_private_payments().await;
 
         if self.within_cooldown(force) {
-            return Self::cooldown_skip_summary(self).await;
+            return Ok(Self::cooldown_skip_summary(self).await);
         }
 
         // One pass at a time — see the `sync_pass` field doc. The wait
@@ -2162,13 +2282,13 @@ impl NetworkShieldedCoordinator {
         // may have just caught up.
         let Some(_pass) = cancel.run_until_cancelled(self.sync_pass.lock()).await else {
             tracing::debug!("Coordinator sync cancelled while waiting for the pass in flight");
-            return ShieldedSyncPassSummary::default();
+            return Ok(ShieldedSyncPassSummary::default());
         };
         if cancel.is_cancelled() {
-            return ShieldedSyncPassSummary::default();
+            return Ok(ShieldedSyncPassSummary::default());
         }
         if self.within_cooldown(force) {
-            return Self::cooldown_skip_summary(self).await;
+            return Ok(Self::cooldown_skip_summary(self).await);
         }
 
         // Snapshot the flat subwallet registry. This Vec is both
@@ -2179,12 +2299,12 @@ impl NetworkShieldedCoordinator {
         let mut epoch = self.store_epoch.watch();
         let mut subwallets = self.subwallet_snapshot().await;
 
-        let mut summary = ShieldedSyncPassSummary::default();
         if subwallets.is_empty() {
-            summary.sync_unix_seconds = Self::now_unix();
-            return summary;
+            return Ok(ShieldedSyncPassSummary {
+                sync_unix_seconds: Self::now_unix(),
+                ..Default::default()
+            });
         }
-
         // Snapshot armed reservations and prefetch Platform's recorded
         // anchor set BEFORE the note scan. The release pass after the scan
         // may only act on this pre-scan pair: an anchor already absent from
@@ -2239,7 +2359,7 @@ impl NetworkShieldedCoordinator {
                 // stop during the prefetch or a superseded retry lands
                 // here too: the scan checks the token before it starts.
                 Ok(NoteSyncOutcome::Cancelled) => {
-                    return self.cut_short_pass_summary("cancelled");
+                    return Ok(self.cut_short_pass_summary("cancelled"));
                 }
                 // A scan that stopped at a gap between two fetched ranges
                 // published nothing, and knows the pool holds notes it did
@@ -2248,12 +2368,14 @@ impl NetworkShieldedCoordinator {
                 // completion, and the next pass walks Platform at once
                 // instead of taking the cooldown skip.
                 Ok(NoteSyncOutcome::StoppedAtGap) => {
-                    return self.cut_short_pass_summary("stopped at a gap between fetched ranges");
+                    return Ok(
+                        self.cut_short_pass_summary("stopped at a gap between fetched ranges")
+                    );
                 }
                 // A stop that lands after a supersession: don't retry, and
                 // don't report the exhausted-retries failure either.
                 Ok(NoteSyncOutcome::Superseded) if cancel.is_cancelled() => {
-                    return self.cut_short_pass_summary("cancelled after a supersession");
+                    return Ok(self.cut_short_pass_summary("cancelled after a supersession"));
                 }
                 // A lifecycle change (wallet removed, accounts re-keyed,
                 // snapshot restored, Clear) landed mid-download and
@@ -2269,8 +2391,10 @@ impl NetworkShieldedCoordinator {
                     epoch = self.store_epoch.watch();
                     subwallets = self.subwallet_snapshot().await;
                     if subwallets.is_empty() {
-                        summary.sync_unix_seconds = Self::now_unix();
-                        return summary;
+                        return Ok(ShieldedSyncPassSummary {
+                            sync_unix_seconds: Self::now_unix(),
+                            ..Default::default()
+                        });
                     }
                 }
                 Ok(NoteSyncOutcome::Superseded) => {
@@ -2279,9 +2403,12 @@ impl NetworkShieldedCoordinator {
                          lifecycle changes; it will run again on the next pass"
                             .to_string(),
                     );
-                    return self.fail_all_wallets(&subwallets, &e);
+                    return Err(PassFailure {
+                        subwallets,
+                        error: e,
+                    });
                 }
-                Err(e) => return self.fail_all_wallets(&subwallets, &e),
+                Err(error) => return Err(PassFailure { subwallets, error }),
             }
         };
         // Everything below that talks to the network is skipped once the
@@ -2380,7 +2507,7 @@ impl NetworkShieldedCoordinator {
 
         let balances_per_sub = match super::sync::balances_across(&self.store, &subwallets).await {
             Ok(r) => r,
-            Err(e) => return self.fail_all_wallets(&subwallets, &e),
+            Err(error) => return Err(PassFailure { subwallets, error }),
         };
 
         // Restore-path activity derivation: reconstruct per-operation
@@ -2459,10 +2586,10 @@ impl NetworkShieldedCoordinator {
         // `ShieldedSyncSummary` shape that
         // `PlatformEventManager::on_shielded_sync_completed`
         // already speaks. Same emission shape as Phase 2a.
-        summary =
+        let mut summary =
             build_per_wallet_summary(&subwallets, &notes, &newly_spent_per_sub, &balances_per_sub);
         summary.sync_unix_seconds = Self::now_unix();
-        summary
+        Ok(summary)
     }
 
     /// Queue a completed pass's changeset to each wallet's persister. The
@@ -2625,9 +2752,9 @@ impl NetworkShieldedCoordinator {
     }
 
     /// Build a `ShieldedSyncPassSummary` where every registered
-    /// wallet's outcome is the supplied error string. Used when
-    /// the network-wide SDK note scan (sync_notes_across) errors
-    /// before any per-wallet result can be produced.
+    /// wallet's outcome is the supplied error: typed for an
+    /// inconsistent tree, its message otherwise. Used when the
+    /// network-wide pass errors before any per-wallet result exists.
     fn fail_all_wallets(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -2643,9 +2770,17 @@ impl NetworkShieldedCoordinator {
                 error = %e,
                 "Network-wide shielded sync failed"
             );
-            summary
-                .wallet_results
-                .insert(wallet_id, WalletShieldedOutcome::Err(e.to_string()));
+            let outcome = match *e {
+                PlatformWalletError::ShieldedTreeInconsistent {
+                    local_leaf_count,
+                    chain_leaf_count,
+                } => WalletShieldedOutcome::TreeInconsistent {
+                    local_leaf_count,
+                    chain_leaf_count,
+                },
+                _ => WalletShieldedOutcome::Err(e.to_string()),
+            };
+            summary.wallet_results.insert(wallet_id, outcome);
         }
         summary.sync_unix_seconds = Self::now_unix();
         summary
@@ -3773,7 +3908,7 @@ fn unchanged<S: ShieldedStore>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::wallet::shielded::keys::OrchardKeySet;
@@ -3878,7 +4013,9 @@ mod tests {
         }
     }
 
-    fn identity_guard(keys: &AccountViewingKeys) -> (PendingRedrive, Vec<[u8; 32]>) {
+    pub(in crate::wallet::shielded) fn identity_guard(
+        keys: &AccountViewingKeys,
+    ) -> (PendingRedrive, Vec<[u8; 32]>) {
         // Real IVK/OVK encryption, without an expensive proof: this test exercises
         // recovery of stored wire bytes, not consensus admission.
         let actions = vec![

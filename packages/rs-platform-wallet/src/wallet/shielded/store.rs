@@ -1003,6 +1003,19 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// found in the recorded anchors tree" at spend time).
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
+    /// An upper bound on the response heights needed to supply all local leaves.
+    /// `None` means provenance is unknown: a lower chain count cannot prove corruption.
+    fn tree_sync_height(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Raise the tree's height bound before appending data from that response.
+    /// Persistent stores must durably order this write before the corresponding
+    /// appends. Stores without provenance retain the default unknown bound.
+    fn set_tree_sync_height(&mut self, _height: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     // ── Sync state (per-subwallet) ─────────────────────────────────────
 
     /// Sync watermark for `id`: the count of note positions already
@@ -1021,6 +1034,16 @@ pub trait ShieldedStore: Send + Sync + 'static {
         id: SubwalletId,
         index: u64,
     ) -> Result<(), Self::Error>;
+
+    /// Record the ledger covered by a completed pass for verification on restore.
+    fn record_rebuild_scan(
+        &mut self,
+        _id: SubwalletId,
+        _index: u64,
+        _fvk: &[u8; 96],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     // ── Per-subwallet lifecycle ────────────────────────────────────────
 
@@ -1111,6 +1134,8 @@ pub(super) struct PendingSpend {
 pub(super) struct SubwalletState {
     /// All known notes (spent + unspent), in insertion order.
     pub notes: Vec<ShieldedNote>,
+    /// Spends committed by completed post-reset scans, including receipts the host lost.
+    pub recorded_spends: BTreeSet<[u8; 32]>,
     /// Nullifier → index into `notes`, for O(1) `mark_spent`.
     pub nullifier_index: BTreeMap<[u8; 32], usize>,
     /// Sync watermark: count of note positions scanned = the next
@@ -1163,16 +1188,18 @@ impl SubwalletState {
     /// `is_spent`: a spend is final, and a stale copy saved after it
     /// must not offer the note again.
     pub(super) fn save_note(&mut self, note: &ShieldedNote) {
+        let mut note = note.clone();
+        note.is_spent |= self.recorded_spends.contains(&note.nullifier);
         if let Some(&existing_idx) = self.nullifier_index.get(&note.nullifier) {
             let existing = &mut self.notes[existing_idx];
             let was_spent = existing.is_spent;
-            *existing = note.clone();
+            *existing = note;
             existing.is_spent |= was_spent;
             return;
         }
         let idx = self.notes.len();
         self.nullifier_index.insert(note.nullifier, idx);
-        self.notes.push(note.clone());
+        self.notes.push(note);
     }
 
     /// Borrow the selectable notes so balance reads do not clone note payloads.
@@ -1522,6 +1549,7 @@ pub struct InMemoryShieldedStore {
     checkpoints: Vec<u32>,
     /// Placeholder anchor; production stores compute the real Sinsemilla root.
     anchor: [u8; 32],
+    tree_sync_height: Option<u64>,
     /// The private contact request each armed record pays for, by subwallet
     /// and activity id, read joined with the live records.
     private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), PrivateContactPayment>,
@@ -1968,6 +1996,15 @@ impl ShieldedStore for InMemoryShieldedStore {
         Ok(self.commitments.len() as u64)
     }
 
+    fn tree_sync_height(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(self.tree_sync_height)
+    }
+
+    fn set_tree_sync_height(&mut self, height: u64) -> Result<(), Self::Error> {
+        self.tree_sync_height = Some(self.tree_sync_height.unwrap_or(0).max(height));
+        Ok(())
+    }
+
     fn last_synced_note_index(&self, id: SubwalletId) -> Result<u64, Self::Error> {
         Ok(self
             .subwallets
@@ -2024,6 +2061,7 @@ impl ShieldedStore for InMemoryShieldedStore {
         // checkpoint vectors drops `tree_size()` to 0 and makes the
         // next append start at position 0, matching the file-backed
         // store's reset contract.
+        self.tree_sync_height = None;
         self.commitments.clear();
         self.marked_positions.clear();
         self.checkpoints.clear();
