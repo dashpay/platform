@@ -1037,7 +1037,14 @@ extension ManagedPlatformWallet {
         }
         defer { platform_wallet_string_free(cStr) }
 
-        let jsonString = String(cString: cStr)
+        return try decodeTokenBalances(String(cString: cStr))
+    }
+
+    /// The balances a paid token write returned, keyed by 32-byte token
+    /// identifier. Anything that does not decode, a row included, throws
+    /// with Rust's handback class: the write already happened. `{}` is a
+    /// genuine empty result.
+    static func decodeTokenBalances(_ jsonString: String) throws -> [Data: UInt64] {
         guard let data = jsonString.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PlatformWalletError.deserialization(
@@ -1048,8 +1055,10 @@ extension ManagedPlatformWallet {
 
         var balances: [Data: UInt64] = [:]
         for (base58Id, value) in object {
-            // Balances are decimal strings (u64-safe).
+            // Balances are decimal strings (u64-safe), keyed by a 32-byte
+            // identifier: base58 decodes any width, so the size is checked.
             guard let idData = Data.identifier(fromBase58: base58Id),
+                  idData.count == 32,
                   let str = value as? String,
                   let amount = UInt64(str) else {
                 throw PlatformWalletError.deserialization(
