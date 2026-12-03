@@ -256,8 +256,7 @@ impl BankWallet {
         // that may receive Layer-1 funding before any test run
         // starts; without this, SPV's default "scan from current
         // tip" window would miss those UTXOs and report
-        // `core_balance=0` even when funded (QA-001 / QA-002 /
-        // QA-003 in `/tmp/bank-core-balance-diagnosis.md`).
+        // `core_balance=0` even when funded.
         let wallet = manager
             .create_wallet_from_mnemonic(
                 &config.bank_mnemonic,

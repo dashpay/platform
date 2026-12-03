@@ -118,8 +118,7 @@ impl TestWallet {
         // block, drive-abci's recent-zone feed correctly merges them
         // via `AddToCredits + AddToCredits = saturating_add` —
         // inflating the BLAST sync surface relative to the value the
-        // registration call attributes to its own input. See
-        // `/tmp/qa002-confirmed.md`.
+        // registration call attributes to its own input.
         consume_platform_address_index_zero(&wallet).await?;
         let signer = make_platform_signer(&seed_bytes, network)?;
         Ok(Self {

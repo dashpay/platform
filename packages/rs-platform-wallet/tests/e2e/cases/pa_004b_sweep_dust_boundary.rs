@@ -260,7 +260,7 @@ async fn pa_004b_sweep_below_dust_gate_no_broadcast() {
     // sync_balances(None) on a fresh re-derived wallet anchors the "recent
     // zone" query at current chain tip; if addr_1's balance was committed
     // below the recent window, sync returns empty and skips the compacted
-    // scan. See QA-014 investigation /tmp/qa-014-pa-009-rederive-sync-gap.md.
+    // scan.
     post_sweep
         .platform()
         .sync_balances(Some(AddressSyncConfig {
