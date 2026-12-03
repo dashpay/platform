@@ -40,6 +40,7 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::schema::validation_schema::{
     equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
 };
@@ -63,6 +64,11 @@ mod tests;
 /// The keys a document schema may hold, for the tests guarding what reads them.
 #[cfg(test)]
 pub(in crate::data_contract) use document_type::ROOT_KEYS as DOCUMENT_SCHEMA_ROOT_KEYS;
+
+/// The keys a document schema may hold under generation 2 of the native check, which admits
+/// `permissions`, for the tests guarding what reads them.
+#[cfg(test)]
+pub(in crate::data_contract) use document_type::ROOT_KEYS_V2 as DOCUMENT_SCHEMA_ROOT_KEYS_V2;
 
 // What the check of a typed definition shares with this one
 pub(super) use document_type::SYSTEM_PROPERTIES;
@@ -242,12 +248,30 @@ pub(super) fn check_document_type_schema(
     root: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
+    check_document_type_schema_closed_to(root, &document_type::ROOT_KEYS, platform_version)
+}
+
+/// [`check_document_type_schema`] of generation 2: the same rules, with `permissions` among
+/// the keys a document schema may hold.
+pub(super) fn check_document_type_schema_admitting_permissions(
+    root: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    check_document_type_schema_closed_to(root, &document_type::ROOT_KEYS_V2, platform_version)
+}
+
+/// The native check of the document schema `root`, which holds only the keys `root_keys` lists.
+fn check_document_type_schema_closed_to(
+    root: &Value,
+    root_keys: &[&str],
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
     let root = root.try_to_validating_json().map_err(|e| {
         ProtocolError::ConsensusError(
             ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
         )
     })?;
-    Checker::new(platform_version).root(&root)
+    Checker::new(platform_version).root_closed_to(&root, root_keys)
 }
 
 /// Requires the type whose expanded schema is `schema`, with the contract's expanded
@@ -317,6 +341,9 @@ struct Checker<'a> {
     /// The longest string a slot's `when` is written with, in characters
     /// (`max_document_type_requirement_condition_text_length`).
     max_requirement_condition_text_length: usize,
+    /// Whether a reference may name the writer `$actorId` wherever it may name it `$ownerId`:
+    /// where the version reads references through `apply_property_reference` 2 or later.
+    actor_names_the_writer: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
@@ -334,7 +361,20 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
+            actor_names_the_writer: platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .apply_property_reference
+                .is_some_and(|version| version >= 2),
         }
+    }
+
+    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` where the
+    /// version reads it.
+    fn is_writer_name(&self, text: &str) -> bool {
+        text == "$ownerId" || (self.actor_names_the_writer && text == ACTOR_ID)
     }
 }
 
@@ -349,6 +389,7 @@ impl Checker<'_> {
             parent: Some((self, segment.to_string())),
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
+            actor_names_the_writer: self.actor_names_the_writer,
         })
     }
 

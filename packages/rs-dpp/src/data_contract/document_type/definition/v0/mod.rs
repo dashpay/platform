@@ -3,7 +3,8 @@
 //!
 //! The modules below hold the parts of the grammar: [`property`] a property and what its values
 //! may be, [`index`] an index, [`mod@reference`] what a value, an owner or a creator refers to,
-//! [`rule`] the rule language, and [`abilities`] the keywords that are objects of their own.
+//! [`rule`] the rule language, [`abilities`] the keywords that are objects of their own, and
+//! [`permissions`] the rules granting a type's actions.
 //! Four macros declare them, each giving a type its JSON form and its bytes from one
 //! declaration: `keywords!` an object of keywords, and `names!`, `codes!` and `shapes!` (in
 //! `shapes`) a value that is one of a few names, of a few codes, or of several shapes.
@@ -21,6 +22,7 @@ pub mod abilities;
 pub mod index;
 mod keywords;
 pub mod nested;
+pub mod permissions;
 pub mod property;
 pub mod reference;
 pub mod rule;
@@ -32,6 +34,7 @@ use abilities::{
 };
 use index::Index;
 use keywords::keywords;
+use permissions::PermissionRule;
 use property::Property;
 use reference::Reference;
 use rule::Rule;
@@ -195,6 +198,9 @@ keywords! {
         "dependentRequired" => dependent_required: OrderedMap<Vec<String>>,
         /// A note of the author's.
         "$comment" => comment: String,
+        /// The rules granting the type's actions, by name. A type that declares it denies
+        /// every action no rule grants.
+        "permissions" => permissions: OrderedMap<PermissionRule>,
     }
 }
 

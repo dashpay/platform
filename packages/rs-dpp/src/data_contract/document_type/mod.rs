@@ -7,6 +7,7 @@ pub mod definition;
 mod index;
 mod index_only_delete_values;
 pub mod methods;
+pub mod permissions;
 pub use index::*;
 pub use index_only_delete_values::{missing_required_value_path, undeclared_value_path};
 mod index_level;

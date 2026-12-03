@@ -2196,15 +2196,17 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             .into_high_level_drive_operations(&BlockInfo::default().epoch, version)
             .unwrap();
         // This non-history fixture cannot erase documents and sums nothing. Its inactive
-        // lifecycle flag, the sum width of its type and index levels, and the protocol version
-        // its cached contract was parsed under are incidental Debug output; keep actions,
-        // charges and operations in the original pin.
+        // lifecycle flag, the sum width of its type and index levels, the absent permission
+        // rules of its types and the protocol version its cached contract was parsed under are
+        // incidental Debug output; keep actions, charges and operations in the original pin.
+        // Only an absent value is stripped, so a type with permission rules still moves it.
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
         )
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
+        .replace(", permissions: None", "")
         .replace(&parsed_under_debug_field(version), "");
         let result = process(&pool.platform, &transition);
         let root_after = pool

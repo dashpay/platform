@@ -186,7 +186,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits.
+    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
+    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
+    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -268,6 +270,23 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Parses the `when` of a document type's `permissions` rules
+    /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
+    /// `$actorId`, the identity signing the transition, whose every read of a value the
+    /// document may leave out is guarded, and whose reads fit the actions the rule grants.
+    /// `None` on versions whose parser does not read `permissions`. Read by parser
+    /// generation 5.
+    pub parse_permission_condition: OptionalFeatureVersion,
+    /// The registration checks of document permissions: of each document type's
+    /// `permissions` against its own schema (run by parser generation 5 under full
+    /// validation), and of the rules and the contract's shared roles (`config.roles`)
+    /// against the contract's other document types, once all are parsed
+    /// (`create_document_types_from_document_schemas`). `None` on versions that parse no
+    /// permissions: the contract-wide check refuses nothing there, so the shipped
+    /// generation of `create_document_types_from_document_schemas` that calls it is inert.
+    /// The per-type check refuses a `None` instead: only parser generation 5 reaches it, and a
+    /// table selecting that parser selects this slot too.
+    pub validate_permissions: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,
     pub recursive_schema_validator_versions: RecursiveSchemaValidatorVersions,

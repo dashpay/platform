@@ -1,12 +1,16 @@
 //! Generation 0 of building a document type from its definition, for protocol version 16.
 //!
-//! The document type a definition builds is the one its schema builds through generation 4 of
-//! the schema parser, the generation protocol version 16 registers schemas with. This
-//! generation reaches that by sections: what it reads from the definition's typed fields it
-//! hands to the stages that apply it, and what it does not read yet it reads from the schema
-//! the definition writes back, with the parser. Each section moved from the second kind to the
-//! first is held to the parser by the tests beside this module, which build every document
-//! type both ways.
+//! The document type a definition builds is the one its schema builds through the generation of
+//! the schema parser the protocol version registers schemas with, the `try_from_schema` slot of
+//! its tables: generation 4, or generation 5, which also reads `permissions`. Any other is an
+//! internal error, so the two entry points can not build one definition into two document
+//! types. A definition declaring `permissions` is refused where generation 4 is selected, on
+//! every read: registration refuses the schema it writes back, and no read builds a type that
+//! dropped the rules the definition holds. This generation reaches that by sections: what it
+//! reads from the definition's typed fields it hands to the stages that apply it, and what it
+//! does not read yet it reads from the schema the definition writes back, with the parser. Each
+//! section moved from the second kind to the first is held to the parser by the tests beside
+//! this module, which build every document type both ways.
 //!
 //! Read from the definition's typed fields so far, the type-level keywords
 //! (`try_from_schema/typed_keywords.rs`, and the readers it hands on to):
@@ -54,6 +58,7 @@
 //!   sums (`apply_summed_value_width` and the summed value bound checks), and the properties a
 //!   rule or a condition of `immutable` reads (`validate_property_constraint_reads`,
 //!   `parse_replace_condition`).
+//! * `permissions`, which generation 5 reads.
 //!
 //! The validator of documents is built from the definition at registration
 //! (`ValidationSchema::try_from_definition`). The document type keeps the schema, as one built
@@ -69,6 +74,7 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -129,21 +135,68 @@ impl DocumentType {
             operations: validation_operations,
             size,
         };
-        DocumentType::try_from_definition_through_generation_4(
-            data_contract_id,
-            data_contract_system_version,
-            contract_config_version,
-            name,
-            definition_v0,
-            schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
-            schema,
-            schema_defs.as_ref(),
-            token_configurations,
-            data_contact_config,
-            full_validation,
-            &mut validation_operations,
-            platform_version,
-        )
+        let definitions = schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions);
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema
+        {
+            // Generation 4 reads no `permissions`. Registration refuses the schema declaring
+            // them, once its depth check has recorded the size; without its rules the parse
+            // would pass the keyword over and build a type without the rules the definition
+            // holds, so they are refused on every read, registration recording the size first
+            4 if definition_v0.permissions.is_some() => {
+                if full_validation {
+                    validation_operations.extend(std::iter::once(
+                        ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                    ));
+                }
+                Err(consensus_or_protocol_data_contract_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "document type \"{name}\" declares permissions, which protocol version {} \
+                     does not read",
+                        platform_version.protocol_version
+                    )),
+                ))
+            }
+            4 => DocumentType::try_from_definition_through_generation_4(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition_v0,
+                definitions,
+                schema,
+                schema_defs.as_ref(),
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                &mut validation_operations,
+                platform_version,
+            ),
+            5 => DocumentType::try_from_definition_through_generation_5(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                definition_v0,
+                definitions,
+                schema,
+                schema_defs.as_ref(),
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                &mut validation_operations,
+                platform_version,
+            ),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::try_from_definition_v0 (try_from_schema)".to_string(),
+                known_versions: vec![4, 5],
+                received: version,
+            }),
+        }
     }
 }
 

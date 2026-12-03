@@ -34,8 +34,8 @@ use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
     is_path_listed, is_referenced_system_agreement_property,
-    is_referring_system_agreement_property, is_transient, property_at_path, property_names,
-    ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
+    is_referring_system_agreement_property, is_transient, names_the_writer, property_at_path,
+    property_names, ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
     ContractReferenceRequirements, DistinctFrom, DocumentProperty, DocumentPropertyReferenceTarget,
     DocumentPropertyType, DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration,
     DocumentReferenceKind, DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor,
@@ -61,6 +61,7 @@ use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use typed_properties::TypedProperty;
 
+mod actor_reference;
 mod common;
 mod dynamic_reference;
 #[cfg(feature = "validation")]
@@ -75,16 +76,24 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+mod v5;
 
-#[cfg(all(test, feature = "validation"))]
-pub(in crate::data_contract) use native_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use native_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
 };
+#[cfg(all(test, feature = "validation"))]
+pub(in crate::data_contract) use native_schema::{
+    DOCUMENT_SCHEMA_ROOT_KEYS, DOCUMENT_SCHEMA_ROOT_KEYS_V2,
+};
 pub(in crate::data_contract) use v3::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
+};
+pub(in crate::data_contract) use v5::contract::validate_contract_permissions;
+pub use v5::{
+    compile_role, role_source_error, role_where_referenced_side_error,
+    where_referenced_side_unread_error, RoleWhereEntry, RoleWhereRefusal,
 };
 
 const NOT_ALLOWED_SYSTEM_PROPERTIES: [&str; 1] = ["$id"];
@@ -189,9 +198,22 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            5 => DocumentType::try_from_schema_v5(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                schema,
+                schema_defs,
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "try_from_schema".to_string(),
-                known_versions: vec![0, 1, 2, 3, 4],
+                known_versions: vec![0, 1, 2, 3, 4, 5],
                 received: version,
             }),
         }
@@ -1026,9 +1048,37 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_property_ref
         None => Ok(property_type),
         Some(0) => apply_property_reference_v0(inner_properties, property_type),
         Some(1) => apply_property_reference_v1(inner_properties, property_type, platform_version),
+        Some(2) => apply_property_reference_v2(inner_properties, property_type, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
+    }
+}
+
+/// Version 2 (no protocol version yet, only the mock version exercising document permissions):
+/// version 1 reading `"$actorId"`, the identity that signs the transition, wherever version 1
+/// reads the writer as `"$ownerId"` (see [`actor_reference`]).
+fn apply_property_reference_v2(
+    inner_properties: &BTreeMap<String, &Value>,
+    property_type: DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
+    let read = inner_properties
+        .get(property_names::REFERS_TO)
+        .map(|declaration| actor_reference::actor_read_as_writer(declaration))
+        .transpose()?
+        .flatten();
+    let Some((declaration, actor_reads)) = read else {
+        return apply_property_reference_v1(inner_properties, property_type, platform_version);
+    };
+    let mut rewritten = inner_properties.clone();
+    rewritten.insert(property_names::REFERS_TO.to_string(), &declaration);
+    match apply_property_reference_v1(&rewritten, property_type, platform_version)? {
+        DocumentPropertyType::IdentifierWithReference(target) => Ok(
+            DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?),
+        ),
+        // A string or byte array keeps its type: its reference is the revealed one
+        property_type => Ok(property_type),
     }
 }
 
@@ -1185,23 +1235,43 @@ fn apply_revealed_reference(
     {
         None => Ok(None),
         Some(0) => apply_revealed_reference_v0(inner_properties, property_type),
-        // Version 1 reads a dynamic target on an identifier property alone
-        Some(1) => {
-            dynamic_reference::refuse_dynamic_target(
-                inner_properties
-                    .get(property_names::REFERS_TO)
-                    .copied()
-                    .filter(|refers_to_value| {
-                        is_revealed_declaration(property_type, refers_to_value)
-                    }),
-                "on a string or byte array property",
-            )?;
-            apply_revealed_reference_v0(inner_properties, property_type)
+        Some(1) => apply_revealed_reference_v1(inner_properties, property_type),
+        Some(2) => {
+            let read = inner_properties
+                .get(property_names::REFERS_TO)
+                .filter(|refers_to_value| is_revealed_declaration(property_type, refers_to_value))
+                .map(|declaration| actor_reference::actor_read_as_writer(declaration))
+                .transpose()?
+                .flatten();
+            let Some((declaration, actor_reads)) = read else {
+                return apply_revealed_reference_v1(inner_properties, property_type);
+            };
+            let mut rewritten = inner_properties.clone();
+            rewritten.insert(property_names::REFERS_TO.to_string(), &declaration);
+            apply_revealed_reference_v1(&rewritten, property_type)?
+                .map(|target| actor_reads.restore(target))
+                .transpose()
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 of [`apply_revealed_reference`]: version 0, refusing a dynamic target, which
+/// version 1 reads on an identifier property alone.
+fn apply_revealed_reference_v1(
+    inner_properties: &BTreeMap<String, &Value>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DocumentPropertyReferenceTarget>, DataContractError> {
+    dynamic_reference::refuse_dynamic_target(
+        inner_properties
+            .get(property_names::REFERS_TO)
+            .copied()
+            .filter(|refers_to_value| is_revealed_declaration(property_type, refers_to_value)),
+        "on a string or byte array property",
+    )?;
+    apply_revealed_reference_v0(inner_properties, property_type)
 }
 
 /// Whether `property_type` carrying `refers_to_value` is a revealed reference:
@@ -2328,18 +2398,42 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_element_refe
     {
         None => Ok(element_type),
         Some(0) => apply_element_reference_v0(items, element_type),
-        // Version 1 reads a dynamic target on an identifier property alone
-        Some(1) => {
-            dynamic_reference::refuse_dynamic_target(
-                items.get(property_names::REFERS_TO).copied(),
-                "on the elements of a typed array",
-            )?;
-            apply_element_reference_v0(items, element_type)
+        Some(1) => apply_element_reference_v1(items, element_type),
+        Some(2) => {
+            let read = items
+                .get(property_names::REFERS_TO)
+                .map(|declaration| actor_reference::actor_read_as_writer(declaration))
+                .transpose()?
+                .flatten();
+            let Some((declaration, actor_reads)) = read else {
+                return apply_element_reference_v1(items, element_type);
+            };
+            let mut rewritten = items.clone();
+            rewritten.insert(property_names::REFERS_TO.to_string(), &declaration);
+            match apply_element_reference_v1(&rewritten, element_type)? {
+                DocumentPropertyType::IdentifierWithReference(target) => Ok(
+                    DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?),
+                ),
+                element_type => Ok(element_type),
+            }
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_element_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 of [`apply_element_reference`]: version 0, refusing a dynamic target, which
+/// version 1 reads on an identifier property alone.
+fn apply_element_reference_v1(
+    items: &BTreeMap<String, &Value>,
+    element_type: DocumentPropertyType,
+) -> Result<DocumentPropertyType, DataContractError> {
+    dynamic_reference::refuse_dynamic_target(
+        items.get(property_names::REFERS_TO).copied(),
+        "on the elements of a typed array",
+    )?;
+    apply_element_reference_v0(items, element_type)
 }
 
 fn apply_element_reference_v0(
@@ -2411,15 +2505,15 @@ pub(super) fn parse_doctype_reference(
     let Some(declaration) = schema_map.get_optional_key(keyword) else {
         return Ok(None);
     };
-    // Version 1 (protocol version 15) reads a dynamic target on an identifier property
-    // alone; version 0 cannot read one at all
+    // Version 1 (protocol version 15) and version 2 read a dynamic target on an identifier
+    // property alone; version 0 cannot read one at all
     if platform_version
         .dpp
         .contract_versions
         .document_type_versions
         .schema
         .apply_property_reference
-        == Some(1)
+        .is_some_and(|version| version >= 1)
     {
         dynamic_reference::refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
     }
@@ -2961,7 +3055,7 @@ fn choose_first_declaration_error(
         .property_agreement
         .iter()
         .find(|(referring, referenced)| {
-            referring.as_str() != OWNER_ID || referenced.as_str() != OWNER_ID
+            !names_the_writer(referring) || referenced.as_str() != OWNER_ID
         })
         .map(|(referring, referenced)| {
             format!(
@@ -3002,7 +3096,8 @@ fn age_or_consume_error(
 /// * every `where` entry beside the function reads a referring property that
 ///   is transient or fixed once written, since no replace checks the entry
 ///   again, the property an equality compares and the one a condition is
-///   bounded by alike. `"$ownerId"` is exempt: it names the writer of the
+///   bounded by alike. The writer is exempt, by either name (`"$ownerId"`, or
+///   `"$actorId"` where the reference parse reads it): it is the writer of the
 ///   create, whose own commitment the reveal is.
 fn create_only_leaf_error(
     document_type: DocumentTypeRef,
@@ -3026,7 +3121,7 @@ fn create_only_leaf_error(
     }
     declaration
         .where_referring_properties()
-        .filter(|referring| *referring != OWNER_ID)
+        .filter(|referring| !names_the_writer(referring))
         .find(|referring| {
             !is_transient(document_type, referring)
                 && (!schema_property_is_fixed_once_written(document_type, referring)
@@ -3043,7 +3138,7 @@ fn create_only_leaf_error(
         })
         .or_else(|| {
             // A time or height a later write changes, which no replace reads
-            // again here; the writer, `$ownerId`, is admitted as above
+            // again here; the writer, by either name, is admitted as above
             declaration
                 .where_conditions
                 .values()
@@ -5806,11 +5901,13 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
             document_types,
             schema_defs,
             &AGGREGATE_KEY_GRAMMAR_V0,
+            &own_aggregate_rules,
         ),
         Some(1) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
             &AGGREGATE_KEY_GRAMMAR_V1,
+            &own_aggregate_rules,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_property_constraints version {version} is not supported"
@@ -5821,7 +5918,7 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
 /// The keys a `countOf` or `sumOf` filter may name, and the values it may bind them to, under
 /// one version of `parse_property_constraints`: `kind_of` says how a property compares as
 /// either, and `keys` and `values` say in a refusal what they may be.
-struct AggregateKeyGrammar {
+pub(super) struct AggregateKeyGrammar {
     kind_of: fn(&DocumentPropertyType) -> Option<AggregateKeyKind>,
     keys: &'static str,
     values: &'static str,
@@ -5833,7 +5930,7 @@ const AGGREGATE_ELEMENTS: &str = "an \"in\" names a typed array of the document 
                                   are integers, strings or identifiers";
 
 /// `parse_property_constraints` 0: integer, string and identifier keys.
-const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
+pub(super) const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
     kind_of: AggregateKeyKind::of,
     keys: "a key is an integer, string or identifier property, or $ownerId",
     values: "a value matched is an integer, string or identifier property, $ownerId, $id, an \
@@ -5842,35 +5939,48 @@ const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
 
 /// `parse_property_constraints` 1 (protocol version 15): byte array keys too, each bound to a
 /// byte array property of the document.
-const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
+pub(super) const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
     kind_of: AggregateKeyKind::of_admitting_byte_arrays,
     keys: "a key is an integer, string, identifier or byte array property, or $ownerId",
     values: "a value matched is an integer, string, identifier or byte array property, \
              $ownerId, $id, an integer or a { \"const\": ... }",
 };
 
-/// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits.
-fn validate_property_constraint_aggregates_with(
+/// The rules of a document type an aggregate check reads: each with the keyword declaring it,
+/// whether it judges writes, and its name and condition.
+pub(super) type AggregateRules<'d> =
+    Vec<(&'static str, bool, (&'d String, &'d PropertyConstraint))>;
+
+/// The rules a document type declares itself: its `propertyConstraints`, which judge writes,
+/// and its `deleteConstraints`.
+fn own_aggregate_rules(declaring: &DocumentType) -> AggregateRules<'_> {
+    // A delete rule judges a total as it stands at the delete, which a document
+    // a contest awarded is in like any other, so it may total a contested type's
+    // own documents
+    declaring
+        .property_constraints()
+        .iter()
+        .map(|rule| (property_names::PROPERTY_CONSTRAINTS, true, rule))
+        .chain(
+            declaring
+                .delete_constraints()
+                .iter()
+                .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
+        )
+        .collect()
+}
+
+/// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits, over
+/// the rules `rules_of` reads of each document type.
+pub(super) fn validate_property_constraint_aggregates_with(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     grammar: &AggregateKeyGrammar,
+    rules_of: &dyn for<'d> Fn(&'d DocumentType) -> AggregateRules<'d>,
 ) -> Result<(), DataContractError> {
     for (type_name, document_type) in document_types {
         let declaring = document_type.as_ref();
-        // A delete rule judges a total as it stands at the delete, which a document
-        // a contest awarded is in like any other, so it may total a contested type's
-        // own documents
-        let rules = declaring
-            .property_constraints()
-            .iter()
-            .map(|rule| (property_names::PROPERTY_CONSTRAINTS, true, rule))
-            .chain(
-                declaring
-                    .delete_constraints()
-                    .iter()
-                    .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
-            );
-        for (keyword, judges_writes, (rule, constraint)) in rules {
+        for (keyword, judges_writes, (rule, constraint)) in rules_of(document_type) {
             let error = |message: String| {
                 DataContractError::InvalidContractStructure(format!(
                     "document type \"{type_name}\" {keyword} rule \"{rule}\" {message}"

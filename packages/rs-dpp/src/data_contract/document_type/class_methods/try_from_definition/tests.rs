@@ -212,6 +212,412 @@ fn should_refuse_a_definition_too_deep_to_write_as_registration_refuses_a_contra
     );
 }
 
+/// `try_from_definition` 0 builds through the generation of the schema parser the version
+/// registers schemas with: every version selecting it selects one of the two generations it
+/// knows, the mock version exercising document permissions included, which keeps protocol
+/// version 16's selection of it.
+#[test]
+fn should_select_a_definition_build_only_beside_a_schema_generation_it_builds_through() {
+    use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
+    use platform_version::version::PLATFORM_VERSIONS;
+    let selecting: Vec<&PlatformVersion> = PLATFORM_VERSIONS
+        .iter()
+        .chain([&TEST_PLATFORM_V5])
+        .filter(|platform_version| {
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .class_method_versions
+                .try_from_definition
+                == Some(0)
+        })
+        .collect();
+    assert!(selecting
+        .iter()
+        .any(|platform_version| platform_version.protocol_version == 16));
+    assert!(selecting
+        .iter()
+        .any(|platform_version| platform_version.protocol_version == TEST_PROTOCOL_VERSION_5));
+    for platform_version in selecting {
+        let try_from_schema = platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema;
+        assert!(
+            [4, 5].contains(&try_from_schema),
+            "protocol version {} builds definitions beside schema generation {try_from_schema}",
+            platform_version.protocol_version
+        );
+    }
+}
+
+/// Every document type of the worked examples of document permissions builds from its
+/// definition as from its schema at the mock version selecting the permission tables, under the
+/// rules of registration and as a contract already holds it alike: its rules and the roles they
+/// name included, so a definition declaring `permissions` never builds a type that drops them.
+/// A rule registration refuses is refused from the definition too.
+#[test]
+fn should_build_every_permission_example_from_its_definition_as_from_its_schema() {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
+    use crate::data_contract::DataContract;
+    use crate::tests::fixtures::document_permissions::{
+        club, dpns_like, forge, forum, grants, tasks,
+    };
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+    let platform_version = &TEST_PLATFORM_V5;
+    let both_ways =
+        |contract: &DataContract, name: &str, schema: &serde_json::Value, full_validation: bool| {
+            let schema = Value::from(schema.clone());
+            let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+                .unwrap_or_else(|error| panic!("{name}: expected the schema to read: {error}"));
+            let build = |from_definition: bool| {
+                let mut operations = vec![];
+                if from_definition {
+                    DocumentType::try_from_definition(
+                        contract.id(),
+                        1,
+                        contract.config().version(),
+                        name,
+                        &definition,
+                        None,
+                        &BTreeMap::new(),
+                        contract.config(),
+                        full_validation,
+                        &mut operations,
+                        platform_version,
+                    )
+                } else {
+                    DocumentType::try_from_schema(
+                        contract.id(),
+                        1,
+                        contract.config().version(),
+                        name,
+                        schema.clone(),
+                        None,
+                        &BTreeMap::new(),
+                        contract.config(),
+                        full_validation,
+                        &mut operations,
+                        platform_version,
+                    )
+                }
+            };
+            (build(false), build(true))
+        };
+    let compiled = |document_type: &DocumentType| {
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            document_type.as_ref(),
+            None,
+            platform_version,
+        )
+        .expect("expected the document type to compile")
+    };
+
+    let mut with_permissions = 0;
+    for (example, contract_json) in [
+        ("forum", forum()),
+        ("grants", grants()),
+        ("tasks", tasks()),
+        ("club", club()),
+        ("forge", forge()),
+        ("dpns", dpns_like()),
+    ] {
+        let value = platform_value::to_value(&contract_json).expect("converts");
+        let contract = DataContract::from_value(value, true, platform_version)
+            .unwrap_or_else(|error| panic!("{example}: expected it to register: {error}"));
+        let schemas = contract_json["documentSchemas"]
+            .as_object()
+            .expect("document schemas");
+        for (name, schema) in schemas {
+            for full_validation in [true, false] {
+                let (from_schema, from_definition) =
+                    both_ways(&contract, name, schema, full_validation);
+                let at = format!("{example}.{name} (full validation: {full_validation})");
+                let from_schema =
+                    from_schema.unwrap_or_else(|error| panic!("{at}: from its schema: {error}"));
+                let from_definition = from_definition
+                    .unwrap_or_else(|error| panic!("{at}: from its definition: {error}"));
+                assert_eq!(
+                    from_definition.permissions(),
+                    from_schema.permissions(),
+                    "{at}"
+                );
+                assert_eq!(compiled(&from_definition), compiled(&from_schema), "{at}");
+                with_permissions += usize::from(from_schema.permissions().is_some());
+            }
+        }
+
+        // A create rule granting the owner, which registration refuses, is refused both ways
+        if example == "grants" {
+            let mut schema = schemas["award"].clone();
+            schema["permissions"]["ownerCreates"] =
+                serde_json::json!({ "roles": "$owner", "actions": ["create"], "fields": ["*"] });
+            let (from_schema, from_definition) = both_ways(&contract, "award", &schema, true);
+            from_schema.expect_err("expected the schema to be refused");
+            from_definition.expect_err("expected the definition to be refused");
+        }
+    }
+    assert!(with_permissions > 20, "{with_permissions}");
+}
+
+/// A table selecting `try_from_definition` 0 beside a schema generation it does not build
+/// through is a mis-built table: an internal error, never a document type of another
+/// generation.
+#[test]
+fn should_refuse_as_an_internal_error_a_schema_generation_it_does_not_build_through() {
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    let schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, version_16).expect("reads");
+    let mut mis_built = version_16.clone();
+    mis_built
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .class_method_versions
+        .try_from_schema = 3;
+    let error = from_definition(&definition, &mis_built)
+        .expect_err("expected a schema generation it does not build through to be refused");
+    assert!(
+        matches!(
+            error,
+            ProtocolError::UnknownVersionMismatch { received: 3, .. }
+        ),
+        "{error}"
+    );
+}
+
+/// Parser generation 4, which protocol version 16 registers schemas with, reads no
+/// `permissions`. A definition declaring them is refused there on every read, validating or
+/// not, as registration refuses the schema it writes back: it never builds a document type
+/// without the rules it holds. Under the rules of registration both entry points refuse, each
+/// billing the size of what it was given first, as the depth check bills a schema before the
+/// schema check refuses the keyword; a read of a contract already held bills nothing.
+#[test]
+fn should_refuse_the_permissions_of_a_definition_where_the_parser_reads_none() {
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    assert_eq!(
+        version_16
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .class_method_versions
+            .try_from_schema,
+        4
+    );
+    let mut schema = note_schema(platform_value!({ "type": "integer", "position": 1 }));
+    schema
+        .set_value(
+            "permissions",
+            platform_value!({
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            }),
+        )
+        .expect("sets");
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&schema, version_16).expect("the schema reads");
+    let sizes = |operations: &[ProtocolValidationOperation]| -> Vec<u64> {
+        operations
+            .iter()
+            .filter_map(|operation| match operation {
+                ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size) => {
+                    Some(*size)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let config = DataContractConfig::default_for_version(version_16).expect("expected a config");
+    let mut of_the_schema = vec![];
+    DocumentType::try_from_schema(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "note",
+        schema.clone(),
+        None,
+        &BTreeMap::new(),
+        &config,
+        true,
+        &mut of_the_schema,
+        version_16,
+    )
+    .expect_err("registration refuses the keyword");
+    assert_eq!(sizes(&of_the_schema).len(), 1);
+    let definition_bytes = definition
+        .serialize_to_bytes()
+        .expect("expected the definition to encode")
+        .len() as u64;
+    for full_validation in [true, false] {
+        let mut operations = vec![];
+        let built = DocumentType::try_from_definition(
+            Identifier::new([1; 32]),
+            1,
+            config.version(),
+            "note",
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            &mut operations,
+            version_16,
+        );
+        let error = built.expect_err(&format!(
+            "expected the definition to be refused (full validation: {full_validation})"
+        ));
+        assert!(
+            matches!(error, ProtocolError::ConsensusError(_)),
+            "full validation {full_validation}: {error}"
+        );
+        let billed = if full_validation {
+            vec![definition_bytes]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            sizes(&operations),
+            billed,
+            "full validation {full_validation}"
+        );
+    }
+}
+
+/// References reading `$actorId` (`apply_property_reference` 2, at the mock version exercising
+/// document permissions) build from a definition as from its schema, validating or not: a
+/// where equality and a notEqual and contains bound, inside an `anyOf` and a nested `allOf`, and
+/// on the elements of a typed array. The DPNS-like worked example holds a findBy source and a
+/// validWhen param reading the actor, built both ways by
+/// `should_build_every_permission_example_from_its_definition_as_from_its_schema`. An actor read
+/// the reference grammar refuses is refused both ways.
+#[test]
+fn should_build_references_reading_the_actor_from_a_definition_as_from_a_schema() {
+    use crate::data_contract::document_type::permissions::ACTOR_ID;
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    use serde_json::json;
+
+    let platform_version = &TEST_PLATFORM_V5;
+    let config = DataContractConfig::default_for_version(platform_version).expect("a config");
+    let identifier = |position: u32| json!({ "type": "identifier", "position": position });
+    let member = |where_value: serde_json::Value| json!({ "type": "permanentDocument", "documentType": "member", "where": where_value });
+    let schemas = json!({
+        "member": {
+            "type": "object",
+            "canBeDeleted": false,
+            "documentsMutable": false,
+            "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+            "properties": {
+                "identityId": identifier(0),
+                "invitedBy": identifier(1),
+                "delegates": {
+                    "type": "array",
+                    "items": { "type": "identifier" },
+                    "maxItems": 4,
+                    "position": 2
+                }
+            },
+            "required": ["identityId", "invitedBy"],
+            "additionalProperties": false
+        },
+        "post": {
+            "type": "object",
+            "documentsMutable": false,
+            "properties": {
+                "memberId": {
+                    "type": "identifier",
+                    "position": 0,
+                    "refersTo": {
+                        "anyOf": [
+                            member(json!({ "identityId": "$ownerId" })),
+                            {
+                                "allOf": [
+                                    member(json!({ "invitedBy": ACTOR_ID })),
+                                    member(json!({ "delegates": { "contains": ACTOR_ID } }))
+                                ]
+                            }
+                        ]
+                    }
+                },
+                "sponsorIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "identifier",
+                        "refersTo": member(json!({ "invitedBy": { "notEqual": ACTOR_ID } }))
+                    },
+                    "maxItems": 4,
+                    "position": 1
+                }
+            },
+            "required": ["memberId"],
+            "additionalProperties": false
+        }
+    });
+    let contract_id = Identifier::new([7; 32]);
+    let both_ways = |name: &str, schema: &serde_json::Value, full_validation: bool| {
+        let schema = Value::from(schema.clone());
+        let definition = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+            .unwrap_or_else(|error| panic!("{name}: expected the schema to read: {error}"));
+        let from_schema = DocumentType::try_from_schema(
+            contract_id,
+            1,
+            config.version(),
+            name,
+            schema,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        );
+        let from_definition = DocumentType::try_from_definition(
+            contract_id,
+            1,
+            config.version(),
+            name,
+            &definition,
+            None,
+            &BTreeMap::new(),
+            &config,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        );
+        (from_schema, from_definition)
+    };
+    let compiled = |document_type: &DocumentType| {
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            document_type.as_ref(),
+            None,
+            platform_version,
+        )
+        .expect("expected the document type to compile")
+    };
+    for full_validation in [true, false] {
+        for (name, schema) in schemas.as_object().expect("schemas") {
+            let (from_schema, from_definition) = both_ways(name, schema, full_validation);
+            let at = format!("{name} (full validation: {full_validation})");
+            let from_schema =
+                from_schema.unwrap_or_else(|error| panic!("{at}: from its schema: {error}"));
+            let from_definition = from_definition
+                .unwrap_or_else(|error| panic!("{at}: from its definition: {error}"));
+            assert_eq!(compiled(&from_definition), compiled(&from_schema), "{at}");
+        }
+        // Two equalities naming the actor are refused both ways
+        let mut twice = schemas["post"].clone();
+        twice["properties"]["memberId"]["refersTo"] =
+            member(json!({ "identityId": ACTOR_ID, "invitedBy": ACTOR_ID }));
+        let (from_schema, from_definition) = both_ways("post", &twice, full_validation);
+        from_schema.expect_err("expected the schema to be refused");
+        from_definition.expect_err("expected the definition to be refused");
+    }
+}
+
 /// Registration bills a definition the size of what it was given: the bytes the definition
 /// and the contract's definitions encode to, where it bills a schema the values it holds.
 /// Every other operation it records is the one the schema records. A parse that does not

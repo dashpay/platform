@@ -759,8 +759,9 @@ pub(super) fn refuse_a_repeated_doctype_key(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 2 => {
             let mut values_read = 0;
             let walked = native_schema::refuse_a_repeated_doctype_key(
                 schema,
@@ -773,7 +774,7 @@ pub(super) fn refuse_a_repeated_doctype_key(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -799,8 +800,9 @@ fn refuse_a_contest_not_decided_by_index_values(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 2 => {
             if index.contest_is_decided_by_index_values(flattened_document_properties) {
                 Ok(())
             } else {
@@ -817,7 +819,7 @@ fn refuse_a_contest_not_decided_by_index_values(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -841,8 +843,9 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 2 => {
             if index.contest_is_keyed_by_top_level_properties() {
                 Ok(())
             } else {
@@ -858,7 +861,7 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -868,31 +871,46 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
 /// the enriched schema against the document meta-schema through the `jsonschema` crate and
 /// compiles it; 1 (protocol version 15) checks it natively ([`native_schema`]), with the
 /// rules of document meta-schema v3, once [`refuse_a_repeated_doctype_key`] has run on it
-/// as sent.
+/// as sent; 2 makes the rules of 1 with `permissions` among the keys a schema may hold. A type
+/// built from its typed definition is checked as that definition ([`typed_schema_check`]),
+/// with the rules of the generation the version selects.
 #[cfg(feature = "validation")]
 fn check_document_type_schema(
     ctx: &CoreParseContext<'_>,
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
-    // A definition is checked as one, with the rules this check makes of the schema it writes
-    // back to
-    if let Some(definition) = ctx.definition {
-        return typed_schema_check::check_document_type_definition(
-            ctx.name,
-            definition,
-            ctx.definitions,
-            ctx.platform_version,
-        );
-    }
-    match ctx
+    let version = ctx
         .platform_version
         .dpp
         .contract_versions
         .document_type_versions
         .schema
-        .check_document_type_schema
-    {
+        .check_document_type_schema;
+    // A definition is checked as one, with the rules the native check of the same generation
+    // makes of the schema it writes back to
+    if let Some(definition) = ctx.definition {
+        return match version {
+            0 | 1 => typed_schema_check::check_document_type_definition(
+                ctx.name,
+                definition,
+                ctx.definitions,
+                ctx.platform_version,
+            ),
+            2 => typed_schema_check::check_document_type_definition_admitting_permissions(
+                ctx.name,
+                definition,
+                ctx.definitions,
+                ctx.platform_version,
+            ),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::check_document_type_schema".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            }),
+        };
+    }
+    match version {
         0 => validate_against_meta_schema_and_compile(
             root_schema,
             ctx.generation.document_type_schema_version,
@@ -901,9 +919,13 @@ fn check_document_type_schema(
             ctx.platform_version,
         ),
         1 => native_schema::check_document_type_schema(root_schema, ctx.platform_version),
+        2 => native_schema::check_document_type_schema_admitting_permissions(
+            root_schema,
+            ctx.platform_version,
+        ),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
@@ -930,8 +952,9 @@ pub(super) fn require_validation_schema(
         .schema
         .check_document_type_schema
     {
+        // Generation 2 requires what generation 1 does
         0 => Ok(None),
-        1 => match typed {
+        1 | 2 => match typed {
             Some(typed) => native_schema::check_definition_validation_schema(
                 typed.definition,
                 typed.definitions,
@@ -943,7 +966,7 @@ pub(super) fn require_validation_schema(
         },
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }

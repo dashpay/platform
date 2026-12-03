@@ -2,7 +2,7 @@
 //! the definition writes back to, by the schema check. The two must give the same verdict.
 
 use super::super::native_schema;
-use super::check_document_type_definition;
+use super::{check_document_type_definition, check_document_type_definition_admitting_permissions};
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
@@ -3348,12 +3348,156 @@ fn should_refuse_a_ref_that_does_not_name_a_definition_of_the_contract() {
     }
 }
 
+/// The reference of `property` that reads the writer named `writer` where `place` says: `find`
+/// as the `findBy` source, `hash` as a parameter of a hashed lookup, `equal` as the value of a
+/// `where` equality, `not equal` and `contains` as their bound, `ordered` as the bound of a
+/// `greaterThan`, and `keyed` as the key of a `where` entry.
+fn reading_the_writer(place: &str, writer: &str) -> JsonValue {
+    let lookup = |find_by: JsonValue, conditions: Option<JsonValue>| {
+        let mut reference =
+            json!({ "type": "permanentDocument", "documentType": "a", "findBy": find_by });
+        if let Some(conditions) = conditions {
+            reference["where"] = conditions;
+        }
+        with_reference(reference)
+    };
+    let by_value = || json!({ "a": "." });
+    match place {
+        "find" => lookup(json!({ "a": writer }), None),
+        "hash" => lookup(
+            json!({ "a": { "function": "sys.hash.sha256d", "params": [".", writer] } }),
+            None,
+        ),
+        "equal" => lookup(by_value(), Some(json!({ "b": writer }))),
+        "not equal" => lookup(by_value(), Some(json!({ "b": { "notEqual": writer } }))),
+        "contains" => lookup(by_value(), Some(json!({ "b": { "contains": writer } }))),
+        "ordered" => lookup(by_value(), Some(json!({ "b": { "greaterThan": writer } }))),
+        "keyed" => lookup(by_value(), Some(json!({ writer: "$ownerId" }))),
+        place => panic!("no reference reads the writer at {place}"),
+    }
+}
+
+/// The document type with the `permissions` `rules`.
+fn with_permissions(rules: JsonValue) -> JsonValue {
+    with_keywords(json!({ "permissions": rules }))
+}
+
+/// A rule of `permissions` granting the owner a replace.
+fn owner_replaces() -> JsonValue {
+    json!({ "roles": "$owner", "actions": ["replace"] })
+}
+
+/// The protocol version 16 reads neither `permissions` nor the writer `$actorId`: generation 1
+/// of the schema check refuses the keyword, and a reference naming the actor is refused
+/// wherever it may name `$ownerId`. A definition is refused as the schema it writes back to.
+#[test]
+fn should_refuse_permissions_and_the_actor_where_the_version_reads_neither() {
+    let mut cases = vec![(
+        "permissions",
+        with_permissions(json!({ "edit": owner_replaces() })),
+        false,
+    )];
+    for place in ["find", "hash", "equal", "not equal", "contains"] {
+        cases.push((place, reading_the_writer(place, "$ownerId"), true));
+        cases.push((place, reading_the_writer(place, "$actorId"), false));
+    }
+    judged(cases);
+}
+
+/// [`checked_both_ways`] at the mock version exercising document permissions, whose schema
+/// check is generation 2 (`check_document_type_schema` 2) and whose references read the actor
+/// (`apply_property_reference` 2): generation 2 of this module checks the definition, and
+/// generation 2 of the schema check the schema it writes back to.
+fn checked_both_ways_admitting_permissions(schema: JsonValue) -> Verdict {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let platform_version = &TEST_PLATFORM_V5;
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version)
+            .expect("expected the schema to read as a definition");
+    let written = definition
+        .to_schema(platform_version)
+        .expect("expected the definition to write a schema");
+    let root = DocumentType::enrich_with_base_schema(written, None, platform_version)
+        .expect("expected the schema to enrich");
+    let as_schema =
+        native_schema::check_document_type_schema_admitting_permissions(&root, platform_version);
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let as_definition = check_document_type_definition_admitting_permissions(
+        NAME,
+        definition,
+        None,
+        platform_version,
+    );
+    assert_eq!(
+        as_schema.is_ok(),
+        as_definition.is_ok(),
+        "the definition and the schema it writes back to are judged differently\n\
+         as a schema: {as_schema:?}\nas a definition: {as_definition:?}"
+    );
+    as_definition
+}
+
+/// Where the version reads both, a definition may declare `permissions`, each rule named by a
+/// word as the schema check of generation 2 names it, and a reference may name the writer
+/// `$actorId` wherever it may name `$ownerId`, and nowhere else: not as a bound a `where`
+/// orders by, nor as the key of a `where` entry. A definition is refused as the schema it
+/// writes back to.
+#[test]
+fn should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them() {
+    let mut cases = vec![
+        (
+            "a rule named by a word",
+            with_permissions(json!({ "owner_edits": owner_replaces() })),
+            true,
+        ),
+        (
+            "a rule named by 64 characters",
+            with_permissions(json!({ letters(64): owner_replaces() })),
+            true,
+        ),
+        (
+            "a rule named by 65 characters",
+            with_permissions(json!({ letters(65): owner_replaces() })),
+            false,
+        ),
+        (
+            "a rule named by what is not a word",
+            with_permissions(json!({ "owner-edits": owner_replaces() })),
+            false,
+        ),
+        (
+            "a rule with no name",
+            with_permissions(json!({ "": owner_replaces() })),
+            false,
+        ),
+        (
+            "the actor ordering a where",
+            reading_the_writer("ordered", "$actorId"),
+            false,
+        ),
+        (
+            "the actor keying a where",
+            reading_the_writer("keyed", "$actorId"),
+            false,
+        ),
+    ];
+    for place in ["find", "hash", "equal", "not equal", "contains"] {
+        cases.push((place, reading_the_writer(place, "$actorId"), true));
+        cases.push((place, reading_the_writer(place, "$actorIds"), false));
+    }
+    for (what, schema, admitted) in cases {
+        eprintln!("case: {what}");
+        let verdict = checked_both_ways_admitting_permissions(schema);
+        assert_eq!(verdict.is_ok(), admitted, "{what}: {verdict:?}");
+    }
+}
+
 /// Every rule the check applies is the only one refusing some case above: with the rule left
 /// out, a test fails. A rule that no case holds this way could be dropped, or never have
 /// been needed, without a test noticing.
 #[test]
 fn should_have_a_case_each_rule_alone_refuses() {
-    let tests: [(&str, fn()); 28] = [
+    let tests: [(&str, fn()); 30] = [
         (
             "should_refuse_with_the_definition_error_at_the_keywords_an_author_writes",
             should_refuse_with_the_definition_error_at_the_keywords_an_author_writes,
@@ -3465,6 +3609,14 @@ fn should_have_a_case_each_rule_alone_refuses() {
         (
             "should_ask_nothing_of_a_retraction_or_an_immutable_condition",
             should_ask_nothing_of_a_retraction_or_an_immutable_condition,
+        ),
+        (
+            "should_refuse_permissions_and_the_actor_where_the_version_reads_neither",
+            should_refuse_permissions_and_the_actor_where_the_version_reads_neither,
+        ),
+        (
+            "should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them",
+            should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them,
         ),
     ];
     for (_, test) in tests {

@@ -23,6 +23,7 @@ use crate::data_contract::document_type::definition::v0::property::{
     ValueTypes as DefinedValueTypes,
 };
 use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
 use crate::data_contract::DataContract;
 use crate::document::property_names::{CREATOR_ID, ID, OWNER_ID};
@@ -517,11 +518,13 @@ pub struct ReferringWrite {
     Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Encode, Decode, DecodeUntrusted,
 )]
 pub enum ContractReferenceOwner {
-    /// The writer itself: the contract's owner is the `$ownerId` of the referring document,
-    /// a write gate like the `$ownerId` property agreement of a document reference.
+    /// The referring document's own: the contract's owner is the `$ownerId` of the referring
+    /// document, on a type without permissions the writer, a write gate like the `$ownerId`
+    /// property agreement of a document reference. On a type with permissions it is still the
+    /// document's owner, whoever writes.
     #[serde(rename = "self")]
     Writer,
-    /// Anyone but the writer.
+    /// Anyone but the referring document's owner.
     #[serde(rename = "other")]
     Other,
 }
@@ -1342,7 +1345,7 @@ impl<'a> DocumentReferenceDeclaration<'a> {
     pub fn where_is_rechecked_on_every_replace(&self) -> bool {
         self.property_agreement
             .keys()
-            .any(|referring_property| is_referring_system_agreement_property(referring_property))
+            .any(|referring_property| names_the_writer(referring_property))
             || self
                 .where_conditions
                 .values()
@@ -1778,6 +1781,14 @@ pub(crate) fn top_level_property(path: &str) -> &str {
 /// Whether `name` is one of [`REFERRING_SYSTEM_AGREEMENT_PROPERTIES`].
 pub fn is_referring_system_agreement_property(name: &str) -> bool {
     REFERRING_SYSTEM_AGREEMENT_PROPERTIES.contains(&name)
+}
+
+/// Whether `name`, the referring side of a `where` equality, is the writer: `$ownerId`
+/// ([`is_referring_system_agreement_property`]), or `$actorId`, the identity that signs the
+/// transition, which only `apply_property_reference` 2 reads there. Such a pair is a write
+/// gate.
+pub fn names_the_writer(name: &str) -> bool {
+    is_referring_system_agreement_property(name) || name == ACTOR_ID
 }
 
 /// The property at the dotted `path` of `properties`, an object or a member of

@@ -631,7 +631,9 @@ impl Checker<'_> {
         if value.is_object() {
             return self.within("anyOf", value, |c| c.find_by_function(value));
         }
-        let admitted = matches!(value.as_str(), Some("." | "$ownerId"))
+        let admitted = value
+            .as_str()
+            .is_some_and(|text| text == "." || self.is_writer_name(text))
             || self.short_string_admitted(value, is_path);
         if admitted {
             Ok(())
@@ -661,7 +663,9 @@ impl Checker<'_> {
                                     .is_some_and(|text| (1..=64).contains(&text.chars().count()))
                         }
                         _ => {
-                            matches!(param.as_str(), Some("." | "$ownerId"))
+                            param
+                                .as_str()
+                                .is_some_and(|text| text == "." || c.is_writer_name(text))
                                 || c.short_string_admitted(param, is_path)
                         }
                     };
@@ -682,7 +686,9 @@ impl Checker<'_> {
         if value.is_object() {
             return self.within("anyOf", value, |c| c.where_operator(value));
         }
-        if value.as_str() == Some("$ownerId") || self.short_string_admitted(value, is_path) {
+        if value.as_str().is_some_and(|text| self.is_writer_name(text))
+            || self.short_string_admitted(value, is_path)
+        {
             Ok(())
         } else {
             Err(self.no_branch(value))
@@ -715,8 +721,9 @@ impl Checker<'_> {
                             c.where_constant(operand, |c, constant| c.scalar(constant))
                         });
                     }
-                    if c.short_string_admitted(operand, |text| text == "$ownerId" || is_path(text))
-                    {
+                    if c.short_string_admitted(operand, |text| {
+                        c.is_writer_name(text) || is_path(text)
+                    }) {
                         Ok(())
                     } else {
                         Err(c.no_branch(operand))
@@ -752,7 +759,7 @@ impl Checker<'_> {
                 }
                 "contains" => {
                     let text = c.string_of_length(operand, 1, Some(256))?;
-                    if text == "$ownerId" || is_path(text) {
+                    if c.is_writer_name(text) || is_path(text) {
                         Ok(())
                     } else {
                         Err(c.pattern_error(operand, OWNER_OR_PATH_PATTERN))

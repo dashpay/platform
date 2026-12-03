@@ -16,19 +16,23 @@ mod system_properties;
 mod try_from_definition;
 mod try_from_schema;
 
-#[cfg(all(test, feature = "validation"))]
-pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
+pub use try_from_schema::{
+    compile_role, referenced_peer_kind_error, referenced_peer_kind_mismatch,
+    referenced_reads_error, role_source_error, role_where_referenced_side_error,
+    where_condition_literal_error, where_referenced_side_unread_error, RoleWhereEntry,
+    RoleWhereRefusal,
+};
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use try_from_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
 };
-pub use try_from_schema::{
-    referenced_peer_kind_error, referenced_peer_kind_mismatch, referenced_reads_error,
-    where_condition_literal_error,
-};
 pub(in crate::data_contract) use try_from_schema::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
+};
+#[cfg(all(test, feature = "validation"))]
+pub(in crate::data_contract) use try_from_schema::{
+    DOCUMENT_SCHEMA_ROOT_KEYS, DOCUMENT_SCHEMA_ROOT_KEYS_V2,
 };
 
 #[inline]

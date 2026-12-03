@@ -39,6 +39,7 @@ pub mod property_names {
     pub const OWNER_ID: &str = "ownerId";
     pub const VERSION: &str = "version";
     pub const DEFINITIONS: &str = "$defs";
+    pub const CONFIG: &str = "config";
 }
 
 pub const CONTRACT_DESERIALIZATION_LIMIT: usize = 15000;

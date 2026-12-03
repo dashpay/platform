@@ -11,6 +11,8 @@ use super::{
 use crate::data_contract::document_type::definition::v0::abilities::{
     ActionFees, ModeratorAbilities, TokenCosts,
 };
+use crate::data_contract::document_type::definition::v0::permissions::PermissionRule;
+use crate::data_contract::document_type::definition::v0::support::OrderedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::schema::enrich_with_base_schema::v1::SYSTEM_GENERATED_FIELDS;
 
@@ -118,6 +120,16 @@ pub(super) fn check(root: &Place<'_>, definition: &DocumentTypeDefinitionV0) -> 
         root.at("rangeSummable", |place| {
             place.requires(definition.documents_summable.is_some(), "documentsSummable")
         })?;
+    }
+    Ok(())
+}
+
+/// `permissions`, under the generation of the check admitting it: each rule named by a word.
+/// The grammar holds the rest of a rule's shape; what its subjects, actions, fields and
+/// condition say is read by the parser.
+pub(super) fn permissions(place: &Place<'_>, rules: &OrderedMap<PermissionRule>) -> Checked {
+    for (name, _) in rules.iter() {
+        place.at(name, |place| place.word(name))?;
     }
     Ok(())
 }

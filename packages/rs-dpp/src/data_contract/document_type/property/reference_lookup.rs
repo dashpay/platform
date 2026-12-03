@@ -24,6 +24,7 @@
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV1Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::lookup_preimage::{
     LookupHashKey, LookupKeyParam,
 };
@@ -81,6 +82,11 @@ pub enum LookupKeySource {
     /// the document it finds is a commitment. Appended, so every earlier
     /// source keeps its consensus encoding.
     Hash(LookupHashKey),
+    /// `"$actorId"`: the identity that signs the transition. Read where the
+    /// shipped grammar reads the writer as `"$ownerId"`, and produced only by
+    /// `apply_property_reference` 2. Appended, so every earlier source keeps
+    /// its consensus encoding.
+    ActorId,
 }
 
 /// The source as `findBy` spells it: `"."`, `"$ownerId"`, a property path, or
@@ -119,6 +125,12 @@ impl LookupKeySource {
         }
     }
 
+    /// Whether the source is the writer: `"$ownerId"`, or `"$actorId"`, the identity that
+    /// signs the transition, which only `apply_property_reference` 2 reads.
+    pub fn is_writer(&self) -> bool {
+        matches!(self, LookupKeySource::OwnerId | LookupKeySource::ActorId)
+    }
+
     /// The wire name, as the schema spells it; for a computed key, which the
     /// schema spells as an object, the name of its hash.
     pub fn as_str(&self) -> &str {
@@ -127,6 +139,7 @@ impl LookupKeySource {
             LookupKeySource::OwnerId => OWNER_ID,
             LookupKeySource::Property(path) => path.as_str(),
             LookupKeySource::Hash(key) => key.function.as_str(),
+            LookupKeySource::ActorId => ACTOR_ID,
         }
     }
 }
@@ -412,7 +425,9 @@ impl DocumentReferenceLookup {
                     .properties_read()
                     .filter(|path| *path == reference_path)
                     .count(),
-                LookupKeySource::OwnerId | LookupKeySource::Property(_) => 0,
+                LookupKeySource::OwnerId
+                | LookupKeySource::ActorId
+                | LookupKeySource::Property(_) => 0,
             })
             .sum()
     }
@@ -425,7 +440,9 @@ impl DocumentReferenceLookup {
             .map(|source| match source {
                 LookupKeySource::ReferenceValue => 1,
                 LookupKeySource::Hash(key) => key.reference_value_uses(),
-                LookupKeySource::OwnerId | LookupKeySource::Property(_) => 0,
+                LookupKeySource::OwnerId
+                | LookupKeySource::ActorId
+                | LookupKeySource::Property(_) => 0,
             })
             .sum()
     }
@@ -452,6 +469,7 @@ impl DocumentReferenceLookup {
             LookupKeySource::Property(path) => Some(path.as_str()),
             LookupKeySource::ReferenceValue
             | LookupKeySource::OwnerId
+            | LookupKeySource::ActorId
             | LookupKeySource::Hash(_) => None,
         })
     }
@@ -551,16 +569,18 @@ impl DocumentReferenceLookup {
                     }
                     continue;
                 }
-                LookupKeySource::OwnerId => {
+                // The actor is the writer of the shipped grammar, spelled `$actorId`
+                LookupKeySource::OwnerId | LookupKeySource::ActorId => {
                     // A lookup judged when the document is created only, so a later transfer
                     // or purchase moving the writer moves no key
                     if !create_only && owner_can_change(declaring) {
                         return Some(format!(
-                            "findBy \"{index_property}\" reads \"$ownerId\", which a transfer or \
+                            "findBy \"{index_property}\" reads \"{}\", which a transfer or \
                              a purchase of the referring document changes without re-validating \
                              the reference: findBy may read the writer only on a document type \
                              that cannot be transferred or traded, beside a function, or on a \
-                             type whose documents are never replaced"
+                             type whose documents are never replaced",
+                            source.as_str()
                         ));
                     }
                     continue;
@@ -652,17 +672,13 @@ impl DocumentReferenceLookup {
         let choose_first = self.choose_first.as_ref()?;
         let among = choose_first.among.as_str();
         let valid_when_property = choose_first.valid_when_property.as_str();
-        let reads_writer = |key: &LookupHashKey| {
-            key.params
-                .iter()
-                .any(|param| matches!(param, LookupKeyParam::Writer))
-        };
+        let reads_writer = |key: &LookupHashKey| key.params.iter().any(LookupKeyParam::is_writer);
         let find_by_key = match (
             self.keys.get(among),
             self.keys.get(OWNER_ID),
             self.keys.len(),
         ) {
-            (Some(LookupKeySource::Hash(key)), Some(LookupKeySource::OwnerId), 2) => key,
+            (Some(LookupKeySource::Hash(key)), Some(writer), 2) if writer.is_writer() => key,
             _ => {
                 return Some(format!(
                     "chooseFirst among \"{among}\" needs findBy to hold exactly the entry \
@@ -789,7 +805,7 @@ impl DocumentReferenceLookup {
                 LookupKeySource::ReferenceValue => {
                     reference_value_kind(declaring, reference_property)
                 }
-                LookupKeySource::OwnerId => {
+                LookupKeySource::OwnerId | LookupKeySource::ActorId => {
                     std::mem::discriminant(&DocumentPropertyType::Identifier)
                 }
                 // A hash is a byte array exactly as long as the hash's output,
@@ -1086,7 +1102,11 @@ impl DocumentReferenceLookup {
             .map(|(index_property, source)| {
                 let value = match source {
                     LookupKeySource::ReferenceValue => reference_value.clone(),
-                    LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
+                    // One writer is given, which the actor reads too: no generation reading
+                    // a key with a separate actor is selected yet
+                    LookupKeySource::OwnerId | LookupKeySource::ActorId => {
+                        Value::Identifier(owner_id.to_buffer())
+                    }
                     LookupKeySource::Property(path) => {
                         document_data.get_optional_at_path(path).ok()??.clone()
                     }

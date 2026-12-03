@@ -29,6 +29,7 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::{Integer, Number, SortedMap};
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::schema::validation_schema::is_unique;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -75,7 +76,9 @@ const MAX_WHERE_IN: usize = 30;
 const IDENTIFIER_BYTES: u64 = 32;
 
 /// Checks `definition`, the definition of the document type `name`, and the contract's
-/// `definitions` its properties may refer to, against the rules of registration.
+/// `definitions` its properties may refer to, against the rules of registration, as generation
+/// 1 of the schema check checks the schema it writes back to: `permissions` is not a keyword
+/// it takes.
 pub(super) fn check_document_type_definition(
     name: &str,
     definition: &DocumentTypeDefinitionV0,
@@ -83,7 +86,39 @@ pub(super) fn check_document_type_definition(
     platform_version: &PlatformVersion,
 ) -> Checked {
     let root = Place::root(name, platform_version);
-    document_type::check(&root, definition)?;
+    if definition.permissions.is_some() {
+        root.at("permissions", |place| {
+            place.ensure(false, || "is not a keyword of this version".to_string())
+        })?;
+    }
+    check_definition_from_root(&root, definition, definitions)
+}
+
+/// [`check_document_type_definition`] of generation 2, as generation 2 of the schema check:
+/// the same rules, with `permissions` a keyword a definition may declare.
+pub(super) fn check_document_type_definition_admitting_permissions(
+    name: &str,
+    definition: &DocumentTypeDefinitionV0,
+    definitions: Option<&SortedMap<Property>>,
+    platform_version: &PlatformVersion,
+) -> Checked {
+    let root = Place::root(name, platform_version);
+    if let Some(permissions) = &definition.permissions {
+        root.at("permissions", |place| {
+            document_type::permissions(place, permissions)
+        })?;
+    }
+    check_definition_from_root(&root, definition, definitions)
+}
+
+/// The rules every generation makes of `definition`, from its `root`, and of the contract's
+/// `definitions`.
+fn check_definition_from_root(
+    root: &Place<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    definitions: Option<&SortedMap<Property>>,
+) -> Checked {
+    document_type::check(root, definition)?;
     if let Some(definitions) = definitions {
         root.at("$defs", |place| properties::definitions(place, definitions))?;
     }
@@ -149,6 +184,22 @@ impl<'a> Place<'a> {
                 message.into(),
             ),
         )))
+    }
+
+    /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` where the
+    /// version reads references through `apply_property_reference` 2 or later, as the schema
+    /// check reads the schema the definition writes back to.
+    fn is_writer_name(&self, text: &str) -> bool {
+        text == "$ownerId"
+            || (text == ACTOR_ID
+                && self
+                    .platform_version
+                    .dpp
+                    .contract_versions
+                    .document_type_versions
+                    .schema
+                    .apply_property_reference
+                    .is_some_and(|version| version >= 2))
     }
 
     // ---- limits ----

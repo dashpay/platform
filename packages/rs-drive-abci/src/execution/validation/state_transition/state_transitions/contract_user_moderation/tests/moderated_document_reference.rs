@@ -344,6 +344,83 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
     );
 }
 
+/// A writer gate written `$actorId`, the identity that signs the transition (read where the
+/// reference parse is generation 2, the mock version exercising document permissions), is
+/// checked against a removed post's record as the same gate written `$ownerId` is: the record
+/// keeps the post's owner, the writer of the quote is that owner, and the replace holds. A
+/// stranger's quote fails the gate on its create.
+#[tokio::test]
+async fn should_check_an_actor_gate_against_the_record_of_a_removed_post() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+
+    let mut actor_quote = quote_schema();
+    actor_quote
+        .set_value(
+            "properties",
+            platform_value!({
+                "postId": identifier_property(
+                    0,
+                    platform_value!({
+                        "type": "moderatedDocument",
+                        "documentType": POST,
+                        "where": { "$ownerId": "$actorId" },
+                    }),
+                ),
+                "body": { "type": "string", "minLength": 1, "maxLength": 50, "position": 1 },
+            }),
+        )
+        .expect("sets");
+    actor_quote
+        .set_value("required", platform_value!(["postId", "body"]))
+        .expect("sets");
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        &TEST_PLATFORM_V5,
+        |contract| {
+            // Parsed at the version that reads the actor
+            for (name, schema) in [(POST, moderated_post_schema()), (QUOTE, actor_quote)] {
+                contract
+                    .set_document_schema(name, schema, true, &mut vec![], &TEST_PLATFORM_V5)
+                    .expect("expected to add the document type");
+            }
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (post, create_post) = setup.create_document_of_type(&setup.user, POST).await;
+    assert_success(&setup.process(&create_post, &transaction));
+
+    let (_, strangers_quote) = setup
+        .create_with(
+            &setup.stranger,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "not mine".into())],
+        )
+        .await;
+    assert_paid_with_code(
+        &setup.process(&strangers_quote, &transaction),
+        REFERENCED_DOCUMENT_PROPERTY_MISMATCH,
+    );
+    let (mut quote, create_quote) = setup
+        .create_with(
+            &setup.user,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "mine".into())],
+        )
+        .await;
+    assert_success(&setup.process(&create_quote, &transaction));
+
+    let remove = setup
+        .moderate(&setup.moderator, delete_action(POST, post.id()))
+        .await;
+    assert_success(&setup.process(&remove, &transaction));
+
+    // The gate is asked again, and the record says the post was the writer's
+    quote.set("body", "an edit".into());
+    let edit = setup.replacement(&setup.user, QUOTE, &mut quote).await;
+    assert_success(&setup.process(&edit, &transaction));
+}
+
 /// A removed post is kept wherever the stored document held it, not only as a top-level
 /// value: as an element of a typed array the replace re-validates for its writer gate without
 /// changing it, as an element the stored list held when the replace changes the list, and
