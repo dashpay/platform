@@ -4626,10 +4626,12 @@ pub(super) fn parse_immutable_keyword(
 /// schema lints rather than storage-layout invariants, so stored contracts
 /// bypass them, which keeps a later tightening from ever making a committed
 /// contract unreadable.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_immutable_fields(
     document_type: &mut DocumentTypeV2,
     listed: ImmutableKeyword<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     full_validation: bool,
     platform_version: &PlatformVersion,
@@ -4650,6 +4652,7 @@ pub(super) fn apply_immutable_fields(
             document_type,
             &when,
             schema_defs,
+            typed,
             name,
             property_names::IMMUTABLE,
             &format!("condition of \"{property}\""),
@@ -4958,6 +4961,7 @@ fn parse_replace_condition(
     document_type: &DocumentTypeV2,
     when: &DeclaredCondition<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     keyword: &str,
     subject: &str,
@@ -4991,6 +4995,7 @@ fn parse_replace_condition(
     super::validate_property_constraint_reads(
         document_type,
         schema_defs,
+        typed,
         subject,
         &condition,
         true,
@@ -5045,7 +5050,7 @@ fn parse_replace_condition(
 /// on every parse. Runs after the core parse, whose properties it reads.
 pub(super) fn apply_retracted_when(
     document_type: &mut DocumentTypeV2,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     data_contract_config: &DataContractConfig,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
@@ -5060,7 +5065,7 @@ pub(super) fn apply_retracted_when(
     };
     // The condition as it is declared: by the definition the document type is built from, or
     // by the schema
-    let declared = match definition {
+    let declared = match typed.map(|typed| typed.definition) {
         Some(definition) => definition
             .retracted_when
             .as_ref()
@@ -5097,6 +5102,7 @@ pub(super) fn apply_retracted_when(
         document_type,
         &when,
         schema_defs,
+        typed,
         name,
         keyword,
         "condition",

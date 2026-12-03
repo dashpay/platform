@@ -153,9 +153,10 @@ impl DocumentType {
         .map(DocumentType::V2)
     }
 
-    /// The generation-4 parse for a document type built from its typed definition: `schema` and
-    /// `schema_defs` are what `definition` and the contract's `definitions` write back, and each
-    /// stage that has a typed reader takes its keyword from `definition` instead.
+    /// The generation-4 parse for a document type built from its typed definition: every stage
+    /// reads `definition` and the contract's `definitions`, and is handed no schema and no
+    /// `$defs`. The document type keeps `written_back`, the schema `definition` writes back to,
+    /// which nothing in the parse reads.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_4(
         data_contract_id: Identifier,
@@ -164,21 +165,21 @@ impl DocumentType {
         name: &str,
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
-        schema: Value,
-        schema_defs: Option<&BTreeMap<String, Value>>,
+        written_back: Value,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        let (not_read, not_read_defs) = super::v3::schema_not_read();
         try_from_schema_generation_4(
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
             name,
-            schema,
-            schema_defs,
+            not_read,
+            not_read_defs.as_ref(),
             Some(TypedSource {
                 definition,
                 definitions,
@@ -189,7 +190,11 @@ impl DocumentType {
             validation_operations,
             platform_version,
         )
-        .map(DocumentType::V2)
+        .map(|mut v2| {
+            // The one place the schema written back is held: the document type keeps it
+            v2.schema = written_back;
+            DocumentType::V2(v2)
+        })
     }
 }
 

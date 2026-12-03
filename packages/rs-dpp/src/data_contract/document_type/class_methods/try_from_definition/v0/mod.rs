@@ -42,10 +42,10 @@
 //! on the way to it. A schema may still point a `$ref` anywhere in its JSON; its definition may
 //! not.
 //!
-//! Nothing up to the core parse reads the schema the definition writes back to, nor does the
-//! core parse, nor do the stages after it up to `apply_immutable_fields`. The generation-3 parse
-//! hands them no schema and no `$defs`, and the document type holds no schema while they run (a
-//! test hands them a decoy, `written_back_decoy`, and the build does not change):
+//! Nothing in the build reads the schema the definition writes back to, nor the `$defs` the
+//! contract's definitions write back to. The build is handed no schema and no `$defs`
+//! (`schema_not_read`; a test hands it a decoy, `written_back_decoy`, and the document type does
+//! not change), and every stage reads the definition and the contract's definitions:
 //!
 //! * no key is named twice in a definition, so the walk of repeated keys reads nothing
 //!   (`definition_repeats_no_doctype_key`), and a definition holds no property type shorthand
@@ -57,27 +57,27 @@
 //! * the walk of the properties reads the definition's properties in the order of their
 //!   positions, an object's members as the definition declares them, and a `$ref` by name
 //!   (`parse_defined_properties`, `insert_defined_values`, `insert_defined_values_nested`);
-//! * the `dependentRequired` of a private type is read from the definition
-//!   (`apply_private_document`).
-//!
-//! Read from the definition after that, without the schema: the key id properties of an
-//! `encryptedFor` (`validate_encrypted_for_declarations`, through `defined_schema_at_path`) and
-//! the objects holding a property a `generatedFrom` reading state generates
-//! (`validate_generated_from_declarations`).
-//!
-//! Still read from the written-back schema, held by the document type from `apply_immutable_fields`
-//! on, with the contract's written-back `$defs`:
-//!
-//! * the properties a rule or a condition of `immutable` or `retractedWhen` reads, and the `enum`
-//!   values and bounds it is checked against (`apply_immutable_fields`, `apply_retracted_when`,
-//!   `apply_property_constraints`, through `parse_replace_condition`,
-//!   `validate_property_constraint_reads` and `enum_miss`);
-//! * the bounds of the property a type sums (`apply_summed_value_width` and the summed value
-//!   bound checks, through `summed_property_schema`);
-//! * across the contract's document types (`finish_contract_document_types_v1`), the other
-//!   types' schemas and the written-back `$defs` a `countOf`, a `sumOf` or a referenced read
-//!   is checked against (`validate_property_constraint_aggregates`,
+//! * after the core parse, each stage that reads a property's schema finds the property in the
+//!   definition (`defined_schema_at_path`, following a `$ref` by name with
+//!   `resolve_defined_schema`): the `dependentRequired` of a private type
+//!   (`apply_private_document`), the key id properties of an `encryptedFor`
+//!   (`is_key_id_property`), the objects holding a property a `generatedFrom` reading state
+//!   generates (`refuse_state_generated_defined_path`), the `enum` a rule or a condition of
+//!   `immutable` or `retractedWhen` is checked against (`defined_enum_any`, through
+//!   `validate_property_constraint_reads`), and the bounds of the property a type sums
+//!   (`summed_property_schema_of`, for `apply_summed_value_width` and the summed value bound
+//!   checks);
+//! * across the contract's document types (`finish_contract_document_types_v1`), a `countOf` or
+//!   `sumOf` and a referenced read find the other type's property in its definition
+//!   (`ContractDefinitions`, `validate_property_constraint_aggregates`,
 //!   `validate_property_constraint_referenced_reads`).
+//!
+//! The schema the definition writes back to is still kept: the generation-4 parse of a
+//! definition (`try_from_definition_through_generation_4`) puts it in the document type's
+//! `schema` field once the parse is done, the one place it is held. The contract's `$defs` are
+//! written back where the contract is assembled from the document types
+//! (`DataContractV1` from format version 3). Here the definition and the contract's definitions
+//! are written back only for their refusal of a definition that does not write back.
 //!
 //! The validator of documents is built from the definition at registration
 //! (`ValidationSchema::try_from_definition`). The document type keeps the schema, as one built
@@ -129,7 +129,9 @@ impl DocumentType {
                 .transpose()?;
             Ok((schema, schema_defs))
         });
-        let (schema, schema_defs) = match written {
+        // The contract's definitions are written back for the refusal of those that do not
+        // write: nothing reads what they write
+        let (schema, _schema_defs) = match written {
             Ok(written) => written,
             Err(error) => {
                 if full_validation {
@@ -161,7 +163,6 @@ impl DocumentType {
             definition_v0,
             schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
             schema,
-            schema_defs.as_ref(),
             token_configurations,
             data_contact_config,
             full_validation,

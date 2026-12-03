@@ -334,9 +334,9 @@ fn should_build_every_contract_from_its_definitions_as_from_its_schemas() {
     );
 }
 
-/// Every contract built from its definitions is built alike whatever the stages of each
-/// document type's build up to its core parse are handed for the schema and `$defs` the
-/// definitions write back to (`written_back_decoy`): the same contract, or the same refusal,
+/// Every contract built from its definitions is built alike whatever each document type's build
+/// and the checks across them are handed for the schema and `$defs` the definitions write back
+/// to (`written_back_decoy`): the same contract, or the same refusal,
 /// and the same operations, under the rules of registration and as Drive holds it.
 #[test]
 fn should_build_every_contract_from_its_definitions_alike_whatever_its_core_parses_are_handed() {

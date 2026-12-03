@@ -9,10 +9,13 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
 use crate::data_contract::document_type::definition::v0::property::{
     names_no_definition, referred_definition_name, EncryptedFor as DefinedEncryptedFor,
-    Property as DefinedProperty, ValueTypes as DefinedValueTypes,
+    Literal as DefinedLiteral, Property as DefinedProperty, ValueTypes as DefinedValueTypes,
 };
 use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
-use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::{
+    DocumentTypeDefinition, DocumentTypeDefinitionV0,
+};
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
@@ -66,6 +69,8 @@ use typed_properties::TypedSource;
 mod common;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract::document_type::class_methods) use common::validate_definition_depth_and_account_for_size;
+#[cfg(feature = "json-conversion")]
+pub(in crate::data_contract::document_type::class_methods) use v3::schema_not_read;
 mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;
@@ -4268,7 +4273,7 @@ pub(super) fn validate_generated_from_declarations(
 /// entirely.
 pub(super) fn apply_property_constraints(
     document_type: &mut DocumentTypeV2,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
     full_validation: bool,
@@ -4290,7 +4295,7 @@ pub(super) fn apply_property_constraints(
         // state reads it makes
         Some(0) | Some(1) => apply_property_constraints_v0(
             document_type,
-            definition,
+            typed,
             schema_defs,
             document_type_name,
             full_validation,
@@ -4304,12 +4309,13 @@ pub(super) fn apply_property_constraints(
 
 fn apply_property_constraints_v0(
     document_type: &mut DocumentTypeV2,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
+    let definition = typed.map(|typed| typed.definition);
     let property_kind =
         |path: &str| property_equality_kind(&document_type.flattened_properties, path);
     let constraints = match definition {
@@ -4337,6 +4343,7 @@ fn apply_property_constraints_v0(
         validate_property_constraint_reads(
             document_type,
             schema_defs,
+            typed,
             &format!("rule \"{name}\""),
             constraint,
             true,
@@ -4358,7 +4365,7 @@ fn apply_property_constraints_v0(
     // The rules gating the owner's delete, in the same grammar and under the same version
     apply_delete_constraints_v0(
         document_type,
-        definition,
+        typed,
         schema_defs,
         document_type_name,
         full_validation,
@@ -4463,12 +4470,13 @@ fn aggregate_state_reads(
 /// meta-schema admits.
 fn apply_delete_constraints_v0(
     document_type: &mut DocumentTypeV2,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     document_type_name: &str,
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
+    let definition = typed.map(|typed| typed.definition);
     let property_kind =
         |path: &str| property_equality_kind(&document_type.flattened_properties, path);
     let constraints = match definition {
@@ -4522,6 +4530,7 @@ fn apply_delete_constraints_v0(
         validate_property_constraint_reads(
             document_type,
             schema_defs,
+            typed,
             &format!("rule \"{name}\""),
             constraint,
             false,
@@ -4953,9 +4962,11 @@ pub(super) fn property_read_error(
 /// points at: what it reads is checked against the referenced type once it is
 /// in hand ([`referenced_reads_error`]), and which reference it reads through
 /// by [`validate_referencing_rules`].
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_property_constraint_reads(
     document_type: &DocumentTypeV2,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     subject: &str,
     constraint: &PropertyConstraint,
     allow_stored_reads: bool,
@@ -5079,6 +5090,7 @@ pub(super) fn validate_property_constraint_reads(
         subject,
         &document_type.schema,
         schema_defs,
+        typed,
         &lookup,
         &|path| path.to_string(),
     )? {
@@ -5341,6 +5353,31 @@ pub fn referenced_reads_error(
     referenced_schema_defs: Option<&BTreeMap<String, Value>>,
     records_creator_id: bool,
 ) -> Result<Option<String>, DataContractError> {
+    referenced_reads_error_of(
+        rule,
+        subject,
+        reference,
+        kind,
+        referenced,
+        referenced_schema_defs,
+        None,
+        records_creator_id,
+    )
+}
+
+/// [`referenced_reads_error`], the `enum` of a property of `referenced` read from the definition
+/// the type is built from, `referenced_typed`, where it is built from one.
+#[allow(clippy::too_many_arguments)]
+fn referenced_reads_error_of(
+    rule: &PropertyConstraint,
+    subject: &str,
+    reference: &str,
+    kind: DocumentReferenceKind,
+    referenced: DocumentTypeRef,
+    referenced_schema_defs: Option<&BTreeMap<String, Value>>,
+    referenced_typed: Option<TypedSource<'_>>,
+    records_creator_id: bool,
+) -> Result<Option<String>, DataContractError> {
     let label = |field: &str| format!("{reference}.{field}");
     for (read_reference, field, read) in rule.referenced_reads() {
         if read_reference != reference {
@@ -5416,6 +5453,7 @@ pub fn referenced_reads_error(
         subject,
         referenced.schema(),
         referenced_schema_defs,
+        referenced_typed,
         &lookup,
         &|path| referenced_read(path).map_or_else(|| path.to_string(), |(_, field)| label(field)),
     )? {
@@ -5702,7 +5740,13 @@ fn where_literal_error(
                     .is_some_and(|maximum| text.len() > usize::from(maximum))
             {
                 Some("is not of a length the referenced property takes".to_string())
-            } else if !enum_admits(referenced.schema(), referenced_schema_defs, property, text)? {
+            } else if !enum_admits(
+                referenced.schema(),
+                referenced_schema_defs,
+                None,
+                property,
+                text,
+            )? {
                 Some("is not one of the referenced property's enum values".to_string())
             } else {
                 None
@@ -5788,12 +5832,14 @@ fn integer_range(
 /// into another contract to registration, which reads that contract.
 /// `contract_id`, `contract_system_version` and `contract_config_version`
 /// describe the contract, whose types record `$creatorId` as they say.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::data_contract::document_type::class_methods) fn validate_property_constraint_referenced_reads(
     document_types: &BTreeMap<String, DocumentType>,
     contract_id: Identifier,
     contract_system_version: u16,
     contract_config_version: u16,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<ContractDefinitions<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     for (type_name, document_type) in document_types {
@@ -5844,13 +5890,18 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
                     contract_config_version,
                     platform_version,
                 )?;
-                let reason = referenced_reads_error(
+                let referenced_typed = typed
+                    .map(|typed| typed.source_of(declaration.document_type_name))
+                    .transpose()
+                    .map_err(consensus_or_protocol_data_contract_error)?;
+                let reason = referenced_reads_error_of(
                     constraint,
                     &format!("rule \"{rule}\""),
                     reference,
                     declaration.kind,
                     referenced,
                     schema_defs,
+                    referenced_typed,
                     records_creator_id,
                 )
                 .map_err(consensus_or_protocol_data_contract_error)?;
@@ -5866,6 +5917,38 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
         }
     }
     Ok(())
+}
+
+/// The typed definitions a contract's document types were built from, and the contract's own
+/// definitions: what the checks across its types read a type's property from, for a contract
+/// built from them.
+#[derive(Clone, Copy)]
+pub(in crate::data_contract::document_type::class_methods) struct ContractDefinitions<'a> {
+    /// The definition of each document type, by name.
+    pub(in crate::data_contract::document_type::class_methods) document_definitions:
+        &'a BTreeMap<String, DocumentTypeDefinition>,
+    /// The contract's definitions, by name.
+    pub(in crate::data_contract::document_type::class_methods) definitions:
+        Option<&'a SortedMap<DefinedProperty>>,
+}
+
+impl<'a> ContractDefinitions<'a> {
+    /// What the document type `name` was built from. Every document type of a contract built
+    /// from definitions has one, so a name without one is the build's error, not the contract's.
+    fn source_of(self, name: &str) -> Result<TypedSource<'a>, DataContractError> {
+        let definition = match self.document_definitions.get(name) {
+            Some(DocumentTypeDefinition::V0(definition)) => definition,
+            None => {
+                return Err(DataContractError::DocumentTypeNotFound(format!(
+                    "document type \"{name}\" was built from no definition of the contract"
+                )))
+            }
+        };
+        Ok(TypedSource {
+            definition,
+            definitions: self.definitions,
+        })
+    }
 }
 
 /// How the key of an aggregate's filter, and the value it is matched against,
@@ -5942,6 +6025,7 @@ impl AggregateKeyKind {
 pub(in crate::data_contract::document_type::class_methods) fn validate_property_constraint_aggregates(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<ContractDefinitions<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     match platform_version
@@ -5954,11 +6038,13 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
         None | Some(0) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
+            typed,
             &AGGREGATE_KEY_GRAMMAR_V0,
         ),
         Some(1) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
+            typed,
             &AGGREGATE_KEY_GRAMMAR_V1,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
@@ -6002,6 +6088,7 @@ const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
 fn validate_property_constraint_aggregates_with(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<ContractDefinitions<'_>>,
     grammar: &AggregateKeyGrammar,
 ) -> Result<(), DataContractError> {
     for (type_name, document_type) in document_types {
@@ -6144,7 +6231,15 @@ fn validate_property_constraint_aggregates_with(
                                     // schema as sent, which may spell a property with a type
                                     // shorthand; only its `enum` is read here, which the
                                     // expansion never changes
-                                    if !enum_admits(counted.schema(), schema_defs, key, constant)? {
+                                    if !enum_admits(
+                                        counted.schema(),
+                                        schema_defs,
+                                        typed
+                                            .map(|typed| typed.source_of(counted_name))
+                                            .transpose()?,
+                                        key,
+                                        constant,
+                                    )? {
                                         return Err(error(format!(
                                             "{totals} with \"{key}\" at \"{constant}\", which is \
                                              not one of its enum values"
@@ -6246,11 +6341,13 @@ fn validate_property_constraint_aggregates_with(
 /// of its values fits, is a typo the property could never meet. `lookup`
 /// gives the property of `schema` a rule path reads, `None` for one it does
 /// not check here, and `label` names a rule path in the message.
+#[allow(clippy::too_many_arguments)]
 fn enum_miss(
     rule: &PropertyConstraint,
     subject: &str,
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     lookup: &dyn Fn(&str) -> Result<Option<String>, DataContractError>,
     label: &dyn Fn(&str) -> String,
 ) -> Result<Option<String>, DataContractError> {
@@ -6258,7 +6355,7 @@ fn enum_miss(
         let Some(property) = lookup(path)? else {
             continue;
         };
-        if !enum_admits(schema, schema_defs, &property, constant)? {
+        if !enum_admits(schema, schema_defs, typed, &property, constant)? {
             return Ok(Some(format!(
                 "{subject} compares \"{}\" with \"{constant}\", which is not one of its enum \
                  values",
@@ -6270,7 +6367,7 @@ fn enum_miss(
         let Some(property) = lookup(path)? else {
             continue;
         };
-        if !enum_any(schema, schema_defs, &property, |member| {
+        if !enum_any(schema, schema_defs, typed, &property, |member| {
             position.holds(member, affix)
         })? {
             let tests = match position {
@@ -6288,7 +6385,7 @@ fn enum_miss(
         let Some(property) = lookup(path)? else {
             continue;
         };
-        if !enum_admits(schema, schema_defs, &property, default)? {
+        if !enum_admits(schema, schema_defs, typed, &property, default)? {
             return Ok(Some(format!(
                 "{subject} gives \"{}\" the default \"{default}\", which is not one of its \
                  enum values",
@@ -6305,10 +6402,11 @@ fn enum_miss(
 fn enum_admits(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     path: &str,
     value: &str,
 ) -> Result<bool, DataContractError> {
-    enum_any(schema, schema_defs, path, |member| member == value)
+    enum_any(schema, schema_defs, typed, path, |member| member == value)
 }
 
 /// Whether the string property at the dotted `path` of `schema` (or the
@@ -6318,9 +6416,14 @@ fn enum_admits(
 fn enum_any(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     path: &str,
     admits: impl Fn(&str) -> bool,
 ) -> Result<bool, DataContractError> {
+    // A document type built from its definition: the same answer, read from it
+    if let Some(source) = typed {
+        return defined_enum_any(source, path, admits);
+    }
     let Some(property_schema) = schema_at_path(schema, schema_defs, path)? else {
         return Ok(true);
     };
@@ -6385,6 +6488,33 @@ fn defined_schema_at_path<'a>(
         current = Some(resolve_defined_schema(source, next)?);
     }
     Ok(current)
+}
+
+/// [`enum_any`] for a document type built from its typed definition, `source`: whether a text
+/// of the `enum` of the property at `path` is one `admits` takes, read from the definition. The
+/// property found by [`defined_schema_at_path`], the element schema of a typed array in its
+/// place, followed through a `$ref` as [`resolve_schema`] follows one; `true` where the path
+/// leads nowhere or the property lists no `enum`.
+fn defined_enum_any(
+    source: TypedSource<'_>,
+    path: &str,
+    admits: impl Fn(&str) -> bool,
+) -> Result<bool, DataContractError> {
+    let Some(property) = defined_schema_at_path(source, path)? else {
+        return Ok(true);
+    };
+    // A value a `contains` looks for in an array is one of its elements
+    let property = match &property.items {
+        Some(items) => resolve_defined_schema(source, &items.0)?,
+        None => property,
+    };
+    let Some(members) = &property.allowed_values else {
+        return Ok(true);
+    };
+    Ok(members.iter().any(|member| match member {
+        DefinedLiteral::Text(text) => admits(text),
+        _ => false,
+    }))
 }
 
 /// [`resolve_schema`] for a property of a typed definition: the contract's definition its `$ref`

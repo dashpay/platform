@@ -14,6 +14,9 @@ use crate::data_contract::document_type::class_methods::try_from_definition::{
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::check_shared_definitions;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::try_from_schema::validate_definition_depth_and_account_for_size;
+use crate::data_contract::document_type::class_methods::try_from_schema::{
+    schema_not_read, ContractDefinitions,
+};
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
@@ -127,21 +130,26 @@ impl DocumentType {
             contract_document_types.insert(name.clone(), document_type);
         }
 
-        // The checks across document types read the contract's `$defs` as schemas: those the
-        // definitions write back to, which every document type above was built with. A
-        // contract of tokens alone builds none, and its `$defs` are refused here when they do
-        // not write, as a document type's are
-        let schema_defs = definitions
+        // A contract of tokens alone builds no document type, and its `$defs` are refused here
+        // when they do not write back, as a document type's are. Nothing reads what they write
+        definitions
             .map(|definitions| definitions.to_schema_defs(platform_version))
             .transpose()
             .map_err(refusal_of_the_contract)?;
 
+        // The checks across document types read each type's definition and the contract's
+        // definitions, and are handed no `$defs`
+        let (_, not_read_defs) = schema_not_read();
         DocumentType::finish_contract_document_types_v1(
             contract_document_types,
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
-            schema_defs.as_ref(),
+            not_read_defs.as_ref(),
+            Some(ContractDefinitions {
+                document_definitions,
+                definitions: definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
+            }),
             full_validation,
             platform_version,
         )

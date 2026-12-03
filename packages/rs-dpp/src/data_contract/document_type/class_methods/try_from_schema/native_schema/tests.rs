@@ -8473,13 +8473,11 @@ fn written_back_decoys(written: &[Case]) -> Vec<written_back_decoy::Decoy> {
     ]
 }
 
-/// A document type built from its definition is built alike whatever its stages up to the core
-/// parse are handed for the schema the definition writes back to: the repeated-key walk and the
-/// expansion of shorthands, the core parse with its depth walk, its check of the definition and
-/// the keywords it reads. Each is handed a decoy in place of nothing, and the build gives the same
-/// document type, or the same refusal, and records the same operations. The walk of the
-/// properties and the stages after the core parse still read the schema written back, which they
-/// are handed beside.
+/// A document type built from its definition is built alike whatever its build is handed for the
+/// schema and `$defs` the definitions write back to: every stage, from the repeated-key walk and
+/// the core parse with its depth walk and its walk of the properties to the last check after it,
+/// is handed a decoy in place of nothing, and the build gives the same document type, or the
+/// same refusal, and records the same operations.
 #[test]
 fn should_build_a_definition_alike_whatever_its_core_parse_is_handed_for_a_schema() {
     on_a_large_stack(build_every_definition_alike_whatever_its_core_parse_is_handed);
