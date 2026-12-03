@@ -8,7 +8,9 @@ use crate::block::block_info::BlockInfo;
 use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use crate::data_contract::document_type::definition::{
+    DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
+};
 use crate::data_contract::document_type::schema::MemberPositionOrderError;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
 use crate::data_contract::serialized_version::reader_parity::{
@@ -21,6 +23,7 @@ use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use serde_json::{json, Value as JsonValue};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// What one reader answered across a set of contracts.
@@ -865,4 +868,128 @@ fn should_judge_every_contract_updated_through_definitions_as_through_schemas() 
         differences.join("\n")
     );
     assert_eq!(judged, 753, "updates judged");
+}
+
+/// The schemas the check_tx depth check reads: the raw schemas and `$defs` of format version 1
+/// as the format holds them, and for format version 3 those its definitions write back to, the
+/// `$defs` written only where the contract has a document type, as a block writes them.
+#[test]
+fn should_give_the_depth_check_the_schemas_definitions_write_back_to() {
+    let latest = PlatformVersion::latest();
+    for (origin, contract) in every_contract() {
+        let schemas = with_schemas(&origin, &contract);
+        let read = schemas
+            .schemas_for_depth_check(latest)
+            .expect("expected format version 1 to give its schemas");
+        assert!(
+            matches!(read.document_schemas, Cow::Borrowed(_)),
+            "{origin}: format version 1 lends its own schemas"
+        );
+        assert_eq!(
+            &*read.document_schemas,
+            schemas.document_schemas(),
+            "{origin}"
+        );
+        assert_eq!(
+            read.schema_defs.as_deref(),
+            schemas.schema_defs(),
+            "{origin}"
+        );
+
+        let definitions = with_definitions(&origin, &contract);
+        let expected = written_back(&definitions);
+        let read = definitions
+            .schemas_for_depth_check(latest)
+            .expect("expected the definitions to write back");
+        assert_eq!(
+            &*read.document_schemas,
+            expected.document_schemas(),
+            "{origin}"
+        );
+        if expected.document_schemas().is_empty() {
+            assert_eq!(
+                read.schema_defs, None,
+                "{origin}: no document type, no `$defs`"
+            );
+        } else {
+            assert_eq!(
+                read.schema_defs.as_deref(),
+                expected.schema_defs(),
+                "{origin}"
+            );
+        }
+    }
+}
+
+/// A definition whose schema would nest deeper than a schema registers does not write back: the
+/// depth check is refused it with the error the parse of a block gives.
+#[test]
+fn should_refuse_the_depth_check_a_definition_that_does_not_write_back_as_a_block_does() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let latest = PlatformVersion::latest();
+            let max_depth = usize::from(
+                latest
+                    .dpp
+                    .contract_versions
+                    .document_type_versions
+                    .schema
+                    .max_depth,
+            );
+            // Objects nested one level past the deepest a schema registers
+            let mut property = json!({ "type": "string", "maxLength": 10, "position": 0 });
+            for _ in 0..(max_depth - 1) / 2 {
+                property = json!({
+                    "type": "object",
+                    "properties": { "a": property },
+                    "additionalProperties": false,
+                    "position": 0
+                });
+            }
+            let schema = json!({
+                "type": "object",
+                "properties": { "p": property },
+                "additionalProperties": false
+            });
+            let definition: DocumentTypeDefinitionV0 =
+                serde_json::from_value(schema).expect("expected a definition of that depth");
+            let mut format = definitions_of(
+                json!({
+                    "note": {
+                        "type": "object",
+                        "properties": { "m": { "type": "string", "maxLength": 9, "position": 0 } },
+                        "additionalProperties": false
+                    }
+                }),
+                None,
+            );
+            let DataContractInSerializationFormat::V3(v3) = &mut format else {
+                panic!("expected format version 3");
+            };
+            v3.document_definitions
+                .insert("item".to_string(), DocumentTypeDefinition::V0(definition));
+
+            let depth_check_error = format
+                .schemas_for_depth_check(latest)
+                .expect_err("expected the definition not to write back");
+            let block_error =
+                DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
+                    .expect_err("expected the parse to refuse the definition");
+            assert!(
+                matches!(&depth_check_error, ProtocolError::ConsensusError(error)
+                    if matches!(**error, ConsensusError::BasicError(_))),
+                "{depth_check_error}"
+            );
+            assert_eq!(depth_check_error.to_string(), block_error.to_string());
+            assert!(
+                depth_check_error
+                    .to_string()
+                    .contains("does not write as a schema"),
+                "{depth_check_error}"
+            );
+        })
+        .expect("expected the thread to start")
+        .join()
+        .expect("expected the checks to pass");
 }

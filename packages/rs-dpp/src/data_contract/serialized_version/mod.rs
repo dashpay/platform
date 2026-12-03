@@ -7,6 +7,8 @@ use crate::data_contract::config::moderation::{
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
@@ -41,6 +43,8 @@ use platform_version::{IntoPlatformVersioned, TryFromPlatformVersioned};
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "json-conversion")]
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -74,6 +78,17 @@ pub struct RequiredSinceAtCreation<'a> {
     pub property_name: &'a str,
     /// The contract version its `requiredSince` names.
     pub required_since: u32,
+}
+
+/// The document schemas and `$defs` the schema depth check reads
+/// ([`DataContractInSerializationFormat::schemas_for_depth_check`]).
+#[cfg(feature = "json-conversion")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct SchemasForDepthCheck<'a> {
+    /// The document schemas, by document type name.
+    pub document_schemas: Cow<'a, BTreeMap<DocumentName, Value>>,
+    /// The `$defs`, where the contract declares any.
+    pub schema_defs: Option<Cow<'a, BTreeMap<DefinitionName, Value>>>,
 }
 
 /// Represents a field mismatch between two `DataContractInSerializationFormat::V1`
@@ -508,6 +523,59 @@ impl DataContractInSerializationFormat {
             }
             None => moderation.validate(self.document_schemas(), network, platform_version),
         }
+    }
+
+    /// The document schemas and `$defs` the schema depth and `$ref` cycle check reads. For
+    /// format versions 0 to 2 these are the raw schemas and `$defs` the format holds. For format
+    /// version 3 they are the schemas and `$defs` its definitions write back to
+    /// ([`DocumentTypeDefinition::to_schema`], [`SchemaDefinitions::to_schema_defs`]).
+    ///
+    /// This exists only for that check, which `check_tx` runs before it parses a contract. A
+    /// block runs the same check on the same written-back schemas when it builds a document
+    /// type from its definition (`DocumentType::try_from_definition`). A later change replaces
+    /// both with a check of the definitions themselves, and this function goes with it.
+    ///
+    /// A definition that does not write back, because its schema would nest deeper than a
+    /// schema registers, is refused with the error a block refuses it with: a consensus error
+    /// where the rules of registration are compiled. The document types are written in name
+    /// order, and the `$defs` right after the first of them, as a block writes them. A contract
+    /// without document types has no schema for the check to read, so its `$defs` are not
+    /// written here either: the parse that follows writes them as a block does.
+    #[cfg(feature = "json-conversion")]
+    pub fn schemas_for_depth_check(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<SchemasForDepthCheck<'_>, ProtocolError> {
+        let Some(document_definitions) = self.document_definitions() else {
+            return Ok(SchemasForDepthCheck {
+                document_schemas: Cow::Borrowed(self.document_schemas()),
+                schema_defs: self.schema_defs().map(Cow::Borrowed),
+            });
+        };
+        // As a block reports a definition that does not write (`DocumentType::try_from_definition`)
+        let refusal = |error: ProtocolError| match error {
+            ProtocolError::DataContractError(error) => {
+                consensus_or_protocol_data_contract_error(error)
+            }
+            error => error,
+        };
+        let mut document_schemas = BTreeMap::new();
+        let mut schema_defs = None;
+        for (name, definition) in document_definitions {
+            let schema = definition.to_schema(platform_version).map_err(refusal)?;
+            if document_schemas.is_empty() {
+                schema_defs = self
+                    .definitions()
+                    .map(|definitions| definitions.to_schema_defs(platform_version))
+                    .transpose()
+                    .map_err(refusal)?;
+            }
+            document_schemas.insert(name.clone(), schema);
+        }
+        Ok(SchemasForDepthCheck {
+            document_schemas: Cow::Owned(document_schemas),
+            schema_defs: schema_defs.map(Cow::Owned),
+        })
     }
 
     /// The raw document schemas, to change. Refuses a contract in format version 2, the stored

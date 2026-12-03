@@ -23,6 +23,7 @@ use dpp::data_contract::associated_token::token_configuration_localization::v0::
 use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
 use dpp::data_contract::associated_token::token_marketplace_rules::accessors::v0::TokenMarketplaceRulesV0Setters;
 use dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
+use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
@@ -201,55 +202,115 @@ pub(in crate::execution) fn terminal_without_index_only_schema() -> Value {
     })
 }
 
+/// Edits the document schemas and `$defs` of the contract a transition carries, whatever format
+/// it carries them in. Format versions 0 and 1 hold schemas, edited in place. Format version 3,
+/// which a transition carries from protocol version 16, holds typed definitions: they are written
+/// back to schemas, edited, and read again as definitions, the translation a client does
+/// (`DocumentTypeDefinition::try_from_schema`). Panics where an edited schema does not read as a
+/// definition, as no transition carries such a schema from protocol version 16.
+pub(in crate::execution) fn edit_carried_schemas(
+    contract: &mut DataContractInSerializationFormat,
+    edit: impl FnOnce(&mut BTreeMap<String, Value>, &mut Option<BTreeMap<String, Value>>),
+    platform_version: &PlatformVersion,
+) {
+    match contract {
+        DataContractInSerializationFormat::V0(v0) => {
+            edit(&mut v0.document_schemas, &mut v0.schema_defs)
+        }
+        DataContractInSerializationFormat::V1(v1) => {
+            edit(&mut v1.document_schemas, &mut v1.schema_defs)
+        }
+        DataContractInSerializationFormat::V2(_) => {
+            panic!("a state transition never carries the stored contract format")
+        }
+        DataContractInSerializationFormat::V3(v3) => {
+            let mut schemas = v3
+                .document_definitions
+                .iter()
+                .map(|(name, definition)| {
+                    let schema = definition
+                        .to_schema(platform_version)
+                        .unwrap_or_else(|error| panic!("`{name}` does not write back: {error}"));
+                    (name.clone(), schema)
+                })
+                .collect();
+            let mut schema_defs = v3.definitions.as_ref().map(|definitions| {
+                definitions
+                    .to_schema_defs(platform_version)
+                    .unwrap_or_else(|error| panic!("the `$defs` do not write back: {error}"))
+            });
+            edit(&mut schemas, &mut schema_defs);
+            v3.document_definitions = schemas
+                .iter()
+                .map(|(name, schema)| {
+                    let definition =
+                        DocumentTypeDefinition::try_from_schema(schema, platform_version)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                            "the schema of `{name}` does not read as a typed definition, so no \
+                             transition carries it from protocol version 16: {error}"
+                        )
+                            });
+                    (name.clone(), definition)
+                })
+                .collect();
+            v3.definitions = schema_defs.as_ref().map(|schema_defs| {
+                SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "the `$defs` do not read as typed definitions, so no transition \
+                             carries them from protocol version 16: {error}"
+                        )
+                    })
+            });
+        }
+    }
+}
+
 /// Adds a document type `item` whose property `p` is a `$ref` to `d0`, and adds to the
 /// contract's `$defs` each `d<i>` below `levels`, an object with two members that both `$ref`
 /// `d<i+1>`, and an integer `d<levels>`: an acyclic graph the non-validating parse would expand
 /// into 2^`levels` properties. Also adds `item_summed_u64`, which that parse refuses and the depth
-/// check accepts, so `check_tx` refusing the graph shows the check runs before the parse.
+/// check accepts, so `check_tx` refusing the graph shows the check runs before the parse. Edits
+/// schemas or typed definitions alike ([`edit_carried_schemas`]).
 pub(in crate::execution) fn add_ref_dag_document_type(
     contract: &mut DataContractInSerializationFormat,
     levels: usize,
+    platform_version: &PlatformVersion,
 ) {
-    let schema_defs = match contract {
-        DataContractInSerializationFormat::V0(v0) => &mut v0.schema_defs,
-        DataContractInSerializationFormat::V1(v1) => &mut v1.schema_defs,
-        DataContractInSerializationFormat::V2(_) => {
-            panic!("a state transition never carries the stored contract format")
-        }
-        DataContractInSerializationFormat::V3(_) => {
-            panic!("a state transition does not carry typed definitions yet")
-        }
-    };
-    let defs = schema_defs.get_or_insert_with(BTreeMap::new);
-    for i in 0..levels {
-        let next = format!("#/$defs/d{}", i + 1);
-        defs.insert(
-            format!("d{i}"),
-            platform_value!({
-                "type": "object",
-                "properties": {
-                    "b": { "$ref": next.clone(), "position": 0 },
-                    "c": { "$ref": next, "position": 1 },
-                },
-                "additionalProperties": false,
-            }),
-        );
-    }
-    // A leaf that parses, so the non-validating parse would not stop at the first one.
-    defs.insert(format!("d{levels}"), platform_value!({ "type": "integer" }));
-    let schemas = contract
-        .document_schemas_mut()
-        .expect("expected a transport format's schemas");
-    schemas.insert(
-        "item".to_string(),
-        platform_value!({
-            "type": "object",
-            "properties": { "p": { "$ref": "#/$defs/d0", "position": 0 } },
-            "additionalProperties": false,
-        }),
+    edit_carried_schemas(
+        contract,
+        |schemas, schema_defs| {
+            let defs = schema_defs.get_or_insert_with(BTreeMap::new);
+            for i in 0..levels {
+                let next = format!("#/$defs/d{}", i + 1);
+                defs.insert(
+                    format!("d{i}"),
+                    platform_value!({
+                        "type": "object",
+                        "properties": {
+                            "b": { "$ref": next.clone(), "position": 0 },
+                            "c": { "$ref": next, "position": 1 },
+                        },
+                        "additionalProperties": false,
+                    }),
+                );
+            }
+            // A leaf that parses, so the non-validating parse would not stop at the first one.
+            defs.insert(format!("d{levels}"), platform_value!({ "type": "integer" }));
+            schemas.insert(
+                "item".to_string(),
+                platform_value!({
+                    "type": "object",
+                    "properties": { "p": { "$ref": "#/$defs/d0", "position": 0 } },
+                    "additionalProperties": false,
+                }),
+            );
+            // Sorts after `item`, so the block's parse meets the graph first.
+            schemas.insert("item_summed_u64".to_string(), summed_u64_schema());
+        },
+        platform_version,
     );
-    // Sorts after `item`, so the block's parse meets the graph first.
-    schemas.insert("item_summed_u64".to_string(), summed_u64_schema());
 }
 
 /// The fragment of the pattern bound's message for a contract holding too many patterns.
@@ -530,6 +591,44 @@ pub(in crate::execution) fn assert_paid_contract_structure_error_in_block(
             .nonce_after
             .map(|nonce| nonce & IDENTITY_NONCE_VALUE_FILTER),
         Some(bumped_nonce),
+        "the rejection bumps the nonce"
+    );
+    assert!(
+        outcome.balance_after < outcome.balance_before,
+        "the rejection is charged: {:?} -> {:?}",
+        outcome.balance_before,
+        outcome.balance_after
+    );
+}
+
+/// A paid rejection by the check of a typed definition (protocol version 16), a rule checked under
+/// full validation only: `check_tx`, which parses the contract without it, admits the transition,
+/// and the block refuses it with `InvalidDocumentTypeDefinitionError` at `path` of the document
+/// type `item`, charging the owner and bumping its nonce to 1.
+pub(in crate::execution) fn assert_paid_document_type_definition_error_in_block(
+    outcome: &Outcome,
+    path: &str,
+) {
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::PaidConsensusError { error: ConsensusError::BasicError(
+            BasicError::InvalidDocumentTypeDefinitionError(error)
+        ), .. } if error.document_type_name() == "item" && error.path() == path,
+        "block: {:?}",
+        outcome.block
+    );
+    // The stored nonce keeps the nonces skipped below it in its high bits.
+    assert_eq!(
+        outcome
+            .nonce_after
+            .map(|nonce| nonce & IDENTITY_NONCE_VALUE_FILTER),
+        Some(1),
         "the rejection bumps the nonce"
     );
     assert!(

@@ -18,10 +18,7 @@ use dpp::state_transition::data_contract_create_transition::{
     DataContractCreateTransition, DataContractCreateTransitionV0, DataContractCreateTransitionV1,
 };
 use dpp::validation::operations::ProtocolValidationOperation;
-use dpp::version::{
-    FeatureVersion, PlatformVersion, ProtocolVersion, TryFromPlatformVersioned,
-    TryIntoPlatformVersioned,
-};
+use dpp::version::{FeatureVersion, PlatformVersion, ProtocolVersion};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -125,7 +122,13 @@ impl DataContractCreateTransitionWasm {
 
         let platform_version = PlatformVersion::try_from(platform_version)?;
 
-        let data_contract = rs_data_contract.try_into_platform_versioned(&platform_version)?;
+        // The format a transition carries at this version: typed definitions from protocol
+        // version 16, the schemas before it
+        let data_contract =
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &rs_data_contract,
+                &platform_version,
+            )?;
 
         // The platform version decides the transition version, as the Rust SDK does: version 1
         // exists from protocol version 14 and carries the contract group fields.
@@ -288,9 +291,10 @@ impl DataContractCreateTransitionWasm {
     ) -> WasmDppResult<()> {
         let platform_version = PlatformVersionWasm::try_from(platform_version)?;
 
+        // The format a transition carries at this version
         let data_contract_serialization_format =
-            DataContractInSerializationFormat::try_from_platform_versioned(
-                DataContract::from(data_contract.clone()),
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &DataContract::from(data_contract.clone()),
                 &platform_version.into(),
             )?;
 

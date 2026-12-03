@@ -14,9 +14,9 @@
 //! longer than a field may hold registers written out in a schema, and so it does from a
 //! definition; no document can fill it, since every write is held to the size of a field.
 //!
-//! Nothing carries a definition yet. Contract create and update transitions carry schemas and
-//! register through `try_from_schema`, so this entry point decides nothing in consensus until a
-//! contract format carries definitions.
+//! From protocol version 16 contract create and update transitions carry definitions (contract
+//! format version 3), and register through this entry point. Before it they carry schemas and
+//! register through `try_from_schema`.
 
 #[cfg(all(test, feature = "validation"))]
 mod tests;

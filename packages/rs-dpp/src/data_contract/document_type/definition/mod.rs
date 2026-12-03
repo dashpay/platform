@@ -106,8 +106,9 @@
 //! appending can not do: a keyword whose value changes shape, a group grown past its mask,
 //! another layout of the bytes. Generation 0 is in [`v0`].
 //!
-//! No protocol version selects a definition yet: document types are still registered from their
-//! schemas.
+//! From protocol version 16 contract create and update transitions carry definitions (contract
+//! format version 3), and document types are registered from them. Stored contracts and query
+//! responses still hold schemas.
 
 pub mod v0;
 

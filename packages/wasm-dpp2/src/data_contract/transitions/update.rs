@@ -140,9 +140,10 @@ impl DataContractUpdateTransitionWasm {
     ) -> WasmDppResult<()> {
         let platform_version = PlatformVersionWasm::try_from(platform_version)?;
 
+        // The format a transition carries at this version
         let data_contract_serialization_format =
-            DataContractInSerializationFormat::try_from_platform_versioned(
-                DataContract::from(data_contract.clone()),
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &DataContract::from(data_contract.clone()),
                 &platform_version.into(),
             )?;
 

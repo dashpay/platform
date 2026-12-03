@@ -241,7 +241,22 @@ From protocol version 16 a document type can be built from its definition (`Docu
 - **The validator of its documents is built from the definition**, and is the one built of the schema it writes back to.
 - **Its size is billed in bytes.** Registration records the bytes the definition and the contract's definitions encode to, at the rate a schema pays for each value it holds.
 
-No state transition carries a definition yet: document types are still registered from their schemas. A test over the contract corpus (`packages/rs-dpp/tests/contract_corpus.rs`) holds every document type registered on mainnet and testnet to reading as a definition that writes back its schema.
+### What a contract transition carries
+
+From protocol version 16 a contract create or update transition carries the contract in format version 3 (`DataContractInSerializationFormat::V3`). That format holds each document type as its `DocumentTypeDefinition` and the contract's `$defs` as `SchemaDefinitions`, in place of JSON schemas. Every other field is the one format version 1 holds.
+
+- **A transition carrying schemas is refused from protocol version 16.** Formats 0 and 1 are not active from that version. A create or update carrying one is refused as not active, without charge, in `check_tx` and in a block. Before protocol version 16 the reverse holds: a transition carrying format version 3 is refused the same way.
+- **Queries and stored contracts still use schemas for now.** A query response carries the contract in the format it did before, and Drive stores the contract as before. A contract registered from definitions keeps, for each document type, the schema its definition writes back to. That schema says the same as the one the author wrote, but its keywords may come in another order.
+- **A client does not write definitions by hand.** The Rust constructors translate: `DataContractCreateTransition::new_from_data_contract`, `DataContractUpdateTransition::new_from_data_contract` and `DataContractInSerializationFormat::try_from_data_contract_for_transition` read each schema as a definition at the protocol version given, and carry schemas before protocol version 16. The JavaScript SDKs build their transitions through these. To translate one schema, call `DocumentTypeDefinition::try_from_schema`.
+- **A schema that does not read as a definition cannot be registered or updated from protocol version 16.** The constructors refuse it, and no transition can carry it. These are schemas earlier protocol versions register and a definition does not hold:
+  - a value the schema check takes for its shape and reads no further, held to the grammar by a definition: in an entry of `$defs` no property refers to, or in a keyword beside a `$ref` (any string as a `format`, a length written with a fraction);
+  - a key registration passes over in a `contains`, or in the schema of a system property such as `$createdAt`;
+  - a `contains` inside a `contains`, or a list inside a list of literals, nested deeper than 128 levels;
+  - what only the meta-schemas before protocol version 15 admitted, such as a `contains` of `true`.
+
+  A definition also reads schemas registration refuses. Among them, a `$ref` that does not name one of the contract's definitions (`#/$defs/<name>`) reads, and registration refuses it.
+
+A test over the contract corpus (`packages/rs-dpp/tests/contract_corpus.rs`) holds every document type registered on mainnet and testnet to reading as a definition that writes back its schema.
 
 ## Evolving a Contract: Adding Required Fields
 
