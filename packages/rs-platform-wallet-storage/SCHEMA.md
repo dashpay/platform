@@ -263,11 +263,14 @@ erDiagram
     ASSET_LOCKS {
         BLOB wallet_id PK
         BLOB outpoint PK "bincode-encoded OutPoint"
-        TEXT status "built | broadcast | is_locked | chain_locked | consumed | recovered_from_chain (V004)"
+        TEXT status "built | broadcast | is_locked | chain_locked | consumed | recovered_from_chain (V004) | conflicted (V025)"
         INTEGER account_index
         INTEGER identity_index
         INTEGER amount_duffs
         BLOB lifecycle_blob "bincode-encoded AssetLockEntry"
+        BLOB operation_id "V019; NULL or 16 bytes, unique per wallet, immutable once set"
+        BLOB shielded_recipient "V020; NULL or 43 bytes, immutable once set"
+        INTEGER operation_revision "V025; DEFAULT 0, orders conflict and recovery snapshots"
     }
 ```
 
@@ -678,15 +681,21 @@ Lifecycle tracking for asset-lock outpoints. `status` is a queryable
 text column (`built | broadcast | is_locked | chain_locked | consumed`,
 widened by V004 to add `recovered_from_chain` — the restore-scan
 reconstruction status for a lock rebuilt from a chain-locked on-chain
-record, Core finality proven but Platform-side consumption unknown);
-`lifecycle_blob` carries the full `AssetLockEntry`. Consumed
+record, Core finality proven but Platform-side consumption unknown — and by
+V025 to add `conflicted`, a funding that lost a Core input conflict and may
+still be restored); `lifecycle_blob` carries the full `AssetLockEntry`
+(`DrainCompleted` projects to `consumed`). `operation_id` (V019) and
+`shielded_recipient` (V020) are immutable bindings, and `operation_revision`
+(V025) orders conflict and recovery snapshots. Consumed
 locks are **retained permanently** with `status = 'consumed'` (an upsert,
 never a `DELETE` — they are not routed through `AssetLockChangeSet::removed`),
 so the full lifecycle history stays on disk and remains visible via the
 unfiltered inspection reader (`schema::asset_locks::list_active`). The
 rehydration feed reads through `schema::asset_locks::load_unconsumed`, which
-filters at the SQL level (`status NOT IN ('consumed')`), so a spent one-shot
-lock is never resurrected as actionable.
+skips consumed rows without an operation ID
+(`status != 'consumed' OR operation_id IS NOT NULL`), so a spent one-shot
+lock is never resurrected as actionable while a consumed wallet-drain row
+stays a recovery tombstone for its operation ID.
 
 - PK: `(wallet_id, outpoint)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
