@@ -267,11 +267,10 @@ sealed class DashSdkError(
          * dashpay/platform#5924): this call submitted nothing new. Resume to the
          * recorded identity
          * ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient]).
-         * On a resume the native result names the lock as held only while it
-         * is resumable: a resume of a lock recovered from the chain is maybe
-         * sent, with no held lock, and needs reconciliation instead. An
-         * assignment that names another identity is refused with the lock
-         * held.
+         * The native result names the lock as held only while it is
+         * resumable, on a resume and on an assignment that names another
+         * identity alike: for a lock recovered from the chain it is maybe
+         * sent, with no held lock, and needs reconciliation instead.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
