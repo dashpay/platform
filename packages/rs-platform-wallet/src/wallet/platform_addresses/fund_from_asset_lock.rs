@@ -417,7 +417,8 @@ impl PlatformAddressWallet {
 
     /// The checks a funding passes before its lock is resolved: the
     /// recipients, the fee strategy and transition they make, the lock
-    /// amount's floor and the recipients to record. Returns
+    /// amount's floor, the recipients to record, and for a resume of an
+    /// external funding a backend that can advance the lock's row. Returns
     /// the fee strategy, the (floored) funding and the recipients to record.
     async fn preflight_funding(
         &self,
@@ -433,6 +434,16 @@ impl PlatformAddressWallet {
         ),
         PlatformWalletError,
     > {
+        // A resumed external payment can succeed on Platform only to have
+        // its `Consumed` status dropped by a backend with no asset-lock row
+        // writer: after a restart the paid lock would load as pending again.
+        // Its row must be one the backend can advance.
+        if ownership == RecipientOwnership::ExternalExplicitOutputs
+            && matches!(funding, AssetLockFunding::FromExistingAssetLock { .. })
+        {
+            self.asset_locks.require_tracked_asset_lock_persistence()?;
+        }
+
         // Step 1: pre-flight. Failing fast here avoids broadcasting
         // an unfundable asset-lock tx.
         validate_recipient_addresses(self, platform_account_index, addresses, ownership).await?;
@@ -3389,5 +3400,69 @@ mod tests {
             PaymentDelivery::MaybeSent,
             "{refused:?}"
         );
+    }
+
+    /// A resumed external payment is submitted only on a backend that can
+    /// write the lock's row: one that reads the recipients back but drops the
+    /// row's writes would report the paid lock pending after a restart. The
+    /// refusal comes before anything is submitted, names what is missing and
+    /// holds the lock; the lock stays tracked and unconsumed.
+    #[tokio::test]
+    async fn should_refuse_to_resume_an_external_payment_on_a_backend_without_a_row_writer() {
+        let (_manager, wallet, _persister, recipients, row, signer) =
+            external_payment_with_recorded_row_over(
+                crate::changeset::PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
+            )
+            .await;
+        restart_with_failed_submit(&wallet, &chain_locked(row.clone())).await;
+        let assert_refused = |refused: &PlatformWalletError| {
+            assert!(
+                matches!(refused.dispatched_source(), PlatformWalletError::Persistence(message)
+                    if message.contains("tracked_asset_locks")),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refused.payment_delivery(),
+                PaymentDelivery::LockHeld(row.out_point),
+                "{refused:?}"
+            );
+        };
+
+        let refused = wallet
+            .platform()
+            .resume_platform_address_funding_to_recorded_recipients(
+                row.out_point,
+                &NullAddressSigner,
+                &signer,
+                None,
+            )
+            .await
+            .expect_err("the backend cannot write the row");
+        assert_refused(&refused);
+
+        let refused = wallet
+            .platform()
+            .fund_from_asset_lock_external(
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point: row.out_point,
+                    consume_invitation_voucher: false,
+                },
+                0,
+                recipients,
+                &NullAddressSigner,
+                &signer,
+                None,
+                None,
+            )
+            .await
+            .expect_err("the backend cannot write the row");
+        assert_refused(&refused);
+
+        let tracked = wallet.platform().asset_locks.list_tracked_locks().await;
+        let lock = tracked
+            .iter()
+            .find(|lock| lock.out_point == row.out_point)
+            .expect("a refused resume leaves the lock tracked");
+        assert!(!lock.status.is_consumed(), "nothing was sent");
     }
 }

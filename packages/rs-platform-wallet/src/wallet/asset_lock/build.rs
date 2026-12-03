@@ -1422,6 +1422,26 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
+    /// A resumed external Platform-address funding is submitted only on a
+    /// backend that can write the lock's row
+    /// ([`PersistenceCapabilities::TRACKED_ASSET_LOCKS`]): reading the
+    /// recipients back does not make the row's later `Consumed` status
+    /// durable, and a backend that drops it would load the paid lock as
+    /// pending after a restart. Checked before anything is submitted.
+    pub(crate) fn require_tracked_asset_lock_persistence(&self) -> Result<(), PlatformWalletError> {
+        let capabilities = self.persister.persistence_capabilities();
+        let required = PersistenceCapabilities::TRACKED_ASSET_LOCKS;
+        if capabilities.contains(required) {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::Persistence(format!(
+                "resuming an external Platform-address funding requires persistence \
+                 capabilities {:?}",
+                capabilities.missing(required).names()
+            )))
+        }
+    }
+
     /// The build → persist → track → broadcast pipeline every funded lock
     /// goes through. `recipient` is who the lock will pay. For a shielded
     /// funding (Type 18, the Orchard address), an unbound identity top-up
