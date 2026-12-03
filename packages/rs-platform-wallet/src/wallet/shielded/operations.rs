@@ -1557,7 +1557,7 @@ mod identity_nonce_proves_unused_tests {
 /// FFI boundary restores code 31 (`ErrorSigningKeyUnavailable`) instead of
 /// flattening it into the generic build error. Every other failure keeps the
 /// protocol error's own rendering as a `ShieldedBuildError`.
-fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
+pub(super) fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
     preserve_signer_key_unavailable_or(dash_sdk::Error::Protocol(error), |e| match e {
         dash_sdk::Error::Protocol(protocol_error) => {
             PlatformWalletError::ShieldedBuildError(protocol_error.to_string())
@@ -4930,7 +4930,7 @@ async fn fetch_identity_with_retries(
 // -------------------------------------------------------------------------
 
 /// Convert `keys`'s default `PaymentAddress` to an `OrchardAddress`.
-fn default_orchard_address(
+pub(super) fn default_orchard_address(
     keys: &AccountViewingKeys,
 ) -> Result<OrchardAddress, PlatformWalletError> {
     payment_address_to_orchard(&keys.default_address)
@@ -6973,7 +6973,7 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
 /// How [`broadcast_shielded_spend_classified`] waits for an already-broadcast
 /// spend's result, mirroring the verifier's classification of the family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpendResultWait {
+pub(super) enum SpendResultWait {
     /// The family is classified execution-proving (transfer, unshield,
     /// withdrawal): a snapshot outcome is an error.
     ExecutionProved,
@@ -6988,12 +6988,12 @@ enum SpendResultWait {
 /// transition never left the wallet. Every failure before the broadcast, and
 /// every one after a dispatch that may have reached a node, is built from its
 /// error alone ([`From`]), with `never_delivered` false.
-struct SpendFailure {
-    error: PlatformWalletError,
+pub(super) struct SpendFailure {
+    pub(super) error: PlatformWalletError,
     /// The broadcast proved nothing was delivered
     /// ([`BroadcastDelivery::NeverDelivered`]): nothing holds the transition's
     /// bytes but the wallet, so it can never execute.
-    never_delivered: bool,
+    pub(super) never_delivered: bool,
 }
 
 impl From<PlatformWalletError> for SpendFailure {
@@ -7028,7 +7028,7 @@ impl From<PlatformWalletError> for SpendFailure {
 /// [`broadcast_identity_create`] falls back to, so an unknown outcome is
 /// surfaced directly. The scan, the redrive pass or the pruned-anchor check
 /// resolves it later; no single sync is sure to.
-async fn broadcast_shielded_spend_classified(
+pub(super) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
     operation: &'static str,

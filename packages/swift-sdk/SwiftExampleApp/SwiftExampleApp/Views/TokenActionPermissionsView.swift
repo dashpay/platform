@@ -42,6 +42,7 @@ enum TokenActionPermission: Equatable {
 /// the rest fall in declaration order).
 enum TokenActionKind: String, CaseIterable, Identifiable {
     case transfer
+    case shield
     case mint
     case burn
     case freeze
@@ -66,6 +67,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .transfer: return "Transfer"
+        case .shield: return "Shield"
         case .mint: return "Mint"
         case .burn: return "Burn"
         case .freeze: return "Freeze"
@@ -90,6 +92,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .transfer: return "Move tokens to another identity"
+        case .shield: return "Move tokens into the token's shielded pool"
         case .mint: return "Issue new tokens"
         case .burn: return "Destroy tokens you hold"
         case .freeze: return "Freeze a holder's balance"
@@ -114,6 +117,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .transfer: return "arrow.right.arrow.left"
+        case .shield: return "lock.shield"
         case .mint: return "plus.circle"
         case .burn: return "flame"
         case .freeze: return "snowflake"
@@ -335,6 +339,10 @@ enum TokenActionResolver {
 
         var rows: [ResolvedTokenAction] = []
         rows.append(ResolvedTokenAction(kind: .transfer, permission: transfer))
+        // Shield moves the balance out of the identity like a transfer,
+        // so the row is gated the same way. Whether the token has a
+        // shielded pool is Rust's answer, asked by the form itself.
+        rows.append(ResolvedTokenAction(kind: .shield, permission: transfer))
 
         // Mint
         if token.canManuallyMint {
@@ -1225,6 +1233,12 @@ struct TokenActionPermissionsView: View {
         switch row.kind {
         case .transfer:
             TokenTransferActionView(
+                token: token,
+                identity: identity,
+                initialBalance: fetchedBalance
+            )
+        case .shield:
+            TokenShieldActionView(
                 token: token,
                 identity: identity,
                 initialBalance: fetchedBalance
