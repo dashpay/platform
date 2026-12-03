@@ -971,6 +971,10 @@ describe('Update command', () => {
         register: this.sinon.stub(),
       };
       dockerCompose.getContainersList = this.sinon.stub().resolves([]);
+      dockerCompose.getServiceReplicas = this.sinon.stub().resolves({
+        core: 1,
+        dashmate_helper: 1,
+      });
       updateNode = this.sinon.stub().resolves([{
         name: 'core', title: 'Core', image: 'dashpay/dashd:23', updated: 'up to date',
       }]);
@@ -1087,7 +1091,10 @@ describe('Update command', () => {
       await run({ format: 'plain' }, () => input.end('yes\n'));
 
       expect(stderr).to.contain('major');
-      expect(updater.ensureRootAccess).to.have.been.calledOnceWithExactly({ interactive: true });
+      expect(updater.ensureRootAccess.args).to.deep.equal([
+        [{ interactive: true }],
+        [{ interactive: true, expectedDebVersion: refreshed }],
+      ]);
       expect(updater.upgradePackage.firstCall.firstArg).to.include({
         installMethod: 'deb', version: refreshed, expectedDebVersion: refreshed,
       });
@@ -1305,6 +1312,43 @@ describe('Update command', () => {
       expect(env.DASHMATE_TRUSTED_SETTING).to.equal('original');
       expect(env.DASHMATE_HOME_DIR).to.equal(homeDir.getPath());
       expect(env).not.to.have.property('DASHMATE_DOTENV_ONLY');
+    });
+
+    it('should authorize the exact apt install command after refreshing lists', async () => {
+      selectDeb();
+      const refreshed = semver.inc(DASHMATE_VERSION, 'patch');
+      const refreshAccess = { elevation: 'sudo', authenticated: true, stage: 'refresh' };
+      const installAccess = { elevation: 'sudo', authenticated: true, stage: 'install' };
+      updater.ensureRootAccess.onFirstCall().resolves(refreshAccess);
+      updater.ensureRootAccess.onSecondCall().resolves(installAccess);
+      updater.resolveUpdateCandidate.onFirstCall().resolves(candidate(refreshed));
+      updater.resolveUpdateCandidate.onSecondCall().resolves(candidate(refreshed));
+      updater.upgradePackage.resolves({ version: refreshed });
+
+      await run({ format: 'plain' }, () => input.end('y\n'));
+
+      expect(updater.ensureRootAccess.args).to.deep.equal([
+        [{ interactive: true }],
+        [{ interactive: true, expectedDebVersion: refreshed }],
+      ]);
+      expect(updater.upgradePackage.firstCall.firstArg.rootAccess).to.equal(installAccess);
+    });
+
+    it('should warn about down services in an interactive update when the helper is already current', async () => {
+      updater.resolveUpdateCandidate.resolves({ state: 'up-to-date' });
+      dockerCompose.getContainersList.resolves([
+        { Service: 'core', State: 'running' },
+        { Service: 'dashmate_helper', State: 'running', Image: DASHMATE_HELPER_DOCKER_IMAGE },
+      ]);
+      dockerCompose.getServiceReplicas.resolves({
+        core: 1,
+        dashmate_helper: 1,
+        drive_abci: 1,
+      });
+
+      await run({ format: 'plain' }, () => input.end());
+
+      expect(stderr).to.contain('drive_abci');
     });
 
     it('should signal a package upgrade on handoff when an apt rebuild keeps the same application version', async () => {
@@ -1555,6 +1599,89 @@ describe('Update command', () => {
         await expect(command.init()).to.be.rejectedWith(unsafePath);
         expect(baseInit).not.to.have.been.called();
       });
+    });
+
+    it('should allow a configured root-owned 0666 service log file under home', async function it() {
+      const dashmateHome = '/root/.dashmate';
+      const configPath = `${dashmateHome}/config.json`;
+      const logsDir = `${dashmateHome}/logs`;
+      const accessLog = `${logsDir}/access.log`;
+      const configJson = JSON.stringify({
+        configs: {
+          testnet: {
+            platform: {
+              enable: true,
+              dapi: { rsDapi: { logs: { accessLogPath: 'logs/access.log' } } },
+            },
+          },
+        },
+      });
+
+      const lstat = this.sinon.stub(fs, 'lstatSync').returns({
+        uid: 0, mode: 0o755, isDirectory: () => true, isFile: () => false,
+      });
+      lstat.withArgs(configPath).returns({
+        uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
+      });
+      lstat.withArgs(accessLog).returns({
+        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+      });
+      const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
+      readdir.withArgs(dashmateHome).returns(['config.json', 'logs']);
+      readdir.withArgs(logsDir).returns(['access.log']);
+      this.sinon.stub(fs, 'readFileSync').withArgs(configPath, 'utf8').returns(configJson);
+
+      const command = new UpdateCommand(['--apply']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: dashmateHome });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
+
+      await expect(command.init()).to.be.rejectedWith('container reached');
+    });
+
+    it('should reject an unconfigured 0666 file beside a configured service log under home', async function it() {
+      const dashmateHome = '/root/.dashmate';
+      const configPath = `${dashmateHome}/config.json`;
+      const logsDir = `${dashmateHome}/logs`;
+      const accessLog = `${logsDir}/access.log`;
+      const extraFile = `${logsDir}/unexpected.txt`;
+      const configJson = JSON.stringify({
+        configs: {
+          testnet: {
+            platform: {
+              enable: true,
+              dapi: { rsDapi: { logs: { accessLogPath: 'logs/access.log' } } },
+            },
+          },
+        },
+      });
+
+      const lstat = this.sinon.stub(fs, 'lstatSync').returns({
+        uid: 0, mode: 0o755, isDirectory: () => true, isFile: () => false,
+      });
+      lstat.withArgs(configPath).returns({
+        uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
+      });
+      lstat.withArgs(accessLog).returns({
+        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+      });
+      lstat.withArgs(extraFile).returns({
+        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+      });
+      const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
+      readdir.withArgs(dashmateHome).returns(['config.json', 'logs']);
+      readdir.withArgs(logsDir).returns(['access.log', 'unexpected.txt']);
+      this.sinon.stub(fs, 'readFileSync').withArgs(configPath, 'utf8').returns(configJson);
+
+      const command = new UpdateCommand(['--apply']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: dashmateHome });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+
+      await expect(command.init()).to.be.rejectedWith(extraFile);
+      expect(baseInit).not.to.have.been.called();
     });
 
     it('should use a root-owned home below a sticky directory without loading cwd dotenv', async function it() {

@@ -71,7 +71,93 @@ function writeBeforeExit(message) {
  */
 const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
-function assertTrustedHomeContents(directory) {
+const RESERVED_HOME_ENTRIES = new Set([
+  'config.json',
+  '.config.json.lock',
+  '.update-restart.lock',
+  '.env',
+  'service-configs',
+]);
+
+/**
+ * Collect configured service log file paths inside the Dashmate home so root
+ * apply can permit mode 0666 log outputs created by node startup without
+ * loosening checks on configuration, locks, or rendered service templates.
+ *
+ * @param {string} home
+ * @return {Set<string>}
+ */
+function collectAllowedWritableLogPaths(home) {
+  const allowed = new Set();
+  const configFilePath = path.join(home, 'config.json');
+  const configStats = fs.lstatSync(configFilePath, { throwIfNoEntry: false });
+  // eslint-disable-next-line no-bitwise
+  if (!configStats?.isFile?.() || configStats.uid !== 0 || (configStats.mode & 0o022)) {
+    return allowed;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
+  } catch {
+    return allowed;
+  }
+
+  const configs = parsed?.configs;
+  if (!configs || typeof configs !== 'object') {
+    return allowed;
+  }
+
+  const configNames = new Set(Object.keys(configs));
+  const addCandidate = (rawPath) => {
+    if (typeof rawPath !== 'string' || rawPath.trim() === '') {
+      return;
+    }
+    const resolved = path.isAbsolute(rawPath)
+      ? path.resolve(rawPath)
+      : path.resolve(home, rawPath);
+    const relative = path.relative(home, resolved);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      return;
+    }
+    const [topLevel] = relative.split(path.sep);
+    if (RESERVED_HOME_ENTRIES.has(topLevel) || configNames.has(topLevel)) {
+      return;
+    }
+    allowed.add(resolved);
+  };
+
+  for (const cfg of Object.values(configs)) {
+    if (!cfg || typeof cfg !== 'object') {
+      continue;
+    }
+    addCandidate(cfg.core?.log?.filePath);
+    if (cfg.platform?.enable) {
+      const abciLogs = cfg.platform.drive?.abci?.logs;
+      if (abciLogs && typeof abciLogs === 'object') {
+        for (const logger of Object.values(abciLogs)) {
+          if (logger?.destination !== 'stdout' && logger?.destination !== 'stderr') {
+            addCandidate(logger?.destination);
+          }
+        }
+      }
+      const gatewayLogs = cfg.platform.gateway?.log?.accessLogs;
+      if (Array.isArray(gatewayLogs)) {
+        for (const log of gatewayLogs) {
+          if (log?.type === 'file') {
+            addCandidate(log?.path);
+          }
+        }
+      }
+      addCandidate(cfg.platform.drive?.tenderdash?.log?.path);
+      addCandidate(cfg.platform.dapi?.rsDapi?.logs?.accessLogPath);
+    }
+  }
+
+  return allowed;
+}
+
+function assertTrustedHomeContents(directory, allowedWritableLogPaths) {
   for (const name of fs.readdirSync(directory)) {
     const entry = path.join(directory, name);
     const stats = fs.lstatSync(entry, { throwIfNoEntry: false });
@@ -86,11 +172,11 @@ function assertTrustedHomeContents(directory) {
       throw new Error(`Dashmate home entry ${entry} belongs to uid ${stats.uid}. Run dashmate as that user.`);
     }
     // eslint-disable-next-line no-bitwise
-    if (stats.mode & 0o022) {
+    if ((stats.mode & 0o022) && !(stats.isFile() && allowedWritableLogPaths.has(entry))) {
       throw new Error(`Dashmate home entry ${entry} allows writes by other users.`);
     }
     if (stats.isDirectory()) {
-      assertTrustedHomeContents(entry);
+      assertTrustedHomeContents(entry, allowedWritableLogPaths);
     }
   }
 }
@@ -135,7 +221,7 @@ function rootApplyHome() {
 
   // Initialization may migrate every config, so check the existing service
   // files and legacy data as well as the top-level config and lock directories.
-  assertTrustedHomeContents(home);
+  assertTrustedHomeContents(home, collectAllowedWritableLogPaths(home));
 
   return home;
 }
@@ -304,8 +390,10 @@ export default class UpdateCommand extends ConfigBaseCommand {
         checkConfigBeforeStop: () => {
           // The lease covers the stop and start only. A writer holding it at
           // this point must not make the restart wait past the safe window.
-          repository.acquire({ wait: false });
-          holdsRestartConfigLock = true;
+          if (!holdsRestartConfigLock) {
+            repository.acquire({ wait: false });
+            holdsRestartConfigLock = true;
+          }
           let currentDigest;
           try {
             currentDigest = configDigest(repository);
@@ -473,6 +561,16 @@ export default class UpdateCommand extends ConfigBaseCommand {
       candidate = await resolveUpdateCandidate({ installMethod });
       this.packageOutcome = this.reportCandidate(candidate, approvedMajor);
       if (this.packageOutcome) {
+        return true;
+      }
+      try {
+        rootAccess = await ensureRootAccess({
+          interactive,
+          expectedDebVersion: candidate.packageVersion,
+        });
+      } catch (e) {
+        process.stderr.write(`${e.message}\nRun ${APPLY_COMMAND} after upgrading manually.\n`);
+        this.packageOutcome = 'failed';
         return true;
       }
     }

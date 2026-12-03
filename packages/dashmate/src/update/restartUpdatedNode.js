@@ -157,6 +157,10 @@ export async function probeUpdatedNode(config, docker, dockerCompose, serviceLis
 
   const initial = await probeNode(config, docker, dockerCompose);
   if (initial.status) {
+    if (initial.status.state === 'up-to-date') {
+      const expected = await dockerCompose.getServiceReplicas(config);
+      assertRunningReplicas(initial.running, expected);
+    }
     return initial.status;
   }
   if (serviceList.some(({ name, isBuiltLocally }) => name === 'dashmate_helper' && isBuiltLocally)) {
