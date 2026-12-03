@@ -49,20 +49,21 @@
 
 use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
-use jni::sys::jstring;
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE};
 use jni::JNIEnv;
 use platform_wallet_ffi::{
+    asset_lock_operation_permits_removal, asset_lock_operation_persistence_action,
     AccountAddressPoolFFI, AccountChangeSetFFI, AccountSpecFFI, AddressBalanceEntryFFI,
-    AssetLockEntryFFI, ContactIgnoredSenderFFI, ContactProfileRestoreEntryFFI, ContactRequestFFI,
-    ContactRequestRemovalFFI, CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI,
-    DpnsNameStateFFI, IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
-    IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI, OutPointFFI,
-    PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
-    PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
-    ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
-    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI,
-    UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI,
-    WalletRestoreEntryFFI,
+    AssetLockEntryFFI, AssetLockOperationEntryFFI, ContactIgnoredSenderFFI,
+    ContactProfileRestoreEntryFFI, ContactRequestFFI, ContactRequestRemovalFFI,
+    CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI, DpnsNameStateFFI, IdentityEntryFFI,
+    IdentityKeyEntryFFI, IdentityKeyRemovalFFI, IdentityKeyRestoreFFI, IdentityRestoreEntryFFI,
+    InvitationEntryFFI, OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks,
+    PersistenceCallbacksExtension, PlatformAddressFFI, PrivateContactRequestsPositionFFI,
+    PrivateShieldedAddressFFI, ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI,
+    TokenBalanceRemovalFFI, TokenBalanceUpsertFFI, TransactionRecordFFI,
+    UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
+    WalletChangeSetFFI, WalletRestoreEntryFFI,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -244,6 +245,13 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// built to pay one, and a resume would then accept any recipient. Unwired,
 /// the recipient is not persisted and a resume names it, as before the slots
 /// existed.
+///
+/// The ordered asset-lock write and the revision read are wired only when the
+/// bridge OVERRIDES `onPersistAssetLockOperation`,
+/// `onPersistAssetLockOperationRemoval` and `onLoadAssetLockOperationRevision`.
+/// `FFIPersister` needs both slots beside the operation-id pair to derive
+/// `ASSET_LOCK_OPERATION_IDS`: an inherited no-op write would acknowledge a
+/// conflict it never kept, and an inherited load would restore it unordered.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
     extension_for(BridgeOverrides {
         sweeps: bridge_overrides(
@@ -317,6 +325,22 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistAssetLockUpsert",
             ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
+        asset_lock_operations: bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockOperation",
+            PERSIST_ASSET_LOCK_OPERATION_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockOperationRemoval",
+            PERSIST_ASSET_LOCK_OPERATION_REMOVAL_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadAssetLockOperationRevision",
+            LOAD_ASSET_LOCK_OPERATION_REVISION_DESCRIPTOR,
+        ),
     })
 }
 
@@ -388,6 +412,10 @@ struct BridgeOverrides {
     /// `onLoadAssetLockShieldedRecipient` and `onPersistAssetLockUpsert`: a
     /// recipient is stored on the asset lock's row too.
     asset_lock_shielded_recipients: bool,
+    /// `onPersistAssetLockOperation`, `onPersistAssetLockOperationRemoval`
+    /// and `onLoadAssetLockOperationRevision`: the ordered row write and the
+    /// revision it stores.
+    asset_lock_operations: bool,
 }
 
 /// The extension slots wired for a bridge with `overrides` (see
@@ -435,6 +463,12 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_asset_lock_shielded_recipient_fn: overrides
             .asset_lock_shielded_recipients
             .then_some(tramp_load_asset_lock_shielded_recipient),
+        on_persist_asset_lock_operations_fn: overrides
+            .asset_lock_operations
+            .then_some(tramp_persist_asset_lock_operations),
+        on_load_asset_lock_operation_revision_fn: overrides
+            .asset_lock_operations
+            .then_some(tramp_load_asset_lock_operation_revision),
         // Wired for every bridge: the base class's no-op body is exactly
         // the behaviour of a host without the slot (verdicts only ever
         // refine what the changeset callback writes), so there is no
@@ -2346,6 +2380,20 @@ const PERSIST_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR: &str = "([B[B[B)I";
 /// `(walletId, outPoint) -> recipientRaw43`, JVM null when the row has none.
 const LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR: &str = "([B[B)[B";
 
+/// Descriptor of `NativePersistenceBridge.onPersistAssetLockOperation`: the
+/// `onPersistAssetLockUpsert` row, then the operation id (JVM null when
+/// none), the revision, whether an expected revision is set, the expected
+/// revision and the shielded recipient (JVM null when none).
+const PERSIST_ASSET_LOCK_OPERATION_DESCRIPTOR: &str = "([B[B[BIBIJB[B[BJZJ[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onPersistAssetLockOperationRemoval`:
+/// `(walletId, outPoint)`.
+const PERSIST_ASSET_LOCK_OPERATION_REMOVAL_DESCRIPTOR: &str = "([B[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadAssetLockOperationRevision`:
+/// `(walletId, outPoint) -> revision`.
+const LOAD_ASSET_LOCK_OPERATION_REVISION_DESCRIPTOR: &str = "([B[B)J";
+
 /// Width of a raw Orchard recipient address (`SHIELDED_RECIPIENT_SIZE`).
 const ASSET_LOCK_SHIELDED_RECIPIENT_LEN: usize = 43;
 
@@ -2568,6 +2616,262 @@ unsafe extern "C" fn tramp_persist_asset_locks(
             }
         }
         Ok(0)
+    })
+}
+
+/// The ordered replacement for [`tramp_persist_asset_locks`] (see
+/// `PersistAssetLockOperationsFn`): one `onPersistAssetLockOperation` per
+/// row, then one `onPersistAssetLockOperationRemoval` per outpoint. The
+/// bridge stages each into the round and asks the owner's rules
+/// (`AssetLockOperationNative`) against the stored row when the round
+/// commits, so a rejected row rolls the whole round back.
+unsafe extern "C" fn tramp_persist_asset_lock_operations(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    entries: *const AssetLockOperationEntryFFI,
+    entries_count: usize,
+    removed: *const [u8; 36],
+    removed_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        for row in slice_or_fail(entries, entries_count)? {
+            let e = &row.entry;
+            let code = env.with_local_frame(24, |env| {
+                let outpoint = env.byte_array_from_slice(&e.out_point)?;
+                let tx = bytes(env, e.transaction_bytes, e.transaction_bytes_len)?;
+                let proof = bytes_opt(env, e.proof_bytes, e.proof_bytes_len)?;
+                let operation_id = address_opt(env, row.has_operation_id, &row.operation_id)?;
+                let recipient =
+                    address_opt(env, row.has_shielded_recipient, &row.shielded_recipient)?;
+                // Revisions are at most `i64::MAX`; a larger one round-trips
+                // through the cast and the owner's rules reject it.
+                env.call_method(
+                    bridge,
+                    "onPersistAssetLockOperation",
+                    PERSIST_ASSET_LOCK_OPERATION_DESCRIPTOR,
+                    &[
+                        (&wid).into(),
+                        (&outpoint).into(),
+                        (&tx).into(),
+                        JValue::Int(e.account_index as i32),
+                        JValue::Byte(e.funding_type as i8),
+                        JValue::Int(e.identity_index as i32),
+                        JValue::Long(e.amount_duffs as i64),
+                        JValue::Byte(e.status as i8),
+                        (&proof).into(),
+                        (&operation_id).into(),
+                        JValue::Long(row.operation_revision as i64),
+                        JValue::Bool(u8::from(row.has_expected_revision)),
+                        JValue::Long(row.expected_revision as i64),
+                        (&recipient).into(),
+                    ],
+                )?
+                .i()
+            })?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        for op in slice_or_fail(removed, removed_count)? {
+            let code = env.with_local_frame(16, |env| {
+                let opb = env.byte_array_from_slice(op)?;
+                env.call_method(
+                    bridge,
+                    "onPersistAssetLockOperationRemoval",
+                    PERSIST_ASSET_LOCK_OPERATION_REMOVAL_DESCRIPTOR,
+                    &[(&wid).into(), (&opb).into()],
+                )?
+                .i()
+            })?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        Ok(0)
+    })
+}
+
+/// Read a restored asset lock's operation revision (see
+/// `LoadAssetLockOperationRevisionFn`). A thrown exception (a missing or
+/// unreadable row) or a negative stored value fails the whole load.
+unsafe extern "C" fn tramp_load_asset_lock_operation_revision(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_revision: *mut u64,
+) -> i32 {
+    if out_revision.is_null() {
+        return ERR_JNI;
+    }
+    let loaded = with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        env.call_method(
+            bridge,
+            "onLoadAssetLockOperationRevision",
+            LOAD_ASSET_LOCK_OPERATION_REVISION_DESCRIPTOR,
+            &[(&wid).into(), (&out_point).into()],
+        )?
+        .j()
+    });
+    match loaded.map(u64::try_from) {
+        Some(Ok(revision)) => {
+            *out_revision = revision;
+            0
+        }
+        _ => ERR_JNI,
+    }
+}
+
+/// A Kotlin `AssetLockOperationRow` copied out of the JVM, owning the
+/// buffers the [`AssetLockOperationEntryFFI`] it lends borrows.
+#[derive(Debug, Clone)]
+struct AssetLockOperationRow {
+    out_point: [u8; RAW_OUT_POINT_LEN],
+    transaction: Vec<u8>,
+    account_index: u32,
+    funding_type: u8,
+    identity_index: u32,
+    amount_duffs: u64,
+    status: u8,
+    proof: Vec<u8>,
+    operation_id: Option<[u8; ASSET_LOCK_OPERATION_ID_LEN]>,
+    operation_revision: u64,
+    expected_revision: Option<u64>,
+    shielded_recipient: Option<[u8; ASSET_LOCK_SHIELDED_RECIPIENT_LEN]>,
+}
+
+impl AssetLockOperationRow {
+    /// Read every field; a binding of the wrong width is an error, never
+    /// truncated or read as absent.
+    fn read(env: &mut JNIEnv, row: &JObject) -> Result<Self, jni::errors::Error> {
+        fn binding<const N: usize>(
+            env: &mut JNIEnv,
+            row: &JObject,
+            field: &str,
+        ) -> Result<Option<[u8; N]>, jni::errors::Error> {
+            if env.get_field(row, field, "[B")?.l()?.is_null() {
+                return Ok(None);
+            }
+            read_bytes_field_fixed::<N>(env, row, field).map(Some)
+        }
+        let has_expected = env.get_field(row, "hasExpectedRevision", "Z")?.z()?;
+        let expected = env.get_field(row, "expectedRevision", "J")?.j()?;
+        Ok(Self {
+            out_point: read_bytes_field_fixed::<RAW_OUT_POINT_LEN>(env, row, "outPoint")?,
+            transaction: read_bytes_field_vec(env, row, "transactionBytes")?,
+            account_index: env.get_field(row, "accountIndex", "I")?.i()? as u32,
+            funding_type: env.get_field(row, "fundingType", "B")?.b()? as u8,
+            identity_index: env.get_field(row, "identityIndex", "I")?.i()? as u32,
+            amount_duffs: env.get_field(row, "amountDuffs", "J")?.j()? as u64,
+            status: env.get_field(row, "status", "B")?.b()? as u8,
+            proof: read_bytes_field_vec(env, row, "proofBytes")?,
+            operation_id: binding(env, row, "operationId")?,
+            operation_revision: env.get_field(row, "operationRevision", "J")?.j()? as u64,
+            expected_revision: has_expected.then_some(expected as u64),
+            shielded_recipient: binding(env, row, "shieldedRecipientRaw43")?,
+        })
+    }
+
+    /// The FFI carrier, borrowing this row's buffers; an empty proof is absent.
+    fn carrier(&self) -> AssetLockOperationEntryFFI {
+        AssetLockOperationEntryFFI {
+            entry: AssetLockEntryFFI {
+                out_point: self.out_point,
+                transaction_bytes: self.transaction.as_ptr(),
+                transaction_bytes_len: self.transaction.len(),
+                account_index: self.account_index,
+                funding_type: self.funding_type,
+                identity_index: self.identity_index,
+                amount_duffs: self.amount_duffs,
+                status: self.status,
+                proof_bytes: if self.proof.is_empty() {
+                    ptr::null()
+                } else {
+                    self.proof.as_ptr()
+                },
+                proof_bytes_len: self.proof.len(),
+            },
+            has_operation_id: self.operation_id.is_some(),
+            operation_id: self.operation_id.unwrap_or_default(),
+            operation_revision: self.operation_revision,
+            has_expected_revision: self.expected_revision.is_some(),
+            expected_revision: self.expected_revision.unwrap_or_default(),
+            has_shielded_recipient: self.shielded_recipient.is_some(),
+            shielded_recipient: self.shielded_recipient.unwrap_or([0; 43]),
+        }
+    }
+
+    /// The owner's decision for writing `incoming` over `stored` (None: no
+    /// row): 1 apply, 2 ignore, 0 reject.
+    fn persistence_action(incoming: &Self, stored: Option<&Self>) -> u8 {
+        let incoming = incoming.carrier();
+        let stored = stored.map(Self::carrier);
+        // SAFETY: both carriers borrow rows that outlive this call.
+        unsafe {
+            asset_lock_operation_persistence_action(
+                &incoming,
+                stored.as_ref().map_or(ptr::null(), ptr::from_ref),
+            )
+        }
+    }
+}
+
+/// `AssetLockOperationNative.persistenceAction`: bridges
+/// `asset_lock_operation_persistence_action` for a row the bridge is about
+/// to write over the `stored` one (JVM null: no row). Returns 1 to apply, 2
+/// to keep the stored row, 0 to reject the round; an unreadable or
+/// malformed row is rejected.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AssetLockOperationNative_persistenceAction(
+    mut env: JNIEnv,
+    _class: JClass,
+    incoming: JObject,
+    stored: JObject,
+) -> jint {
+    guard(&mut env, 0, |env| {
+        let incoming = AssetLockOperationRow::read(env, &incoming);
+        let stored = if stored.is_null() {
+            Ok(None)
+        } else {
+            AssetLockOperationRow::read(env, &stored).map(Some)
+        };
+        match (incoming, stored) {
+            (Ok(incoming), Ok(stored)) => jint::from(AssetLockOperationRow::persistence_action(
+                &incoming,
+                stored.as_ref(),
+            )),
+            _ => {
+                let _ = env.exception_clear();
+                0
+            }
+        }
+    })
+}
+
+/// `AssetLockOperationNative.permitsRemoval`: bridges
+/// `asset_lock_operation_permits_removal` for a stored row. A status or
+/// revision out of range keeps the row.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AssetLockOperationNative_permitsRemoval(
+    mut env: JNIEnv,
+    _class: JClass,
+    status: jint,
+    has_operation_id: jboolean,
+    has_shielded_recipient: jboolean,
+    revision: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |_| {
+        let (Ok(status), Ok(revision)) = (u8::try_from(status), u64::try_from(revision)) else {
+            return JNI_FALSE;
+        };
+        u8::from(asset_lock_operation_permits_removal(
+            status,
+            has_operation_id != JNI_FALSE,
+            has_shielded_recipient != JNI_FALSE,
+            revision,
+        ))
     })
 }
 
@@ -5725,6 +6029,20 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onLoadAssetLockShieldedRecipient",
         LOAD_ASSET_LOCK_SHIELDED_RECIPIENT_DESCRIPTOR,
     ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // ordered slots and with them the operation-id capability.
+    (
+        "onPersistAssetLockOperation",
+        PERSIST_ASSET_LOCK_OPERATION_DESCRIPTOR,
+    ),
+    (
+        "onPersistAssetLockOperationRemoval",
+        PERSIST_ASSET_LOCK_OPERATION_REMOVAL_DESCRIPTOR,
+    ),
+    (
+        "onLoadAssetLockOperationRevision",
+        LOAD_ASSET_LOCK_OPERATION_REVISION_DESCRIPTOR,
+    ),
     ("onPersistInvitationUpsert", "([B[BIJIIZI)I"),
     ("onPersistInvitationRemoval", "([B[B)I"),
     #[cfg(feature = "shielded")]
@@ -5947,6 +6265,7 @@ mod tests {
                 private_contact_scan_state: false,
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
+                asset_lock_operations: false,
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -5961,6 +6280,7 @@ mod tests {
             private_contact_scan_state: false,
             asset_lock_operation_ids: false,
             asset_lock_shielded_recipients: false,
+            asset_lock_operations: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
@@ -5980,6 +6300,7 @@ mod tests {
                 private_contact_scan_state: wired,
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
+                asset_lock_operations: false,
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -6046,6 +6367,7 @@ mod tests {
                 private_contact_scan_state: false,
                 asset_lock_operation_ids: wired,
                 asset_lock_shielded_recipients: false,
+                asset_lock_operations: false,
             });
             assert_eq!(
                 extension.on_persist_asset_lock_operation_id_fn.is_some(),
@@ -6094,6 +6416,7 @@ mod tests {
                 private_contact_scan_state: false,
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: wired,
+                asset_lock_operations: false,
             });
             assert_eq!(
                 extension
@@ -6315,5 +6638,133 @@ mod tests {
         assert_eq!(bytes, malformed);
         assert!(deserialize::<Transaction>(bytes).is_err());
         unsafe { free_provider_special_txs(ptr, count) };
+    }
+
+    /// A bridge overriding every asset-lock callback, as the Room handler
+    /// does, attests `ASSET_LOCK_OPERATION_IDS`: Rust grants the declared bit
+    /// only when the ordered write and the revision read are wired beside the
+    /// operation-id pair, and a drain status read fails the check otherwise.
+    #[test]
+    fn should_attest_operation_ids_for_a_bridge_overriding_every_asset_lock_callback() {
+        use platform_wallet_ffi::{
+            effective_persistence_capabilities, PersistenceCapabilitiesFFI,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_OPERATION_IDS as OPERATION_IDS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE,
+        };
+        let extension = extension_for(BridgeOverrides {
+            sweeps: true,
+            header: true,
+            backfill: true,
+            private_contact_scan_state: true,
+            asset_lock_operation_ids: true,
+            asset_lock_shielded_recipients: true,
+            asset_lock_operations: true,
+        });
+        let declared = PersistenceCapabilitiesFFI {
+            version: PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            reserved: 0,
+            bits: PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS
+                | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE
+                | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS
+                | OPERATION_IDS,
+        };
+        let mut vtable = build_vtable(std::ptr::null_mut());
+        // `release_fn` must not run on the null context when this drops.
+        vtable.release_fn = None;
+        let effective =
+            unsafe { effective_persistence_capabilities(vtable, &declared, &extension) };
+        assert_eq!(effective.bits() & OPERATION_IDS, OPERATION_IDS);
+    }
+
+    /// The ordered write's rows reach the owner's rules intact: a
+    /// recipient-only funding conflict follows its stored row, while its
+    /// stale replay, a conflict with no stored row and a changed recipient
+    /// are rejected, which rolls the bridge's round back.
+    #[test]
+    fn should_hand_the_owner_a_recipient_only_conflict_and_reject_its_stale_replay() {
+        let stored = AssetLockOperationRow {
+            out_point: [7; RAW_OUT_POINT_LEN],
+            transaction: serialize(&Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            }),
+            account_index: 0,
+            funding_type: 5,
+            identity_index: 0,
+            amount_duffs: 123,
+            status: 1,
+            proof: Vec::new(),
+            operation_id: None,
+            operation_revision: 0,
+            expected_revision: None,
+            shielded_recipient: Some([0x71; ASSET_LOCK_SHIELDED_RECIPIENT_LEN]),
+        };
+        let conflict = AssetLockOperationRow {
+            status: 7,
+            operation_revision: 1,
+            expected_revision: Some(0),
+            ..stored.clone()
+        };
+        let redirected = AssetLockOperationRow {
+            shielded_recipient: Some([0x72; ASSET_LOCK_SHIELDED_RECIPIENT_LEN]),
+            ..conflict.clone()
+        };
+        let action = AssetLockOperationRow::persistence_action;
+        assert_eq!(action(&stored, None), 1, "an ordinary first write");
+        assert_eq!(action(&conflict, Some(&stored)), 1, "the conflict follows");
+        assert_eq!(action(&stored, Some(&conflict)), 0, "the stale replay");
+        assert_eq!(action(&conflict, None), 0, "a conflict needs its row");
+        assert_eq!(action(&redirected, Some(&stored)), 0, "a changed recipient");
+        assert!(conflict.carrier().entry.proof_bytes.is_null(), "no proof");
+    }
+
+    /// The probe has to recognise the ordered-write overrides by the
+    /// descriptors the trampolines call.
+    #[test]
+    fn should_match_the_ordered_asset_lock_descriptors_to_their_kotlin_signatures() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(
+                &names(&[
+                    "[B", "[B", "[B", "int", "byte", "int", "long", "byte", "[B", "[B", "long",
+                    "boolean", "long", "[B",
+                ]),
+                "int"
+            ),
+            PERSIST_ASSET_LOCK_OPERATION_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "int"),
+            PERSIST_ASSET_LOCK_OPERATION_REMOVAL_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "long"),
+            LOAD_ASSET_LOCK_OPERATION_REVISION_DESCRIPTOR
+        );
+        for wired in [false, true] {
+            let extension = extension_for(BridgeOverrides {
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+                asset_lock_operations: wired,
+            });
+            assert_eq!(
+                extension.on_persist_asset_lock_operations_fn.is_some(),
+                wired
+            );
+            assert_eq!(
+                extension.on_load_asset_lock_operation_revision_fn.is_some(),
+                wired
+            );
+        }
     }
 }
