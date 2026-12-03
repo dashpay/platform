@@ -128,6 +128,7 @@ impl ErrorWithCode for BasicError {
             Self::NonTransferableTokenTradeableError(_) => 10281,
             Self::DataContractCompiledMaxSizeExceededError(_) => 10282,
             Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
+            Self::InvalidDocumentTypeDefinitionError(_) => 10284,
 
             // Group Errors: 10350-10399
             Self::GroupPositionDoesNotExistError(_) => 10350,
@@ -238,6 +239,7 @@ impl ErrorWithCode for BasicError {
             Self::InvalidIdentityPublicKeyBudgetError(_) => 10537,
             Self::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError(_) => 10538,
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
+            Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -321,6 +323,7 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyExpiredError(_) => 20016,
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
             Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
+            Self::BasicMLDSAError(_) => 20019,
         }
     }
 }

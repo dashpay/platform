@@ -8,7 +8,9 @@ use super::nested::Nested;
 use super::reference::Reference;
 use super::shapes::{names, shapes};
 use super::support::{Always, Finite, Negative, Number, OrderedMap};
+use crate::data_contract::errors::DataContractError;
 use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_value::Value;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -96,6 +98,30 @@ keywords! {
     }
 }
 
+/// What a `$ref` of a definition starts with: it names a definition of the contract.
+pub(crate) const DEFINITIONS_POINTER: &str = "#/$defs/";
+
+/// The name of the contract's definition the `$ref` `reference` of a document type definition
+/// names: `#/$defs/<name>`, `<name>` of 1 to 64 ASCII letters, digits and underscores. `None`
+/// for any other `$ref`, which a definition may not hold: a `$ref` of a definition names one of
+/// the contract's definitions and nothing else.
+pub(crate) fn referred_definition_name(reference: &str) -> Option<&str> {
+    reference.strip_prefix(DEFINITIONS_POINTER).filter(|name| {
+        (1..=64).contains(&name.len())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// The refusal of `reference`, a `$ref` of a document type definition that does not name a
+/// definition of the contract ([`referred_definition_name`]).
+pub(crate) fn names_no_definition(reference: &str) -> DataContractError {
+    DataContractError::InvalidContractStructure(format!(
+        "`$ref` `{reference}` does not name a definition of the contract \
+         (`{DEFINITIONS_POINTER}<name>`), the only schema a `$ref` of a document type \
+         definition may name"
+    ))
+}
+
 shapes! {
     /// The value of `type`: one kind of value, or a list of kinds, any of which a value may be.
     "a kind of value or a list of them"
@@ -174,6 +200,30 @@ pub enum Literal {
     List(Vec<Nested<Literal>>),
     /// A group of named values.
     Map(OrderedMap<Nested<Literal>>),
+}
+
+impl Literal {
+    /// The literal as the value a schema holds for it. Call it on a literal read from a schema
+    /// or decoded, which nests within the bound of a definition.
+    pub(crate) fn to_value(&self) -> Value {
+        match self {
+            Literal::Null => Value::Null,
+            Literal::Boolean(boolean) => Value::Bool(*boolean),
+            Literal::Unsigned(integer) => Value::U64(*integer),
+            Literal::Signed(integer) => Value::I64(integer.get()),
+            Literal::Float(number) => Value::Float(number.get()),
+            Literal::Text(text) => Value::Text(text.clone()),
+            Literal::List(members) => {
+                Value::Array(members.iter().map(|member| member.0.to_value()).collect())
+            }
+            Literal::Map(entries) => Value::Map(
+                entries
+                    .iter()
+                    .map(|(name, entry)| (Value::Text(name.to_string()), entry.0.to_value()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Literal {

@@ -44,20 +44,38 @@ struct TokenConfigChangeForm<NewValue: View>: View {
 
     @State private var publicNote: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
-    /// Shown after a confirmed update whose contract could not be stored.
-    @State private var refreshNotice: AlertMessage?
-    /// Set when an update may have been broadcast and its outcome is unknown: it may
+    /// The one alert of the form. A single `.alert` presents it: SwiftUI
+    /// presents only one of several `.alert` modifiers attached to the same
+    /// view, so one per outcome left some outcomes without a message.
+    @State private var outcomeAlert: OutcomeAlert?
+    /// Set when an update was broadcast and its outcome is unknown: it may
     /// have taken effect, so the form does not offer to send another one.
-    @State private var outcomeUnknown: AlertMessage?
     @State private var submissionMayHaveLanded: Bool = false
     /// Generation counter so a late `MainActor.run` from a previous
     /// `submit()` Task can't write back to a re-entered view instance.
     @State private var submitGeneration: Int = 0
 
-    private struct AlertMessage: Identifiable {
+    private struct OutcomeAlert: Identifiable {
+        enum Kind {
+            /// The update was not made.
+            case failed
+            /// The update was broadcast and its outcome is unknown.
+            case notConfirmed
+            /// The update was confirmed, but its contract could not be stored.
+            case confirmedNotStored
+        }
+
         let id = UUID()
+        let kind: Kind
         let message: String
+
+        var title: String {
+            switch kind {
+            case .failed: return "Update failed"
+            case .notConfirmed: return "Update not confirmed"
+            case .confirmedNotStored: return "Configuration updated"
+            }
+        }
     }
 
     var body: some View {
@@ -112,25 +130,14 @@ struct TokenConfigChangeForm<NewValue: View>: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .alert(item: $submitError) { msg in
+        .alert(item: $outcomeAlert) { alert in
             Alert(
-                title: Text("Update failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $outcomeUnknown) { msg in
-            Alert(
-                title: Text("Update not confirmed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $refreshNotice) { msg in
-            Alert(
-                title: Text("Configuration updated"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK")) { dismiss() }
+                title: Text(alert.title),
+                message: Text(alert.message),
+                dismissButton: .default(Text("OK")) {
+                    // The change is in place, so there is nothing left to do here.
+                    if case .confirmedNotStored = alert.kind { dismiss() }
+                }
             )
         }
     }
@@ -142,11 +149,11 @@ struct TokenConfigChangeForm<NewValue: View>: View {
 
     private func submit() {
         guard let wallet = managedWallet else {
-            submitError = .init(message: "The wallet that owns this identity isn't loaded.")
+            outcomeAlert = .init(kind: .failed, message: "The wallet that owns this identity isn't loaded.")
             return
         }
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            outcomeAlert = .init(kind: .failed, message: "Invalid token position.")
             return
         }
         guard let change else { return }
@@ -179,7 +186,8 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                         contractId: contractId,
                         modelContext: modelContext
                     ) {
-                        self.refreshNotice = .init(
+                        self.outcomeAlert = .init(
+                            kind: .confirmedNotStored,
                             message: "The update was confirmed, but the updated contract could not be "
                                 + "saved on this device (\(reason)). It keeps showing the old "
                                 + "\(itemName) until the contract is refreshed."
@@ -196,16 +204,18 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                     // The update may have been broadcast and taken effect,
                     // so sending another one could pay for it twice.
                     self.submissionMayHaveLanded = true
-                    self.outcomeUnknown = .init(
-                        message: "The update may have been sent, and its result is not confirmed (\(detail)). "
-                            + "It may have taken effect. Refresh the contract and check the token's "
-                            + "\(itemName) before sending another update."
+                    self.outcomeAlert = .init(
+                        kind: .notConfirmed,
+                        message: "The update may have been sent, but its outcome could not be confirmed. "
+                            + "Details: \(detail). These details are not proven, so the update may "
+                            + "or may not have taken effect. Refresh the contract and check the "
+                            + "token's \(itemName) before sending another update."
                     )
                 }
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.outcomeAlert = .init(kind: .failed, message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }
