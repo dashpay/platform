@@ -1681,6 +1681,47 @@ describe('Update command', () => {
       await expect(command.init()).to.be.rejectedWith('container reached');
     });
 
+    it('should allow a configured root-owned 0666 log under a named config platform directory', async function it() {
+      const dashmateHome = '/root/.dashmate';
+      const configPath = `${dashmateHome}/config.json`;
+      const configDir = `${dashmateHome}/testnet`;
+      const platformDir = `${configDir}/platform`;
+      const accessLog = `${platformDir}/access.log`;
+      const configJson = JSON.stringify({
+        configs: {
+          testnet: {
+            platform: {
+              enable: true,
+              dapi: { rsDapi: { logs: { accessLogPath: accessLog } } },
+            },
+          },
+        },
+      });
+
+      const lstat = this.sinon.stub(fs, 'lstatSync').returns({
+        uid: 0, mode: 0o755, isDirectory: () => true, isFile: () => false,
+      });
+      lstat.withArgs(configPath).returns({
+        uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
+      });
+      lstat.withArgs(accessLog).returns({
+        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+      });
+      const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
+      readdir.withArgs(dashmateHome).returns(['config.json', 'testnet']);
+      readdir.withArgs(configDir).returns(['platform']);
+      readdir.withArgs(platformDir).returns(['access.log']);
+      this.sinon.stub(fs, 'readFileSync').withArgs(configPath, 'utf8').returns(configJson);
+
+      const command = new UpdateCommand(['--apply']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: dashmateHome });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
+
+      await expect(command.init()).to.be.rejectedWith('container reached');
+    });
+
     it('should reject a configured 0666 log path that targets a config service directory', async function it() {
       const dashmateHome = '/root/.dashmate';
       const configPath = `${dashmateHome}/config.json`;

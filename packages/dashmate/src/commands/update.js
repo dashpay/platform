@@ -79,12 +79,26 @@ const RESERVED_HOME_ENTRIES = new Set([
   'service-configs',
 ]);
 
-const RESERVED_CONFIG_ENTRIES = new Set([
-  'core',
-  'platform',
+const RESERVED_CONFIG_FILES = new Set([
   'dynamic-compose.yml',
   'service.env',
+  'core/dash.conf',
+  'core/insight/dashcore-node.json',
+  'core/tor/torrc',
+  'platform/drive/abci/logger.env',
+  'platform/drive/tenderdash/config.toml',
+  'platform/drive/tenderdash/genesis.json',
+  'platform/drive/tenderdash/node_key.json',
+  'platform/gateway/_zerossl_validation.yaml',
+  'platform/gateway/envoy.yaml',
+  'platform/gateway/rate_limiter/rate_limiter.yaml',
+  'platform/gateway/rate_limiter/statsd_exporter.yaml',
 ]);
+
+const RESERVED_CONFIG_PREFIXES = [
+  'platform/gateway/ssl/',
+  'platform/gateway/lego/',
+];
 
 /**
  * Collect configured service log file paths inside the Dashmate home so root
@@ -127,10 +141,18 @@ function collectAllowedWritableLogPaths(home) {
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
       return;
     }
-    const [topLevel, secondLevel] = relative.split(path.sep);
-    if (RESERVED_HOME_ENTRIES.has(topLevel)
-      || (configNames.has(topLevel) && (!secondLevel || RESERVED_CONFIG_ENTRIES.has(secondLevel)))) {
+    const segments = relative.split(path.sep);
+    const [topLevel, ...rest] = segments;
+    if (RESERVED_HOME_ENTRIES.has(topLevel)) {
       return;
+    }
+    if (configNames.has(topLevel)) {
+      const configRelative = rest.join('/');
+      if (!configRelative
+        || RESERVED_CONFIG_FILES.has(configRelative)
+        || RESERVED_CONFIG_PREFIXES.some((prefix) => configRelative.startsWith(prefix))) {
+        return;
+      }
     }
     allowed.add(resolved);
   };
