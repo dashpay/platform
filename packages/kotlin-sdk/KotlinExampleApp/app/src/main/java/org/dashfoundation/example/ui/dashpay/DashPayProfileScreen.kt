@@ -244,6 +244,11 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                             } else {
                                 addressEditor = null
                                 editSnapshot = null
+                                // Answers are not applied while editing, so
+                                // read the wallet again now: a profile that
+                                // could not be read before a create may be
+                                // readable, or found, since. Read only.
+                                scope.launch { loadProfile() }
                             }
                             isEditing = !isEditing
                         },

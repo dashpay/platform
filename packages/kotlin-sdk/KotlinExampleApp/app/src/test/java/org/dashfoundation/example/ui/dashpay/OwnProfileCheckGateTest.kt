@@ -91,6 +91,30 @@ class OwnProfileCheckGateTest {
         assertTrue("polling stops once checked", job.isCompleted)
     }
 
+    /**
+     * A read after an unreadable one answers afresh: once the wallet can read
+     * the profile again (the reload on Cancel), the screen acts on it.
+     */
+    @Test
+    fun shouldAnswerAReadableProfileAfterAnUnreadableOne() = runTest {
+        var readable = false
+        val checker = OwnProfileChecker(
+            readProfile = {
+                if (!readable) throw IllegalStateException("profile field holds a NUL")
+                "{\"displayName\":\"Alice\"}"
+            },
+            readLastSync = { 1_000L },
+        )
+        val unreadable = checker.read()
+        assertTrue(unreadable.unreadable)
+        assertFalse(unreadable.checked)
+        readable = true
+        val answer = checker.read()
+        assertFalse(answer.unreadable)
+        assertTrue(answer.checked)
+        assertEquals("{\"displayName\":\"Alice\"}", answer.raw)
+    }
+
     @Test
     fun shouldAnswerAtOnceOnACacheHit() = runTest {
         val checker = OwnProfileChecker(readProfile = { "{\"displayName\":\"Alice\"}" }, readLastSync = { 1_000L })
