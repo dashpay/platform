@@ -94,6 +94,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     var profileExists by remember { mutableStateOf(false) }
     var profileChecked by remember { mutableStateOf(false) }
     var isCheckingProfile by remember { mutableStateOf(false) }
+    // The wallet holds a cached profile it cannot read: neither checked nor
+    // waiting for a sync, so Edit and Create stay off and the screen says so.
+    var profileUnreadable by remember { mutableStateOf(false) }
     // The profile Edit started from: an update sends only the text fields
     // the user changed from it, so it cannot write back stale text.
     var editSnapshot by remember { mutableStateOf<DashPayProfile?>(null) }
@@ -161,7 +164,8 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
 
     fun applyAnswer(answer: OwnProfileChecker.Answer) {
         profileChecked = answer.checked
-        isCheckingProfile = !answer.checked
+        profileUnreadable = answer.unreadable
+        isCheckingProfile = !answer.checked && !answer.unreadable
         profileExists = answer.raw != null
         profile = parseDashPayProfile(answer.raw)
     }
@@ -176,6 +180,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
             // example after a network switch): nothing is checked, so Edit
             // stays off and the wallet's earlier answer is not reused.
             profileChecked = false
+            profileUnreadable = false
             profileExists = false
             profile = null
             return
@@ -323,7 +328,8 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                     SubmitButton(
                         text = if (profileExists) "Save" else "Create",
                         isLoading = isSaving,
-                        enabled = !isSaving && hasChanges && addressEditor?.hasIncompleteSet != true,
+                        enabled = !isSaving && hasChanges && !profileUnreadable &&
+                            addressEditor?.hasIncompleteSet != true,
                         modifier = Modifier.fillMaxWidth().testTag("dashpay.profile.save"),
                     ) {
                         val m = manager ?: return@SubmitButton
@@ -357,7 +363,20 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 // pass may have found the profile while the form
                                 // was open, and a second create is rejected.
                                 if (!profileExists) {
-                                    val found = parseDashPayProfile(w.dashpay.getProfile(idBytes))
+                                    val raw = try {
+                                        w.dashpay.getProfile(idBytes)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        // Unknown whether a profile exists:
+                                        // never create over it.
+                                        profileUnreadable = true
+                                        profileChecked = false
+                                        saveError = PROFILE_UNREADABLE_MESSAGE +
+                                            " Your profile was not created."
+                                        return@launch
+                                    }
+                                    val found = parseDashPayProfile(raw)
                                     if (found != null) {
                                         profile = found
                                         profileExists = true
@@ -414,6 +433,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         }
                         when {
+                            profileUnreadable && wallet != null -> Text(
+                                PROFILE_UNREADABLE_MESSAGE,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("dashpay.profile.unreadable"),
+                            )
                             isCheckingProfile && wallet != null -> Text(
                                 "Waiting for the DashPay sync to read your profile…",
                                 style = MaterialTheme.typography.bodySmall,
@@ -504,6 +529,10 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     }
 }
 
+/** What Your Profile shows when the wallet cannot read its cached profile. */
+internal const val PROFILE_UNREADABLE_MESSAGE =
+    "Your profile could not be read from this wallet, so it cannot be edited here."
+
 /**
  * The value a profile write sends for one text field. A create ([snapshot]
  * null) sends the typed text, or null when empty. An update sends the typed
@@ -527,15 +556,21 @@ internal class OwnProfileChecker(
     private val readProfile: suspend () -> String?,
     private val readLastSync: suspend () -> Long?,
 ) {
-    /** The cached profile JSON, and whether the screen may act on it (a hit, or a miss after a pass). */
-    data class Answer(val raw: String?, val checked: Boolean)
+    /**
+     * The cached profile JSON, and whether the screen may act on it (a hit,
+     * or a miss after a pass). [unreadable]: the wallet holds a cached
+     * profile it cannot read, which a sync does not change while the
+     * published profile stays as it is.
+     */
+    data class Answer(val raw: String?, val checked: Boolean, val unreadable: Boolean = false)
 
     private val gate = OwnProfileCheckGate()
 
     /**
      * A cached profile the wallet cannot read (a field holding a NUL, say)
      * is unknown: never "no profile", which would offer a second, paid
-     * create. The poll goes on.
+     * create, and never a sync still pending. The poll goes on, in case the
+     * profile is published again in a form the wallet can read.
      */
     suspend fun read(): Answer {
         val raw = try {
@@ -543,7 +578,7 @@ internal class OwnProfileChecker(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return Answer(null, checked = false)
+            return Answer(null, checked = false, unreadable = true)
         }
         val passed = gate.observe(readLastSync())
         return Answer(raw, raw != null || passed)

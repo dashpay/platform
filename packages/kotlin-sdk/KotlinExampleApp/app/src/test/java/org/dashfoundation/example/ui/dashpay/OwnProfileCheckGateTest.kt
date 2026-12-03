@@ -76,6 +76,7 @@ class OwnProfileCheckGateTest {
         val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { answers += it } }
         runCurrent()
         assertFalse(answers.last().checked)
+        assertFalse("a miss waits for sync; it is not unreadable", answers.last().unreadable)
 
         lastSync = 1_015
         advanceTimeBy(2_000)
@@ -121,6 +122,7 @@ class OwnProfileCheckGateTest {
         runCurrent()
         assertTrue(answers.size >= 3)
         assertTrue(answers.none { it.checked })
+        assertTrue("reported as unreadable, not as a pending sync", answers.all { it.unreadable })
         job.cancel()
     }
 }
