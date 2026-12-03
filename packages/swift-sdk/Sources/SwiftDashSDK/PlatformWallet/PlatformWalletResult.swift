@@ -1200,10 +1200,14 @@ public enum PlatformWalletError: LocalizedError {
     /// anything executed is `payment`'s to say.
     case notForSale(String, payment: PlatformPaymentClass? = nil)
     /// The listing no longer matches the price the user confirmed. Rebuilt
-    /// from the FFI's JSON detail, so the UI can show both numbers and
-    /// re-prompt at `actual`. Whether anything was purchased is `payment`'s
-    /// to say: the verdict may follow an earlier dispatch, so Rust classes
-    /// it `.maybeSent`.
+    /// from the FFI's JSON detail, so the UI can show both numbers. Whether
+    /// anything was purchased is `payment`'s to say, and so is whether a
+    /// re-prompt at `actual` is safe:
+    /// - `.notSent`: the wallet's pre-flight read found the new price before
+    ///   anything was signed or broadcast. Re-prompting at `actual` is safe.
+    /// - `.maybeSent`: Platform rejected a broadcast purchase with a price
+    ///   mismatch. The purchase may have executed; reconcile it (read the
+    ///   name's owner) before offering another one.
     case priceChanged(documentId: String, expected: UInt64, actual: UInt64, payment: PlatformPaymentClass? = nil)
     /// The identity's credit balance cannot cover the operation. Both
     /// amounts are in credits (1 duff = 1000 credits) and include the fee

@@ -106,6 +106,7 @@
 mod aggregate;
 #[cfg(test)]
 mod tests;
+pub(in crate::data_contract::document_type) mod typed;
 
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::document::PropertyConstraintViolation;

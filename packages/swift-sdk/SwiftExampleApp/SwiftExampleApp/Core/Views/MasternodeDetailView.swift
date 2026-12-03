@@ -28,6 +28,9 @@ struct MasternodeDetailView: View {
     /// submitted, from this sheet or a reopened one, until a balance read
     /// succeeds (which clears it).
     @State private var claimOutcomeUnconfirmed = false
+    /// Counts the holds `claimOutcomeUnconfirmed` has been set for, so a
+    /// balance read releases only the hold it saw start before it.
+    @State private var claimHoldGeneration = 0
 
     /// Which withdrawal signing keys this wallet holds (SDK preflight —
     /// the same seedless resolution the claim signs with). `nil` until
@@ -462,8 +465,8 @@ struct MasternodeDetailView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Confirm") { Task { await submitClaim() } }
-                        .disabled(claiming || claimOutcomeUnconfirmed || parsedClaimCredits == nil
-                            || claimSigningKey == nil)
+                        .disabled(claiming || claimOutcomeUnconfirmed || balanceLoading
+                            || parsedClaimCredits == nil || claimSigningKey == nil)
                         .accessibilityIdentifier("masternode.claim.confirm")
                 }
             }
@@ -472,7 +475,7 @@ struct MasternodeDetailView: View {
 
     @MainActor
     private func submitClaim() async {
-        guard !claimOutcomeUnconfirmed,
+        guard !claimOutcomeUnconfirmed, !balanceLoading,
               let credits = parsedClaimCredits, let signingKey = claimSigningKey else { return }
         claiming = true
         claimError = nil
@@ -501,6 +504,7 @@ struct MasternodeDetailView: View {
             // been taken, so never re-submit blindly. Confirm stays disabled
             // until the balance is refreshed.
             claiming = false
+            claimHoldGeneration += 1
             claimOutcomeUnconfirmed = true
             claimError = "The withdrawal may have reached the network, but its result couldn't be "
                 + "confirmed: it may have gone through. Refresh the balance before trying again. (\(detail))"
@@ -528,6 +532,10 @@ struct MasternodeDetailView: View {
         let identityId = Data(masternode.proTxHash.reversed())
         balanceLoading = true
         balanceError = nil
+        // Only a read that starts after a claim went unconfirmed can release
+        // that claim's hold, and only that hold: one already running when a
+        // hold was set may return the balance from before its withdrawal.
+        let heldGeneration: Int? = claimOutcomeUnconfirmed ? claimHoldGeneration : nil
         do {
             let credits = try await Task.detached(priority: .userInitiated) {
                 try sdk.identities.getBalance(id: identityId)
@@ -535,7 +543,9 @@ struct MasternodeDetailView: View {
             claimableCredits = credits
             // A balance read that succeeded is the reconciliation an
             // ambiguous claim waits for; a started or failed one is not.
-            claimOutcomeUnconfirmed = false
+            if let heldGeneration, claimHoldGeneration == heldGeneration {
+                claimOutcomeUnconfirmed = false
+            }
         } catch {
             claimableCredits = nil
             // Distinguish "no identity registered" from a transport failure
