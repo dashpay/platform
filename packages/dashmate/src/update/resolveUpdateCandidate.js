@@ -1,5 +1,4 @@
 import childProcess from 'child_process';
-import fs, { promises as fsPromises } from 'fs';
 import semver from 'semver';
 import { promisify } from 'util';
 
@@ -43,7 +42,6 @@ import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
  * state precisely because it must never be read as "no update available".
  *
  * Read-only and unprivileged: this resolves what *would* happen, it never installs anything.
- * See the note on `apt-get update` below for the root decision.
  */
 
 export const CANDIDATE_STATE = {
@@ -95,7 +93,6 @@ export const CANDIDATE_SOURCE = {
 
 const PACKAGE_NAME = 'dashmate';
 
-const APT_GET_PATH = '/usr/bin/apt-get';
 const APT_CACHE_PATH = '/usr/bin/apt-cache';
 const DPKG_PATH = '/usr/bin/dpkg';
 const DPKG_QUERY_PATH = '/usr/bin/dpkg-query';
@@ -107,19 +104,11 @@ const DPKG_QUERY_PATH = '/usr/bin/dpkg-query';
 // eslint-disable-next-line no-template-curly-in-string
 const DPKG_STATUS_FORMAT = '-f=${db:Status-Abbrev}';
 
-/**
- * Our own deb822 sources file, shipped by the package.
- *
- * Every apt invocation is scoped to it, so an unrelated third-party source that is broken,
- * unreachable or unsigned cannot abort the check, and so a "dashmate" package from some other
- * repository can never become our candidate.
- */
-const APT_SOURCES_PATH = '/etc/apt/sources.list.d/dashmate.sources';
+const DASH_APT_REPOSITORY = 'https://apt.services.dash.org/dashmate';
 
 const NPM_REGISTRY_URL = 'https://registry.npmjs.org';
 const NPM_DIST_TAG = 'latest';
 
-const APT_UPDATE_TIMEOUT_MS = 60000;
 const APT_CACHE_TIMEOUT_MS = 15000;
 const DPKG_TIMEOUT_MS = 5000;
 const COMMAND_MAX_BUFFER = 1024 * 1024;
@@ -148,36 +137,6 @@ const COMMAND_ENV = Object.freeze({
   // apt must never try to open a dialog on a path that runs unattended
   DEBIAN_FRONTEND: 'noninteractive',
 });
-
-/**
- * apt options that scope an invocation to our own sources file.
- *
- * `Dir::Etc::sourceparts=/dev/null` empties the drop-in directory and `Dir::Etc::sourcelist`
- * replaces the main list with ours, so a broken or unreachable third-party source cannot abort
- * the check and a "dashmate" package from some other repository can never become the candidate.
- *
- * Two options exist to keep that scoping from having side effects on the host. Without
- * `APT::Get::List-Cleanup=0` a scoped `apt-get update` sees every other repository's index as
- * belonging to no configured source and deletes it. Without the empty cache paths, apt writes
- * `pkgcache.bin` from a cache built out of our source alone, so the next unrelated apt command
- * has to rebuild it; empty values keep the cache in memory instead.
- *
- * The isolation is real but partial, and worth stating rather than assuming: apt's lock, the
- * downloaded lists, `apt.conf.d` and — when this runs as root — `Update::Post-Invoke` hooks are
- * all still shared with the rest of the system.
- *
- * @param {string} sourcesPath
- * @return {string[]}
- */
-function aptScopeArgs(sourcesPath) {
-  return [
-    '-o', `Dir::Etc::sourcelist=${sourcesPath}`,
-    '-o', 'Dir::Etc::sourceparts=/dev/null',
-    '-o', 'APT::Get::List-Cleanup=0',
-    '-o', 'Dir::Cache::pkgcache=',
-    '-o', 'Dir::Cache::srcpkgcache=',
-  ];
-}
 
 const execFileAsync = promisify(childProcess.execFile);
 
@@ -211,11 +170,6 @@ export const FETCH_STATUS = {
  * to recover: truncating it to `4.1.0` would silently equate a release with a random build of
  * it. Callers get an unknown carrying the raw string instead of a wrong number.
  *
- * Because the revision is dropped, a rebuild of the same application version (`4.1.0-1` →
- * `4.1.0-2`) maps to the version already running and is therefore reported as up to date.
- * apt still sees it as an upgrade and `apt-get install --only-upgrade` would apply it; there
- * is no application-version difference for this comparison to find.
- *
  * @param {string} debVersion
  * @return {string|null} application version, or null when the package version does not carry one
  */
@@ -243,23 +197,8 @@ export function debVersionToApplicationVersion(debVersion) {
     ? remainder
     : remainder.slice(0, revisionSeparatorIndex);
 
-  // Only the first tilde is translated. A version carrying more than one does not follow the
-  // scheme this maps, and the leftover tilde makes the validation below refuse it.
-  return parseVersion(upstreamVersion.replace('~', '-'));
-}
-
-/**
- * @param {string} filePath
- * @return {Promise<boolean>}
- */
-async function defaultPathExists(filePath) {
-  try {
-    await fsPromises.access(filePath, fs.constants.F_OK);
-
-    return true;
-  } catch {
-    return false;
-  }
+  // The release script uses two tildes for dev builds and one for other prereleases.
+  return parseVersion(upstreamVersion.replace(/~~?/, '-'));
 }
 
 /**
@@ -472,61 +411,39 @@ function readPolicyField(stdout, field) {
 }
 
 /**
- * Refresh apt's package lists, when this process can.
+ * Check only the source rows under the exact candidate in the version table.
  *
- * `apt-get update` writes to /var/lib/apt/lists and takes apt's lock, so it needs root. A
- * version *check* that demanded sudo would be unusable — it runs on notification paths, and
- * asking a masternode operator for a password to answer "is there an update?" trains exactly
- * the habit this design should not create. So: refresh when this process already is root,
- * otherwise skip it and answer from the lists the host already has, reporting which of the two
- * happened. The caller that goes on to upgrade holds root by then and refreshes as part of the
- * install, so nothing downstream depends on this having run.
- *
- * A refresh failure is never fatal either. Stale lists still answer the question, they just
- * answer it as of the last refresh.
- *
- * @param {Object} options
- * @return {Promise<{refreshed: boolean, skippedReason: string|null}>}
+ * @param {string} stdout
+ * @param {string} candidate
+ * @return {boolean}
  */
-async function refreshAptLists({ runCommand, sourcesPath, isRoot }) {
-  if (!isRoot) {
-    return {
-      refreshed: false,
-      skippedReason: 'not running as root, so apt package lists were not refreshed',
-    };
+function candidateHasDashSource(stdout, candidate) {
+  const lines = stdout.split('\n');
+  const versionTable = lines.findIndex((line) => line.trim() === 'Version table:');
+
+  if (versionTable === -1) {
+    return false;
   }
 
-  try {
-    // `--error-on=any` makes a source that failed to fetch an error rather than a warning, so
-    // a refresh that half worked is not reported as a refresh that worked
-    await runCommand(
-      APT_GET_PATH,
-      [...aptScopeArgs(sourcesPath), '--error-on=any', 'update'],
-      { timeout: APT_UPDATE_TIMEOUT_MS },
-    );
+  let isCandidate = false;
 
-    return { refreshed: true, skippedReason: null };
-  } catch (e) {
-    return {
-      refreshed: false,
-      skippedReason: `apt-get update failed: ${sanitizeForLog(e?.message)}`,
-    };
+  for (const line of lines.slice(versionTable + 1)) {
+    if (/^\S/.test(line)) {
+      break;
+    }
+
+    // apt indents version rows by five spaces, marking the installed version with "***".
+    // A phased version can have a parenthetical suffix after the priority.
+    const version = /^(?: {5}| \*\*\* )(\S+) -?\d+(?: \(.*\))?$/.exec(line);
+
+    if (version !== null) {
+      isCandidate = version[1] === candidate;
+    } else if (isCandidate && /^ {7,}-?\d+\s+(\S+)/.exec(line)?.[1] === DASH_APT_REPOSITORY) {
+      return true;
+    }
   }
-}
 
-/**
- * Say so when apt answered from lists nobody refreshed.
- *
- * "apt has no candidate" and "apt has not looked since before the release" read identically to
- * an operator otherwise, and only one of them is worth acting on.
- *
- * @param {Object} details
- * @return {string}
- */
-function staleListsNote(details) {
-  return details.listsRefreshed
-    ? ''
-    : ` (${details.listsNotRefreshedReason})`;
+  return false;
 }
 
 /**
@@ -652,18 +569,8 @@ async function resolvePackageRebuild(
  * @param {Object} options
  * @return {Promise<UpdateCandidate>}
  */
-async function resolveFromApt(base, options) {
-  const {
-    runCommand,
-    pathExists,
-    aptSourcesPath,
-    isRoot,
-  } = options;
-
+async function resolveFromApt(base, { runCommand }) {
   const details = {
-    aptSourcesPath,
-    listsRefreshed: false,
-    listsNotRefreshedReason: null,
     installedPackageVersion: null,
     // set when apt reported an Installed field that is not a package version, since that field
     // is what a rebuild is detected against and losing it silently would hide the detection
@@ -671,30 +578,12 @@ async function resolveFromApt(base, options) {
     held: null,
   };
 
-  // A dashmate installed before the apt repository existed has no sources file, so apt has
-  // nothing to answer from. Reported as its own reason: the operator has a one-time setup to
-  // do, which is a different situation from apt being broken.
-  if (!await pathExists(aptSourcesPath)) {
-    return result(
-      base,
-      CANDIDATE_STATE.UNKNOWN,
-      CANDIDATE_REASON.APT_SOURCES_MISSING,
-      `${aptSourcesPath} does not exist, so apt has no dashmate repository to offer a version from`,
-      { source: CANDIDATE_SOURCE.APT, details },
-    );
-  }
-
-  const refresh = await refreshAptLists({ runCommand, sourcesPath: aptSourcesPath, isRoot });
-
-  details.listsRefreshed = refresh.refreshed;
-  details.listsNotRefreshedReason = refresh.skippedReason;
-
   let stdout;
 
   try {
     stdout = await runCommand(
       APT_CACHE_PATH,
-      [...aptScopeArgs(aptSourcesPath), 'policy', PACKAGE_NAME],
+      ['policy', PACKAGE_NAME],
       { timeout: APT_CACHE_TIMEOUT_MS },
     );
   } catch (e) {
@@ -722,7 +611,7 @@ async function resolveFromApt(base, options) {
       base,
       CANDIDATE_STATE.UNKNOWN,
       CANDIDATE_REASON.APT_NO_CANDIDATE,
-      `apt knows no ${PACKAGE_NAME} package from ${aptSourcesPath}${staleListsNote(details)}`,
+      `apt knows no ${PACKAGE_NAME} package`,
       { source: CANDIDATE_SOURCE.APT, details },
     );
   }
@@ -754,7 +643,7 @@ async function resolveFromApt(base, options) {
       base,
       CANDIDATE_STATE.UNKNOWN,
       CANDIDATE_REASON.APT_NO_CANDIDATE,
-      `apt has no candidate version of ${PACKAGE_NAME} from ${aptSourcesPath}${staleListsNote(details)}`,
+      `apt has no candidate version of ${PACKAGE_NAME}`,
       { source: CANDIDATE_SOURCE.APT, details },
     );
   }
@@ -765,6 +654,16 @@ async function resolveFromApt(base, options) {
       CANDIDATE_STATE.UNKNOWN,
       CANDIDATE_REASON.APT_OUTPUT_MALFORMED,
       `apt-cache policy reported "${sanitizeForLog(candidateField)}" where a package version was expected`,
+      { source: CANDIDATE_SOURCE.APT, details },
+    );
+  }
+
+  if (!candidateHasDashSource(stdout, candidateField)) {
+    return result(
+      base,
+      CANDIDATE_STATE.UNKNOWN,
+      CANDIDATE_REASON.APT_SOURCES_MISSING,
+      "Dash's apt repository is not enabled on this host",
       { source: CANDIDATE_SOURCE.APT, details },
     );
   }
@@ -822,8 +721,7 @@ async function resolveFromApt(base, options) {
  *
  * npm reads `npm_config_registry` from the environment for its own resolution, so a host
  * pointed at a private mirror or a caching proxy installs from there — and asking the public
- * registry would then answer about a different set of packages than the upgrade would install,
- * which is the same-source rule the deb path keeps by scoping to our own sources file.
+ * registry would then answer about a different set of packages than the upgrade would install.
  * Honouring it grants nothing new to whoever sets it: they already control what `npm install`
  * resolves. The version string coming back is validated exactly as strictly either way.
  *
@@ -1041,12 +939,9 @@ async function resolveFromNpmRegistry(base, options) {
  * @param {string} [options.currentVersion]
  * @param {string} [options.platform]
  * @param {NodeJS.ProcessEnv} [options.env]
- * @param {boolean} [options.isRoot] - whether apt lists may be refreshed
  * @param {function(string, string[], Object=): Promise<string>} [options.runCommand]
- * @param {function(string): Promise<boolean>} [options.pathExists]
  * @param {function(string): Promise<Object>} [options.fetchJson]
  * @param {function(Object): Promise<InstallMethodDetection>} [options.detect]
- * @param {string} [options.aptSourcesPath]
  * @param {string} [options.registryUrl] - overrides both the environment and the default
  * @param {string} [options.distTag]
  * @return {Promise<UpdateCandidate>}
@@ -1067,10 +962,8 @@ export default async function resolveUpdateCandidate(options = {}) {
       platform = process.platform,
       env = process.env,
       runCommand = defaultRunCommand,
-      pathExists = defaultPathExists,
       fetchJson = defaultFetchJson,
       detect = detectInstallMethod,
-      aptSourcesPath = APT_SOURCES_PATH,
       registryUrl = null,
       distTag = NPM_DIST_TAG,
     } = options;
@@ -1112,9 +1005,7 @@ export default async function resolveUpdateCandidate(options = {}) {
         );
       }
 
-      return await resolveFromApt(base, {
-        runCommand, pathExists, aptSourcesPath, isRoot: options.isRoot ?? process.geteuid?.() === 0,
-      });
+      return await resolveFromApt(base, { runCommand });
     }
 
     if (installMethod.method === INSTALL_METHODS.NPM) {

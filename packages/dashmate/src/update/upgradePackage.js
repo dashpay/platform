@@ -59,19 +59,10 @@ const DPKG_QUERY_PATH = '/usr/bin/dpkg-query';
 
 const PACKAGE_NAME = 'dashmate';
 
-/**
- * The only directory an apt sources file may live in.
- *
- * The path reaches apt as `-o Dir::Etc::sourcelist=`, which decides which repository may answer
- * for this package - i.e. which signing key the upgrade trusts. Pinning the directory keeps
- * that decision inside this module even if a future caller starts passing the value in.
- * It must never be sourced from `config.json`, the environment, or anything else an
- * unprivileged operator can write: that would let an operator-level write influence a root apt
- * invocation, from a position that grants no root today.
- */
-const SOURCES_DIR = '/etc/apt/sources.list.d';
-
-const DEFAULT_SOURCES_FILE_PATH = `${SOURCES_DIR}/dashmate.sources`;
+const APT_REFRESH_COMMAND = {
+  file: APT_GET_PATH,
+  args: ['update', '--error-on=any'],
+};
 
 /**
  * How long apt waits for the dpkg lock before giving up.
@@ -99,6 +90,7 @@ const CHILD_PATH = '/usr/sbin:/usr/bin:/sbin:/bin';
 const ROOT_HOME = '/root';
 
 const QUICK_TIMEOUT_MS = 30000;
+const APT_REFRESH_TIMEOUT_MS = 60000;
 const VERSION_CHECK_TIMEOUT_MS = 60000;
 
 /**
@@ -148,7 +140,7 @@ const SUDO_NEEDS_PASSWORD_PATTERN = /password is required|a terminal is required
 const SUDO_REFUSED_PATTERN = /not allowed to execute|is not allowed to run|not in the sudoers file|may not run/i;
 
 /**
- * What apt says when the transaction cannot be resolved from the sources it was scoped to.
+ * What apt says when the transaction has unmet dependencies.
  */
 const APT_UNMET_DEPENDENCY_PATTERN = /unmet dependencies|unable to correct problems|has no installation candidate|depends:/i;
 
@@ -198,39 +190,10 @@ export const ROOT_ACCESS = {
 };
 
 /**
- * Only the package replacement may run as root.
- *
- * Under `sudo dashmate ...` the home directory resolves to /root/.dashmate, so config
- * migration, image pulls and restarts would all run against an empty configuration that is not
- * the operator's node.
- *
- * A command must refuse this with `isRunningAsRoot()` at the very start of `init()`, before the
- * DI container is built: resolving `HomeDir` creates the directory and a default config file,
- * and `finally()` writes `config.json` and re-renders templates. By the time this module could
- * report anything, /root/.dashmate has already been created and written to.
- */
-export const RUNNING_AS_ROOT_WARNING = 'dashmate is running as root, so only the package upgrade may run in this process:'
-  + ' every other step resolves the home directory to /root/.dashmate rather than the operator\'s configuration.';
-
-/**
  * @return {number|null}
  */
 function readEuid() {
   return typeof process.geteuid === 'function' ? process.geteuid() : null;
-}
-
-/**
- * Whether this process has root privileges.
- *
- * Exported so a command can refuse before it builds anything. Platforms without an euid answer
- * false, which is correct: they have no sudo path either.
- *
- * @param {Object} [options]
- * @param {number|null} [options.euid]
- * @return {boolean}
- */
-export function isRunningAsRoot({ euid = readEuid() } = {}) {
-  return euid === 0;
 }
 
 export class PackageUpgradeError extends AbstractError {
@@ -601,13 +564,12 @@ function buildProbeEnv(env) {
 /**
  * Environment for apt and everything it runs.
  *
- * @param {string} home
  * @return {Object}
  */
-function buildAptEnv(home) {
+function buildAptEnv() {
   return {
     PATH: CHILD_PATH,
-    HOME: home,
+    HOME: ROOT_HOME,
     LANG: 'C',
     LC_ALL: 'C',
     // Maintainer scripts must never wait on a prompt nobody can see
@@ -643,12 +605,11 @@ function buildNpmEnv(env, nodeExecPath) {
  * The apt invocation, without any decision about how it becomes root.
  *
  * @param {Object} options
- * @param {string} options.sourcesFilePath
  * @param {number} options.lockTimeoutSeconds
  * @param {string} options.expectedDebVersion
  * @return {{file: string, args: string[]}}
  */
-function buildAptCommand({ sourcesFilePath, lockTimeoutSeconds, expectedDebVersion }) {
+function buildAptInstallCommand({ lockTimeoutSeconds, expectedDebVersion }) {
   return {
     file: APT_GET_PATH,
     args: [
@@ -658,19 +619,11 @@ function buildAptCommand({ sourcesFilePath, lockTimeoutSeconds, expectedDebVersi
       // resolution may still remove a conflicting package, and -y would approve that
       '--no-remove',
       '-y',
-      // Scope apt to our own sources file, and to nothing else on the host. An unrelated
-      // third-party source that is broken, unreachable or hostile then cannot abort an upgrade
-      // of ours, and no other repository can answer for this package.
-      // Each option is a separate argv token, which is the form apt documents.
-      '-o', `Dir::Etc::sourcelist=${sourcesFilePath}`,
-      '-o', 'Dir::Etc::sourceparts=/dev/null',
       // Wait for unattended-upgrades rather than failing the moment it holds the lock
       '-o', `DPkg::Lock::Timeout=${lockTimeoutSeconds}`,
       // A changed conffile must not stop and wait for an answer nobody can see
       '-o', 'Dpkg::Options::=--force-confold',
-      // Pin the exact version. Without it apt installs whatever the pool sorts highest, and
-      // prereleases and stable share one flat pool - so an operator who approved a stable
-      // release would get a release candidate, and every check downstream would call it success.
+      // Install the exact version chosen after refreshing the package lists.
       `${PACKAGE_NAME}=${expectedDebVersion}`,
     ],
   };
@@ -683,9 +636,6 @@ function buildAptCommand({ sourcesFilePath, lockTimeoutSeconds, expectedDebVersi
  * sudoers decides what survives sudo - a host configured with `!env_reset` or a generous
  * `env_keep` would otherwise let `APT_CONFIG` through from the caller, and that one variable
  * can disable the signature verification this design rests on.
- *
- * The cost is that sudoers must permit `/usr/bin/env`, not `/usr/bin/apt-get`, which is why a
- * refusal prints `sudoersRuleFor` rather than leaving the operator to guess.
  *
  * @param {Object} childEnv
  * @param {{file: string, args: string[]}} command
@@ -701,34 +651,20 @@ function wrapInEnv(childEnv, command) {
 }
 
 /**
- * The sudoers line that permits exactly this invocation.
- *
- * @param {{file: string, args: string[]}} command
- * @return {string}
- */
-function sudoersRuleFor(command) {
-  return `<user> ALL=(root) NOPASSWD: ${command.file} ${command.args.join(' ')}`;
-}
-
-/**
  * @param {Object} rootAccess
- * @param {{file: string, args: string[]}} command - already wrapped by wrapInEnv
- * @param {Object} childEnv
+ * @param {{file: string, args: string[]}} command
  * @return {{file: string, args: string[], env: Object}}
  */
-function buildPrivilegedInvocation(rootAccess, command, childEnv) {
+function buildPrivilegedInvocation(rootAccess, command) {
+  const env = buildAptEnv();
+  const wrapped = wrapInEnv(env, command);
+
   if (rootAccess.elevation === ROOT_ACCESS.ALREADY_ROOT) {
-    // Already root, so the environment can simply be handed to execFile
-    return { file: command.file, args: command.args, env: childEnv };
+    return { ...wrapped, env };
   }
 
-  return {
-    // `-n` never prompts - a sudo timestamp that expired between the pre-flight and here fails
-    // loudly instead of stalling behind a renderer - and `--` stops sudo parsing our arguments
-    file: SUDO_PATH,
-    args: ['-n', '--', command.file, ...command.args],
-    env: childEnv,
-  };
+  // -n prevents prompts if the sudo timestamp has expired since preflight.
+  return { file: SUDO_PATH, args: ['-n', '--', wrapped.file, ...wrapped.args], env };
 }
 
 /**
@@ -767,6 +703,20 @@ function classifySudoRefusal(output) {
 }
 
 /**
+ * Commands for an operator who must run the package update by hand.
+ *
+ * @param {string|null} expectedDebVersion
+ * @return {string[]}
+ */
+function aptManualInstructions(expectedDebVersion) {
+  const target = isValidDebVersion(expectedDebVersion)
+    ? `${PACKAGE_NAME}=${expectedDebVersion}`
+    : PACKAGE_NAME;
+
+  return ['sudo apt-get update', `sudo apt-get install --only-upgrade ${target}`];
+}
+
+/**
  * Obtain the root privileges the deb path needs, or explain why it cannot.
  *
  * Runs before anything is touched, so a host where root is unattainable is told so instead of
@@ -774,23 +724,15 @@ function classifySudoRefusal(output) {
  * caller that is not inside a listr renderer; the default is non-interactive, which can fail but
  * can never hang.
  *
- * Where the deb parameters are supplied, the pre-flight asks sudo about the *exact* command that
- * will run (`sudo -n -l -- ...`) rather than about `true`. That distinction decides what the
- * operator is told on a host with a narrow sudoers rule: asking about `true` there is refused,
- * and reporting "sudo would ask for a password" would send them to fix the wrong thing.
- *
- * A successful pre-flight is not a guarantee. The sudo timestamp can expire while apt is
- * downloading, so the privileged call is the authoritative check and classifies its own refusal
- * the same way.
+ * Probe the exact refresh command and, when the candidate is known, the exact install
+ * command. The actual sudo -n invocations enforce authentication again.
  *
  * @param {Object} [options]
  * @param {number|null} [options.euid]
  * @param {boolean} [options.interactive] - allow a password prompt
  * @param {boolean} [options.isTTY]
  * @param {NodeJS.ProcessEnv} [options.env]
- * @param {string[]} [options.instructions] - commands printed when root cannot be obtained
- * @param {string} [options.sourcesFilePath] - deb parameters, so the pre-flight can ask about
- * @param {number} [options.lockTimeoutSeconds]   the exact command rather than about `true`
+ * @param {number} [options.lockTimeoutSeconds]
  * @param {string} [options.expectedDebVersion]
  * @param {function} [options.runCommand]
  * @param {function} [options.runInteractiveCommand]
@@ -810,8 +752,6 @@ export async function ensureRootAccess(options = {}) {
     interactive = false,
     isTTY = Boolean(process.stdin?.isTTY && process.stderr?.isTTY),
     env = process.env,
-    instructions = [],
-    sourcesFilePath = null,
     lockTimeoutSeconds = DEFAULT_LOCK_TIMEOUT_SECONDS,
     expectedDebVersion = null,
     runCommand = defaultRunCommand,
@@ -819,22 +759,22 @@ export async function ensureRootAccess(options = {}) {
     pathExists = defaultPathExists,
   } = options;
 
-  if (isRunningAsRoot({ euid })) {
+  if (euid === 0) {
     return {
       elevation: ROOT_ACCESS.ALREADY_ROOT,
       euid,
       authenticated: true,
-      warnings: [RUNNING_AS_ROOT_WARNING],
+      warnings: [],
     };
   }
 
   const probeEnv = buildProbeEnv(env);
 
-  const fail = (summary, extraInstructions = []) => new PackageUpgradeError({
+  const fail = (summary) => new PackageUpgradeError({
     step: UPGRADE_STEP.ROOT_ACCESS,
     summary,
     packageState: PACKAGE_STATE.UNCHANGED,
-    instructions: dedupe([...instructions, ...extraInstructions]),
+    instructions: aptManualInstructions(expectedDebVersion),
     elevation: ROOT_ACCESS.SUDO,
   });
 
@@ -842,34 +782,42 @@ export async function ensureRootAccess(options = {}) {
     throw fail(`Replacing the dashmate package needs root privileges and ${SUDO_PATH} is not installed.`);
   }
 
-  // `sudo -l <command>` matches sudoers against the command *and its arguments*, so a narrow
-  // rule answers accurately instead of being asked about something unrelated.
-  const privilegedCommand = sourcesFilePath !== null && expectedDebVersion !== null
-    ? wrapInEnv(
-      buildAptEnv(ROOT_HOME),
-      buildAptCommand({ sourcesFilePath, lockTimeoutSeconds, expectedDebVersion }),
-    )
-    : null;
+  const commands = [APT_REFRESH_COMMAND];
 
-  const probeArgs = privilegedCommand === null
-    // `true` is the one command named without a path, and sudo resolves it for itself: either
-    // from sudoers' secure_path, which is root's to set, or from the PATH below, which is ours.
-    ? ['-n', 'true']
-    : ['-n', '-l', '--', privilegedCommand.file, ...privilegedCommand.args];
+  if (expectedDebVersion !== null) {
+    if (!isValidDebVersion(expectedDebVersion)
+      || !Number.isInteger(lockTimeoutSeconds) || lockTimeoutSeconds < 0) {
+      throw fail('Checking sudo for apt install needs a valid Debian version and dpkg lock timeout.');
+    }
 
-  const probe = await runCommand(SUDO_PATH, probeArgs, {
-    env: probeEnv,
-    timeout: QUICK_TIMEOUT_MS,
-  });
+    commands.push(buildAptInstallCommand({ lockTimeoutSeconds, expectedDebVersion }));
+  }
+
+  const probeCommands = async () => {
+    for (const command of commands) {
+      const { file, args } = wrapInEnv(buildAptEnv(), command);
+      // The probes run in order and stop at the first failure.
+      const probe = await runCommand(SUDO_PATH, ['-n', '-l', '--', file, ...args], {
+        env: probeEnv,
+        timeout: QUICK_TIMEOUT_MS,
+      });
+
+      if (probe.exitCode !== 0 || probe.spawnError !== null) {
+        return probe;
+      }
+    }
+
+    return null;
+  };
+
+  const probe = await probeCommands();
+
+  if (probe === null) {
+    return { elevation: ROOT_ACCESS.SUDO, euid, authenticated: true, warnings: [] };
+  }
 
   if (probe.spawnError !== null) {
     throw fail(`Could not run ${SUDO_PATH}: ${probe.spawnError.message}`);
-  }
-
-  if (probe.exitCode === 0) {
-    return {
-      elevation: ROOT_ACCESS.SUDO, euid, authenticated: true, warnings: [],
-    };
   }
 
   const probeOutput = sanitizeOutput(probe.stdout, probe.stderr);
@@ -879,7 +827,6 @@ export async function ensureRootAccess(options = {}) {
     throw fail(
       'sudo does not permit this account to run the package upgrade. That is a sudoers policy rather than'
       + ` a password prompt, so authenticating will not help.\n${probeOutput}`,
-      privilegedCommand === null ? [] : [`Add to sudoers: ${sudoersRuleFor(privilegedCommand)}`],
     );
   }
 
@@ -904,18 +851,45 @@ export async function ensureRootAccess(options = {}) {
     throw fail('sudo authentication failed or was cancelled.');
   }
 
-  const afterPrompt = await runCommand(SUDO_PATH, probeArgs, {
-    env: probeEnv,
-    timeout: QUICK_TIMEOUT_MS,
-  });
-
-  if (afterPrompt.exitCode !== 0) {
+  if (await probeCommands() !== null) {
     throw fail('sudo accepted the password but still refuses to run the upgrade without one.');
   }
 
   return {
     elevation: ROOT_ACCESS.SUDO, euid, authenticated: true, warnings: [],
   };
+}
+
+/**
+ * Refresh the lists after consent and before resolving the candidate to install.
+ * The caller obtains root access first and resolves the candidate only on success.
+ *
+ * @param {Object} options
+ * @param {RootAccess} options.rootAccess - from ensureRootAccess
+ * @param {function} [options.runCommand]
+ * @return {Promise<Object>} refreshed, or unknown with manual recovery instructions
+ */
+export async function refreshAptLists({ rootAccess, runCommand = defaultRunCommand }) {
+  const { file, args, env } = buildPrivilegedInvocation(rootAccess, APT_REFRESH_COMMAND);
+
+  const unknown = (...output) => ({
+    state: 'unknown',
+    message: 'Could not refresh apt package lists',
+    output: sanitizeOutput(...output),
+    instructions: aptManualInstructions(null),
+  });
+
+  try {
+    const refresh = await runCommand(file, args, { env, timeout: APT_REFRESH_TIMEOUT_MS });
+
+    if (refresh.exitCode === 0 && refresh.spawnError === null) {
+      return { state: 'refreshed' };
+    }
+
+    return unknown(refresh.stdout, refresh.stderr, refresh.spawnError?.message, refresh.signal);
+  } catch (error) {
+    return unknown(error?.message);
+  }
 }
 
 /**
@@ -1083,16 +1057,13 @@ async function queryInstalledDebVersion(context) {
  * @param {Object} context
  * @param {number} exitCode
  * @param {string} output
- * @param {{file: string, args: string[]}} privilegedCommand
  * @return {string}
  */
-function describeAptFailure(context, exitCode, output, privilegedCommand) {
+function describeAptFailure(context, exitCode, output) {
   const refusal = classifySudoRefusal(output);
 
   if (refusal === 'refused') {
-    return 'sudo refused to run the package upgrade. That is a sudoers policy rather than a password prompt.'
-      + ` The rule has to permit ${privilegedCommand.file}, not ${APT_GET_PATH}: the environment is rebuilt`
-      + ' by env so that nothing can be inherited into a root apt run.';
+    return "sudo refused to run the package upgrade under this host's sudoers policy.";
   }
 
   if (refusal === 'password') {
@@ -1106,25 +1077,10 @@ function describeAptFailure(context, exitCode, output, privilegedCommand) {
   }
 
   if (APT_UNMET_DEPENDENCY_PATTERN.test(output)) {
-    return `apt-get could not resolve the transaction from ${context.sourcesFilePath} alone (exit code ${exitCode}).`
-      + ' The upgrade is deliberately scoped to the dashmate repository so that an unrelated broken source cannot'
-      + ' abort it, which also means a dependency living in the distribution archives cannot be seen from here.';
+    return `apt-get could not resolve package dependencies (exit code ${exitCode}).`;
   }
 
   return `apt-get exited with code ${exitCode}.`;
-}
-
-/**
- * @param {string} output
- * @param {{file: string, args: string[]}} privilegedCommand
- * @return {string[]}
- */
-function aptFailureInstructions(output, privilegedCommand) {
-  if (classifySudoRefusal(output) === 'refused') {
-    return [`Add to sudoers: ${sudoersRuleFor(privilegedCommand)}`];
-  }
-
-  return [];
 }
 
 /**
@@ -1187,12 +1143,7 @@ async function upgradeDebPackage(context) {
     });
   }
 
-  const aptEnv = buildAptEnv(rootAccess.elevation === ROOT_ACCESS.ALREADY_ROOT
-    ? homeFromEnv(context.env) ?? ROOT_HOME
-    : ROOT_HOME);
-
-  const privilegedCommand = wrapInEnv(aptEnv, buildAptCommand(context));
-  const invocation = buildPrivilegedInvocation(rootAccess, privilegedCommand, aptEnv);
+  const invocation = buildPrivilegedInvocation(rootAccess, buildAptInstallCommand(context));
 
   context.packageManagerRan = true;
 
@@ -1217,13 +1168,10 @@ async function upgradeDebPackage(context) {
 
     await failAfterPackageManager(context, {
       step: UPGRADE_STEP.APT_INSTALL,
-      summary: describeAptFailure(context, install.exitCode, output, privilegedCommand),
+      summary: describeAptFailure(context, install.exitCode, output),
       output,
       exitCode: install.exitCode,
-      instructions: dedupe([
-        ...aptFailureInstructions(output, privilegedCommand),
-        ...context.manualInstructions,
-      ]),
+      instructions: context.manualInstructions,
     });
   }
 
@@ -1463,9 +1411,7 @@ async function upgradeNpmPackage(context) {
  * @param {string} options.expectedDebVersion - required on the deb path: the exact Debian
  *   version apt must install. Debian ordering and application semver are different orderings
  *   over different strings, so only the caller that resolved the candidate from apt knows it.
- *   It is pinned in the argv so apt refuses up front rather than installing whatever the pool
- *   sorts highest - which, with prereleases and stable sharing one flat pool, is how a node
- *   whose operator approved a stable release ends up on a release candidate.
+ *   Pass the exact version selected after refreshing apt package lists.
  * @param {string|null} [options.binPath] - absolute path of the installed dashmate executable,
  *   from detectInstallMethod. Used to prove dashmate still runs after a failure. It is executed,
  *   so it must come from detection and never from the environment: `DASHMATE_BINPATH` is the
@@ -1477,7 +1423,6 @@ async function upgradeNpmPackage(context) {
  * @param {RootAccess} [options.rootAccess] - from ensureRootAccess. When omitted, root access is
  *   established here without a prompt, so a caller that forgot cannot end up asking for a
  *   password from inside a progress renderer.
- * @param {string} [options.sourcesFilePath] - must be inside /etc/apt/sources.list.d
  * @param {number} [options.lockTimeoutSeconds]
  * @param {number} [options.installTimeoutMs] - 0 disables, which is the default
  * @param {number|null} [options.euid]
@@ -1515,7 +1460,6 @@ export default async function upgradePackage(options = {}) {
     binPath = null,
     npmGlobalPrefix = null,
     rootAccess = null,
-    sourcesFilePath = DEFAULT_SOURCES_FILE_PATH,
     lockTimeoutSeconds = DEFAULT_LOCK_TIMEOUT_SECONDS,
     installTimeoutMs = DEFAULT_INSTALL_TIMEOUT_MS,
     euid = readEuid(),
@@ -1532,7 +1476,7 @@ export default async function upgradePackage(options = {}) {
     step: UPGRADE_STEP.VALIDATE_INPUT,
     summary,
     packageState: PACKAGE_STATE.UNCHANGED,
-    elevation: isRunningAsRoot({ euid }) ? ROOT_ACCESS.ALREADY_ROOT : ROOT_ACCESS.NONE,
+    elevation: euid === 0 ? ROOT_ACCESS.ALREADY_ROOT : ROOT_ACCESS.NONE,
   });
 
   // Validated again even though the caller validated it. This is the last point before the
@@ -1560,13 +1504,6 @@ export default async function upgradePackage(options = {}) {
 
     if (debUpstreamCore(expectedDebVersion) !== semverCore(version)) {
       throw invalidInput(`The Debian version "${expectedDebVersion}" was not built from dashmate ${version}.`);
-    }
-
-    if (!isUsableAbsolutePath(sourcesFilePath)
-      || !isPrintableAscii(sourcesFilePath)
-      || /\s/.test(sourcesFilePath)
-      || path.dirname(sourcesFilePath) !== SOURCES_DIR) {
-      throw invalidInput(`The apt sources file must be a plain absolute path inside ${SOURCES_DIR}.`);
     }
   }
 
@@ -1596,7 +1533,7 @@ export default async function upgradePackage(options = {}) {
   }
 
   const manualInstructions = installMethod === INSTALL_METHOD_DEB
-    ? [`sudo apt-get install --only-upgrade ${PACKAGE_NAME}=${expectedDebVersion}`]
+    ? aptManualInstructions(expectedDebVersion)
     : [`npm install -g ${PACKAGE_NAME}@${version}`];
 
   const context = {
@@ -1605,7 +1542,6 @@ export default async function upgradePackage(options = {}) {
     expectedDebVersion,
     binPath,
     npmGlobalPrefix,
-    sourcesFilePath,
     lockTimeoutSeconds,
     installTimeoutMs,
     env,
@@ -1622,15 +1558,8 @@ export default async function upgradePackage(options = {}) {
     warnings: [],
     packageManagerRan: false,
     rootAccess: null,
-    // Read whatever the install method: an npm upgrade run under sudo puts the rest of the
-    // command in /root/.dashmate just as surely as a deb one does, and this module's own EACCES
-    // advice is what sends an operator to run it that way.
-    elevation: isRunningAsRoot({ euid }) ? ROOT_ACCESS.ALREADY_ROOT : ROOT_ACCESS.NONE,
+    elevation: euid === 0 ? ROOT_ACCESS.ALREADY_ROOT : ROOT_ACCESS.NONE,
   };
-
-  if (isRunningAsRoot({ euid })) {
-    context.warnings.push(RUNNING_AS_ROOT_WARNING);
-  }
 
   try {
     if (installMethod === INSTALL_METHOD_DEB) {
@@ -1638,8 +1567,6 @@ export default async function upgradePackage(options = {}) {
         euid,
         env,
         interactive: false,
-        instructions: manualInstructions,
-        sourcesFilePath,
         lockTimeoutSeconds,
         expectedDebVersion,
         runCommand,

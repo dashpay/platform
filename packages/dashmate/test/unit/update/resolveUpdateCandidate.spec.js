@@ -1,3 +1,4 @@
+import { debVersionFromSemver } from '../../../scripts/deb-version.mjs';
 import resolveUpdateCandidate, {
   CANDIDATE_REASON,
   CANDIDATE_SOURCE,
@@ -11,20 +12,11 @@ import resolveUpdateCandidate, {
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
 const CURRENT_VERSION = '4.1.0';
-const APT_SOURCES_PATH = '/etc/apt/sources.list.d/dashmate.sources';
 const APT_GET_PATH = '/usr/bin/apt-get';
 const APT_CACHE_PATH = '/usr/bin/apt-cache';
 const DPKG_PATH = '/usr/bin/dpkg';
 const DPKG_QUERY_PATH = '/usr/bin/dpkg-query';
 const REGISTRY_URL = 'https://registry.npmjs.org';
-
-const SCOPE_ARGS = [
-  '-o', `Dir::Etc::sourcelist=${APT_SOURCES_PATH}`,
-  '-o', 'Dir::Etc::sourceparts=/dev/null',
-  '-o', 'APT::Get::List-Cleanup=0',
-  '-o', 'Dir::Cache::pkgcache=',
-  '-o', 'Dir::Cache::srcpkgcache=',
-];
 
 /**
  * @param {string} method
@@ -57,9 +49,14 @@ function policyOutput(candidate, installed = '4.1.0-1') {
     `  Installed: ${installed}`,
     `  Candidate: ${candidate}`,
     '  Version table:',
-    ` *** ${installed} 500`,
-    '        500 https://repo.dash.org/dashmate ./ Packages',
-    '        100 /var/lib/dpkg/status',
+    ...(candidate === '(none)' ? [] : [
+      ` ${candidate === installed ? '***' : '   '} ${candidate} 500`,
+      '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+    ]),
+    ...(installed === '(none)' ? [] : [
+      ...(candidate === installed ? [] : [` *** ${installed} 100`]),
+      '        100 /var/lib/dpkg/status',
+    ]),
     '',
   ].join('\n');
 }
@@ -135,7 +132,6 @@ function streamingResponse({ chunkSize = 64 * 1024, chunkCount = 64, init = {} }
 
 describe('resolveUpdateCandidate', () => {
   let runCommand;
-  let pathExists;
   let fetchJson;
 
   /**
@@ -156,11 +152,8 @@ describe('resolveUpdateCandidate', () => {
       currentVersion: CURRENT_VERSION,
       platform: 'linux',
       env: {},
-      isRoot: false,
       runCommand,
-      pathExists,
       fetchJson,
-      aptSourcesPath: APT_SOURCES_PATH,
       ...overrides,
     });
   }
@@ -176,7 +169,6 @@ describe('resolveUpdateCandidate', () => {
       platform: 'linux',
       env: {},
       runCommand,
-      pathExists,
       fetchJson,
       registryUrl: REGISTRY_URL,
       ...overrides,
@@ -185,13 +177,11 @@ describe('resolveUpdateCandidate', () => {
 
   beforeEach(function beforeEach() {
     runCommand = this.sinon.stub().rejects(new Error('command not stubbed'));
-    runCommand.withArgs(APT_GET_PATH).resolves('');
     runCommand.withArgs(APT_CACHE_PATH).resolves(policyOutput('4.2.0-1'));
     // dpkg reports the package as wanted-installed and not held
     runCommand.withArgs(DPKG_QUERY_PATH).resolves('ii ');
     runCommand.withArgs(DPKG_PATH).resolves('');
 
-    pathExists = this.sinon.stub().resolves(true);
     fetchJson = this.sinon.stub().resolves({
       status: FETCH_STATUS.OK,
       body: { name: 'dashmate', version: '4.2.0' },
@@ -213,13 +203,41 @@ describe('resolveUpdateCandidate', () => {
       expect(candidate.details.installedPackageVersion).to.equal('4.1.0-1');
     });
 
-    it('should ask apt rather than any other source, scoped to the dashmate sources file', async () => {
+    it('should use the hosts apt policy without overriding its configured sources', async () => {
       await resolveDeb();
 
       const [file, args] = runCommand.withArgs(APT_CACHE_PATH).firstCall.args;
 
       expect(file).to.equal(APT_CACHE_PATH);
-      expect(args).to.deep.equal([...SCOPE_ARGS, 'policy', 'dashmate']);
+      expect(args).to.deep.equal(['policy', 'dashmate']);
+    });
+
+    it('should reject a candidate when only another version is from the Dash repository', async () => {
+      runCommand.withArgs(APT_CACHE_PATH).resolves([
+        'dashmate:',
+        '  Installed: 5.1.0-1',
+        '  Candidate: 5.2.0-1',
+        '  Version table:',
+        '     5.2.0-1 500',
+        '        500 https://mirror.example.org/dashmate stable/main amd64 Packages',
+        ' *** 5.1.0-1 500',
+        '        500 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+        '        100 /var/lib/dpkg/status',
+      ].join('\n'));
+
+      const candidate = await resolveDeb({ currentVersion: '5.1.0' });
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
+      expect(candidate.message).to.equal("Dash's apt repository is not enabled on this host");
+    });
+
+    it('should accept a Dash source with a four-digit apt pin priority', async () => {
+      runCommand.withArgs(APT_CACHE_PATH).resolves(policyOutput('4.2.0-1')
+        .replace('        500 https://', '       1001 https://'));
+
+      const candidate = await resolveDeb();
+
+      expect(candidate.state).to.equal(CANDIDATE_STATE.UPDATE_AVAILABLE);
     });
 
     it('should report up to date when apt offers the running version', async () => {
@@ -245,7 +263,18 @@ describe('resolveUpdateCandidate', () => {
     });
 
     it('should report a prerelease of a newer version under its own reason', async () => {
-      aptOffers('4.2.0~rc.1-1');
+      runCommand.withArgs(APT_CACHE_PATH).resolves([
+        'dashmate:',
+        '  Installed: 4.1.0-1',
+        '  Candidate: 4.2.0~rc.1-1',
+        '  Version table:',
+        '     4.2.0~rc.1-1 600',
+        '        600 https://apt.services.dash.org/dashmate testing/main amd64 Packages',
+        ' *** 4.1.0-1 600',
+        '        600 https://apt.services.dash.org/dashmate stable/main amd64 Packages',
+        '        600 https://apt.services.dash.org/dashmate testing/main amd64 Packages',
+        '        100 /var/lib/dpkg/status',
+      ].join('\n'));
 
       const candidate = await resolveDeb();
 
@@ -269,33 +298,11 @@ describe('resolveUpdateCandidate', () => {
       expect(candidate.candidateVersion).to.equal('4.1.0-rc.4');
     });
 
-    it('should refresh apt package lists only when running as root', async () => {
-      const candidate = await resolveDeb({ isRoot: true });
-
-      const [file, args] = runCommand.withArgs(APT_GET_PATH).firstCall.args;
-
-      expect(file).to.equal(APT_GET_PATH);
-      expect(args).to.deep.equal([...SCOPE_ARGS, '--error-on=any', 'update']);
-      expect(candidate.details.listsRefreshed).to.be.true();
-    });
-
-    it('should answer from the lists the host already has when it is not root', async () => {
-      const candidate = await resolveDeb({ isRoot: false });
+    it('should read cached policy without refreshing the package lists', async () => {
+      const candidate = await resolveDeb();
 
       expect(runCommand.withArgs(APT_GET_PATH)).to.have.not.been.called();
       expect(candidate.state).to.equal(CANDIDATE_STATE.UPDATE_AVAILABLE);
-      expect(candidate.details.listsRefreshed).to.be.false();
-      expect(candidate.details.listsNotRefreshedReason).to.be.a('string');
-    });
-
-    it('should still answer when refreshing apt package lists fails', async () => {
-      runCommand.withArgs(APT_GET_PATH).rejects(new Error('Could not resolve host'));
-
-      const candidate = await resolveDeb({ isRoot: true });
-
-      expect(candidate.state).to.equal(CANDIDATE_STATE.UPDATE_AVAILABLE);
-      expect(candidate.details.listsRefreshed).to.be.false();
-      expect(candidate.details.listsNotRefreshedReason).to.have.string('apt-get update failed');
     });
 
     it('should report unknown when apt is not installed', async () => {
@@ -318,14 +325,20 @@ describe('resolveUpdateCandidate', () => {
       expect(candidate.candidateVersion).to.be.null();
     });
 
-    it('should report unknown when the dashmate apt sources file is absent', async () => {
-      pathExists.resolves(false);
+    it('should report unknown when the installed package is the only available version', async () => {
+      runCommand.withArgs(APT_CACHE_PATH).resolves([
+        'dashmate:',
+        '  Installed: 4.1.0-1',
+        '  Candidate: 4.1.0-1',
+        '  Version table:',
+        ' *** 4.1.0-1 100',
+        '        100 /var/lib/dpkg/status',
+      ].join('\n'));
 
       const candidate = await resolveDeb();
 
       expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
       expect(candidate.reason).to.equal(CANDIDATE_REASON.APT_SOURCES_MISSING);
-      expect(runCommand).to.have.not.been.called();
     });
 
     it('should report unknown when apt has no candidate version', async () => {
@@ -336,14 +349,6 @@ describe('resolveUpdateCandidate', () => {
       expect(candidate.state).to.equal(CANDIDATE_STATE.UNKNOWN);
       expect(candidate.reason).to.equal(CANDIDATE_REASON.APT_NO_CANDIDATE);
       expect(candidate.candidateVersion).to.be.null();
-    });
-
-    it('should say the lists were never refreshed when that is why apt has no candidate', async () => {
-      aptOffers('(none)', '(none)');
-
-      const candidate = await resolveDeb({ isRoot: false });
-
-      expect(candidate.message).to.have.string('not running as root');
     });
 
     it('should report unknown when apt-cache output carries no candidate line', async () => {
@@ -541,6 +546,18 @@ describe('resolveUpdateCandidate', () => {
       expect(debVersionToApplicationVersion('4.1.0')).to.equal('4.1.0');
     });
 
+    it('should decode stable, rc, dev, and rebuilt packages from the release version table', () => {
+      [
+        ['4.1.0', {}, '4.1.0-1'],
+        ['4.1.0-rc.3', {}, '4.1.0~rc.3-1'],
+        ['5.1.0-dev.11', {}, '5.1.0~~dev.11-1'],
+        ['4.1.0', { revision: '2' }, '4.1.0-2'],
+      ].forEach(([applicationVersion, options, debVersion]) => {
+        expect(debVersionFromSemver(applicationVersion, options)).to.equal(debVersion);
+        expect(debVersionToApplicationVersion(debVersion)).to.equal(applicationVersion);
+      });
+    });
+
     it('should keep a hyphenated prerelease tag whole and drop only the Debian revision', () => {
       expect(debVersionToApplicationVersion('4.1.0~rc.1-7')).to.equal('4.1.0-rc.1');
       expect(debVersionToApplicationVersion('4.1.0-rc.1-7')).to.equal('4.1.0-rc.1');
@@ -553,9 +570,8 @@ describe('resolveUpdateCandidate', () => {
       expect(debVersionToApplicationVersion('4.1:0-1')).to.be.null();
     });
 
-    it('should refuse a package version carrying more than one tilde', () => {
-      // Only the first tilde is the prerelease separator; translating the rest would turn a
-      // version this scheme never produces into one that parses
+    it('should refuse tildes outside the prerelease separator', () => {
+      expect(debVersionToApplicationVersion('4.1.0~~~dev.11-1')).to.be.null();
       expect(debVersionToApplicationVersion('4.1.0~rc~3-1')).to.be.null();
       expect(debVersionToApplicationVersion('4.1.0~rc.1~exp-1')).to.be.null();
     });
@@ -848,7 +864,6 @@ describe('resolveUpdateCandidate', () => {
           platform: 'linux',
           env: {},
           runCommand,
-          pathExists,
           fetchJson,
         });
 
@@ -875,7 +890,6 @@ describe('resolveUpdateCandidate', () => {
           platform: 'linux',
           env: {},
           runCommand,
-          pathExists,
           fetchJson,
         });
 
@@ -903,7 +917,6 @@ describe('resolveUpdateCandidate', () => {
         env: {},
         detect,
         runCommand,
-        pathExists,
         fetchJson,
         registryUrl: REGISTRY_URL,
       });
@@ -931,7 +944,6 @@ describe('resolveUpdateCandidate', () => {
         env: {},
         detect,
         runCommand,
-        pathExists,
         fetchJson,
       });
 
