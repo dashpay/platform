@@ -10,7 +10,9 @@ final class AssetLockOperationPersistenceTests: XCTestCase {
     private let outPointHex = String(repeating: "31", count: 32) + ":0"
 
     private func snapshot(status: Int, operationId: Data?) -> PlatformWalletPersistenceHandler.AssetLockEntrySnapshot {
-        .init(outPointHex: outPointHex, transactionBytes: Data([3, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        // A decodable empty v3 transaction: the ordered write runs it through
+        // the wallet's consensus decoder (zero inputs need the 0x01 flag byte).
+        .init(outPointHex: outPointHex, transactionBytes: Data([3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
               fundingTypeRaw: 5, identityIndexRaw: 0, accountIndexRaw: 0,
               amountDuffs: 1000, statusRaw: status, proofBytes: nil, operationId: operationId)
     }
