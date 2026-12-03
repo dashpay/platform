@@ -129,8 +129,8 @@ pub enum ExternalAccountRegistration {
     /// The account was decrypted and (re)built from the supplied encrypted
     /// xpub by this call.
     Built,
-    /// An account row already existed for the `(index, user, friend)` key;
-    /// nothing was decrypted or replaced.
+    /// The immutable or the managed account map already held the
+    /// `(index, user, friend)` key; nothing was written or replaced.
     AlreadyExisted,
     /// The contact's live incoming request no longer carries the supplied
     /// encrypted xpub — a rotation landed after the caller read it. Nothing
@@ -463,7 +463,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// The absence check, the durable write and the in-memory inserts run
     /// under ONE wallet-manager write guard, so registrations of the same
     /// account are serialized: a registration that decrypted a payload and
-    /// then lost the race to another one finds the account present and
+    /// then lost the race to another one (or to a restore filling either
+    /// account map) finds the account present and
     /// returns [`ExternalAccountRegistration::AlreadyExisted`], instead of
     /// overwriting the newer account's durable xpub and pool. Under the same
     /// guard the payload is checked against the contact's LIVE incoming
@@ -474,7 +475,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// written in the same store round, so the durable marker always names
     /// the request the durable account was built from. Any other backend
     /// gets no marker from this round; the caller stamps it once the account
-    /// is stored (dashpay/platform#4302 review).
+    /// is stored (dashpay/platform#4302 review). A contact's
+    /// `payment_channel_broken` flag is cleared in the same round on every
+    /// backend; where a round may keep the contact row and drop the account,
+    /// the sweep rebuilds an account missing beside a channel no longer
+    /// broken.
     ///
     /// The shielded address the same request carries is stored on an
     /// established contact in that round as well, on every backend: a round
@@ -490,7 +495,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let account_index: u32 = 0;
         let contact_identity_id = contact_identity.id();
 
-        // --- 1. Early-exit if the external account already exists. ---
+        // --- 1. Early-exit if either account map already holds the account. ---
         //
         // On this handle's wallet generation only: a wallet re-created under
         // this id since may hold an account of its own, which would answer
@@ -504,11 +509,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 user_identity_id: our_identity_id.to_buffer(),
                 friend_identity_id: contact_identity_id.to_buffer(),
             };
-            if info
-                .core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .contains_key(&key)
+            if wm
+                .get_wallet(&self.wallet_id)
+                .is_some_and(|wallet| wallet.accounts.dashpay_external_accounts.contains_key(&key))
+                || info
+                    .core_wallet
+                    .accounts
+                    .dashpay_external_accounts
+                    .contains_key(&key)
             {
                 return Ok(ExternalAccountRegistration::AlreadyExisted);
             }
@@ -638,17 +646,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // Re-check under the guard that serializes registrations: the early
         // check above ran under a read guard that was released for the
-        // decrypt, and another registration may have built the account since.
+        // decrypt, and another registration or a restore may have filled
+        // either map since. Such an account is kept, broken channel or not:
+        // only a fresh build clears the flag.
         let key = key_wallet::account::account_collection::DashpayAccountKey {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_identity_id.to_buffer(),
         };
-        if info
-            .core_wallet
-            .accounts
-            .dashpay_external_accounts
-            .contains_key(&key)
+        if wallet.accounts.dashpay_external_accounts.contains_key(&key)
+            || info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&key)
         {
             return Ok(ExternalAccountRegistration::AlreadyExisted);
         }
@@ -680,12 +691,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 return Ok(ExternalAccountRegistration::Superseded);
             }
+            // The round also clears a broken flag, on any backend: the account
+            // it stores repairs the channel, and a flag stored apart from it
+            // could fail to reach disk, leaving a stored account the sweep
+            // never revisits beside a channel still broken.
             Some(contact) => {
                 let mut bound = contact.clone();
                 if binds_marker {
                     bound.external_account_reference =
                         Some(contact.incoming_request.account_reference);
                 }
+                bound.payment_channel_broken = false;
                 // Only while the request still carries the field that was
                 // read; a contact not yet established, or a field replaced
                 // since, is left to `store_contact_shielded_address`.
@@ -696,7 +712,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
                 // A contact row rides the round only when it changes one.
                 (bound.external_account_reference != contact.external_account_reference
-                    || bound.contact_shielded_address != contact.contact_shielded_address)
+                    || bound.contact_shielded_address != contact.contact_shielded_address
+                    || bound.payment_channel_broken != contact.payment_channel_broken)
                     .then_some(bound)
             }
             None => None,
@@ -754,6 +771,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
                 contact.external_account_reference = bound.external_account_reference;
+                contact.payment_channel_broken = false;
                 contact.contact_shielded_address = bound.contact_shielded_address;
             }
         }

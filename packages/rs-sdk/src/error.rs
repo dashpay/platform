@@ -11,6 +11,8 @@ use dpp::consensus::basic::state_transition::{
 };
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressNotEnoughFundsError};
 use dpp::consensus::ConsensusError;
+use dpp::identity::KeyID;
+use dpp::prelude::{Identifier, TimestampMillis};
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
@@ -167,6 +169,24 @@ pub enum Error {
     #[error(transparent)]
     EncryptedFor(#[from] EncryptedForError),
 
+    /// An identity a new contact request names is not on Platform.
+    #[error("identity {0} named by the contact request is not on Platform")]
+    ContactRequestIdentityNotFound(Identifier),
+
+    /// A new contact request names a key that is absent or disabled in the identity checked.
+    #[error(
+        "key {key_id} of identity {identity_id} {}; a new contact request needs a valid key",
+        describe_contact_request_key(*.disabled_at)
+    )]
+    ContactRequestKeyNotValid {
+        /// The identity holding (or lacking) the key.
+        identity_id: Identifier,
+        /// The key the request names.
+        key_id: KeyID,
+        /// When the checked identity shows the key disabled, or `None` if it is absent.
+        disabled_at: Option<TimestampMillis>,
+    },
+
     /// The request uses a feature that not every node of the network serves yet, so the
     /// SDK refused it without sending it: nodes of an older release would answer
     /// UNIMPLEMENTED or a different question, and get banned for it.
@@ -199,6 +219,14 @@ pub enum Error {
         #[source]
         cause: Option<Box<Error>>,
     },
+}
+
+/// Why [`Error::ContactRequestKeyNotValid`]'s key is not valid.
+fn describe_contact_request_key(disabled_at: Option<TimestampMillis>) -> String {
+    match disabled_at {
+        Some(disabled_at) => format!("is disabled in the identity (timestamp {disabled_at})"),
+        None => "is absent from the checked identity".to_string(),
+    }
 }
 
 /// The feature [`Error::ProtocolVersionNotActive`]'s message names, if any.

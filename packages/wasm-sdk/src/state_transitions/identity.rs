@@ -18,6 +18,7 @@ use dash_sdk::dpp::voting::vote_polls::VotePoll;
 use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
+use dash_sdk::dpp::ProtocolError;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_identity::PutIdentity;
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -539,7 +540,12 @@ export interface IdentityUpdateOptions {
 
   /**
    * Array of key IDs to disable.
-   * Cannot disable master, critical auth, or transfer keys.
+   * The update is refused before signing if it would disable the last valid authentication
+   * key of a security level (DIP-11). A valid key is enabled, has no expiry and no budget, and
+   * has a key type that can sign (not BIP13_SCRIPT_HASH or EDDSA_25519_HASH160). It stands in
+   * only at its own security level, and only if it has no contract bounds or the same bounds as
+   * the key being disabled. Keys added in the same update count. Keys of other purposes are not
+   * restricted.
    */
   disablePublicKeys?: number[];
 
@@ -587,9 +593,10 @@ impl WasmSdk {
     ///
     /// This method handles the complete update flow:
     /// 1. Validates the master key for signing
-    /// 2. Validates keys to add/disable
-    /// 3. Builds and signs the identity update transition
-    /// 4. Broadcasts and waits for confirmation
+    /// 2. Builds and signs the identity update transition; the builder refuses, before
+    ///    signing, to disable the last valid authentication key of a security level
+    ///    (DIP-11), counting keys added in the same update
+    /// 3. Broadcasts and waits for confirmation
     ///
     /// @param options - Update options including identity, keys to add/disable, and signer
     /// @returns Promise that resolves when the update is complete
@@ -676,12 +683,17 @@ impl WasmSdk {
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
 
-        // Get identity nonce
+        // The SDK refuses a DIP-11 violation before it reserves the nonce.
         let identity_nonce = self
             .inner_sdk()
-            .get_identity_nonce(identity.id(), true, settings)
+            .identity_update_nonce(&identity, &keys_to_add, &keys_to_disable, settings)
             .await
-            .map_err(|e| WasmSdkError::generic(format!("Failed to get identity nonce: {}", e)))?;
+            .map_err(|e| match e {
+                dash_sdk::Error::Protocol(refusal @ ProtocolError::LastAuthenticationKey(_)) => {
+                    WasmSdkError::with_context("Failed to create update transition", refusal)
+                }
+                e => WasmSdkError::generic(format!("Failed to get identity nonce: {}", e)),
+            })?;
 
         // Create the identity update transition
         use crate::settings::get_user_fee_increase;

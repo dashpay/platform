@@ -72,7 +72,9 @@ where
 pub enum RecipientIdentity {
     /// Recipient identity ID - the full identity will be fetched from the platform
     Identifier(Identifier),
-    /// Complete recipient identity - no fetch required
+    /// Complete recipient identity - no fetch required. Building and signing
+    /// check its keys as given; [`Sdk::send_contact_request`] also checks them
+    /// against Platform.
     Identity(Identity),
 }
 
@@ -100,7 +102,9 @@ impl From<Identity> for RecipientIdentity {
 
 /// Input for creating a contact request document
 pub struct ContactRequestInput {
-    /// The identity sending the contact request (owner)
+    /// The identity sending the contact request (owner). Building and signing
+    /// check its keys as given; [`Sdk::send_contact_request`] also checks them
+    /// against Platform.
     pub sender_identity: Identity,
     /// The recipient - can be either an Identifier (will be fetched) or a complete Identity
     pub recipient: RecipientIdentity,
@@ -236,8 +240,7 @@ pub struct SignedContactRequest {
 /// request **we are about to mint**. The sender always references its own
 /// ENCRYPTION key.
 ///
-/// Mint-side only — see [`sender_key_purpose_is_acceptable_on_receive`] for
-/// what we accept from documents already on chain.
+/// Mint-side only; received immutable documents are not judged by purpose.
 pub(crate) fn sender_key_purpose_is_valid(purpose: Purpose) -> bool {
     purpose == Purpose::ENCRYPTION
 }
@@ -255,55 +258,73 @@ pub(crate) fn sender_key_purpose_is_valid(purpose: Purpose) -> bool {
 /// ECDH is poor key separation, and no new document needs to.
 ///
 /// It is NOT the acceptance policy for inbound documents — a `contactRequest`
-/// is immutable, so history cannot be re-minted to fit this rule. See
-/// [`recipient_key_purpose_is_acceptable_on_receive`].
+/// is immutable, and DIP-15 constrains its keys by type only, so received
+/// documents are not judged by purpose at all.
 pub fn recipient_key_purpose_is_valid(purpose: Purpose) -> bool {
     matches!(purpose, Purpose::DECRYPTION | Purpose::ENCRYPTION)
 }
 
-/// Whether `purpose` on the `recipientKeyIndex` key of an **inbound, already
-/// on-chain** contact request is acceptable for the ECDH that unwraps the
-/// sender's `encryptedPublicKey`.
+/// The sender's and the recipient's keys a contact request **we are about to
+/// mint** names, once both pass DIP-15's send-side checks: each exists, has a
+/// purpose [`sender_key_purpose_is_valid`] / [`recipient_key_purpose_is_valid`]
+/// accepts, and is valid, i.e. not disabled. Encrypting the payment xpub to a
+/// disabled key would hand it to whoever holds the revoked private half.
 ///
-/// Strictly wider than [`recipient_key_purpose_is_valid`], and deliberately
-/// so. `contactRequest` documents are immutable and consensus enforces no
-/// purpose constraint on these integer fields, so the acceptance policy is the
-/// *only* thing standing between a user and their own payment history.
-/// Mainnet device logs (2026-08, a 29-contact wallet whose contacts were
-/// established through the legacy Android/dashj client) show 27 of 29 inbound
-/// requests referencing the recipient's AUTHENTICATION (key ids 0-2) or
-/// TRANSFER (key id 3) key — under the mint-side rule every one of those
-/// contacts is unpayable forever, with no action the user can take.
+/// The checks are only as current as the identities passed in: the caller
+/// supplies the sender, and the recipient too unless it is fetched here.
 ///
-/// Purpose carries no cryptographic weight here: ECDH is defined over the
-/// secp256k1 keypair, and DIP-9's identity-key tree is indexed by key *type*
-/// and id, never by purpose, so the same derivation reaches all of them. The
-/// gates that do carry weight — `ECDSA_SECP256K1` key type and the
-/// disabled-key check — are enforced separately by the caller and are
-/// unaffected by this predicate.
-///
-/// The node-operational purposes (SYSTEM, VOTING, OWNER) stay rejected:
-/// nothing on chain references them for DashPay, and they have no business in
-/// a payment-channel handshake.
-pub fn recipient_key_purpose_is_acceptable_on_receive(purpose: Purpose) -> bool {
-    matches!(
-        purpose,
-        Purpose::DECRYPTION | Purpose::ENCRYPTION | Purpose::AUTHENTICATION | Purpose::TRANSFER
-    )
+/// The single owner of these checks. Received documents are not judged here: a
+/// `contactRequest` is immutable, and one naming a key disabled since it was
+/// sent stays usable (DIP-11).
+fn contact_request_keys<'a>(
+    sender_identity: &'a Identity,
+    sender_key_index: u32,
+    recipient_identity: &'a Identity,
+    recipient_key_index: u32,
+) -> Result<(&'a IdentityPublicKey, &'a IdentityPublicKey), Error> {
+    let sender_key = refuse_key_not_current(sender_identity, sender_key_index)?;
+    let recipient_key = refuse_key_not_current(recipient_identity, recipient_key_index)?;
+
+    // Sender always references its own ENCRYPTION key (the live
+    // convention of both on-chain cohorts).
+    if !sender_key_purpose_is_valid(sender_key.purpose()) {
+        return Err(Error::Generic(format!(
+            "Sender key at index {} is not an encryption key",
+            sender_key_index
+        )));
+    }
+
+    // Accept either a DECRYPTION key (newest cohort / our original
+    // convention) OR an ENCRYPTION key (the dominant mobile cohort, whose
+    // identities carry no DECRYPTION key and reference their ENCRYPTION
+    // key for recipientKeyIndex).
+    if !recipient_key_purpose_is_valid(recipient_key.purpose()) {
+        return Err(Error::Generic(format!(
+            "Recipient key at index {} is not a decryption or encryption key",
+            recipient_key_index
+        )));
+    }
+
+    Ok((sender_key, recipient_key))
 }
 
-/// Receive-side counterpart of [`sender_key_purpose_is_valid`]: whether
-/// `purpose` on the `senderKeyIndex` key of an **inbound, already on-chain**
-/// contact request is acceptable for ECDH.
-///
-/// Same reasoning as [`recipient_key_purpose_is_acceptable_on_receive`]. The
-/// legacy cohort is narrower on this side — the observed mainnet documents
-/// pair an AUTHENTICATION sender key with an AUTHENTICATION recipient key — so
-/// only AUTHENTICATION is added. A sender referencing any other purpose has
-/// not been seen and stays a purpose mismatch (skip-and-retry, never a
-/// permanently broken channel), leaving room to widen again on evidence.
-pub fn sender_key_purpose_is_acceptable_on_receive(purpose: Purpose) -> bool {
-    matches!(purpose, Purpose::ENCRYPTION | Purpose::AUTHENTICATION)
+/// Return the key `identity` has at `key_index`, or refuse if it is absent or disabled.
+fn refuse_key_not_current(
+    identity: &Identity,
+    key_index: u32,
+) -> Result<&IdentityPublicKey, Error> {
+    let disabled_at = match identity.public_keys().get(&key_index) {
+        Some(key) => match key.disabled_at() {
+            None => return Ok(key),
+            disabled_at => disabled_at,
+        },
+        None => None,
+    };
+    Err(Error::ContactRequestKeyNotValid {
+        identity_id: identity.id(),
+        key_id: key_index,
+        disabled_at,
+    })
 }
 
 impl Sdk {
@@ -333,7 +354,8 @@ impl Sdk {
     /// Returns an error if:
     /// - The DashPay contract cannot be fetched
     /// - The contactRequest document type is not found
-    /// - The sender or recipient doesn't have the required encryption keys
+    /// - The sender or recipient doesn't have the required encryption keys, or either key is
+    ///   disabled in the identity as supplied or fetched
     /// - ECDH encryption fails
     /// - The shared secret, private key, or extended public key cannot be retrieved
     pub async fn create_contact_request<F, Fut, G, Gut, H, Hut>(
@@ -360,59 +382,23 @@ impl Sdk {
             }
         }
 
-        // Fetch recipient identity if only ID was provided
+        // Fetch the recipient identity if only its ID was provided.
         let recipient_identity = match input.recipient {
             RecipientIdentity::Identity(identity) => identity,
             RecipientIdentity::Identifier(id) => {
                 use crate::platform::Fetch;
                 Identity::fetch(self, id)
                     .await?
-                    .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))?
+                    .ok_or(Error::ContactRequestIdentityNotFound(id))?
             }
         };
 
-        // Verify sender has the encryption key at the specified index
-        let sender_key = input
-            .sender_identity
-            .public_keys()
-            .get(&input.sender_key_index)
-            .ok_or_else(|| {
-                Error::Generic(format!(
-                    "Sender identity does not have encryption key at index {}",
-                    input.sender_key_index
-                ))
-            })?;
-
-        // Sender always references its own ENCRYPTION key (the live
-        // convention of both on-chain cohorts).
-        if !sender_key_purpose_is_valid(sender_key.purpose()) {
-            return Err(Error::Generic(format!(
-                "Sender key at index {} is not an encryption key",
-                input.sender_key_index
-            )));
-        }
-
-        // Verify recipient has the referenced key at the specified index.
-        let recipient_key = recipient_identity
-            .public_keys()
-            .get(&input.recipient_key_index)
-            .ok_or_else(|| {
-                Error::Generic(format!(
-                    "Recipient identity does not have a key at index {}",
-                    input.recipient_key_index
-                ))
-            })?;
-
-        // Accept either a DECRYPTION key (newest cohort / our original
-        // convention) OR an ENCRYPTION key (the dominant mobile cohort, whose
-        // identities carry no DECRYPTION key and reference their ENCRYPTION
-        // key for recipientKeyIndex).
-        if !recipient_key_purpose_is_valid(recipient_key.purpose()) {
-            return Err(Error::Generic(format!(
-                "Recipient key at index {} is not a decryption or encryption key",
-                input.recipient_key_index
-            )));
-        }
+        let (sender_key, recipient_key) = contact_request_keys(
+            &input.sender_identity,
+            input.sender_key_index,
+            &recipient_identity,
+            input.recipient_key_index,
+        )?;
 
         // Get the recipient's public key data for ECDH
         let recipient_public_key_data = recipient_key.data();
@@ -613,14 +599,25 @@ impl Sdk {
     ///
     /// Returns a `SendContactRequestResult` containing the submitted document
     ///
+    /// Unlike [`Self::create_contact_request`] and [`Self::sign_contact_request`],
+    /// which judge the identities as supplied, the send first fetches the
+    /// sender, and the recipient when it is supplied as an identity, and
+    /// refuses a named key that Platform holds absent or disabled: a snapshot
+    /// read before another device disabled the key would otherwise hand the
+    /// payment xpub to whoever holds it. A key either copy shows absent or
+    /// disabled is refused, and the request is keyed from the keys Platform
+    /// holds, not from the snapshots' bytes.
+    ///
     /// # Errors
     ///
     /// Returns an error if:
+    /// - The sender, or a recipient supplied as an identity, cannot be fetched,
+    ///   or the key the request names is absent or disabled on Platform
     /// - Document creation fails (including ECDH encryption)
     /// - State transition submission fails
     pub async fn send_contact_request<S: Signer<IdentityPublicKey>, F, Fut, G, Gut, H, Hut>(
         &self,
-        input: SendContactRequestInput<S>,
+        mut input: SendContactRequestInput<S>,
         ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
         get_extended_public_key: H,
     ) -> Result<SendContactRequestResult, Error>
@@ -632,6 +629,13 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
+        let (sender, recipient) = self
+            .refuse_keys_not_current_on_platform(&input.contact_request)
+            .await?;
+        input.contact_request.sender_identity = sender;
+        if let Some(recipient) = recipient {
+            input.contact_request.recipient = RecipientIdentity::Identity(recipient);
+        }
         let SignedContactRequest {
             state_transition,
             recipient_id,
@@ -657,13 +661,47 @@ impl Sdk {
         })
     }
 
+    /// The keys `input` names, checked in the caller's copies and in the
+    /// identities as Platform holds them now: the sender, and the recipient
+    /// when it is supplied as an identity (one supplied by id is fetched by
+    /// `create_contact_request`). A key either copy shows absent or disabled is
+    /// refused, so a node answering from an older block never overrides a
+    /// disable the caller already holds. Returns Platform's sender, and its
+    /// recipient when that is supplied as an identity.
+    async fn refuse_keys_not_current_on_platform(
+        &self,
+        input: &ContactRequestInput,
+    ) -> Result<(Identity, Option<Identity>), Error> {
+        use crate::platform::Fetch;
+        refuse_key_not_current(&input.sender_identity, input.sender_key_index)?;
+        if let RecipientIdentity::Identity(snapshot) = &input.recipient {
+            refuse_key_not_current(snapshot, input.recipient_key_index)?;
+        }
+        let sender_id = input.sender_identity.id();
+        let sender = Identity::fetch(self, sender_id)
+            .await?
+            .ok_or(Error::ContactRequestIdentityNotFound(sender_id))?;
+        refuse_key_not_current(&sender, input.sender_key_index)?;
+        if let RecipientIdentity::Identity(snapshot) = &input.recipient {
+            let recipient_id = snapshot.id();
+            let recipient = Identity::fetch(self, recipient_id)
+                .await?
+                .ok_or(Error::ContactRequestIdentityNotFound(recipient_id))?;
+            refuse_key_not_current(&recipient, input.recipient_key_index)?;
+            return Ok((sender, Some(recipient)));
+        }
+        Ok((sender, None))
+    }
+
     /// Sign a contact request without broadcasting it: what
     /// [`Self::send_contact_request`] submits, for a caller that keeps the
     /// signed transition so that a retry broadcasts the same bytes again
     /// rather than signing a second request.
     ///
     /// The transition takes the sender's next identity contract nonce for
-    /// DashPay, as a send does.
+    /// DashPay, as a send does. The keys are judged in the identities as
+    /// supplied, without the send's check against Platform: a caller signing
+    /// from a cache refreshes it first.
     pub async fn sign_contact_request<S: Signer<IdentityPublicKey>, F, Fut, G, Gut, H, Hut>(
         &self,
         input: SendContactRequestInput<S>,
@@ -941,8 +979,8 @@ mod tests {
     fn mint_side_still_refuses_authentication_and_transfer() {
         // What we CREATE stays strict: reusing a signing or fund-authorizing
         // key for ECDH is poor key separation, and no new document needs to.
-        // Widening the receive-side acceptance below must never leak into the
-        // key we pick for our own outgoing requests.
+        // Accepting every purpose on receive must never leak into the key we
+        // pick for our own outgoing requests.
         assert!(!recipient_key_purpose_is_valid(Purpose::AUTHENTICATION));
         assert!(!recipient_key_purpose_is_valid(Purpose::TRANSFER));
     }
@@ -956,49 +994,420 @@ mod tests {
         assert!(!sender_key_purpose_is_valid(Purpose::AUTHENTICATION));
     }
 
-    #[test]
-    fn receive_side_accepts_the_legacy_dashj_cohort() {
-        // Regression guard for the mainnet legacy cohort: inbound requests
-        // minted by the Android/dashj client reference the recipient's
-        // AUTHENTICATION (key ids 0-2) or TRANSFER (key id 3) key. Rejecting
-        // them made every pre-iOS contact permanently unpayable — the document
-        // is immutable, so no user action could ever fix it.
-        for purpose in [
-            Purpose::DECRYPTION,
-            Purpose::ENCRYPTION,
-            Purpose::AUTHENTICATION,
-            Purpose::TRANSFER,
-        ] {
-            assert!(
-                recipient_key_purpose_is_acceptable_on_receive(purpose),
-                "{purpose:?} recipient key must be accepted from an on-chain document"
-            );
+    fn identity_with_key(purpose: Purpose, disabled_at: Option<u64>) -> Identity {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::v0::IdentityV0;
+        use dpp::identity::{KeyType, SecurityLevel};
+        use dpp::platform_value::BinaryData;
+        let (_, public_key) = secp256k1::generate_keypair(&mut rand::rng());
+        let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 0,
+            purpose,
+            security_level: SecurityLevel::MEDIUM,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: BinaryData::new(public_key.serialize().to_vec()),
+            disabled_at,
+        });
+        IdentityV0 {
+            id: Identifier::from([2; 32]),
+            public_keys: BTreeMap::from([(0, key)]),
+            balance: 0,
+            revision: 0,
         }
-        // The sender side of the same legacy documents pairs AUTHENTICATION
-        // with AUTHENTICATION; ENCRYPTION remains the modern convention.
-        assert!(sender_key_purpose_is_acceptable_on_receive(
-            Purpose::ENCRYPTION
-        ));
-        assert!(sender_key_purpose_is_acceptable_on_receive(
-            Purpose::AUTHENTICATION
-        ));
+        .into()
     }
 
     #[test]
-    fn receive_side_still_refuses_node_operational_purposes() {
-        // Not observed on chain for DashPay — widening is evidence-driven, so
-        // these stay out until something real needs them. A rejection here is
-        // a skip-and-retry purpose mismatch, never a permanently broken
-        // channel, so a later widening can still recover those contacts.
-        for purpose in [Purpose::SYSTEM, Purpose::VOTING, Purpose::OWNER] {
-            assert!(!recipient_key_purpose_is_acceptable_on_receive(purpose));
-            assert!(!sender_key_purpose_is_acceptable_on_receive(purpose));
+    fn should_accept_enabled_sender_and_recipient_keys() {
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = identity_with_key(Purpose::DECRYPTION, None);
+        let (sender_key, recipient_key) =
+            contact_request_keys(&sender, 0, &recipient, 0).expect("both keys are valid");
+        assert_eq!(sender_key, sender.public_keys().get(&0).unwrap());
+        assert_eq!(recipient_key, recipient.public_keys().get(&0).unwrap());
+    }
+
+    #[test]
+    fn should_refuse_an_absent_or_disabled_sender_key() {
+        let sender = identity_with_key(Purpose::AUTHENTICATION, Some(1_700_000_000_000));
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        for (index, timestamp) in [(0, Some(1_700_000_000_000)), (1, None)] {
+            let error = contact_request_keys(&sender, index, &recipient, 0)
+                .expect_err("an absent or disabled sender key must be refused before purpose");
+            assert!(
+                matches!(
+                    error,
+                    Error::ContactRequestKeyNotValid { identity_id, key_id, disabled_at }
+                        if identity_id == sender.id() && key_id == index && disabled_at == timestamp
+                ),
+                "{error:?}"
+            );
         }
-        // TRANSFER is accepted for the recipient (legacy key id 3) but has
-        // never been seen on the sender side.
-        assert!(!sender_key_purpose_is_acceptable_on_receive(
-            Purpose::TRANSFER
-        ));
+    }
+
+    #[test]
+    fn should_refuse_an_absent_or_disabled_recipient_key() {
+        let sender = identity_with_key(Purpose::AUTHENTICATION, None);
+        let recipient = with_id(
+            identity_with_key(Purpose::ENCRYPTION, Some(1_700_000_000_000)),
+            3,
+        );
+        for (index, timestamp) in [(0, Some(1_700_000_000_000)), (1, None)] {
+            let error = contact_request_keys(&sender, 0, &recipient, index)
+                .expect_err("an absent or disabled recipient key must be refused before purpose");
+            assert!(
+                matches!(
+                    error,
+                    Error::ContactRequestKeyNotValid { identity_id, key_id, disabled_at }
+                        if identity_id == recipient.id() && key_id == index && disabled_at == timestamp
+                ),
+                "{error:?}"
+            );
+        }
+    }
+
+    /// A send of `sender` to `recipient`, both snapshots, over a mock SDK
+    /// whose Platform holds `on_platform`. The ECDH callback fails, so a send
+    /// that got past the key checks reports `"ECDH reached with <recipient key>"`.
+    #[cfg(feature = "mocks")]
+    async fn send_from_snapshots(
+        sender: Identity,
+        recipient: Identity,
+        on_platform: &[Identity],
+    ) -> Error {
+        let answers: Vec<_> = on_platform
+            .iter()
+            .map(|identity| (identity.id(), Some(identity.clone())))
+            .collect();
+        send_answered(sender, recipient, &answers).await
+    }
+
+    /// [`send_from_snapshots`], with Platform answering each identity fetch as
+    /// `answers` says.
+    #[cfg(feature = "mocks")]
+    async fn send_answered(
+        sender: Identity,
+        recipient: Identity,
+        answers: &[(Identifier, Option<Identity>)],
+    ) -> Error {
+        send_reporting(sender, recipient, answers, false).await
+    }
+
+    /// [`send_answered`]; with `sdk_side` the SDK derives the secret, and the
+    /// failing private-key callback reports `"ECDH reached with sender <key>"`.
+    #[cfg(feature = "mocks")]
+    async fn send_reporting(
+        sender: Identity,
+        recipient: Identity,
+        answers: &[(Identifier, Option<Identity>)],
+        sdk_side: bool,
+    ) -> Error {
+        use crate::sdk::put_test_support::CountingSigner;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        let version = PlatformVersion::latest();
+        let (mut sdk, _directory) = sdk_resolving(version, &dashpay(version)).await;
+        for (id, answer) in answers {
+            sdk.mock()
+                .expect_fetch(*id, answer.clone())
+                .await
+                .expect("identity expectation");
+        }
+        let identity_public_key = sender.public_keys()[&0].clone();
+        assert_eq!(identity_public_key.id(), 0);
+        let input = SendContactRequestInput {
+            contact_request: ContactRequestInput {
+                sender_identity: sender,
+                recipient: RecipientIdentity::Identity(recipient),
+                sender_key_index: 0,
+                recipient_key_index: 0,
+                account_reference: 0,
+                account_label: None,
+                auto_accept_proof: None,
+                shielded_address: None,
+            },
+            identity_public_key,
+            signer: CountingSigner::default(),
+        };
+        let xpub = |_| async { Ok(vec![0; COMPACT_XPUB_LEN]) };
+        let sent = if sdk_side {
+            type NoSecret = fn(&PublicKey) -> std::future::Ready<Result<[u8; 32], Error>>;
+            let ecdh: EcdhProvider<_, _, NoSecret, _> = EcdhProvider::SdkSide {
+                get_private_key: |sender_key: &IdentityPublicKey, _: u32| {
+                    let key = PublicKey::from_slice(sender_key.data().as_slice()).unwrap();
+                    let reached = Error::Generic(format!("ECDH reached with sender {key}"));
+                    async move { Err::<SecretKey, _>(reached) }
+                },
+            };
+            sdk.send_contact_request(input, ecdh, xpub).await
+        } else {
+            type NoKey =
+                fn(&IdentityPublicKey, u32) -> std::future::Ready<Result<SecretKey, Error>>;
+            let ecdh: EcdhProvider<NoKey, _, _, _> = EcdhProvider::ClientSide {
+                get_shared_secret: |recipient_key: &PublicKey| {
+                    let reached = Error::Generic(format!("ECDH reached with {recipient_key}"));
+                    async move { Err::<[u8; 32], _>(reached) }
+                },
+            };
+            sdk.send_contact_request(input, ecdh, xpub).await
+        };
+        sent.expect_err("the send must fail")
+    }
+
+    fn with_id(identity: Identity, id: u8) -> Identity {
+        use dpp::identity::accessors::IdentitySettersV0;
+        let mut identity = identity;
+        identity.set_id(Identifier::from([id; 32]));
+        identity
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_send_whose_sender_key_platform_holds_disabled() {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let mut disabled = sender.clone();
+        let mut key = disabled.public_keys()[&0].clone();
+        key.set_disabled_at(1_700_000_000_000);
+        disabled.add_public_key(key);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+
+        let sender_id = sender.id();
+        let error = send_from_snapshots(sender, recipient.clone(), &[disabled, recipient]).await;
+
+        assert!(
+            matches!(
+                error,
+                Error::ContactRequestKeyNotValid {
+                    identity_id,
+                    key_id: 0,
+                    disabled_at: Some(1_700_000_000_000),
+                } if identity_id == sender_id
+            ),
+            "{error}"
+        );
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_send_whose_recipient_key_platform_holds_disabled() {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let mut disabled = recipient.clone();
+        let mut key = disabled.public_keys()[&0].clone();
+        key.set_disabled_at(1_700_000_000_000);
+        disabled.add_public_key(key);
+
+        let recipient_id = recipient.id();
+        let error = send_from_snapshots(sender.clone(), recipient, &[sender, disabled]).await;
+
+        assert!(
+            matches!(
+                error,
+                Error::ContactRequestKeyNotValid {
+                    identity_id,
+                    key_id: 0,
+                    disabled_at: Some(1_700_000_000_000),
+                } if identity_id == recipient_id
+            ),
+            "{error}"
+        );
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_send_whose_sender_key_or_identity_is_not_on_platform() {
+        use dpp::identity::accessors::IdentitySettersV0;
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let sender_id = sender.id();
+        let mut keyless = sender.clone();
+        keyless.set_public_keys(BTreeMap::new());
+
+        let error = send_from_snapshots(sender.clone(), recipient.clone(), &[keyless]).await;
+        assert!(
+            matches!(
+                error,
+                Error::ContactRequestKeyNotValid {
+                    identity_id,
+                    key_id: 0,
+                    disabled_at: None,
+                } if identity_id == sender_id
+            ),
+            "{error}"
+        );
+
+        let error = send_answered(sender, recipient, &[(sender_id, None)]).await;
+        assert!(
+            matches!(error, Error::ContactRequestIdentityNotFound(id) if id == sender_id),
+            "{error}"
+        );
+    }
+
+    /// A recipient named by id is fetched, and refused the same typed way.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_send_to_a_recipient_by_id_with_a_disabled_key_or_no_identity() {
+        use crate::sdk::put_test_support::CountingSigner;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let recipient_id = recipient.id();
+        let mut disabled = recipient.clone();
+        let mut key = disabled.public_keys()[&0].clone();
+        key.set_disabled_at(1_700_000_000_000);
+        disabled.add_public_key(key);
+
+        for (answer, disabled_on_platform) in [(Some(disabled), true), (None, false)] {
+            let mut sdk = crate::SdkBuilder::new_mock().build().expect("mock sdk");
+            sdk.mock()
+                .expect_fetch(sender.id(), Some(sender.clone()))
+                .await
+                .expect("sender expectation")
+                .expect_fetch(recipient_id, answer)
+                .await
+                .expect("recipient expectation");
+            let input = SendContactRequestInput {
+                contact_request: ContactRequestInput {
+                    sender_identity: sender.clone(),
+                    recipient: RecipientIdentity::Identifier(recipient_id),
+                    sender_key_index: 0,
+                    recipient_key_index: 0,
+                    account_reference: 0,
+                    account_label: None,
+                    auto_accept_proof: None,
+                    shielded_address: None,
+                },
+                identity_public_key: sender.public_keys()[&0].clone(),
+                signer: CountingSigner::default(),
+            };
+            type NoSecret = fn(&PublicKey) -> std::future::Ready<Result<[u8; 32], Error>>;
+            let ecdh: EcdhProvider<_, _, NoSecret, _> = EcdhProvider::SdkSide {
+                get_private_key: |_: &IdentityPublicKey, _: u32| async {
+                    Err::<SecretKey, _>(Error::Generic("ECDH reached".to_string()))
+                },
+            };
+            let error = sdk
+                .send_contact_request(input, ecdh, |_| async { Ok(vec![0; COMPACT_XPUB_LEN]) })
+                .await
+                .expect_err("the send must fail");
+
+            if disabled_on_platform {
+                assert!(
+                    matches!(
+                        error,
+                        Error::ContactRequestKeyNotValid {
+                            identity_id,
+                            key_id: 0,
+                            disabled_at: Some(1_700_000_000_000),
+                        } if identity_id == recipient_id
+                    ),
+                    "{error}"
+                );
+            } else {
+                assert!(
+                    matches!(error, Error::ContactRequestIdentityNotFound(id) if id == recipient_id),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_send_past_the_key_checks_when_platform_holds_the_keys_enabled() {
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+
+        let error =
+            send_from_snapshots(sender.clone(), recipient.clone(), &[sender, recipient]).await;
+
+        assert!(error.to_string().contains("ECDH reached"), "{error}");
+    }
+
+    /// A caller's copy that already shows a named key disabled is refused
+    /// before any ECDH, even when a node answering from an older block holds
+    /// the key enabled.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_key_the_callers_copy_shows_disabled_whatever_platform_answers() {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        let disabled = |identity: &Identity| {
+            let mut identity = identity.clone();
+            let mut key = identity.public_keys()[&0].clone();
+            key.set_disabled_at(1_700_000_000_000);
+            identity.add_public_key(key);
+            identity
+        };
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let on_platform = [sender.clone(), recipient.clone()];
+
+        for (sender_copy, recipient_copy) in [
+            (sender.clone(), disabled(&recipient)),
+            (disabled(&sender), recipient.clone()),
+        ] {
+            let error = send_from_snapshots(sender_copy, recipient_copy, &on_platform).await;
+            assert!(
+                matches!(
+                    error,
+                    Error::ContactRequestKeyNotValid {
+                        key_id: 0,
+                        disabled_at: Some(1_700_000_000_000),
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    /// A sender snapshot holding other bytes under the key index Platform
+    /// holds enabled: the request is keyed from the key Platform holds.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_key_the_request_from_the_sender_key_platform_holds_not_the_snapshots() {
+        let on_platform = identity_with_key(Purpose::ENCRYPTION, None);
+        let snapshot = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let platform_key =
+            PublicKey::from_slice(on_platform.public_keys()[&0].data().as_slice()).unwrap();
+        let answers = [
+            (on_platform.id(), Some(on_platform)),
+            (recipient.id(), Some(recipient.clone())),
+        ];
+
+        let error = send_reporting(snapshot, recipient, &answers, true).await;
+
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("ECDH reached with sender {platform_key}")),
+            "{error}"
+        );
+    }
+
+    /// A recipient snapshot holding other bytes under the key index Platform
+    /// holds enabled: the xpub is encrypted to the key Platform holds.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_encrypt_to_the_recipient_key_platform_holds_not_the_snapshots() {
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let on_platform = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let snapshot = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let platform_key =
+            PublicKey::from_slice(on_platform.public_keys()[&0].data().as_slice()).unwrap();
+
+        let error = send_from_snapshots(sender.clone(), snapshot, &[sender, on_platform]).await;
+
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("ECDH reached with {platform_key}")),
+            "{error}"
+        );
     }
 
     #[test]

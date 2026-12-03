@@ -261,7 +261,12 @@ describe('Dash - Client', function suite() {
       newKey.setSecurityLevel(IdentityPublicKey.SECURITY_LEVELS.CRITICAL);
 
       const publicKeysToAdd = [newKey];
-      const publicKeysToDisable = [identity.getPublicKeys()[0]];
+      const criticalKey = identity.getPublicKeys().find((key) => (
+        key.getPurpose() === IdentityPublicKey.PURPOSES.AUTHENTICATION
+          && key.getSecurityLevel() === IdentityPublicKey.SECURITY_LEVELS.CRITICAL
+      ));
+      expect(criticalKey).to.exist;
+      const publicKeysToDisable = [criticalKey];
 
       // Updating the identity
       await client.platform.identities.update(identity, {

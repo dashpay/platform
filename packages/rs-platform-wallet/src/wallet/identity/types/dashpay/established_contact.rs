@@ -40,10 +40,12 @@ pub struct EstablishedContact {
     /// reason — a decrypt/decode failure of the encrypted xpub, or an
     /// identity-key shape that can never satisfy the ECDH gate. A
     /// transient failure (network) leaves this `false` so the next sweep
-    /// retries. Once `true`, the sweep skips this contact until the
-    /// underlying request changes, and the FFI/UI surfaces "payment
-    /// channel broken — ask the contact to send a new request" instead
-    /// of an unbounded retry loop.
+    /// retries. Once `true`, the sweep retries the stored request at most
+    /// once per launch, and only while neither account map holds the
+    /// contact's external account; otherwise it waits for the underlying
+    /// request to change, and the FFI/UI surfaces "payment channel broken —
+    /// ask the contact to send a new request" instead of an unbounded retry
+    /// loop.
     ///
     /// Defaults to `false`; a freshly established contact is never broken.
     #[cfg_attr(feature = "serde", serde(default))]
