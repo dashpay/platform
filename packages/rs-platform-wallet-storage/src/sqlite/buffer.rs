@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use platform_wallet::changeset::{IdentityChangeSet, Merge, PlatformWalletChangeSet};
+use platform_wallet::changeset::{
+    AssetLockChangeSet, IdentityChangeSet, Merge, PlatformWalletChangeSet,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
@@ -28,8 +30,9 @@ pub struct Buffer {
     discarded_all: AtomicU64,
 }
 
-/// Merged segments separated by identity removal/re-addition boundaries.
-/// All segments commit in one transaction, preserving incarnation cleanup.
+/// Merged segments separated by identity removal/re-addition boundaries and
+/// by asset-lock updates that follow a buffered compare-and-set transition.
+/// All segments commit in one transaction, in order.
 #[derive(Default)]
 pub struct PendingWrites {
     pub segments: Vec<PlatformWalletChangeSet>,
@@ -47,7 +50,9 @@ impl PendingWrites {
         if let Some(last) = self.segments.last_mut() {
             let readds_removed =
                 readds_removed(last.identities.as_ref(), incoming.identities.as_ref());
-            if !readds_removed {
+            if !readds_removed
+                && !follows_asset_lock_cas(last.asset_locks.as_ref(), incoming.asset_locks.as_ref())
+            {
                 last.merge(incoming);
                 return;
             }
@@ -103,6 +108,23 @@ impl PendingWrites {
 fn readds_removed(old: Option<&IdentityChangeSet>, new: Option<&IdentityChangeSet>) -> bool {
     old.is_some_and(|old| {
         new.is_some_and(|new| new.identities.keys().any(|id| old.removed.contains(id)))
+    })
+}
+
+// A folded CAS would carry the update's final state under the transition's
+// precondition, which the store refuses or which revives a cleared proof.
+fn follows_asset_lock_cas(
+    old: Option<&AssetLockChangeSet>,
+    new: Option<&AssetLockChangeSet>,
+) -> bool {
+    old.zip(new).is_some_and(|(old, new)| {
+        new.asset_locks.iter().any(|(out_point, entry)| {
+            entry.expected_operation_revision.is_none()
+                && old
+                    .asset_locks
+                    .get(out_point)
+                    .is_some_and(|pending| pending.expected_operation_revision.is_some())
+        })
     })
 }
 

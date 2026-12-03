@@ -1227,3 +1227,78 @@ fn should_accept_exact_cas_redelivery_and_refuse_a_changed_recipient() {
     assert_eq!(stored_recipient, recipient.to_vec());
     assert_eq!(revision, 1);
 }
+
+/// A Manual-mode buffer holding an authenticated recovery and a later update of
+/// the same generation must commit them as the wallet issued them: a Platform
+/// rejection that clears the proof stays cleared, and an active sender's
+/// `ChainLocked` update after the recovery is accepted.
+#[cfg(feature = "shielded")]
+#[test]
+fn should_flush_a_buffered_recovery_and_its_later_update_as_separate_writes() {
+    for final_status in [
+        AssetLockStatus::RecoveredFromChain,
+        AssetLockStatus::ChainLocked,
+    ] {
+        let (persister, _tmp, path) = common::fresh_persister_with_mode(common::FlushMode::Manual);
+        let wallet_id = wid(0xBE);
+        ensure_wallet_meta(&persister, &wallet_id);
+        let outpoint = op(0xBE);
+        let mut original = entry(outpoint, AssetLockStatus::Broadcast);
+        original.shielded_recipient = Some(recipient_bytes(0xBE));
+        let store = |cs: AssetLockChangeSet| {
+            persister
+                .store(
+                    wallet_id,
+                    PlatformWalletChangeSet {
+                        asset_locks: Some(cs),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        store(AssetLockChangeSet {
+            asset_locks: [(outpoint, original.clone())].into_iter().collect(),
+            ..Default::default()
+        });
+        persister.flush(wallet_id).unwrap();
+        let conflict = conflict_snapshot(&original);
+        let mut recovered = conflict.asset_locks[&outpoint].clone();
+        store(conflict);
+        persister.flush(wallet_id).unwrap();
+        recovered.status = AssetLockStatus::RecoveredFromChain;
+        recovered.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 402,
+            out_point: outpoint,
+        }));
+        recovered.advance_operation_revision();
+        let mut update = recovered.clone();
+        update.expected_operation_revision = None;
+        update.status = final_status.clone();
+        if final_status == AssetLockStatus::RecoveredFromChain {
+            update.proof = None;
+        }
+        store(AssetLockChangeSet {
+            asset_locks: [(outpoint, recovered)].into_iter().collect(),
+            ..Default::default()
+        });
+        store(AssetLockChangeSet {
+            asset_locks: [(outpoint, update.clone())].into_iter().collect(),
+            ..Default::default()
+        });
+        persister.flush(wallet_id).unwrap();
+        drop(persister);
+
+        let reopened = reopen(&path);
+        let lock = asset_locks::load_unconsumed(
+            &reopened.lock_conn_for_test(),
+            &wallet_id,
+            &LoadCtx::strict(),
+        )
+        .unwrap()[&0][&outpoint]
+            .clone();
+        assert_eq!(lock.status, final_status);
+        assert_eq!(lock.operation_revision, 2);
+        assert_eq!(lock.proof, update.proof, "{final_status:?}");
+        assert_eq!(lock.shielded_recipient, Some(recipient_bytes(0xBE)));
+    }
+}

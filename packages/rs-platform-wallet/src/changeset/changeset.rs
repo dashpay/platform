@@ -1908,9 +1908,11 @@ impl Merge for AssetLockChangeSet {
                     continue;
                 }
                 // A consumption folded onto a pending recovery keeps the
-                // recovery's proof, which authenticates the folded CAS.
+                // recovery's proof, which authenticates the folded CAS. Any
+                // other proof change stands, including a cleared one.
                 if entry.expected_operation_revision.is_none()
                     && existing.expected_operation_revision.is_some()
+                    && entry.status.is_consumed()
                 {
                     entry.proof = entry.proof.take().or_else(|| existing.proof.clone());
                 }
