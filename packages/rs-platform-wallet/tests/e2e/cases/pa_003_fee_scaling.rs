@@ -115,6 +115,7 @@ fn real_fee(
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_003_fee_scaling() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

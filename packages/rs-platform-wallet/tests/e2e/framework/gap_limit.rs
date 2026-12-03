@@ -185,21 +185,20 @@ pub(super) fn derive_fresh_unused_addresses(
         return Ok(Vec::new());
     }
 
-    // Headroom = (highest_used + gap_limit) - highest_generated, where
-    // missing watermarks fall back to the empty-pool case (highest_used
-    // absent ⇒ ceiling at gap_limit-1; highest_generated absent ⇒
-    // start at index 0). All arithmetic stays in u32: gap_limit is u32
-    // and the watermarks are u32.
+    // Headroom = window end (exclusive) - next index, where the window
+    // ends `gap_limit` past the highest used index (or at `gap_limit`
+    // when none is used) and the next index follows `highest_generated`
+    // (or is 0). A full window has zero headroom.
     let gap_limit = pool.gap_limit();
-    let ceiling: u32 = match pool.highest_used() {
-        None => gap_limit.saturating_sub(1),
-        Some(highest) => highest.saturating_add(gap_limit),
+    let window_end: u32 = match pool.highest_used() {
+        None => gap_limit,
+        Some(highest) => highest.saturating_add(1).saturating_add(gap_limit),
     };
     let next_index: u32 = pool
         .highest_generated()
         .map(|h| h.saturating_add(1))
         .unwrap_or(0);
-    let available: u32 = ceiling.saturating_sub(next_index).saturating_add(1);
+    let available: u32 = window_end.saturating_sub(next_index);
     let count_u32 = u32::try_from(count).unwrap_or(u32::MAX);
     if count_u32 > available {
         return Err(GapLimitError::Exceeded {
@@ -311,6 +310,22 @@ mod tests {
         }
         // Pool must remain untouched after a rejected request.
         assert_eq!(pool.highest_generated(), None);
+    }
+
+    #[test]
+    fn should_reject_one_address_when_the_window_is_full() {
+        let gap_limit = 20;
+        let mut pool = empty_pool(gap_limit);
+        let key_source = test_key_source();
+        derive_fresh_unused_addresses(&mut pool, &key_source, gap_limit as usize)
+            .expect("the whole initial window fits");
+        // No index used, indices 0..=19 generated: the window is full.
+        let err = derive_fresh_unused_addresses(&mut pool, &key_source, 1).unwrap_err();
+        match err {
+            GapLimitError::Exceeded { available, .. } => assert_eq!(available, 0),
+            other => panic!("expected GapLimitError::Exceeded, got {:?}", other),
+        }
+        assert_eq!(pool.highest_generated(), Some(gap_limit - 1));
     }
 
     #[test]

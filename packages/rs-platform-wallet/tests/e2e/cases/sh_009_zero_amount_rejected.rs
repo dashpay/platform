@@ -20,6 +20,7 @@ const FUNDING_CREDITS: u64 = 2_400_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_009_zero_amount_rejected() {
     let s = setup().await.expect("e2e setup failed");
     let handle = bind_shielded(&s.test_wallet, &[0, 1], &s.ctx.workdir)

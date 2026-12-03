@@ -97,52 +97,42 @@ impl PersistentTestWalletRegistry {
         &self.path
     }
 
-    /// Insert (or overwrite) an entry, persisting before mutating
-    /// the in-memory map: the snapshot is built off the current state,
-    /// written to disk, and only swapped in once the write succeeds.
-    /// A failed write therefore leaves both memory and disk on the
-    /// previous state — preserving the module's "persist before
-    /// returning" contract under partial failure.
-    /// Last-write-wins on duplicate.
+    /// Insert (or overwrite) an entry. Last-write-wins on duplicate.
+    /// See [`Self::mutate`] for the persist-before-publish contract.
     pub fn insert(&self, hash: WalletSeedHash, entry: RegistryEntry) -> FrameworkResult<()> {
-        let snapshot = {
-            let guard = self.state.lock();
-            let mut snapshot = guard.clone();
-            snapshot.insert(hash, entry);
-            snapshot
-        };
-        atomic_write_json(&self.path, &snapshot)?;
-        *self.state.lock() = snapshot;
-        Ok(())
+        self.mutate(|map| {
+            map.insert(hash, entry);
+        })
     }
 
     /// Remove an entry. Missing-key is OK — teardown is best-effort.
-    /// Persists before mutating in-memory state (see [`Self::insert`]).
     pub fn remove(&self, hash: &WalletSeedHash) -> FrameworkResult<()> {
-        let snapshot = {
-            let guard = self.state.lock();
-            let mut snapshot = guard.clone();
-            snapshot.remove(hash);
-            snapshot
-        };
-        atomic_write_json(&self.path, &snapshot)?;
-        *self.state.lock() = snapshot;
-        Ok(())
+        self.mutate(|map| {
+            map.remove(hash);
+        })
     }
 
-    /// Update [`EntryStatus`]; no-op if the entry is absent. Persists
-    /// before mutating in-memory state (see [`Self::insert`]).
+    /// Update [`EntryStatus`]; no-op if the entry is absent.
     pub fn set_status(&self, hash: &WalletSeedHash, status: EntryStatus) -> FrameworkResult<()> {
-        let snapshot = {
-            let guard = self.state.lock();
-            let mut snapshot = guard.clone();
-            if let Some(entry) = snapshot.get_mut(hash) {
+        self.mutate(|map| {
+            if let Some(entry) = map.get_mut(hash) {
                 entry.status = status;
             }
-            snapshot
-        };
+        })
+    }
+
+    /// Apply `change` to a copy of the map, write it to disk, then publish it.
+    /// The lock is held throughout so concurrent mutations cannot overwrite
+    /// each other's updates; a failed write leaves memory and disk unchanged.
+    fn mutate(
+        &self,
+        change: impl FnOnce(&mut HashMap<WalletSeedHash, RegistryEntry>),
+    ) -> FrameworkResult<()> {
+        let mut guard = self.state.lock();
+        let mut snapshot = guard.clone();
+        change(&mut snapshot);
         atomic_write_json(&self.path, &snapshot)?;
-        *self.state.lock() = snapshot;
+        *guard = snapshot;
         Ok(())
     }
 
@@ -273,6 +263,45 @@ mod tests {
         }
         let reg = PersistentTestWalletRegistry::open(path).unwrap();
         assert!(reg.list_orphans().is_empty());
+    }
+
+    #[test]
+    fn should_keep_every_entry_under_concurrent_mutation() {
+        const THREADS: u8 = 8;
+        const PER_THREAD: u8 = 16;
+        let dir = tmp_dir();
+        let path = dir.path().join("test_wallets.json");
+        let reg = std::sync::Arc::new(PersistentTestWalletRegistry::open(path.clone()).unwrap());
+        let doomed: WalletSeedHash = [0xFF; 32];
+        reg.insert(doomed, entry()).unwrap();
+
+        let workers: Vec<_> = (0..THREADS)
+            .map(|t| {
+                let reg = std::sync::Arc::clone(&reg);
+                std::thread::spawn(move || {
+                    for i in 0..PER_THREAD {
+                        let mut hash = [0u8; 32];
+                        hash[0] = t;
+                        hash[1] = i;
+                        reg.insert(hash, entry()).unwrap();
+                        if t == 0 && i == PER_THREAD / 2 {
+                            reg.remove(&doomed).unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+
+        let reopened = PersistentTestWalletRegistry::open(path).unwrap();
+        let entries = reopened.list_orphans();
+        assert_eq!(
+            entries.len(),
+            usize::from(THREADS) * usize::from(PER_THREAD)
+        );
+        assert!(reopened.get_status(doomed).is_none());
     }
 
     #[test]

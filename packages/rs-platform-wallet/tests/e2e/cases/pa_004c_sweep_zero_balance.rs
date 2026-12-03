@@ -24,6 +24,7 @@
 use crate::framework::prelude::*;
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_004c_sweep_zero_balance() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

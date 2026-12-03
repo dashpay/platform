@@ -52,6 +52,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 const ROTATED_KEY_INDEX: u32 = 4;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_001c_token_transfer_after_key_rotation() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -62,9 +63,7 @@ async fn tk_001c_token_transfer_after_key_rotation() {
         .try_init();
 
     let ctx = E2eContext::init().await.expect("init e2e context");
-    if ctx.skip_if_bank_floor_unmet("tk_001c") {
-        return;
-    }
+    ctx.require_bank_floor("tk_001c");
 
     let mut two =
         setup_with_token_and_two_identities(ctx, TK_OWNER_FUNDING_SIMPLE, TK_PEER_FUNDING)

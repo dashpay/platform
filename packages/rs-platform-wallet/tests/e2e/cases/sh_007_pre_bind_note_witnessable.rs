@@ -41,6 +41,7 @@ const B_UNSHIELD: u64 = 8_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_007_pre_bind_note_witnessable() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -67,10 +68,7 @@ async fn sh_007_pre_bind_note_witnessable() {
         .bind_shielded(&a.test_wallet.seed_bytes(), &[0], &coordinator)
         .await
         .expect("bind A");
-    let a_handle = ShieldedHandle {
-        coordinator: Arc::clone(&coordinator),
-        accounts: vec![0],
-    };
+    let a_handle = ShieldedHandle::new(&a.test_wallet, Arc::clone(&coordinator), vec![0]);
 
     // Fund + shield into A so A has a spendable note to pay B with.
     let addr_1 = a
@@ -154,10 +152,7 @@ async fn sh_007_pre_bind_note_witnessable() {
         .bind_shielded(&b.test_wallet.seed_bytes(), &[0], &coordinator)
         .await
         .expect("bind B");
-    let b_handle = ShieldedHandle {
-        coordinator: Arc::clone(&coordinator),
-        accounts: vec![0],
-    };
+    let b_handle = ShieldedHandle::new(&b.test_wallet, Arc::clone(&coordinator), vec![0]);
 
     // B's balance is discoverable.
     let b_bal = wait_for_shielded_balance(&b.test_wallet, &b_handle, 0, NOTE_TO_B, STEP_TIMEOUT)

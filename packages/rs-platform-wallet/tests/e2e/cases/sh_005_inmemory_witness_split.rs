@@ -27,6 +27,7 @@ const UNSHIELD_AMOUNT: u64 = 20_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_005_inmemory_witness_split() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

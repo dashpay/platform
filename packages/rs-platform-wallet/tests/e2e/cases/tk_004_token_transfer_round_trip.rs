@@ -70,6 +70,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 const SETUP_STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_004_token_transfer_round_trip() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -80,9 +81,7 @@ async fn tk_004_token_transfer_round_trip() {
         .try_init();
 
     let ctx = E2eContext::init().await.expect("e2e context init failed");
-    if ctx.skip_if_bank_floor_unmet("tk_004") {
-        return;
-    }
+    ctx.require_bank_floor("tk_004");
 
     // Two identities funded for one contract-create + a handful of
     // token-action broadcasts each. `setup_with_token_and_two_identities`

@@ -55,6 +55,7 @@ const TOP_UP_FUNDING_FLOOR: u64 = TOP_UP_FUNDING_CREDITS;
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn id_002_top_up_identity_from_addresses() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

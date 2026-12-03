@@ -53,6 +53,7 @@ const PAYOUT: TokenAmount = 100;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_013_token_claim_from_pre_programmed_distribution() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -64,9 +65,7 @@ async fn tk_013_token_claim_from_pre_programmed_distribution() {
 
     {
         let floor_ctx = E2eContext::init().await.expect("init e2e context");
-        if floor_ctx.skip_if_bank_floor_unmet("tk_013") {
-            return;
-        }
+        floor_ctx.require_bank_floor("tk_013");
     }
 
     // Register the owner first so its identifier is known before we

@@ -64,6 +64,7 @@ use platform_wallet::wallet::shielded::{
     NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
 };
 
+use super::registry::WalletSeedHash;
 use super::wallet_factory::TestWallet;
 use super::{FrameworkError, FrameworkResult};
 
@@ -116,9 +117,24 @@ pub struct ShieldedHandle {
     pub coordinator: Arc<NetworkShieldedCoordinator>,
     /// ZIP-32 account indices bound on the wallet, ascending.
     pub accounts: Vec<u32>,
+    /// The bound wallet, whose outcome decides whether a pass succeeded.
+    wallet_id: WalletSeedHash,
 }
 
 impl ShieldedHandle {
+    /// Handle for `wallet`, already bound on `coordinator`.
+    pub fn new(
+        wallet: &TestWallet,
+        coordinator: Arc<NetworkShieldedCoordinator>,
+        accounts: Vec<u32>,
+    ) -> Self {
+        Self {
+            coordinator,
+            accounts,
+            wallet_id: wallet.id(),
+        }
+    }
+
     /// Force a sync pass so on-chain notes are scanned into the store.
     /// `force=true` bypasses the coordinator's caught-up cooldown.
     ///
@@ -128,6 +144,10 @@ impl ShieldedHandle {
     }
 
     /// Preserve recoverable failures for best-effort teardown only.
+    ///
+    /// Succeeds only when the pass completed and scanned this handle's
+    /// wallet: a pass over an empty registry, or one that skipped the
+    /// wallet, proves nothing about its notes.
     async fn try_sync(&self) -> FrameworkResult<()> {
         let summary = self
             .coordinator
@@ -147,7 +167,13 @@ impl ShieldedHandle {
                 )));
             }
         }
-        Ok(())
+        match summary.wallet_results.get(&self.wallet_id) {
+            Some(WalletShieldedOutcome::Ok(wallet)) if !wallet.is_cooldown_skip => Ok(()),
+            other => Err(FrameworkError::Wallet(format!(
+                "forced shielded sync did not scan wallet {}: {other:?}",
+                hex::encode(self.wallet_id)
+            ))),
+        }
     }
 
     /// This wallet's per-account unspent shielded balances.
@@ -195,10 +221,7 @@ pub async fn bind_shielded(
         .await
         .map_err(|e| FrameworkError::Wallet(format!("bind_shielded: {e}")))?;
 
-    Ok(ShieldedHandle {
-        coordinator,
-        accounts: accounts.to_vec(),
-    })
+    Ok(ShieldedHandle::new(wallet, coordinator, accounts.to_vec()))
 }
 
 /// The one process-shared coordinator, lazily built on the first
@@ -1110,12 +1133,60 @@ where
     Ok(())
 }
 
+/// Offset of `rho`'s last byte in the 115-byte stored note encoding.
+pub const NOTE_RHO_LAST_BYTE: usize = 82;
+
+/// A well-formed stored note for `recipient` worth `value`, encoded as the
+/// wallet stores it (`recipient(43) || value(8 LE) || rho(32) || rseed(32)`),
+/// plus its commitment. Lets a probe corrupt exactly one field.
+pub fn valid_stored_note(recipient: PaymentAddress, value: u64) -> (Vec<u8>, [u8; 32]) {
+    let rho = Rho::from_bytes(&[0; 32]).expect("zero is a canonical rho");
+    let rseed = RandomSeed::from_bytes([7; 32], &rho).expect("fixed rseed is valid for rho");
+    let note = Note::from_parts(recipient, NoteValue::from_raw(value), rho, rseed)
+        .expect("note has a commitment");
+    let mut data = Vec::with_capacity(115);
+    data.extend_from_slice(&note.recipient().to_raw_address_bytes());
+    data.extend_from_slice(&value.to_le_bytes());
+    data.extend_from_slice(&note.rho().to_bytes());
+    data.extend_from_slice(note.rseed().as_bytes());
+    let cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
+    (data, cmx)
+}
+
 #[cfg(test)]
 mod tests {
     use dpp::shielded::compute_shielded_unshield_fee;
     use dpp::version::PlatformVersion;
 
-    use super::{unshield_sweep_amount, UNSHIELD_MIN_ACTIONS};
+    use super::{
+        deserialize_note, unshield_sweep_amount, valid_stored_note, NOTE_RHO_LAST_BYTE,
+        UNSHIELD_MIN_ACTIONS,
+    };
+    use grovedb_commitment_tree::ExtractedNoteCommitment;
+    use platform_wallet::wallet::shielded::OrchardKeySet;
+
+    #[test]
+    fn should_build_a_stored_note_each_corruption_breaks_in_isolation() {
+        let keyset =
+            OrchardKeySet::from_seed(&[1; 64], dashcore::Network::Testnet, 0).expect("keyset");
+        let (data, cmx) = valid_stored_note(keyset.address_at(0), 1_120_000_000);
+        assert_eq!(data.len(), 115);
+        let note = deserialize_note(&data).expect("well-formed note decodes");
+        assert_eq!(note.value().inner(), 1_120_000_000);
+        assert!(bool::from(
+            ExtractedNoteCommitment::from_bytes(&cmx).is_some()
+        ));
+
+        let mut bad_rho = data.clone();
+        bad_rho[NOTE_RHO_LAST_BYTE] ^= 0x80;
+        assert!(
+            deserialize_note(&bad_rho).is_none(),
+            "non-canonical rho must not decode"
+        );
+        assert!(bool::from(
+            ExtractedNoteCommitment::from_bytes(&[0xFF; 32]).is_none()
+        ));
+    }
 
     #[test]
     fn should_accept_only_the_expected_typed_consensus_rejection() {

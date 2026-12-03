@@ -48,6 +48,7 @@ const TEST_STACK_SIZE: usize = 16 * 1024 * 1024;
 // workers get the same stack, so every thread has the same recursion budget
 // and a nested sync-over-async bridge cannot wedge a current-thread runtime.
 #[test]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 fn tk_001_token_transfer_between_identities() {
     let joined = std::thread::Builder::new()
         .stack_size(TEST_STACK_SIZE)
@@ -78,9 +79,7 @@ async fn token_transfer_between_identities() {
         .try_init();
 
     let ctx = E2eContext::init().await.expect("init e2e context");
-    if ctx.skip_if_bank_floor_unmet("tk_001") {
-        return;
-    }
+    ctx.require_bank_floor("tk_001");
 
     let two = setup_with_token_and_two_identities(ctx, TK_OWNER_FUNDING_SIMPLE, TK_PEER_FUNDING)
         .await

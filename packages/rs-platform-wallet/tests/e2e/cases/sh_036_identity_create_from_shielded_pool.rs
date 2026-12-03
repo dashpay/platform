@@ -15,8 +15,7 @@
 //!
 //! Every assertion is fatal, including the funding-note replay check. A bank
 //! below this case's computed budget (denomination + client fee reserve +
-//! predicted shield fee) is an explicit
-//! `E2E-SKIP`, never a silent green.
+//! predicted shield fee) fails the case, never a silent green.
 
 use std::time::Duration;
 
@@ -50,6 +49,7 @@ const IDENTITY_INDEX: u32 = 0;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_036_identity_create_from_shielded_pool() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -86,9 +86,8 @@ async fn sh_036_identity_create_from_shielded_pool() {
     let shield_fee = compute_minimum_shielded_fee(2, version).expect("predicted shield fee");
     let funding_credits = denomination + fee_reserve + shield_fee;
 
-    // Case-specific funding gate. A drained live bank is a legitimate reason
-    // not to run, but the skip must be loud (E2E-SKIP, the token-suite
-    // convention) and keyed to THIS case's budget, not the ~88.8B token floor.
+    // Case-specific funding gate, keyed to THIS case's budget, not the
+    // ~88.8B token floor. An unmet prerequisite fails the selected case.
     s.ctx
         .bank()
         .sync_balances()
@@ -101,22 +100,11 @@ async fn sh_036_identity_create_from_shielded_pool() {
             .bank()
             .primary_receive_address()
             .to_bech32m_string(network);
-        tracing::warn!(
-            target: "platform_wallet::e2e::cases::sh_036",
-            available = bank_credits,
-            required = funding_credits,
-            denomination,
-            fee_reserve,
-            shield_fee,
-            refill_address = %refill,
-            "E2E-SKIP: sh_036 did NOT run — bank Platform balance {bank_credits} below this \
-             case's required {funding_credits} (denomination + fee reserve + shield fee); \
-             this is a SKIP reporting PASS, not a verified pass"
+        panic!(
+            "sh_036 cannot run: bank Platform balance {bank_credits} is below the required \
+             {funding_credits} (denomination {denomination} + fee reserve {fee_reserve} + \
+             shield fee {shield_fee}); refill {refill} and re-run"
         );
-        eprintln!(
-            "E2E-SKIP: sh_036 did NOT run (available {bank_credits} < required {funding_credits}); refill {refill}"
-        );
-        return;
     }
 
     // --- 1. Fund a fresh transparent address with the computed budget and

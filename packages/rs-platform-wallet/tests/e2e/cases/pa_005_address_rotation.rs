@@ -41,6 +41,7 @@ const ROUNDS: usize = 4;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_005_address_rotation() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

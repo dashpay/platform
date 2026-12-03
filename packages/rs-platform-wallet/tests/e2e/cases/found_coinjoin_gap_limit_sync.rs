@@ -215,6 +215,7 @@ impl EventHandler for NoopEventHandler {}
 impl PlatformEventHandler for NoopEventHandler {}
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn found_coinjoin_gap_limit_sync() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

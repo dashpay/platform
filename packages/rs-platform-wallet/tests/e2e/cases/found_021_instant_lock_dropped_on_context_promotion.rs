@@ -6,6 +6,8 @@
 //! at rust-dashcore `aca0202` (`TransactionRecord::update_context`: `self.context = context;`).
 //! **Tracking issue**: dashpay/rust-dashcore#763.
 //! **Pinned status**: RED-BY-DESIGN — pure unit test; pins upstream bug until fix lands.
+//! `#[ignore]`d as a known failure so the default run stays green; run it
+//! with `--ignored`.
 //!
 //! ## Scope
 //!
@@ -49,8 +51,10 @@
 //!     the lock. After promotion the record EITHER (a) has a dedicated `instant_lock`
 //!     field that still holds the original lock, OR (b) its `context` is a merged
 //!     variant (`InBlockWithInstantLock { info, lock }`) that preserves both.
-//!   * Counter-assertion (today's buggy behaviour): `record.context` is exactly
-//!     `InBlock(info)` with no lock accessible — the IS-lock is gone.
+//!   * The promotion must still record the block: `record.context.block_info()`
+//!     equals the promoted `BlockInfo`, so a no-op `update_context` cannot pass.
+//!   * Today's buggy behaviour: `record.context` is exactly `InBlock(info)` with
+//!     no lock accessible — the IS-lock is gone.
 //!
 //! The test reconstructs the exact call sequence production code uses:
 //! two `update_context` calls in order, then inspects the record. No SPV
@@ -58,9 +62,9 @@
 //!
 //! ## Test lifecycle
 //!
-//! **Today (bug present)**: the final assertion fires — `record.context` is
-//! `InBlock(info)` with no lock accessible. This is the bug-pin's success
-//! condition (red).
+//! **Today (bug present)**: the block assertion passes and the lock assertion
+//! fires — `record.context` is `InBlock(info)` with no lock accessible. This
+//! is the bug-pin's success condition (red).
 //!
 //! **After upstream fix**: `update_context` merges context on IS → InBlock
 //! promotion. Either a new `instant_lock` field on `TransactionRecord` persists
@@ -115,38 +119,49 @@ fn record_with_instant_send(lock: InstantLock) -> TransactionRecord {
     )
 }
 
-/// Returns `true` if the `TransactionContext` carries an `InstantLock` in any
-/// form. Today only `InstantSend(lock)` matches. After the upstream fix a
-/// merged variant (e.g. `InBlockWithInstantLock`) would also match here.
-fn context_has_instant_lock(ctx: &TransactionContext) -> bool {
-    matches!(ctx, TransactionContext::InstantSend(_))
-    // When the fix introduces InBlockWithInstantLock { .. }, extend to:
-    // || matches!(ctx, TransactionContext::InBlockWithInstantLock { .. })
+/// The `InstantLock` the record still carries, if any. Today only
+/// `InstantSend(lock)` holds one; the upstream fix must extend this to the
+/// field or merged variant it introduces.
+fn retained_instant_lock(record: &TransactionRecord) -> Option<&InstantLock> {
+    match &record.context {
+        TransactionContext::InstantSend(lock) => Some(lock),
+        _ => None,
+    }
+}
+
+/// A lock distinguishable from `InstantLock::default()`, so retaining some
+/// other lock cannot satisfy the pin.
+fn distinct_lock() -> InstantLock {
+    InstantLock {
+        txid: dummy_tx().txid(),
+        ..InstantLock::default()
+    }
 }
 
 /// Bug-pin for Found-021.
 ///
 /// **RED today**: after `update_context(InBlock(..))` the IS-lock is silently
-/// dropped — `context_has_instant_lock` returns `false`.
+/// dropped — `retained_instant_lock` returns `None`.
 ///
-/// **GREEN after fix**: `update_context` retains the lock on IS→InBlock
-/// promotion; `context_has_instant_lock` (or an equivalent accessor) returns
-/// `true`. The assertion in this test must be updated alongside the fix.
+/// **GREEN after fix**: `update_context` records the block and retains the
+/// original lock; `retained_instant_lock` must be extended to the new field
+/// or variant alongside the fix.
 #[test]
+#[ignore = "known failure: pins upstream key-wallet defect dashpay/rust-dashcore#763; run with --ignored"]
 fn found_021_instant_lock_dropped_on_context_promotion() {
     // ── 1. Construct a synthetic InstantLock ────────────────────────────
     //
-    // `InstantLock::default()` gives all-zero fields — structurally valid
-    // for the purpose of this bug pin; BLS signature verification is not
+    // Structurally valid for this pin; BLS signature verification is not
     // exercised here.
-    let lock = InstantLock::default();
+    let lock = distinct_lock();
 
     // ── 2. Build a record in InstantSend state ──────────────────────────
-    let mut record = record_with_instant_send(lock);
+    let mut record = record_with_instant_send(lock.clone());
 
     // Pre-condition: record must start in InstantSend state.
-    assert!(
-        context_has_instant_lock(&record.context),
+    assert_eq!(
+        retained_instant_lock(&record),
+        Some(&lock),
         "pre-condition: record.context must be InstantSend after construction"
     );
 
@@ -161,19 +176,22 @@ fn found_021_instant_lock_dropped_on_context_promotion() {
     );
     record.update_context(TransactionContext::InBlock(block_info));
 
-    // ── 4. Assert the lock survives the promotion ───────────────────────
+    // ── 4. The promotion must apply the block AND keep the original lock ─
     //
-    // This assertion FAILS today (bug present):
-    //   record.context == InBlock(..) with no lock accessible.
-    //
-    // After the upstream fix:
-    //   record.context carries both the block info AND the original lock
-    //   (via a merged variant or a dedicated field), so this assertion passes.
-    assert!(
-        context_has_instant_lock(&record.context),
+    // The block assertion holds today; it fails if `update_context`
+    // regresses to a no-op. The lock assertion FAILS today (bug present).
+    assert_eq!(
+        record.context.block_info(),
+        Some(&block_info),
+        "update_context(InBlock(..)) must record the block confirmation; context is {:?}",
+        record.context
+    );
+    assert_eq!(
+        retained_instant_lock(&record),
+        Some(&lock),
         "Found-021 (RED-by-design): InstantLock was silently dropped on InBlock promotion. \
          record.context after update_context(InBlock(..)) is {:?} — the IS-lock is gone. \
-         update_context at key-wallet/src/managed_account/transaction_record.rs:182-184 \
+         update_context at key-wallet/src/managed_account/transaction_record.rs \
          does `self.context = context;` unconditionally, overwriting the InstantSend(lock). \
          Fix: merge context on IS→InBlock: retain the lock in a dedicated field or a \
          new InBlockWithInstantLock variant. \

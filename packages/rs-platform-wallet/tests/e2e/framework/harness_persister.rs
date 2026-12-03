@@ -6,8 +6,8 @@
 //! and a failed commit is returned to the wallet. The persister is
 //! transparent: every [`PlatformWalletPersistence`] method delegates to that
 //! store, so the wallet sees exactly the capabilities the store attests
-//! (including `WALLET_RESTORE` and `WALLET_DRAIN`) and drives its durable
-//! Core, identity and asset-lock paths. A store that failed to open attests
+//! (including `WALLET_RESTORE`, but not `WALLET_DRAIN`) and drives its
+//! durable Core, identity and asset-lock paths. A store that failed to open attests
 //! nothing and discards writes, so the checks that need it fail with that
 //! reason instead of the suite failing to start.
 //!

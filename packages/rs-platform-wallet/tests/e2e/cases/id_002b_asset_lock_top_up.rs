@@ -83,6 +83,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 const TOP_UP_VISIBILITY_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn id_002b_asset_lock_funded_top_up() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

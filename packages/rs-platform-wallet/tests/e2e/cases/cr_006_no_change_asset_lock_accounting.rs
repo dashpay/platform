@@ -41,6 +41,7 @@ const TEST_WALLET_CORE_FUNDING: u64 = 30_000_000;
 const MINIMUM_LOCK_DUFFS: u64 = TEST_WALLET_CORE_FUNDING - 100_000;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn cr_006_no_change_asset_lock_accounting() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

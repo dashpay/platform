@@ -43,6 +43,7 @@ use crate::framework::tokens::{DEFAULT_DECIMALS, DEFAULT_MAX_SUPPLY, TK_OWNER_FU
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_003_register_token_contract() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -58,9 +59,7 @@ async fn tk_003_register_token_contract() {
     // does internally (register identity + register contract) into
     // two phases so the credit-balance snapshot lands between them.
     let ctx = E2eContext::init().await.expect("init e2e context");
-    if ctx.skip_if_bank_floor_unmet("tk_003") {
-        return;
-    }
+    ctx.require_bank_floor("tk_003");
     // QA-V39-002 — funding 35 B credits on a freshly-funded test wallet
     // address under `worker_threads = 12` parallel churn on the shared
     // bank wallet routinely needs more than the 60 s

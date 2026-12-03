@@ -53,6 +53,7 @@ const IDENTITY_BALANCE_FLOOR: u64 = REGISTRATION_FUNDING / 2;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn id_001_register_identity_from_addresses() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

@@ -66,6 +66,7 @@ const SWEEP_GAIN_FLOOR: u64 = 30_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn id_sweep_recovers_identity_credits() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

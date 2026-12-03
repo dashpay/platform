@@ -65,6 +65,7 @@ const CORE_SEND_DUFFS: u64 = 100_000;
 const CORE_BALANCE_NEGATIVE_WINDOW: Duration = Duration::from_secs(30);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn id_007_identity_auth_addresses_not_monitored() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

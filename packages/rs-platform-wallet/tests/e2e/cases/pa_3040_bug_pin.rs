@@ -76,6 +76,7 @@ const OUTPUT_CREDITS: u64 = 10_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_3040_deduct_from_input_clears_chain_time_fee_with_funded_headroom() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

@@ -32,7 +32,7 @@ use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::Wallet;
-use key_wallet::{AccountType, ChildNumber, Network};
+use key_wallet::{AccountType, ChildNumber, Network, ReservationToken};
 use parking_lot::Mutex as SyncMutex;
 use platform_wallet::wallet::platform_addresses::InputSelection;
 use platform_wallet::{
@@ -200,7 +200,7 @@ pub struct BankWallet {
     primary_receive_address: PlatformAddress,
     /// `true` when the bank's Platform balance meets the token-suite
     /// floor (`EXPECTED_TOKEN_SUITE_FLOOR`). Token tests check this at
-    /// startup and skip cleanly when `false` (QA-V26-003).
+    /// startup and fail when `false`.
     pub bank_floor_satisfied: bool,
     /// Proof-verified balance adopted from an independent `AddressInfo::fetch`
     /// when the wallet cache is known to have returned a stale low value from
@@ -460,7 +460,7 @@ impl BankWallet {
     }
 
     /// `true` when the bank's Platform balance met the token-suite
-    /// floor at init time. Token tests skip cleanly when `false`.
+    /// floor at init time. Token tests fail when `false`.
     pub fn bank_floor_satisfied(&self) -> bool {
         self.bank_floor_satisfied
     }
@@ -1032,7 +1032,7 @@ pub(crate) async fn core_send_from_account<S: Signer>(
         ));
     }
 
-    let tx = {
+    let (tx, reservation) = {
         let mut wm = wallet.wallet_manager().write().await;
         let wallet_id = wallet.wallet_id();
         let (key_wallet, info) = wm.get_wallet_and_info_mut(&wallet_id).ok_or_else(|| {
@@ -1082,8 +1082,8 @@ pub(crate) async fn core_send_from_account<S: Signer>(
         for (address, amount) in &outputs {
             builder = builder.add_output(address, *amount);
         }
-        let (tx, _fee) = builder
-            .build_signed(signer, |address| {
+        let (tx, _fee, reservation) = builder
+            .build_signed_reserved(signer, |address| {
                 managed_account.address_derivation_path(&address)
             })
             .await
@@ -1100,25 +1100,28 @@ pub(crate) async fn core_send_from_account<S: Signer>(
                     PlatformWalletError::TransactionBuild(context)
                 }
             })?;
-        tx
+        (tx, reservation)
     };
 
     let broadcast = wallet.core().broadcast_transaction(&tx).await;
     if let Err(PlatformWalletError::TransactionBroadcast(_)) = &broadcast {
-        // `build_signed` reserved the inputs; a definitive rejection frees
+        // The build reserved the inputs; a definitive rejection frees
         // them so an immediate retry can reselect them.
-        release_core_reservation(wallet, account_type, account_index, &tx).await;
+        release_core_reservation(wallet, account_type, account_index, &tx, reservation).await;
     }
     broadcast?;
     Ok(tx)
 }
 
-/// Release the funding reservation `build_signed` placed on `tx`'s inputs.
+/// Release the funding reservation the build placed on `tx`'s inputs.
+/// With `token`, only inputs this build still owns are freed, so a late
+/// rejection cannot release a newer build's reservation on the same inputs.
 async fn release_core_reservation(
     wallet: &Arc<PlatformWallet>,
     account_type: StandardAccountType,
     account_index: u32,
     tx: &dashcore::Transaction,
+    token: Option<ReservationToken>,
 ) {
     let wm = wallet.wallet_manager().read().await;
     let Some(info) = wm.get_wallet_info(&wallet.wallet_id()) else {
@@ -1129,8 +1132,12 @@ async fn release_core_reservation(
         StandardAccountType::BIP44Account => accounts.standard_bip44_accounts.get(&account_index),
         StandardAccountType::BIP32Account => accounts.standard_bip32_accounts.get(&account_index),
     };
-    if let Some(managed_account) = managed_account {
-        managed_account.release_reservation(tx);
+    match (managed_account, token) {
+        (Some(managed_account), Some(token)) => {
+            managed_account.release_reservation_if_owner(tx, token)
+        }
+        (Some(managed_account), None) => managed_account.release_reservation(tx),
+        (None, _) => {}
     }
 }
 

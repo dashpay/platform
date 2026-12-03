@@ -65,6 +65,7 @@ const GROUP_POSITION: GroupContractPosition = 0;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_014_token_group_action_mint_co_sign() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -76,9 +77,7 @@ async fn tk_014_token_group_action_mint_co_sign() {
 
     {
         let floor_ctx = E2eContext::init().await.expect("init e2e context");
-        if floor_ctx.skip_if_bank_floor_unmet("tk_014") {
-            return;
-        }
+        floor_ctx.require_bank_floor("tk_014");
     }
 
     // Register three identities only — TK-014 needs a group-gated

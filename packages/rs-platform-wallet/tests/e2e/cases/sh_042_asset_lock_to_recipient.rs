@@ -22,6 +22,7 @@ const ASSET_LOCK_DUFFS: u64 = 1_500_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_042_should_fund_foreign_shielded_recipient_from_asset_lock() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

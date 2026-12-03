@@ -844,7 +844,8 @@ fn is_truthy_env(key: &str) -> bool {
 
 /// Parse a network string supporting the canonical dashcore names
 /// plus the test-harness `local` alias for regtest and an empty
-/// shorthand for testnet. Used only at [`Config`] construction;
+/// shorthand for testnet. Mainnet is refused: the suite funds and spends
+/// from disposable wallets. Used only at [`Config`] construction;
 /// callers read the resolved [`Config::network`] directly.
 fn parse_network(s: &str) -> FrameworkResult<Network> {
     let trimmed = s.trim();
@@ -854,13 +855,40 @@ fn parse_network(s: &str) -> FrameworkResult<Network> {
     if trimmed.eq_ignore_ascii_case("local") {
         return Ok(Network::Regtest);
     }
-    Network::from_str(trimmed)
-        .map_err(|e| FrameworkError::Config(format!("invalid network {trimmed:?}: {e}")))
+    let network = Network::from_str(trimmed)
+        .map_err(|e| FrameworkError::Config(format!("invalid network {trimmed:?}: {e}")))?;
+    if network == Network::Mainnet {
+        return Err(FrameworkError::Config(
+            "mainnet is not supported: the suite spends real funds from disposable wallets; \
+             use testnet, devnet or local"
+                .into(),
+        ));
+    }
+    Ok(network)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_reject_mainnet() {
+        for raw in ["mainnet", "MainNet"] {
+            let err = parse_network(raw).expect_err("mainnet must be refused");
+            assert!(
+                matches!(&err, FrameworkError::Config(message) if message.contains("mainnet")),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_the_test_networks() {
+        assert_eq!(parse_network("").unwrap(), Network::Testnet);
+        assert_eq!(parse_network("testnet").unwrap(), Network::Testnet);
+        assert_eq!(parse_network("devnet").unwrap(), Network::Devnet);
+        assert_eq!(parse_network("local").unwrap(), Network::Regtest);
+    }
 
     #[test]
     fn bank_core_gate_unset_defaults_to_180s() {

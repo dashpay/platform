@@ -315,44 +315,26 @@ impl E2eContext {
     }
 
     /// `true` when the bank's Platform balance met the token-suite floor
-    /// (~88.8B credits) at init time. Token tests check this at startup and
-    /// skip cleanly when `false` (QA-V26-003).
+    /// (~88.8B credits) at init time.
     pub fn bank_floor_satisfied(&self) -> bool {
         self.bank.bank_floor_satisfied()
     }
 
-    /// Single source of truth for the token-suite bank-floor skip.
-    ///
-    /// Returns `true` when `case` should `return` early because the bank's
-    /// Platform balance is below the token-suite floor. A drained live bank is
-    /// a legitimate reason to not run (so this is a skip, not a hard failure),
-    /// but a skip that reports PASS is indistinguishable from a real pass — so
-    /// this emits a loud `WARN` plus a greppable `E2E-SKIP` stderr marker. A
-    /// run where the whole token suite was skipped therefore shows `N` warnings
-    /// and `N` `E2E-SKIP` lines instead of a silent all-green.
-    ///
-    /// Centralizing the policy here means the skip-vs-fail decision can be
-    /// upgraded suite-wide in one edit (e.g. to a hard fail in CI, gated on an
-    /// env var) without touching all 17 token cases.
-    pub fn skip_if_bank_floor_unmet(&self, case: &str) -> bool {
+    /// Fail `case` when the bank's Platform balance is below the
+    /// token-suite floor. Live cases run only when selected explicitly,
+    /// so an unmet funding prerequisite is a failure, not a pass.
+    pub fn require_bank_floor(&self, case: &str) {
         if self.bank_floor_satisfied() {
-            return false;
+            return;
         }
         let refill = self
             .bank()
             .primary_receive_address()
             .to_bech32m_string(self.bank().network());
-        tracing::warn!(
-            target: "platform_wallet::e2e::harness",
-            case,
-            refill_address = %refill,
-            "E2E-SKIP: {case} did NOT run — bank Platform balance below the ~88.8B token-suite floor; \
-             this is a SKIP reporting PASS, not a verified pass. Refill {refill} to exercise the token suite."
+        panic!(
+            "{case} cannot run: bank Platform balance is below the ~88.8B-credit token-suite \
+             floor; refill {refill} and re-run"
         );
-        eprintln!(
-            "E2E-SKIP: {case} did NOT run (bank Platform balance below ~88.8B floor); refill {refill} to run the token suite"
-        );
-        true
     }
 
     async fn build() -> FrameworkResult<E2eContext> {

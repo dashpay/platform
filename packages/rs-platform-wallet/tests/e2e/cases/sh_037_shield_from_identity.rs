@@ -21,6 +21,7 @@ const FEE_HEADROOM: u64 = 1_000_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_037_should_shield_from_identity() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

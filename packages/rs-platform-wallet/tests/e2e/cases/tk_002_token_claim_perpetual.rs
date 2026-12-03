@@ -66,6 +66,7 @@ const INTERVAL_BLOCKS: u64 = 5;
 const PERPETUAL_WAIT: Duration = Duration::from_secs(240);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_002_token_claim_perpetual_distribution() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -76,9 +77,7 @@ async fn tk_002_token_claim_perpetual_distribution() {
         .try_init();
 
     let ctx = E2eContext::init().await.expect("init e2e context");
-    if ctx.skip_if_bank_floor_unmet("tk_002") {
-        return;
-    }
+    ctx.require_bank_floor("tk_002");
 
     let setup = setup_with_token_perpetual_distribution(
         ctx,

@@ -44,6 +44,7 @@ const FUNDING_ACCOUNT_INDEX: u32 = 0;
 const IDENTITY_INDEX: u32 = 0;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn cr_005_asset_lock_record_accounting() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

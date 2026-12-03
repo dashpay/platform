@@ -26,6 +26,7 @@ const SHIELD_AMOUNT: u64 = 50_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_004_balance_after_sync() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -71,10 +72,7 @@ async fn sh_004_balance_after_sync() {
         .bind_shielded(&s.test_wallet.seed_bytes(), &[0], &coordinator)
         .await
         .expect("bind_shielded");
-    let handle = ShieldedHandle {
-        coordinator,
-        accounts: vec![0],
-    };
+    let handle = ShieldedHandle::new(&s.test_wallet, coordinator, vec![0]);
 
     s.test_wallet
         .platform_wallet()

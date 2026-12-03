@@ -15,6 +15,7 @@ use crate::framework::shielded::{bind_shielded, new_file_backed_coordinator, shi
 const UNBOUND_ACCOUNT: u32 = 7;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_014_spend_before_bind() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

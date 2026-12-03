@@ -99,6 +99,7 @@ fn init_test_logging() {
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_009_min_input_amount_subcase_a() {
     // Sub-case A: cleanup gate equals the active PlatformVersion's
     // `min_input_amount`. This is the property that uniquely
@@ -120,6 +121,7 @@ async fn pa_009_min_input_amount_subcase_a() {
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_009_min_input_amount_subcase_b() {
     // Sub-case B: gate is positive. A zero would silently disable the
     // gate and sweep every wallet regardless of balance.
@@ -134,6 +136,7 @@ async fn pa_009_min_input_amount_subcase_b() {
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_009_min_input_amount_subcase_c() {
     // Sub-case C: below-gate teardown leaves on-chain balance intact.
     // Funds addr_1, trims to TARGET_RESIDUAL via auto-select transfer,

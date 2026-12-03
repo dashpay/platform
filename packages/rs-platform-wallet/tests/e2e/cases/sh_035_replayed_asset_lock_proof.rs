@@ -81,6 +81,7 @@ async fn shield_with_proof(
 }
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_035_replayed_asset_lock_proof() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

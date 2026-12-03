@@ -28,6 +28,7 @@ const FUNDING_FLOOR: u64 = 30_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_007b_concurrent_sync_balances() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -111,16 +112,17 @@ async fn pa_007b_concurrent_sync_balances() {
          syncs (no double-counting); pre={pre_addr_1}, post={post_addr_1}"
     );
 
-    // ---- Property: watermark advanced at most once net (no double-bump). ----
+    // ---- Property: the watermark is neither lost nor rolled back. ----
+    // The chain may advance naturally, so only monotonicity is checked;
+    // a quiet chain may leave both reads `None` (see PA-007).
     let post_watermark = pw.sync_watermark().await;
-    if let (Some(pre), Some(post)) = (pre_watermark, post_watermark) {
-        // Watermark is monotonic non-decreasing. The chain may have
-        // advanced naturally, but the two concurrent syncs must
-        // not BOTH bump it past the same chain tip.
-        assert!(
+    match (pre_watermark, post_watermark) {
+        (Some(pre), Some(post)) => assert!(
             post >= pre,
             "PA-007b: watermark rolled back across concurrent syncs ({pre} → {post})"
-        );
+        ),
+        (Some(pre), None) => panic!("PA-007b: watermark {pre} lost across concurrent syncs"),
+        (None, _) => {}
     }
 
     s.teardown().await.expect("teardown");

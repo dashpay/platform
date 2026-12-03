@@ -34,6 +34,7 @@ const FUND_FLOOR: u64 = 1_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_008b_two_wallets_six_concurrent_funders() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

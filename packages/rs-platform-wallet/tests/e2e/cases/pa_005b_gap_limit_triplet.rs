@@ -29,6 +29,14 @@
 //! triplet then pins the same DIP-17 boundary from the production
 //! starting state instead of an empty-pool premise production never
 //! reaches.
+//!
+//! ## Coverage
+//!
+//! The `Exceeded` rejection comes from the harness helper
+//! (`framework/gap_limit.rs`), not from production: the wallet hands out
+//! one receive address at a time and has no batch rejection. This case
+//! pins the helper's batch policy against the real pool's watermarks; it
+//! does not certify a production DIP-17 gap-limit rejection.
 
 use crate::framework::gap_limit::{next_unused_receive_addresses, GapLimitError};
 use crate::framework::prelude::*;
@@ -42,6 +50,7 @@ fn default_account_key() -> PlatformPaymentAccountKey {
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_005b_gap_limit_triplet_subcase_a() {
     // Sub-case A: derive 19 distinct unused addresses (gap_limit - 1).
     let s = setup().await.expect("e2e setup failed (sub-case A)");
@@ -70,6 +79,7 @@ async fn pa_005b_gap_limit_triplet_subcase_a() {
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_005b_gap_limit_triplet_subcase_b() {
     // Sub-case B: derive exactly gap_limit addresses — sits ON the boundary.
     let s = setup().await.expect("e2e setup failed (sub-case B)");
@@ -89,6 +99,7 @@ async fn pa_005b_gap_limit_triplet_subcase_b() {
 }
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_005b_gap_limit_triplet_subcase_c() {
     // Sub-case C: derive gap_limit + 1 — must reject with GapLimitError::Exceeded
     // and leave the pool untouched.
@@ -190,13 +201,11 @@ async fn open_full_gap_window(
 
     let highest_used = account.addresses.highest_used();
     let highest_generated = account.addresses.highest_generated();
-    // Mirror the helper's headroom math (framework/gap_limit.rs) so the
-    // window assertion fails loudly if the eager-fill contract drifts.
-    let ceiling = highest_used
-        .map(|h| h.saturating_add(gap_limit))
-        .unwrap_or(gap_limit.saturating_sub(1));
-    let next_index = highest_generated.map(|h| h.saturating_add(1)).unwrap_or(0);
-    let available = ceiling.saturating_sub(next_index).saturating_add(1);
+    // DIP-17 window: `gap_limit` fresh indices past the highest used one.
+    // Fails loudly if the eager-fill contract drifts.
+    let used = highest_used.expect("index gap_limit-1 was just marked used");
+    let generated = highest_generated.expect("eager fill generated the first window");
+    let available = used.saturating_add(gap_limit).saturating_sub(generated);
 
     GapWindow {
         highest_used,

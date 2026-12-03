@@ -37,6 +37,7 @@ const RECV_FLOOR_DELTA: u64 = TRANSFER_AMOUNT;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn id_003_identity_to_identity_credit_transfer() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

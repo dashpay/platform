@@ -206,15 +206,16 @@ keep-finalized-transactions = [
     "key-wallet/keep-finalized-transactions",
     "key-wallet-manager/keep-finalized-transactions",
 ]
-# Opt-in gate for the live integration suite under `tests/e2e/`. Off by
-# default so a stock `cargo test` (and workspace CI) never compiles or
-# runs the network-dependent harness. Run with:
-# `RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e`
+# Opt-in gate for the integration suite under `tests/e2e/`. Off by default,
+# so a stock `cargo test` never compiles it; `--all-features` CI compiles it
+# and runs only its offline tests (live cases are `#[ignore]`d). Run the
+# live cases with:
+# `RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e -- --ignored`
 # (the harness refuses to start below an 8 MiB thread stack).
 # `keep-finalized-transactions`: the harness asserts on finalized tx history.
 e2e = ["shielded", "test-utils", "keep-finalized-transactions"]
 
-# Live integration suite; compiles and runs only under `--features e2e`.
+# Integration suite; compiles only under `--features e2e`.
 [[test]]
 name = "e2e"
 path = "tests/e2e.rs"

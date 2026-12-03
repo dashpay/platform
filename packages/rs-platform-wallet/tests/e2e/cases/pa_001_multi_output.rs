@@ -80,6 +80,7 @@ const MULTI_FEE_CEILING: u64 = 30_000_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn pa_001_multi_output_transfer() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

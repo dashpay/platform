@@ -33,6 +33,7 @@ use crate::framework::spv::wait_for_mn_list_synced;
 const MN_LIST_SYNC_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn cr_001_spv_mn_list_sync_readiness() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

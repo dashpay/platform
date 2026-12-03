@@ -69,6 +69,7 @@ const ASSET_LOCK_AMOUNT: u64 = 100_000_000;
 const IDENTITY_VISIBILITY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn cr_003_asset_lock_funded_registration() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

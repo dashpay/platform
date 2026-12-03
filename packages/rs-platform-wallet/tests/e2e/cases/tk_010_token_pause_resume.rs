@@ -40,6 +40,7 @@ const POST_RESUME_TRANSFER: u64 = 50;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_010_token_pause_blocks_transfers_then_resume_restores() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -50,9 +51,7 @@ async fn tk_010_token_pause_blocks_transfers_then_resume_restores() {
         .try_init();
 
     let ctx = E2eContext::init().await.expect("init e2e context");
-    if ctx.skip_if_bank_floor_unmet("tk_010") {
-        return;
-    }
+    ctx.require_bank_floor("tk_010");
     let s = setup_with_token_and_two_identities(ctx, TK_OWNER_FUNDING_SIMPLE, TK_PEER_FUNDING)
         .await
         .expect("token + two identities setup");

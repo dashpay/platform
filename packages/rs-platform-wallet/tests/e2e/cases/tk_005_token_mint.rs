@@ -47,6 +47,7 @@ const MINT_AMOUNT_B: u64 = 50_000;
 const EXPECTED_TOTAL: u64 = MINT_AMOUNT_A + MINT_AMOUNT_B;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn tk_005_token_mint() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -57,9 +58,7 @@ async fn tk_005_token_mint() {
         .try_init();
 
     let ctx = E2eContext::init().await.expect("e2e ctx init");
-    if ctx.skip_if_bank_floor_unmet("tk_005") {
-        return;
-    }
+    ctx.require_bank_floor("tk_005");
     let setup = setup_with_token_contract_with_step_timeout(
         ctx,
         TK_OWNER_FUNDING_SIMPLE,

@@ -48,6 +48,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_021_nullifier_replay_after_restart() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -75,10 +76,7 @@ async fn sh_021_nullifier_replay_after_restart() {
         .bind_shielded(&s.test_wallet.seed_bytes(), &[0], &coordinator)
         .await
         .expect("bind shielded");
-    let handle = ShieldedHandle {
-        coordinator,
-        accounts: vec![0],
-    };
+    let handle = ShieldedHandle::new(&s.test_wallet, coordinator, vec![0]);
 
     let addr_1 = s
         .test_wallet
@@ -176,10 +174,7 @@ async fn sh_021_nullifier_replay_after_restart() {
             .expect("reload persisted shielded binding"),
         "persisted binding must exist"
     );
-    let handle = ShieldedHandle {
-        coordinator,
-        accounts: vec![0],
-    };
+    let handle = ShieldedHandle::new(&s.test_wallet, coordinator, vec![0]);
     handle.sync().await;
     let id = SubwalletId::new(s.test_wallet.id(), 0);
     let restored = handle

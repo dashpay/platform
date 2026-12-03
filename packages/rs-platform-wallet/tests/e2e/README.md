@@ -58,16 +58,21 @@ stable enough to drive from tests. See [Future Core support](#future-core-suppor
 - Network access to Dash testnet DAPI nodes (default) or a local/devnet cluster.
 - Rust toolchain (stable, matches workspace `rust-toolchain.toml`).
 
-The suite is gated behind the `e2e` cargo feature so a stock `cargo test` (or
-workspace-wide invocation) never compiles the network-dependent harness — CI and
-contributors who lack a funded testnet bank wallet, live DAPI access, and the
-operator `.env` stay green with nothing to skip. To execute the live suite once
-setup is in place, opt in with `--features e2e`, which builds and runs the
-**full** suite (including the shielded-pool cases the feature pulls in):
+The suite is gated behind the `e2e` cargo feature, so a stock `cargo test`
+never compiles the harness. Workspace CI builds and tests with `--all-features`,
+which compiles the binary and runs only its offline tests: every live case and
+the known-failing Found-021 pin are `#[ignore]`d, so CI and contributors without
+a funded bank wallet, DAPI access and the operator `.env` stay green. To run the
+live suite once setup is in place, opt in with `--features e2e` and select the
+ignored cases with `--ignored` (`--include-ignored` also runs the offline tests):
 
 ```bash
-RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e -- --nocapture
+RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e -- --ignored --nocapture
 ```
+
+`--ignored` also selects the known-failing Found-021 pin, the three `_scaffold`
+placeholders, the two heavyweight CoinJoin diagnostics and the bank-address
+printers; exclude them with `--skip` when you only want the live cases.
 
 `RUST_MIN_STACK=8388608` (8 MiB) is required: the shared-runtime tests poll
 their root future on the libtest thread, and debug-build setup futures plus deep
@@ -104,7 +109,8 @@ cp packages/rs-platform-wallet/tests/.env.example \
 | Var | Required | Default | Purpose |
 |-----|----------|---------|---------|
 | `PLATFORM_WALLET_E2E_BANK_MNEMONIC` | yes | — | BIP-39 mnemonic for the bank wallet. This wallet must hold at least `PLATFORM_WALLET_E2E_MIN_BANK_CREDITS` credits before the first test runs. |
-| `PLATFORM_WALLET_E2E_NETWORK` | no | `testnet` | Network to connect to: `testnet`, `devnet`, or `local`. |
+| `PLATFORM_WALLET_E2E_NETWORK` | no | `testnet` | Network to connect to: `testnet`, `devnet`, or `local`. `mainnet` is refused. |
+| `PLATFORM_WALLET_E2E_DEVNET_NAME` | when `devnet` | — | Name of the devnet (e.g. `porter`). Required when the network is `devnet`. |
 | `PLATFORM_WALLET_E2E_DAPI_ADDRESSES` | no | network default | Comma-separated list of DAPI endpoint URLs. Overrides the SDK's built-in seed list for the selected network. |
 | `PLATFORM_WALLET_E2E_MIN_BANK_CREDITS` | no | `550_000_000_000` | Minimum credit balance required in the bank wallet (the PLATFORM account-type floor for the fund planner) before initialization completes. If the bank is below this threshold after the planner runs, the process panics with the bank's receive address so you know where to top it up. |
 | `PLATFORM_WALLET_E2E_MIN_IDENTITY_CREDITS` | no | `30_000_000` | Minimum bank-identity balance (credits) the fund planner keeps as fee headroom for the Platform→Core relay. The bank identity is normally drained to Platform; this floor prevents the top-up→withdraw chain starving on fees. `0` disables the floor. A shortfall WARNs (soft), never blocks the suite. |
@@ -205,13 +211,13 @@ The planner is idempotent: a re-run with balances already at min is a no-op.
 ```bash
 # After copying tests/.env.example -> tests/.env and filling in the bank mnemonic:
 cd packages/rs-platform-wallet
-RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --nocapture
+RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --ignored --nocapture
 ```
 
 Or override the mnemonic inline if you keep multiple banks:
 
 ```bash
-PLATFORM_WALLET_E2E_BANK_MNEMONIC="..." RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --nocapture
+PLATFORM_WALLET_E2E_BANK_MNEMONIC="..." RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --ignored --nocapture
 ```
 
 The first run takes **60–180 seconds**:
@@ -230,7 +236,7 @@ The first run takes **60–180 seconds**:
 Run a single test by appending its name:
 
 ```bash
-RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --nocapture transfer_between_two_platform_addresses
+RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --ignored --nocapture transfer_between_two_platform_addresses
 ```
 
 Tracing output (SPV sync events, balance polls, sweep results) is written to stderr.
@@ -271,13 +277,13 @@ and stall or kill the run before a single case completes.
 Suppress those two crates while keeping trace everywhere else:
 
 ```bash
-RUST_LOG=trace,shardtree=warn,h2=warn RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --nocapture
+RUST_LOG=trace,shardtree=warn,h2=warn RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --ignored --nocapture
 ```
 
 Or scope trace narrowly to the code you actually care about:
 
 ```bash
-RUST_LOG=warn,platform_wallet=trace,dash_spv=info RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --nocapture
+RUST_LOG=warn,platform_wallet=trace,dash_spv=info RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --ignored --nocapture
 ```
 
 ---
@@ -440,7 +446,7 @@ against devnet, a custom test cluster, or any non-default trust anchor.
 
 ```bash
 PLATFORM_WALLET_E2E_TRUSTED_CONTEXT_URL="https://my-trusted-quorum.example/" \
-  RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --nocapture
+  RUST_MIN_STACK=8388608 cargo test --test e2e --features e2e -- --ignored --nocapture
 ```
 
 ---

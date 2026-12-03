@@ -66,6 +66,7 @@ const SEND_ALL_HEADROOM: u64 = 2_000_000; // 0.02 DASH testnet
 const CHANGE_RESPEND_AMOUNT: u64 = 500_000;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn cr_004_legacy_bip32_utxo_update_after_spend() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

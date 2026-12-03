@@ -13,6 +13,7 @@ use crate::framework::prelude::*;
 use crate::framework::shielded::{adversarial_enabled, bind_shielded, shielded_prover};
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_030_cross_network_recipient() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

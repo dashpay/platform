@@ -22,6 +22,7 @@ const CORE_FEE_PER_BYTE: u32 = 1;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
+#[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
 async fn sh_019_shielded_withdraw_l1() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
