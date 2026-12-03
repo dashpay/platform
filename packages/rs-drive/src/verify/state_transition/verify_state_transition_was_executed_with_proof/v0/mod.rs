@@ -27,7 +27,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::Value;
-use dpp::prelude::{AddressNonce, Identifier};
+use dpp::prelude::{AddressNonce, DataContract, Identifier};
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -92,6 +92,30 @@ use crate::error::Error;
 use crate::error::proof::ProofError;
 use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus};
 
+/// The proved `contract` in the format `carried`, the contract a create or update transition
+/// carries, is in, so the two are compared field by field: format version 3, the document types
+/// as typed definitions, for a transition carrying it, and otherwise the format
+/// `contract_serialization_version` selects, as before.
+fn in_carried_format(
+    contract: &DataContract,
+    carried: &DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+) -> Result<DataContractInSerializationFormat, Error> {
+    Ok(match carried {
+        DataContractInSerializationFormat::V3(_) => {
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                contract,
+                platform_version,
+            )?
+        }
+        DataContractInSerializationFormat::V0(_)
+        | DataContractInSerializationFormat::V1(_)
+        | DataContractInSerializationFormat::V2(_) => contract
+            .clone()
+            .try_into_platform_versioned(platform_version)?,
+    })
+}
+
 impl Drive {
     /// The verification of generations 0 and 1 of
     /// `verify_state_transition_was_executed_with_proof`. With
@@ -101,6 +125,7 @@ impl Drive {
     /// query, an identity update's through the identity keys verifier's own
     /// composition, and the others as subsets of the merged proof; the outcome
     /// carries the balance.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn verify_state_transition_was_executed_with_proof_v0(
         state_transition: &StateTransition,
         block_info: &BlockInfo,
@@ -108,6 +133,7 @@ impl Drive {
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
         proof_document_history_layout: u16,
+        producer_registers_contracts_from_definitions: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         // The balance a document batch's proof carried, set by its arm.
@@ -128,9 +154,11 @@ impl Drive {
                     platform_version,
                 )?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (create)", data_contract_create.data_contract().id()))))?;
-                let contract_for_serialization: DataContractInSerializationFormat = contract
-                    .clone()
-                    .try_into_platform_versioned(platform_version)?;
+                let contract_for_serialization = in_carried_format(
+                    &contract,
+                    data_contract_create.data_contract(),
+                    platform_version,
+                )?;
 
                 if let Some(mismatch) =
                     contract_for_serialization.first_mismatch(data_contract_create.data_contract())
@@ -155,9 +183,11 @@ impl Drive {
                     platform_version,
                 )?;
                 let contract = contract.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain contract with id {} expected to exist because of state transition (update", data_contract_update.data_contract().id()))))?;
-                let contract_for_serialization: DataContractInSerializationFormat = contract
-                    .clone()
-                    .try_into_platform_versioned(platform_version)?;
+                let contract_for_serialization = in_carried_format(
+                    &contract,
+                    data_contract_update.data_contract(),
+                    platform_version,
+                )?;
                 if let Some(mismatch) =
                     contract_for_serialization.first_mismatch(data_contract_update.data_contract())
                 {
@@ -407,6 +437,7 @@ impl Drive {
                                 let outcome = if Self::state_transition_proof_binds_execution(
                                     state_transition,
                                     known_contracts_provider_fn,
+                                    producer_registers_contracts_from_definitions,
                                 )? {
                                     StateTransitionProofOutcome::execution_proved(result)
                                 } else {
@@ -3243,6 +3274,7 @@ impl Drive {
         let outcome = if Self::state_transition_proof_binds_execution(
             state_transition,
             known_contracts_provider_fn,
+            producer_registers_contracts_from_definitions,
         )? {
             StateTransitionProofOutcome::execution_proved(result)
         } else {
@@ -3348,11 +3380,40 @@ impl Drive {
     fn state_transition_proof_binds_execution(
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
+        producer_registers_contracts_from_definitions: bool,
     ) -> Result<bool, Error> {
         let binds = match state_transition {
+            // A create carrying typed definitions (contract format version 3,
+            // protocol version 16) is compared with the proved contract written
+            // as definitions, which a contract registered from schemas at an
+            // earlier version, by another create of the same owner and nonce
+            // and so of the same id, writes as too. The proof holds the
+            // contract, not the transition that registered it, so it cannot
+            // tell this create from that one, and only the state is proven:
+            // whatever the producer's version, as one before 16 cannot have
+            // executed this create at all.
+            StateTransition::DataContractCreate(create)
+                if matches!(
+                    create.data_contract(),
+                    DataContractInSerializationFormat::V3(_)
+                ) =>
+            {
+                false
+            }
+            // The same the other way round: a producer that registers
+            // contracts from definitions may hold one a create of the same
+            // owner and nonce carrying definitions left, whose schemas a
+            // create carrying schemas can be written to match. Only the
+            // state is proven.
+            StateTransition::DataContractCreate(_)
+                if producer_registers_contracts_from_definitions =>
+            {
+                false
+            }
             // The created contract's id derives from its owner and entropy,
             // and the proven body must equal the transition's declared
-            // contract, which cannot exist without this create executing.
+            // contract, which, from a producer that registers contracts from
+            // schemas alone, cannot exist without this create executing.
             StateTransition::DataContractCreate(_) => true,
             // The proven contract body equaling the update's target does not
             // prove that THIS update executed: the proven version may predate
@@ -3967,6 +4028,9 @@ fn verify_contract_document_change_execution(
 mod group_burn_tests;
 
 #[cfg(test)]
+mod carried_contract_format_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::drive::Drive;
@@ -4037,10 +4101,25 @@ mod tests {
     // DataContractCreate
     // -----------------------------------------------------------------------
 
+    /// A create carrying schemas, proven by a producer that registers contracts from schemas
+    /// alone (through protocol version 15), is proven executed.
     #[test]
     fn verify_data_contract_create_happy_path() {
-        let (drive, contract) = setup_drive_and_contract();
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+        verify_data_contract_create_at(platform_version, true);
+    }
+
+    /// The same create proven by a producer that registers contracts from typed definitions
+    /// (from protocol version 16) is proven as the state it left: a create of the same owner
+    /// and nonce carrying definitions leaves a contract whose schemas it can be written to
+    /// match.
+    #[test]
+    fn verify_data_contract_create_from_a_producer_registering_definitions_is_a_snapshot() {
+        verify_data_contract_create_at(PlatformVersion::latest(), false);
+    }
+
+    fn verify_data_contract_create_at(platform_version: &PlatformVersion, proves_execution: bool) {
+        let (drive, contract) = setup_drive_and_dpns_contract_of(platform_version.protocol_version);
 
         // The contract's owner, with the balance every identity has: the version 1
         // proof carries it next to the contract.
@@ -4100,9 +4179,11 @@ mod tests {
         );
         let (root_hash, proof_result) = result.unwrap();
         assert_ne!(root_hash, [0u8; 32], "root hash should not be all zeros");
-        assert!(
+        assert_eq!(
             proof_result.is_execution_proved(),
-            "expected ExecutionProved, got {:?}",
+            proves_execution,
+            "protocol version {}: got {:?}",
+            platform_version.protocol_version,
             proof_result
         );
         assert_eq!(proof_result.owner_balance(), Some(owner.balance()));
@@ -7032,7 +7113,7 @@ mod tests {
         ];
 
         for (name, st) in snapshot_only {
-            let binds = Drive::state_transition_proof_binds_execution(&st, no_contracts)
+            let binds = Drive::state_transition_proof_binds_execution(&st, no_contracts, false)
                 .expect("classifier should not error for contract-independent families");
             assert!(
                 !binds,

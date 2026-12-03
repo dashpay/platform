@@ -196,12 +196,13 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                         self.dismiss()
                     }
                 }
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail) {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
+                let detail = error.localizedDescription
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    // The update was broadcast and may have taken effect, so
-                    // sending another one could pay for it twice.
+                    // The update may have been broadcast and taken effect,
+                    // so sending another one could pay for it twice.
                     self.submissionMayHaveLanded = true
                     self.outcomeAlert = .init(
                         kind: .notConfirmed,

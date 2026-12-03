@@ -13,8 +13,7 @@
 //! moderated types not yet usable, or usable and unmoderated meanwhile.
 
 use crate::data_contract::config::moderation::{
-    document_schema_lets_moderators_change_fields, document_schema_lets_moderators_delete,
-    document_schema_lets_moderators_delete_settled, ContractModerationConfig,
+    ContractModerationConfig, DocumentTypeModeratorAbilities,
 };
 use crate::data_contract::DocumentName;
 use crate::prelude::TimestampMillis;
@@ -22,7 +21,7 @@ use crate::prelude::TimestampMillis;
 use crate::serialization::JsonSafeFields;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use dashcore::Network;
-use platform_value::{Identifier, Value};
+use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -451,10 +450,10 @@ impl ElectedModerators {
     ///
     /// The windows have a floor on mainnet only: any other network takes a window of 0, so
     /// an election there can be run through in a block or two.
-    pub(super) fn validation_error(
+    pub(super) fn validation_error<T: DocumentTypeModeratorAbilities>(
         &self,
         config: &ContractModerationConfig,
-        document_schemas: &BTreeMap<DocumentName, Value>,
+        document_schemas: &BTreeMap<DocumentName, T>,
         network: Network,
         platform_version: &PlatformVersion,
     ) -> Option<String> {
@@ -520,13 +519,11 @@ impl ElectedModerators {
                     ModerationAbility::Warn if !config.warnings => {
                         Some("warnings, but the contract keeps no warning list")
                     }
-                    ModerationAbility::DeleteDocuments
-                        if !document_schema_lets_moderators_delete(schema) =>
-                    {
+                    ModerationAbility::DeleteDocuments if !schema.lets_moderators_delete() => {
                         Some("document deletions, but the type can not be deleted by moderators")
                     }
                     ModerationAbility::ChangeDocumentFields
-                        if !document_schema_lets_moderators_change_fields(schema) =>
+                        if !schema.lets_moderators_change_fields() =>
                     {
                         Some(
                             "document field changes, but the type lists no field moderators \
@@ -548,7 +545,7 @@ impl ElectedModerators {
         // them again, and the declaration can not change.
         if let Some(document_type_name) = document_schemas
             .iter()
-            .filter(|(_, schema)| document_schema_lets_moderators_change_fields(schema))
+            .filter(|(_, schema)| schema.lets_moderators_change_fields())
             .map(|(name, _)| name)
             .find(|name| !self.allows(name, ModerationAbility::ChangeDocumentFields))
         {
@@ -564,7 +561,7 @@ impl ElectedModerators {
         // be used.
         if let Some(document_type_name) = document_schemas
             .iter()
-            .filter(|(_, schema)| document_schema_lets_moderators_delete_settled(schema))
+            .filter(|(_, schema)| schema.lets_moderators_delete_settled())
             .map(|(name, _)| name)
             .find(|name| !self.allows(name, ModerationAbility::DeleteDocuments))
         {
@@ -623,6 +620,7 @@ mod tests {
     use crate::consensus::ConsensusError;
     use crate::data_contract::config::moderation::ContractModerators;
     use platform_value::platform_value;
+    use platform_value::Value;
 
     fn set(ids: &[u8]) -> BTreeSet<Identifier> {
         ids.iter().map(|b| Identifier::from([*b; 32])).collect()
