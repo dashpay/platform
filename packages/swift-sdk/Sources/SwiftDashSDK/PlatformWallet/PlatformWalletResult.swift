@@ -983,8 +983,10 @@ public enum PlatformWalletError: LocalizedError {
     /// this transition (a key-state check failing in the block, such as a
     /// public-key hash already registered, which credits the denomination
     /// minus a penalty to the `sendToAddressOnCreationFailure` address) is one
-    /// possible cause, the same notes spent by another transition (another
-    /// device with this wallet's keys) another.
+    /// possible cause; for a create of two or more notes, the same notes spent
+    /// by another transition (another device with this wallet's keys) is
+    /// another. A single-note create also carries a padding nullifier no other
+    /// transition spends, so such a spend leaves it unconfirmed (17).
     case shieldedIdentityCreateInputsConsumed(String)
     /// A shielded operation (shield from Platform addresses, unshield /
     /// transfer / withdrawal) may have reached a node and its result is not

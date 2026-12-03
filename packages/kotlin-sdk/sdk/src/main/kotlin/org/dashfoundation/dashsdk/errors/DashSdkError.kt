@@ -1042,8 +1042,10 @@ sealed class DashSdkError(
          * scan sees them spent. Not retryable: the notes are gone. The reads do not say what spent them:
          * Platform's paid failure path for this transition (which credits the
          * denomination minus a penalty to its fallback address) is one
-         * possible cause, the same notes spent by another transition (another
-         * device with this wallet's keys) another.
+         * possible cause; for a create of two or more notes, the same notes
+         * spent by another transition (another device with this wallet's keys)
+         * is another. A single-note create also carries a padding nullifier no
+         * other transition spends, so such a spend leaves it unconfirmed (17).
          * ← Swift `PlatformWalletError.shieldedIdentityCreateInputsConsumed`.
          */
         class ShieldedIdentityCreateInputsConsumed(message: String, cause: Throwable? = null) :

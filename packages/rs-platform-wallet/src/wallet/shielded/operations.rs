@@ -4755,8 +4755,11 @@ const IDENTITY_CREATE_OPERATION: &str = "identity create from shielded pool";
 ///     did not create its identity. Its notes, record and pending row are kept as for an
 ///     unconfirmed create ([`settle_failed_spend`]): the report describes what the reads proved,
 ///     not what history shows, and the scan may still confirm the row from the outputs the paid
-///     failure path appends. Its paid failure path and this wallet's notes spent by another
-///     transition (another device with the same keys) read the same.
+///     failure path appends. Its paid failure path spends every nullifier it carries. For a
+///     create of two or more notes, this wallet's notes spent by another transition (another
+///     device with the same keys) read the same; a single-note create also publishes the
+///     nullifier of the dummy action that pads it, which no other transition spends, so such a
+///     spend leaves it [`IdentityCreateProbe::Unknown`] (unconfirmed).
 ///
 /// Every read after the broadcast names the transition (its hash, its nullifiers, its identity
 /// id), so with a node known to hold it each goes only to that node, through an SDK scoped to it.
@@ -5014,8 +5017,11 @@ enum IdentityCreateProbe {
     /// Every nullifier the create spends is spent at or before `consumed_by_height`, and its
     /// identity is proven absent at a height at or above it: the create can no longer execute,
     /// and did not create the identity. The reads do not show what spent the notes: Platform's
-    /// paid failure path for a Type 20 (a key-state check that fails in the block) does, and so
-    /// does another transition spending the same notes (another device with this wallet's keys).
+    /// paid failure path for a Type 20 (a key-state check that fails in the block) does, and, for
+    /// a create of two or more notes, so does another transition spending the same notes (another
+    /// device with this wallet's keys). A single-note create also carries the nullifier of the
+    /// dummy action that pads it, which no other transition spends, so it reads as
+    /// [`Self::Unknown`] after such a spend.
     InputsConsumed { consumed_by_height: u64 },
     /// The reads prove neither: a read failed, a nullifier is still free, or the identity read
     /// is older than the height the nullifiers were spent by.
@@ -10901,12 +10907,13 @@ mod redrive_tests {
     }
 
     /// A mock SDK whose node `ENDPOINT` is in its address list, and whose
-    /// proven reads show `transition`'s anchor recorded, its nullifiers
-    /// `spent` or not, and its identity absent, or `created`. Every answer of
+    /// proven reads show `transition`'s anchor recorded, each of its
+    /// nullifiers spent where `spent` says so, and its identity absent, or
+    /// `created`. Every answer of
     /// a mock SDK is at height 0.
     async fn sdk_reading(
         transition: &StateTransition,
-        spent: bool,
+        spent: impl Fn(&[u8; 32]) -> bool,
         created: bool,
     ) -> dash_sdk::Sdk {
         use dash_sdk::query_types::{
@@ -10937,7 +10944,7 @@ mod redrive_tests {
             .iter()
             .map(|nullifier| ShieldedNullifierStatus {
                 nullifier: *nullifier,
-                is_spent: spent,
+                is_spent: spent(nullifier),
             })
             .collect();
         sdk.mock()
@@ -10970,7 +10977,7 @@ mod redrive_tests {
         let transition = identity_create_spending(&[spend_note()]);
         let node: dash_sdk::sdk::Address = ENDPOINT.parse().expect("an address");
         for known in [true, false] {
-            let mut sdk = sdk_reading(&transition, true, false).await;
+            let mut sdk = sdk_reading(&transition, |_| true, false).await;
             let failure = await_identity_create(
                 &Arc::new(sdk.clone()),
                 known.then_some(&node),
@@ -11102,27 +11109,39 @@ mod redrive_tests {
     /// The probe reads the create's outcome and its identity with proofs: its
     /// nullifiers spent and its identity absent is inputs consumed, its
     /// identity found is created, its nullifiers free is not settled, and
-    /// reads that fail prove nothing.
+    /// reads that fail prove nothing. Its note spent while the dummy
+    /// nullifier that pads a single-note create stays free, as another
+    /// transition spending that note leaves it, is not settled either.
     #[tokio::test]
     async fn should_probe_an_identity_create_by_its_proven_nullifiers_and_identity() {
         let transition = identity_create_spending(&[spend_note()]);
         let identity_id = Identifier::from(CREATED_IDENTITY);
 
-        let spent = sdk_reading(&transition, true, false).await;
+        let spent = sdk_reading(&transition, |_| true, false).await;
         assert!(matches!(
             probe_identity_create(&spent, &transition, identity_id).await,
             IdentityCreateProbe::InputsConsumed {
                 consumed_by_height: 0
             }
         ));
-        let created = sdk_reading(&transition, true, true).await;
+        let created = sdk_reading(&transition, |_| true, true).await;
         assert!(matches!(
             probe_identity_create(&created, &transition, identity_id).await,
             IdentityCreateProbe::Created(_)
         ));
-        let free = sdk_reading(&transition, false, false).await;
+        let free = sdk_reading(&transition, |_| false, false).await;
         assert!(matches!(
             probe_identity_create(&free, &transition, identity_id).await,
+            IdentityCreateProbe::Unknown
+        ));
+        let note_spent_elsewhere = sdk_reading(
+            &transition,
+            |nullifier| *nullifier != DUMMY_NULLIFIER,
+            false,
+        )
+        .await;
+        assert!(matches!(
+            probe_identity_create(&note_spent_elsewhere, &transition, identity_id).await,
             IdentityCreateProbe::Unknown
         ));
         let unanswered = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");

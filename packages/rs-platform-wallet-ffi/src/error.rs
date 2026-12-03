@@ -875,8 +875,11 @@ pub enum PlatformWalletFFIResultCode {
     /// spent the notes: Platform's paid failure path for this transition (a
     /// key-state check failing in the block, which credits the denomination
     /// minus a penalty to `send_to_address_on_creation_failure`) is one
-    /// possible cause, the same notes spent by another transition (another
-    /// device with this wallet's keys) another. `out_identity_id` is not
+    /// possible cause; for a create of two or more notes, the same notes
+    /// spent by another transition (another device with this wallet's keys)
+    /// is another. A single-note create also carries the nullifier of the
+    /// dummy action that pads it, which no other transition spends, so such a
+    /// spend leaves it unconfirmed (17). `out_identity_id` is not
     /// written. No consensus code rides the result: the proof is the reads,
     /// not a node's verdict.
     ErrorShieldedIdentityCreateInputsConsumed = 91,

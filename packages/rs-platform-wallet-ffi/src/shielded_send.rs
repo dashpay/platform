@@ -1333,8 +1333,9 @@ fn map_asset_lock_funding_result(
 /// penalty, exactly like the asset-lock / address-funded identity-create penalties. It is bound into
 /// the transition sighash, so it cannot be redirected after signing. A create whose notes proven
 /// reads show spent and whose identity they show absent returns
-/// [`ErrorShieldedIdentityCreateInputsConsumed`]: that path is one possible cause, the same notes
-/// spent by another transition another, and the result does not say which.
+/// [`ErrorShieldedIdentityCreateInputsConsumed`]: that path is one possible cause and, for a create
+/// of two or more notes, the same notes spent by another transition another; the result does not
+/// say which. A single-note create also carries a padding nullifier no other transition spends.
 ///
 /// [`ErrorShieldedIdentityCreateInputsConsumed`]: crate::error::PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
 ///

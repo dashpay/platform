@@ -1342,9 +1342,11 @@ pub enum PlatformWalletError {
     /// The reads show that the inputs are taken, not what took them. One possible cause is
     /// Platform's paid failure path for this transition (a key-state check failing in the block),
     /// which credits the denomination minus a penalty to the transition's
-    /// `send_to_address_on_creation_failure`; another is the same notes spent by another
-    /// transition (another device holding this wallet's keys), which credits nothing there. This
-    /// error does not say which. `reason` carries the result-wait failure that led to the reads,
+    /// `send_to_address_on_creation_failure`; another, for a create of two or more notes, is the
+    /// same notes spent by another transition (another device holding this wallet's keys), which
+    /// credits nothing there. This error does not say which. A single-note create also carries
+    /// the nullifier of the dummy action that pads it, which no other transition spends, so such a
+    /// spend leaves it unconfirmed ([`Self::ShieldedBroadcastUnconfirmed`]). `reason` carries the result-wait failure that led to the reads,
     /// for diagnostics; it is not part of the proof.
     #[error(
         "Shielded identity create {identity_id} did not create its identity and can no longer \
