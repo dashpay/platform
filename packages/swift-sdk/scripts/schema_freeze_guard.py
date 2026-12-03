@@ -109,7 +109,9 @@ def scope(pr, action, repo):
 
 def compare(root, base, head):
     """Shape differences between two commits, or raise SystemExit if unreadable."""
-    changed = gen.git(root, "diff", "--name-only", base, head).split("\n")
+    # Without rename detection a moved file lists its old path too, which is
+    # the one the inventory at `base` names.
+    changed = gen.git(root, "diff", "--name-only", "--no-renames", base, head).split("\n")
     if not any(path.startswith(SDK_PREFIX) for path in changed):
         return []
     inventories = [gen.read_inventory(root, commit) for commit in (base, head)]

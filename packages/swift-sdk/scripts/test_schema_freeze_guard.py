@@ -170,6 +170,13 @@ class VerdictTests(Repository):
         self.assertEqual(state, "failure")
         self.assertIn("PersistentOther: added", description)
 
+    def test_should_refuse_a_change_made_while_renaming_a_model_file(self):
+        moved = gen.MODELS_DIR + "/Thing.swift"
+        self.git("mv", MODEL_PATH, moved)
+        state, description, _ = self.judge({moved: MODEL.replace("var payload", "var extra: Data? = nil\n    var payload")})
+        self.assertEqual(state, "failure")
+        self.assertIn("Cannot read the stored model shape", description)
+
     def test_should_pass_changes_that_store_nothing_new(self):
         harmless = MODEL.replace("/// A thing.", "/// Something else.").replace(
             "return name", "return name + \"!\"").replace(
