@@ -76,14 +76,19 @@ pub(crate) fn estimated_stored_contract_size(platform_version: &PlatformVersion)
 
 #[cfg(test)]
 mod tests {
+    use super::serialize_contract_for_storage;
     use crate::drive::contract::paths::contract_root_path;
     use crate::drive::Drive;
+    use crate::error::contract::DataContractError;
+    use crate::error::Error;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use dpp::bincode::encode_to_vec;
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::version::PlatformVersion;
     use grovedb::Element;
@@ -205,13 +210,13 @@ mod tests {
         }
         // The bytes held to `max_serialized_size` are the contract's without its compiled
         // document types: from protocol version 16 its typed definitions, format version 3
-        let carried_size = dpp::bincode::encode_to_vec(
+        let carried_size = encode_to_vec(
             DataContractInSerializationFormat::try_from_data_contract_with_definitions(
                 &contract,
                 platform_version,
             )
             .expect("expected the contract as definitions"),
-            dpp::platform_serialization::PLATFORM_BINCODE_CONFIG,
+            PLATFORM_BINCODE_CONFIG,
         )
         .expect("expected to encode the contract")
         .len();
@@ -247,10 +252,8 @@ mod tests {
         let mut capped = platform_version.clone();
         capped.dpp.contract_versions.max_serialized_size = carried_size as u32 - 1;
         assert!(matches!(
-            super::serialize_contract_for_storage(&contract, &capped),
-            Err(crate::error::Error::DataContract(
-                crate::error::contract::DataContractError::ContractTooBig(_)
-            ))
+            serialize_contract_for_storage(&contract, &capped),
+            Err(Error::DataContract(DataContractError::ContractTooBig(_)))
         ));
     }
 

@@ -30,6 +30,7 @@ use crate::data_contract::document_type::{
     write_backs, DocumentReferenceKind, DocumentType, WhereCondition, WhereLiteral,
     WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
 };
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::serialized_version::test_storage::{
@@ -48,13 +49,15 @@ use crate::serialization::{
 };
 use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use crate::version::PlatformVersion;
+use crate::ProtocolError;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::string_encoding::{decode, Encoding};
 use platform_value::{Identifier, Value};
+use platform_version::version::PLATFORM_VERSIONS;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use serde_json::{json, Value as JsonValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The contracts of the mainnet and testnet corpus: with the 12 system contracts, 761.
 const CORPUS_CONTRACTS: usize = 749;
@@ -764,7 +767,7 @@ fn readings(contract: &DataContract, conditions: &[WhereCondition]) -> Vec<Strin
     // Every rule that reads through a reference, of every document type as the one referred to
     for (declaring_name, declaring) in contract.document_types() {
         for (rule_name, rule) in declaring.property_constraints() {
-            let references: std::collections::BTreeSet<&str> = rule
+            let references: BTreeSet<&str> = rule
                 .referenced_reads()
                 .into_iter()
                 .map(|(reference, _, _)| reference)
@@ -913,8 +916,8 @@ fn should_refuse_to_store_a_contract_whose_schema_reads_as_no_definition() {
     assert!(
         matches!(
             &refused,
-            Err(crate::ProtocolError::DataContractError(
-                crate::data_contract::errors::DataContractError::InvalidContractStructure(message)
+            Err(ProtocolError::DataContractError(
+                DataContractError::InvalidContractStructure(message)
             )) if message.starts_with("document type note:")
         ),
         "{refused:?}"
@@ -954,7 +957,7 @@ fn should_refuse_format_version_4_in_a_contract_transition() {
         PLATFORM_BINCODE_CONFIG,
     )
     .expect("expected the stored contract to decode");
-    for version in platform_version::version::PLATFORM_VERSIONS {
+    for version in PLATFORM_VERSIONS {
         assert!(!format.is_carried_by_a_transition_at(version.protocol_version));
     }
     // Its serde form names its format, which a transition refuses on reaching it
