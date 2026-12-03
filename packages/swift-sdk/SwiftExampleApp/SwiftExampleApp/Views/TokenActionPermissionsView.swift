@@ -317,27 +317,33 @@ struct ResolvedTokenAction: Identifiable {
 /// pair. The result is already in display order; the caller just
 /// filters out `.hidden` rows and renders.
 enum TokenActionResolver {
+    /// Transfer always shows. It is denied for a token its contract
+    /// declares non-transferable and for a paused one.
+    ///
+    /// The non-transferable reason comes first because it is permanent: the
+    /// flag is fixed when the contract is created, so resuming the token
+    /// would not make a transfer possible. Platform always refuses such a
+    /// transfer (consensus 40726), which is why the row is disabled rather
+    /// than left to fail. When the stored contract cannot say (nil), the
+    /// row stays enabled and Platform decides.
+    static func resolveTransfer(token: PersistentToken) -> TokenActionPermission {
+        if token.isTransferable == false {
+            return .denied(reason: "Token is not transferable")
+        }
+        if token.isPaused {
+            return .denied(reason: "Token is paused")
+        }
+        return .allowed
+    }
+
     static func resolve(
         token: PersistentToken,
         identity: PersistentIdentity
     ) -> [ResolvedTokenAction] {
         let contract = token.dataContract
 
-        // Transfer always shows; gated on paused state and the
-        // (currently unmodelled) "transfer-restricted-to-X" rule.
-        // PersistentToken doesn't carry a transferRules field today,
-        // so the only signal we can act on is `isPaused`. Surface a
-        // TODO subtitle when we get into the unmodelled territory.
-        let transfer: TokenActionPermission = {
-            if token.isPaused {
-                return .denied(reason: "Token is paused")
-            }
-            // TODO: token transfer-restriction rules (per-identity / per-group)
-            // aren't on PersistentToken yet. When they land, evaluate them here.
-            return .allowed
-        }()
-
         var rows: [ResolvedTokenAction] = []
+        let transfer = resolveTransfer(token: token)
         rows.append(ResolvedTokenAction(kind: .transfer, permission: transfer))
         // Shield moves the balance out of the identity like a transfer,
         // so the row is gated the same way. Whether the token has a

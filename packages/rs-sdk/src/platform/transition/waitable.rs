@@ -40,8 +40,13 @@ impl Waitable for DataContract {
         match &state_transition {
             // A contract update proof authenticates the current contract
             // body — a height-pinned snapshot — and cannot bind this
-            // update's execution, so the snapshot wait is required.
-            StateTransition::DataContractUpdate(_) => {
+            // update's execution, so the snapshot wait is required. So is it
+            // for a create from protocol version 16: a create of the same id
+            // carrying the other contract format, schemas before 16 and typed
+            // definitions from it, leaves the same contract, so its proof is
+            // a snapshot too. A create proven by a producer before 16 is
+            // still proven executed, which this wait accepts as well.
+            StateTransition::DataContractUpdate(_) | StateTransition::DataContractCreate(_) => {
                 state_transition
                     .wait_for_affected_state(sdk, settings)
                     .await

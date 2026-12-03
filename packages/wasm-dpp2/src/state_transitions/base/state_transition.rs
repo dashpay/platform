@@ -556,6 +556,11 @@ impl StateTransitionWasm {
 
                         DataContractInSerializationFormat::V2(v2)
                     }
+                    DataContractInSerializationFormat::V3(mut v3) => {
+                        v3.owner_id = owner_id;
+
+                        DataContractInSerializationFormat::V3(v3)
+                    }
                 };
 
                 contract_create.set_data_contract(new_contract);
@@ -578,6 +583,11 @@ impl StateTransitionWasm {
                         v2.base.owner_id = owner_id;
 
                         DataContractInSerializationFormat::V2(v2)
+                    }
+                    DataContractInSerializationFormat::V3(mut v3) => {
+                        v3.owner_id = owner_id;
+
+                        DataContractInSerializationFormat::V3(v3)
                     }
                 };
 
