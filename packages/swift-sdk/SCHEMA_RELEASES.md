@@ -277,9 +277,9 @@ request to the same base gets a failing `Swift schema freeze guard` status if
 it changes what the models store compared with its merge base: a stored
 property, its type, default or macros, an `#Index`/`#Unique`, a stored value
 type, the model inventory, or a `DashSchemaVN` declaration. Comments, methods,
-computed and `@Transient` members do not count. Make such a change on the
-freeze PR's branch, together with the next version and its migration, or wait
-for the freeze PR to merge. The guard compares declarations as text
+computed and `@Transient` members do not count. The status says to merge the
+freeze PR first; do that, then update the refused pull request from its base
+and give it the next version and its migration. The guard compares declarations as text
 (`schema_freeze_guard.py`); it narrows the window and does not replace the
 native hash and index checks. Opening, reopening or closing a freeze PR
 re-evaluates every open pull request to that base, so a build that was green

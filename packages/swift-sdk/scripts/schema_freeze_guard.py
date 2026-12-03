@@ -7,8 +7,9 @@ merge of the freeze PR (swift-sdk-freeze-release.yml) nothing compares the live
 models with the released store, so a pull request can change the shape under
 the released version number and still be green. While a freeze PR is open on a
 base, this guard fails every other pull request to that base whose stored shape
-(freeze_schema_models.shape_of) differs from its merge base. The freeze PR
-itself is exempt: the next version and its migration are reconciled there.
+(freeze_schema_models.shape_of) differs from its merge base, and tells its
+author to merge the freeze PR first. The freeze PR itself is exempt, so that
+it can merge.
 
 It reports through a commit status rather than its own exit code, so that a
 freeze PR opening or closing can re-evaluate pull requests whose CI already
@@ -137,7 +138,7 @@ def verdict(root, pr, freezes, repo, base_commit, head_commit):
         return "success", f"Stored model shape is unchanged ({waiting} is open)", url
     more = f" (+{len(differences) - 1} more)" if len(differences) > 1 else ""
     return ("failure",
-            f"Schema freeze {waiting} is open; change the model shape there. {differences[0]}{more}", url)
+            f"Merge schema freeze {waiting} first: this changes the stored model shape. {differences[0]}{more}", url)
 
 
 def fetch(root, base, numbers):

@@ -140,7 +140,7 @@ class VerdictTests(Repository):
             with self.subTest(name):
                 state, description, url = self.judge(files)
                 self.assertEqual(state, "failure")
-                self.assertRegex(description, "Schema freeze #9 is open; change the model shape there")
+                self.assertRegex(description, "Merge schema freeze #9 first: this changes the stored model shape")
                 self.assertRegex(description, expected)
                 self.assertEqual(url, FREEZE["html_url"])
                 self.commit({MODEL_PATH: MODEL, VALUES_PATH: VALUES, gen.CONTAINER_FILE: CONTAINER})
