@@ -564,6 +564,7 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::edit_carried_schemas;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use assert_matches::assert_matches;
@@ -586,10 +587,14 @@ mod tests {
 
         #[test]
         fn should_return_invalid_result_when_transform_into_action_failed() {
-            let platform_version = PlatformVersion::latest();
+            // Pinned to protocol version 15, the last one whose transitions carry schemas: the
+            // schema made invalid here is `null`, which no typed definition holds, so from
+            // protocol version 16 no transition can carry it.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let identity_contract_nonce = IdentityNonce::default();
 
             let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -603,8 +608,11 @@ mod tests {
             let identity_id = data_contract.owner_id();
             let data_contract_id = data_contract.id();
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             // Make the contract invalid
@@ -693,31 +701,35 @@ mod tests {
             let identity_id = data_contract.owner_id();
             let data_contract_id = data_contract.id();
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
-            let DataContractInSerializationFormat::V1(ref mut contract) =
-                data_contract_for_serialization
-            else {
-                panic!("expected serialization version 1")
-            };
-
-            contract.document_schemas.insert(
-                "note".to_string(),
-                platform_value!({
-                    "type": "object",
-                    "properties": {
-                        "message": {
-                            "type": "string",
-                            "position": 0_u32,
-                            "maxLength": 60_u32,
-                            "requiredSince": 99_u32,
-                        },
-                    },
-                    "required": ["message"],
-                    "additionalProperties": false
-                }),
+            // Schemas, or the typed definitions a transition carries from protocol version 16
+            edit_carried_schemas(
+                &mut data_contract_for_serialization,
+                |schemas, _| {
+                    schemas.insert(
+                        "note".to_string(),
+                        platform_value!({
+                            "type": "object",
+                            "properties": {
+                                "message": {
+                                    "type": "string",
+                                    "position": 0_u32,
+                                    "maxLength": 60_u32,
+                                    "requiredSince": 99_u32,
+                                },
+                            },
+                            "required": ["message"],
+                            "additionalProperties": false
+                        }),
+                    );
+                },
+                platform_version,
             );
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -789,8 +801,11 @@ mod tests {
             let identity_id = data_contract.owner_id();
             let data_contract_id = data_contract.id();
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -874,8 +889,11 @@ mod tests {
             let identity_id = data_contract.owner_id();
             let data_contract_id = data_contract.id();
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -960,8 +978,11 @@ mod tests {
 
             data_contract.set_version(2);
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -1289,8 +1310,11 @@ mod tests {
                 );
             }
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -1427,8 +1451,11 @@ mod tests {
 
             data_contract.add_token(0, token_cfg);
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -1560,8 +1587,11 @@ mod tests {
 
             data_contract.add_token(0, token_cfg);
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -1683,8 +1713,11 @@ mod tests {
 
             data_contract.add_token(0, token_cfg);
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -1903,8 +1936,11 @@ mod tests {
 
             let data_contract_id = data_contract.id();
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
@@ -1955,7 +1991,10 @@ mod tests {
 
         #[test]
         fn should_return_invalid_result_when_new_data_contract_is_not_valid() {
-            let platform_version = PlatformVersion::latest();
+            // Pinned to protocol version 15, the last one whose transitions carry schemas: the
+            // schema made invalid here is `null`, which no typed definition holds, so from
+            // protocol version 16 no transition can carry it.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let identity_contract_nonce = IdentityNonce::default();
 
             let data_contract = get_data_contract_fixture(
@@ -1968,8 +2007,11 @@ mod tests {
             let identity_id = data_contract.owner_id();
             let data_contract_id = data_contract.id();
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             // Make the contract invalid
@@ -2038,8 +2080,11 @@ mod tests {
 
             let data_contract_id = data_contract.id();
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractUpdateTransition = DataContractUpdateTransitionV0 {
