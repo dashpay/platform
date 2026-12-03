@@ -678,9 +678,11 @@ pub enum PlatformWalletFFIResultCode {
     ///
     /// Also an unbound identity top-up lock resumed (or assigned) to a
     /// different identity than the one its row recorded
-    /// (`PlatformWalletError::AssetLockIdentityRecipientMismatch`): this call
-    /// submitted nothing new, but the lock is held (`LockHeld`); resume it to
-    /// the recorded identity, which the row exposes.
+    /// (`PlatformWalletError::AssetLockIdentityRecipientMismatch`). This call
+    /// submitted nothing new. Use `held_asset_lock` only when `payment_delivery`
+    /// is `LockHeld`, and resume it to the recorded identity, which the row
+    /// exposes; a lock recovered from the chain can return `MaybeSent` with no
+    /// held outpoint and needs reconciliation instead.
     ErrorAssetLockRecipientMismatch = 61,
 
     /// Maps `PlatformWalletError::InvitationKeysAlreadyRegistered`. A key of
