@@ -767,7 +767,8 @@ fn shorthand_contract() -> (JsonValue, JsonValue) {
 }
 
 /// An update at protocol version 16 carrying definitions is judged as the same update carrying
-/// the schemas, for a contract registered from schemas with shorthands at 15 and at 16.
+/// the schemas, for a contract registered from schemas with shorthands at 15 and at 16, and for
+/// one registered from definitions at 16, which holds the schemas its definitions write back to.
 #[test]
 fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
     let latest = PlatformVersion::latest();
@@ -793,13 +794,21 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
         .remove("digest");
     let mut changed_def = defs.clone();
     changed_def["tag"]["maxLength"] = json!(15);
-    for registered_at in [fifteen, latest] {
+    for (registered_at, carried_as_definitions) in
+        [(fifteen, false), (latest, false), (latest, true)]
+    {
         let old = registered(&schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
             panic!(
                 "expected the contract to register at {}: {error}",
                 registered_at.protocol_version
             )
         });
+        let old = if carried_as_definitions {
+            through_definitions(&old)
+                .unwrap_or_else(|error| panic!("expected it through definitions: {error}"))
+        } else {
+            old
+        };
         for (label, new_schemas, new_defs, accepted) in [
             ("unchanged", &schemas, &defs, true),
             ("a property added", &added_property, &defs, true),
@@ -810,7 +819,15 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
             ("a property removed", &removed, &defs, false),
             ("a definition changed", &schemas, &changed_def, false),
         ] {
-            let label = format!("{label}, registered at {}", registered_at.protocol_version);
+            let label = format!(
+                "{label}, registered at {} from {}",
+                registered_at.protocol_version,
+                if carried_as_definitions {
+                    "definitions"
+                } else {
+                    "schemas"
+                }
+            );
             let from_schemas = registered(new_schemas, new_defs, 2, latest)
                 .unwrap_or_else(|error| panic!("{label}: expected the new contract: {error}"));
             let from_definitions = through_definitions(&from_schemas).unwrap_or_else(|error| {

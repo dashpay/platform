@@ -39,6 +39,18 @@ impl DocumentType {
             ));
         }
 
+        // A build without the rules of registration applies none of them: it refuses to
+        // register a contract, as `try_from_definition` refuses each of its document types,
+        // so that a contract of tokens alone, which builds none, is refused too
+        #[cfg(not(feature = "validation"))]
+        if full_validation {
+            return Err(ProtocolError::NotSupported(
+                "a contract is built from typed definitions under the rules of registration \
+                 only with the `validation` feature"
+                    .to_string(),
+            ));
+        }
+
         // Before any definition is built, so that nothing compiles a pattern this refuses
         #[cfg(feature = "validation")]
         if full_validation {
