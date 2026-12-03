@@ -168,6 +168,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let mut manager = self.wallet_manager.write().await;
             let lock = manager
                 .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
                 .and_then(|info| info.tracked_asset_locks.get_mut(&out_point))
                 .filter(|lock| lock.operation_id == Some(operation_id))
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
@@ -410,6 +411,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut manager = self.wallet_manager.write().await;
         let info = manager
             .get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
         // A live advance wins over the loaded snapshot. In particular, never
         // replace a newer proof or consumption state.

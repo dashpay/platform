@@ -2895,6 +2895,102 @@ mod chain_lock_wait_tests {
         }
     }
 
+    /// A resume of a `Built` or `Broadcast` lock re-sends it and waits for its
+    /// proof. A wallet or row removed during that wait is the unknown outcome
+    /// (`TransactionBroadcastUnconfirmed`), never the raw lookup error a
+    /// caller could read as "nothing was sent, fund another lock". A wallet
+    /// re-created under the same id (a new generation still holding the row)
+    /// leaves the lock held for the replacement to resume; either way the
+    /// payment is not `NotSent`.
+    #[tokio::test(start_paused = true)]
+    async fn should_report_a_resume_whose_wallet_or_row_is_removed_during_its_wait_as_unknown() {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            for lost in ["row", "wallet", "generation"] {
+                let ctx = ok_ctx(TransactionContext::Mempool, status.clone(), None, None).await;
+                let manager = Arc::clone(&ctx.manager);
+                let out_point = ctx.out_point;
+                let resuming =
+                    tokio::spawn(async move { manager.resume_asset_lock(&out_point, None).await });
+                // The re-send went out and the bounded wait is running.
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                assert!(!resuming.is_finished(), "{status:?}");
+                {
+                    let mut wm = ctx.wallet_manager.write().await;
+                    if lost == "wallet" {
+                        wm.remove_wallet(&ctx.wallet_id).expect("wallet removed");
+                    } else {
+                        let info = wm.get_wallet_info_mut(&ctx.wallet_id).expect("wallet");
+                        if lost == "row" {
+                            info.tracked_asset_locks
+                                .remove(&ctx.out_point)
+                                .expect("tracked");
+                        } else {
+                            info.generation = Arc::new(WalletGeneration::new());
+                        }
+                    }
+                }
+                let error = tokio::time::timeout(Duration::from_secs(120), resuming)
+                    .await
+                    .unwrap_or_else(|_| panic!("{status:?}, lost={lost}: hangs"))
+                    .expect("join")
+                    .expect_err("no proof can come");
+                let label = format!("{status:?}, lost={lost}: {error:?}");
+                assert_ne!(
+                    error.payment_delivery(),
+                    crate::PaymentDelivery::NotSent,
+                    "{label}"
+                );
+                if lost != "generation" {
+                    assert!(
+                        matches!(
+                            error.dispatched_source(),
+                            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+                        ),
+                        "{label}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A proof found for a row this manager no longer owns (its wallet was
+    /// re-created under the same id while the lookup ran) is not written to
+    /// the replacement's row: the status advance refuses another generation.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_advance_the_row_of_a_replacement_wallet_generation() {
+        let ctx = ok_ctx(
+            TransactionContext::Mempool,
+            AssetLockStatus::Built,
+            None,
+            None,
+        )
+        .await;
+        ctx.wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&ctx.wallet_id)
+            .expect("wallet")
+            .generation = Arc::new(WalletGeneration::new());
+        for advance in [
+            ctx.manager
+                .advance_asset_lock_status(&ctx.out_point, AssetLockStatus::InstantSendLocked, None)
+                .await
+                .map(|_| ()),
+            ctx.manager
+                .consume_asset_lock(&ctx.out_point)
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(advance, Err(PlatformWalletError::WalletNotFound(_))),
+                "{advance:?}"
+            );
+        }
+        let untracked = ctx.manager.untrack_asset_lock(&ctx.out_point).await;
+        assert!(untracked.removed.is_empty());
+        assert_eq!(ok_tracked_row(&ctx).await.status, AssetLockStatus::Built);
+    }
+
     /// The record shape a promotion wait can never satisfy: without a
     /// locator it still times out, as before.
     #[tokio::test(start_paused = true)]

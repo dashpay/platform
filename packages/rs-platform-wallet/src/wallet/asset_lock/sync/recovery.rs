@@ -59,7 +59,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // bounded to a single hashmap fetch.
         let in_memory_record = {
             let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let Some(info) = wm
+                .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -101,7 +104,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // writer wins.
         let cs = {
             let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let Some(info) = wm
+                .get_wallet_info_mut(&self.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -991,6 +997,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let result = self
             .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
             .await;
+        // The status of the row this resume approved, if it got that far.
+        let approved_status = approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|row| row.status.clone());
         if transport_missed.load(Ordering::Relaxed) {
             let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let (Some(approved), Some(current)) =
@@ -1005,7 +1017,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // on, whichever step failed: name it, keeping the step's diagnostic.
         match result {
             Ok(resumed) => Ok(resumed),
-            Err(error) => Err(self.resume_error(error, out_point).await),
+            Err(error) => {
+                // The approved row's lock may be on the network: built and
+                // possibly sent, by this resume or an earlier attempt, or
+                // already proven. Its wallet or row gone before the resume
+                // ended (a proof wait that saw the removal, say) is then the
+                // unknown outcome, never a refusal a caller could read as
+                // "fund another" (see `after_acceptance`). A refusal before
+                // the row was approved keeps its own error.
+                let error = match approved_status {
+                    Some(
+                        AssetLockStatus::Built
+                        | AssetLockStatus::Broadcast
+                        | AssetLockStatus::InstantSendLocked
+                        | AssetLockStatus::ChainLocked,
+                    ) => {
+                        self.after_acceptance(out_point, "its resume ended", error)
+                            .await
+                    }
+                    Some(
+                        AssetLockStatus::RecoveredFromChain
+                        | AssetLockStatus::Consumed
+                        | AssetLockStatus::DrainCompleted,
+                    )
+                    | None => error,
+                };
+                Err(self.resume_error(error, out_point).await)
+            }
         }
     }
 
@@ -5886,10 +5924,12 @@ mod tests {
         );
     }
 
-    /// Removing a wallet while an offline resume is suspended invalidates
-    /// every claim about its tracked row. The post-rejection refresh must
-    /// preserve that lookup error instead of reporting an unknown broadcast
-    /// outcome whose contract says the row and reservation still exist.
+    /// Removing a wallet while an offline resume of a `Broadcast` lock is
+    /// suspended leaves nothing to resume, but an earlier attempt may have
+    /// sent the lock: the removal is the unknown outcome
+    /// (`TransactionBroadcastUnconfirmed`), never a lookup error a caller
+    /// could read as "fund another". It must not restore the default proof
+    /// wait either.
     #[tokio::test(start_paused = true)]
     async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
         let (wallet_manager, wallet_id, generation, signer) =
@@ -5978,8 +6018,11 @@ mod tests {
             "the wallet-removal interleaving must run"
         );
         assert!(
-            matches!(error, PlatformWalletError::WalletNotFound(_)),
-            "a removed wallet must report WalletNotFound, got {error:?}"
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+            ),
+            "a removed wallet must report the unknown outcome, got {error:?}"
         );
         assert_eq!(
             elapsed, BROADCAST_TRANSPORT_READY_WAIT,
