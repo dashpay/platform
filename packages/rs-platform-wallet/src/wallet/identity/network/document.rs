@@ -473,7 +473,7 @@ impl IdentityWallet {
     /// level, enabled, unexpired and inside its contract bounds. Signing with a
     /// non-AUTHENTICATION key, e.g. a TRANSFER/CRITICAL key, is rejected
     /// by consensus with "requires AUTHENTICATION". `signer` must be able
-    /// to sign with it.
+    /// to sign with it. Every refusal precedes the build, so it is `NotSent`.
     async fn resolve_authentication_signing_key(
         &self,
         owner_identity_id: &Identifier,
@@ -489,6 +489,7 @@ impl IdentityWallet {
                     "Document type {document_type_name:?} not found on contract {}: {e}",
                     data_contract.id()
                 ))
+                .before_dispatch()
             })?
             .security_level_requirement();
         let wm = self.wallet_manager.read().await;
@@ -496,6 +497,7 @@ impl IdentityWallet {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )
+            .before_dispatch()
         })?;
         let manager = &info.identity_manager;
         let identity = manager
@@ -509,6 +511,7 @@ impl IdentityWallet {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Signing key {signing_key_id} not found on identity {owner_identity_id}"
                 ))
+                .before_dispatch()
             })?
             .clone();
         check_document_signing_key(
@@ -1851,6 +1854,43 @@ mod tests {
         assert!(
             matches!(error.dispatched_source(), PlatformWalletError::Sdk(source)
                 if source.consensus_error() == Some(&expected)),
+            "{error:?}"
+        );
+    }
+
+    /// An explicit key id the identity does not hold is refused before anything is built:
+    /// `NotSent`, keeping the lookup error.
+    #[tokio::test]
+    async fn should_refuse_an_explicit_document_key_missing_from_the_identity_as_not_sent() {
+        use super::super::signing_key::tests::{identity, wallet_with_identity};
+        use crate::PaymentDelivery;
+        use dpp::identity::KeyType;
+
+        let wallet = wallet_with_identity(identity(
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+        ))
+        .await;
+        let error = wallet
+            .identity()
+            .resolve_authentication_signing_key(
+                &owner(),
+                99,
+                &super::super::dashpay_contract().unwrap(),
+                "contactRequest",
+                &KeyFilter(|_: &IdentityPublicKey| panic!("must not query the signer")),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains("Signing key 99 not found")),
             "{error:?}"
         );
     }
