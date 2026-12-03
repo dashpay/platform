@@ -17,10 +17,14 @@ use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::schema::validate_definition_max_depth;
+use crate::data_contract::document_type::schema::{
+    validate_definition_max_depth, validate_max_depth,
+};
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
@@ -536,10 +540,10 @@ impl DataContractInSerializationFormat {
     /// version 3 they are the schemas and `$defs` its definitions write back to
     /// ([`DocumentTypeDefinition::to_schema`], [`SchemaDefinitions::to_schema_defs`]).
     ///
-    /// This exists only for that check, which `check_tx` runs before it parses a contract. A
-    /// contract in format version 3 is walked from its definitions
-    /// ([`Self::first_definition_depth_error`]), as a block walks it, which calls this only for
-    /// its refusal of a definition that does not write back.
+    /// The check itself is [`Self::first_schema_depth_error_for_mempool`], which reads a
+    /// contract of schemas directly and walks a contract in format version 3 from its
+    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it. That walk calls
+    /// this only for its refusal of a definition that does not write back.
     ///
     /// A definition that does not write back, because its schema would nest deeper than a
     /// schema registers, is refused with the error a block refuses it with: a consensus error
@@ -658,6 +662,59 @@ impl DataContractInSerializationFormat {
             self.definitions_schema_for_depth_check(platform_version)?;
             let result = validate_definition_max_depth(None, definitions, platform_version)?;
             return Ok(result.errors.into_iter().next());
+        }
+        Ok(None)
+    }
+
+    /// The first error of the schema depth, `$ref` cycle and reference check a mempool runs on
+    /// the contract before it parses it, `None` where the check accepts it: whatever format the
+    /// contract is in, the check a block runs on it under the rules of registration, so this
+    /// refuses nothing a block accepts.
+    ///
+    /// A contract of schemas (format versions 0 to 2) is checked as a block checks it: each
+    /// document schema, in name order, with its property type shorthands written in the long
+    /// form they stand for (`DocumentType::expand_property_type_shorthands`, protocol version
+    /// 14) and the base schema and the contract's `$defs` added. The check resolves every
+    /// `$ref`, so a reference to a keyword only the long form writes resolves here as there.
+    /// Without the rules of registration the rewrite refuses nothing: a shorthand a block
+    /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
+    /// from them ([`Self::first_definition_depth_error`]).
+    #[cfg(feature = "validation")]
+    pub fn first_schema_depth_error_for_mempool(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, ProtocolError> {
+        if self.document_definitions().is_some() {
+            return self.first_definition_depth_error(platform_version);
+        }
+        let carried_schema_defs = self.schema_defs();
+        let expanded_schema_defs = carried_schema_defs
+            .map(|defs| {
+                DocumentType::expand_schema_defs_property_type_shorthands(
+                    defs,
+                    false,
+                    platform_version,
+                )
+            })
+            .transpose()?
+            .flatten();
+        let schema_defs = match expanded_schema_defs {
+            Some(defs) => Some(Value::from(defs)),
+            None => carried_schema_defs.map(|defs| Value::from(defs.clone())),
+        };
+        for schema in self.document_schemas().values() {
+            let schema =
+                DocumentType::expand_property_type_shorthands(schema, false, platform_version)?
+                    .unwrap_or_else(|| schema.clone());
+            let root_schema = DocumentType::enrich_with_base_schema(
+                schema,
+                schema_defs.clone(),
+                platform_version,
+            )?;
+            let result = validate_max_depth(&root_schema, platform_version)?;
+            if let Some(error) = result.errors.into_iter().next() {
+                return Ok(Some(error));
+            }
         }
         Ok(None)
     }

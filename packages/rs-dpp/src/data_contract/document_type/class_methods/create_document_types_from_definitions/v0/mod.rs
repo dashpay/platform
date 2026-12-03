@@ -130,12 +130,16 @@ impl DocumentType {
             contract_document_types.insert(name.clone(), document_type);
         }
 
-        // A contract of tokens alone builds no document type, and its `$defs` are refused here
-        // when they do not write back, as a document type's are. Nothing reads what they write
-        definitions
-            .map(|definitions| definitions.to_schema_defs(platform_version))
-            .transpose()
-            .map_err(refusal_of_the_contract)?;
+        // Definitions that do not write back are refused, as a document type's are. Each
+        // document type built above refused them at its start, and the rules of registration
+        // refused those of a contract of tokens alone before the loop. That leaves a contract of
+        // tokens alone built without those rules, refused here. Nothing reads what they write
+        if document_definitions.is_empty() && !full_validation {
+            definitions
+                .map(|definitions| definitions.to_schema_defs(platform_version))
+                .transpose()
+                .map_err(refusal_of_the_contract)?;
+        }
 
         // The checks across document types read each type's definition and the contract's
         // definitions, and are handed no `$defs`

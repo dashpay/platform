@@ -272,6 +272,21 @@ macro_rules! shapes {
                     )+
                 }
             }
+
+            fn child(
+                &self,
+                segment: &str,
+            ) -> Option<(
+                usize,
+                $crate::data_contract::document_type::definition::v0::written::Written<'_>,
+            )> {
+                match self {
+                    $(
+                        $name::$variant(held) =>
+                            $crate::data_contract::document_type::definition::v0::written::WrittenShape::child(held, segment),
+                    )+
+                }
+            }
         }
 
         #[cfg(test)]

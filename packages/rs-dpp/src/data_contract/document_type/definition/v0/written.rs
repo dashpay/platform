@@ -12,6 +12,12 @@
 //! them say it for every type they declare; the rest say it below, beside how they are written.
 //! A test holds the shape given here to the schema written back, value for value, over every
 //! contract of the corpus and every generated document type.
+//!
+//! A `$ref` is followed one pointer segment at a time ([`WrittenShape::child`]). A list and a map
+//! of names, which an author may make as long as a transition allows, answer for one element or
+//! one name without writing the others, so following a pointer costs what the pointer is long,
+//! not what the values on its way hold. The same test holds each answer to the value found by
+//! writing them all.
 
 use super::nested::Nested;
 use super::property::Literal;
@@ -21,6 +27,7 @@ use super::support::{
     Always, Bytes32, Constant, Finite, Integer, NameOrConstant, Negative, Never, Number,
     ObjectType, OneOrMany, OrderedMap, Single, SortedMap, Whole,
 };
+use crate::data_contract::document_type::schema::{array_index, unescape};
 
 /// A value of the schema a definition writes back to, as the definition gives it.
 pub(crate) enum Written<'a> {
@@ -44,12 +51,39 @@ impl<'a> Written<'a> {
         }
         written
     }
+
+    /// The value the JSON pointer segment `segment` reaches in this one, and its place among
+    /// the entries of this map or the elements of this list; `None` where it reaches none, as
+    /// in a value holding no other. `~1` is `/` and `~0` is `~` in the name of an entry, an
+    /// index has no sign and no leading zero, and a name written twice reaches its last entry.
+    pub(crate) fn child(self, segment: &str) -> Option<(usize, Written<'a>)> {
+        match self {
+            Written::Of(field) => field.child(segment),
+            Written::Map(entries) => {
+                let key = unescape(segment);
+                let index = entries.iter().rposition(|(entry, _)| **entry == *key)?;
+                Some((index, entries.into_iter().nth(index)?.1))
+            }
+            Written::Array(elements) => {
+                let index = array_index(segment)?;
+                Some((index, elements.into_iter().nth(index)?))
+            }
+            Written::Scalar(_) => None,
+        }
+    }
 }
 
 /// A value of the grammar, as it is written in the schema a definition writes back to.
 pub(crate) trait WrittenShape {
     /// How the value is written.
     fn written(&self) -> Written<'_>;
+
+    /// What [`Written::child`] finds in the value as it is written. A type that may hold many
+    /// values gives the one asked for without writing the others, and a type written as the
+    /// value it holds asks that value.
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        self.written().child(segment)
+    }
 }
 
 /// The value written as a `serde` sequence of `fields`: a list.
@@ -93,11 +127,19 @@ impl<T: WrittenShape> WrittenShape for Box<T> {
     fn written(&self) -> Written<'_> {
         (**self).written()
     }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        (**self).child(segment)
+    }
 }
 
 impl<T: WrittenShape> WrittenShape for Nested<T> {
     fn written(&self) -> Written<'_> {
         self.0.written()
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        self.0.child(segment)
     }
 }
 
@@ -108,6 +150,12 @@ impl<T: WrittenShape> WrittenShape for Vec<T> {
                 .map(|value| Written::Of(value as &dyn WrittenShape))
                 .collect(),
         )
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        let index = array_index(segment)?;
+        let value = self.get(index)?;
+        Some((index, Written::Of(value as &dyn WrittenShape)))
     }
 }
 
@@ -123,6 +171,19 @@ impl<A: WrittenShape, B: WrittenShape> WrittenShape for (A, B) {
     }
 }
 
+/// The entry of `entries`, a map of names none of which is written twice, the pointer segment
+/// `segment` names, and its place among them.
+fn named_child<'a, T: WrittenShape + 'a>(
+    entries: impl Iterator<Item = (&'a str, &'a T)>,
+    segment: &str,
+) -> Option<(usize, Written<'a>)> {
+    let key = unescape(segment);
+    entries
+        .enumerate()
+        .find(|(_, (name, _))| *name == &*key)
+        .map(|(index, (_, value))| (index, Written::Of(value as &dyn WrittenShape)))
+}
+
 impl<T: WrittenShape> WrittenShape for OrderedMap<T> {
     fn written(&self) -> Written<'_> {
         Written::Map(
@@ -130,6 +191,10 @@ impl<T: WrittenShape> WrittenShape for OrderedMap<T> {
                 .map(|(name, value)| (name, Written::Of(value as &dyn WrittenShape)))
                 .collect(),
         )
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        named_child(self.iter(), segment)
     }
 }
 
@@ -140,6 +205,10 @@ impl<T: WrittenShape> WrittenShape for SortedMap<T> {
                 .map(|(name, value)| (name, Written::Of(value as &dyn WrittenShape)))
                 .collect(),
         )
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        named_child(self.iter(), segment)
     }
 }
 
@@ -152,6 +221,12 @@ impl WrittenShape for Bytes32 {
                 .collect(),
         )
     }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        let index = array_index(segment)?;
+        let byte = self.0.get(index)?;
+        Some((index, Written::Of(byte as &dyn WrittenShape)))
+    }
 }
 
 impl<T: WrittenShape> WrittenShape for OneOrMany<T> {
@@ -159,6 +234,13 @@ impl<T: WrittenShape> WrittenShape for OneOrMany<T> {
         match self {
             OneOrMany::One(value) => value.written(),
             OneOrMany::Many(values) => values.written(),
+        }
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        match self {
+            OneOrMany::One(value) => value.child(segment),
+            OneOrMany::Many(values) => values.child(segment),
         }
     }
 }
@@ -186,6 +268,13 @@ impl<T: WrittenShape> WrittenShape for NameOrConstant<T> {
         match self {
             NameOrConstant::Name(name) => name.written(),
             NameOrConstant::Constant(constant) => constant.written(),
+        }
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        match self {
+            NameOrConstant::Name(name) => name.child(segment),
+            NameOrConstant::Constant(constant) => constant.child(segment),
         }
     }
 }
@@ -342,6 +431,15 @@ impl WrittenShape for AggregateBinding {
             AggregateBinding::Constant(constant) => constant.written(),
         }
     }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        match self {
+            AggregateBinding::Integer(integer) => integer.child(segment),
+            AggregateBinding::Property(property) => property.child(segment),
+            AggregateBinding::Elements(elements) => elements.child(segment),
+            AggregateBinding::Constant(constant) => constant.child(segment),
+        }
+    }
 }
 
 impl WrittenShape for Literal {
@@ -355,6 +453,14 @@ impl WrittenShape for Literal {
             Literal::Text(text) => text.written(),
             Literal::List(members) => members.written(),
             Literal::Map(entries) => entries.written(),
+        }
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        match self {
+            Literal::List(members) => members.child(segment),
+            Literal::Map(entries) => entries.child(segment),
+            _ => None,
         }
     }
 }

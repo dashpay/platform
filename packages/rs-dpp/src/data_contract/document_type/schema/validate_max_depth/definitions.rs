@@ -20,7 +20,7 @@ use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::v0::written::{Written, WrittenShape};
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property_names;
-use crate::data_contract::document_type::schema::{array_index, json_pointer_of, unescape};
+use crate::data_contract::document_type::schema::{array_index, json_pointer_of};
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::serialized_version::property_names as contract_property_names;
@@ -68,7 +68,7 @@ pub(crate) struct Enriched<'a> {
     definition: Option<&'a DocumentTypeDefinitionV0>,
     definitions: Option<&'a SortedMap<Property>>,
     /// The definition's `required` without what the base schema drops from it.
-    required: Vec<&'a str>,
+    required: Required<'a>,
     /// The `$schema` the base schema adds.
     schema_uri: &'static str,
 }
@@ -92,7 +92,7 @@ impl<'a> Enriched<'a> {
         Ok(Enriched {
             definition,
             definitions,
-            required,
+            required: Required(required),
             schema_uri: DocumentType::base_schema_uri(platform_version)?,
         })
     }
@@ -107,12 +107,7 @@ impl WrittenShape for Enriched<'_> {
         };
         for (key, value) in entries.iter_mut() {
             if *key == property_names::REQUIRED {
-                *value = Written::Array(
-                    self.required
-                        .iter()
-                        .map(|field| Written::Scalar(Some(field)))
-                        .collect(),
-                );
+                *value = Written::Of(&self.required);
             }
         }
         entries.push(("$schema", Written::Scalar(Some(self.schema_uri))));
@@ -123,6 +118,27 @@ impl WrittenShape for Enriched<'_> {
             ));
         }
         Written::Map(entries)
+    }
+}
+
+/// The `required` of a document type as the base schema leaves it: a list of names, which may be
+/// long, so it is written only where the walk enters it, and gives one name to a pointer.
+struct Required<'a>(Vec<&'a str>);
+
+impl WrittenShape for Required<'_> {
+    fn written(&self) -> Written<'_> {
+        Written::Array(
+            self.0
+                .iter()
+                .map(|field| Written::Scalar(Some(field)))
+                .collect(),
+        )
+    }
+
+    fn child(&self, segment: &str) -> Option<(usize, Written<'_>)> {
+        let index = array_index(segment)?;
+        let field = self.0.get(index)?;
+        Some((index, Written::Scalar(Some(field))))
     }
 }
 
@@ -231,7 +247,8 @@ fn resolve_json_pointer<'a>(
 /// [`follow_json_pointer`](crate::data_contract::document_type::schema::follow_json_pointer)
 /// over the shape `root` is written in: `~1` is `/` and `~0` is `~` in a segment, an array index
 /// has no sign and no leading zero, and a segment naming a repeated map key reaches its last
-/// entry.
+/// entry. Each segment asks the value it stands in for one child ([`Written::child`]), so a list
+/// or a map of names on the way is not written to be searched.
 fn follow_written_pointer<'a>(
     root: &'a dyn WrittenShape,
     pointer: &str,
@@ -244,18 +261,7 @@ fn follow_written_pointer<'a>(
     let mut target = Written::Of(root);
     let mut place = Vec::new();
     for segment in pointer.split('/') {
-        let (index, value) = match target.read() {
-            Written::Map(entries) => {
-                let key = unescape(segment);
-                let index = entries.iter().rposition(|(entry, _)| **entry == *key)?;
-                (index, entries.into_iter().nth(index)?.1)
-            }
-            Written::Array(elements) => {
-                let index = array_index(segment)?;
-                (index, elements.into_iter().nth(index)?)
-            }
-            _ => return None,
-        };
+        let (index, value) = target.child(segment)?;
         place.push(index);
         target = value;
     }
@@ -266,6 +272,10 @@ fn follow_written_pointer<'a>(
 /// `definitions` first differ, value for value: `None` where they are the same, the keys of a
 /// map in order, the length of a list and a text included. For the tests that hold the shape to
 /// the schema written back.
+///
+/// It also holds, for every value of the shape a typed field gives, the child a pointer segment
+/// finds in it ([`WrittenShape::child`]) to the entry or element found by writing them all: the
+/// same place and the same value for each, and none for a name or an index it does not hold.
 #[cfg(test)]
 pub(crate) fn written_difference(
     definition: Option<&DocumentTypeDefinitionV0>,
@@ -287,6 +297,10 @@ fn shape_difference(
     at: &str,
 ) -> Option<String> {
     use platform_value::Value;
+    let field = match &written {
+        Written::Of(field) => Some(*field),
+        _ => None,
+    };
     match (written.read(), value) {
         (Written::Map(entries), Value::Map(map)) => {
             if entries.len() != map.len() {
@@ -295,6 +309,18 @@ fn shape_difference(
                     entries.len(),
                     map.len()
                 ));
+            }
+            if let Some(difference) = field.and_then(|field| {
+                child_difference(
+                    field,
+                    entries
+                        .iter()
+                        .map(|(key, entry)| (key.replace('~', "~0").replace('/', "~1"), entry)),
+                    "\u{0}no such name",
+                    at,
+                )
+            }) {
+                return Some(difference);
             }
             entries
                 .into_iter()
@@ -314,6 +340,19 @@ fn shape_difference(
                     values.len()
                 ));
             }
+            if let Some(difference) = field.and_then(|field| {
+                child_difference(
+                    field,
+                    elements
+                        .iter()
+                        .enumerate()
+                        .map(|(index, element)| (index.to_string(), element)),
+                    &elements.len().to_string(),
+                    at,
+                )
+            }) {
+                return Some(difference);
+            }
             elements
                 .into_iter()
                 .zip(values)
@@ -328,5 +367,59 @@ fn shape_difference(
         (_, value) => Some(format!(
             "{at}: another kind of value given, {value:?} written"
         )),
+    }
+}
+
+/// Where the child `field` gives for a pointer segment differs from the entry or element
+/// `children` holds under it, each at its place, or where `field` gives a child for `absent`,
+/// a segment it holds nothing under.
+#[cfg(test)]
+fn child_difference<'a, 'w: 'a>(
+    field: &dyn WrittenShape,
+    children: impl Iterator<Item = (String, &'a Written<'w>)>,
+    absent: &str,
+    at: &str,
+) -> Option<String> {
+    for (place, (segment, expected)) in children.enumerate() {
+        match field.child(&segment) {
+            Some((found_place, found)) if found_place == place && same_value(&found, expected) => {}
+            Some((found_place, _)) => {
+                return Some(format!(
+                    "{at}/{segment}: a pointer finds another value, or the value at place \
+                     {found_place} where it stands at {place}"
+                ));
+            }
+            None => return Some(format!("{at}/{segment}: a pointer finds no value")),
+        }
+    }
+    field
+        .child(absent)
+        .map(|_| format!("{at}/{absent}: a pointer finds a value where there is none"))
+}
+
+/// Whether two values of a shape are the same value: the same typed field, the same text, or a
+/// map or a list built in place of the same values.
+#[cfg(test)]
+fn same_value(one: &Written<'_>, other: &Written<'_>) -> bool {
+    match (one, other) {
+        (Written::Of(one), Written::Of(other)) => std::ptr::addr_eq(*one, *other),
+        (Written::Scalar(one), Written::Scalar(other)) => one == other,
+        (Written::Map(one), Written::Map(other)) => {
+            one.len() == other.len()
+                && one
+                    .iter()
+                    .zip(other)
+                    .all(|((key, one), (other_key, other))| {
+                        key == other_key && same_value(one, other)
+                    })
+        }
+        (Written::Array(one), Written::Array(other)) => {
+            one.len() == other.len()
+                && one
+                    .iter()
+                    .zip(other)
+                    .all(|(one, other)| same_value(one, other))
+        }
+        _ => false,
     }
 }

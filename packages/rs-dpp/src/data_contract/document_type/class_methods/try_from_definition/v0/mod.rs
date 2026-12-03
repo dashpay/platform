@@ -34,13 +34,20 @@
 //!   `deleteConstraints`, `retractedWhen` and the conditions of `immutable`.
 //!
 //! A `$ref` of a definition names one of the contract's definitions, `#/$defs/<name>`, and
-//! nothing else. Every reader of a definition judges a `$ref` by that form first, before anything
-//! is resolved, and refuses any other (`names_no_definition`); registration refuses one before
-//! them (`try_from_schema/typed_schema_check`). A `$ref` of that form is followed by the name of
-//! the contract's definition, and refused where the walk of the schema the definition writes
-//! back to refuses it: a name the contract has no definition of, and a definition reached again
-//! on the way to it. A schema may still point a `$ref` anywhere in its JSON; its definition may
-//! not.
+//! nothing else. Every reader of a property (the walk of the properties and the stages after
+//! it) judges a `$ref` by that form first, before anything is resolved, and refuses any other
+//! (`names_no_definition`). A `$ref` of that form is followed by the name of the contract's
+//! definition, and refused where the walk of the schema the definition writes back to refuses
+//! it: a name the contract has no definition of, and a definition reached again on the way to
+//! it. A schema may still point a `$ref` anywhere in its JSON; its definition may not.
+//!
+//! Under the rules of registration two checks run before those readers, in this order, so the
+//! first refusal of a `$ref` is theirs. The depth, `$ref` cycle and reference walk follows a
+//! `$ref` as a JSON pointer, as the walk of the written-back schema does, so that it refuses
+//! what that walk refuses with the same error: `#` reaches the root there, and a pointer that
+//! reaches nothing or a value entered before is refused as unresolved or as a cycle, whatever
+//! its form. The check of the definition (`try_from_schema/typed_schema_check`) then refuses
+//! every `$ref` that is not `#/$defs/<name>`.
 //!
 //! Nothing in the build reads the schema the definition writes back to, nor the `$defs` the
 //! contract's definitions write back to. The build is handed no schema and no `$defs`

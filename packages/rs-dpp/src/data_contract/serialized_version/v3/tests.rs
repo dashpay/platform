@@ -334,10 +334,13 @@ fn should_build_every_contract_from_its_definitions_as_from_its_schemas() {
     );
 }
 
-/// Every contract built from its definitions is built alike whatever each document type's build
-/// and the checks across them are handed for the schema and `$defs` the definitions write back
-/// to (`written_back_decoy`): the same contract, or the same refusal,
-/// and the same operations, under the rules of registration and as Drive holds it.
+/// Every contract built from its definitions is built alike, with the same contract or the same
+/// refusal and the same operations, when decoys (`written_back_decoy`) stand in for the schema
+/// and `$defs` each document type's build is handed and for the `$defs` the checks across the
+/// types are handed. Those checks still see the written-back schema each built document type
+/// keeps, so this does not show that they leave it unread: the cases of
+/// `definition_reader_tests` hold each of their readers to the definitions. Under the rules of
+/// registration and as Drive holds a contract.
 #[test]
 fn should_build_every_contract_from_its_definitions_alike_whatever_its_core_parses_are_handed() {
     let decoys: Vec<written_back_decoy::Decoy> = vec![
