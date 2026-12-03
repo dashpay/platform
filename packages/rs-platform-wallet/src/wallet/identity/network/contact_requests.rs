@@ -1232,7 +1232,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let prepared = self
             .sdk
             .prepare_contact_request(shielded_address.is_some())
-            .await?;
+            .await
+            // Only reads: nothing is signed or sent before the key is chosen.
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
         let identity_public_key = contact_request_signing_key(
             &sender_identity,
             signer,
