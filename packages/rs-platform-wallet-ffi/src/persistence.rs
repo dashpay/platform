@@ -3222,7 +3222,19 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
                 let missing_operation_id = entry.operation_id.is_some()
                     && extensions.load_asset_lock_operation_id.is_none();
-                let needs_recipient = entry.operation_id.is_none()
+                // A CAS may omit the UUID the stored row keeps; that row is
+                // bound by its UUID, not by a recipient.
+                let operation_bound = entry.operation_id.is_some()
+                    || extensions.load_asset_lock_operation_id.is_some_and(|load| {
+                        stored_asset_lock_operation_id(
+                            load,
+                            self.callbacks.context,
+                            &wallet_id,
+                            &entry.out_point,
+                        )
+                        .is_some()
+                    });
+                let needs_recipient = !operation_bound
                     || (entry.shielded_recipient.is_some() && has_recipient_support);
                 let missing_recipient = needs_recipient
                     && (extensions.load_asset_lock_shielded_recipient.is_none()
@@ -3307,12 +3319,13 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
             // Preserve the legacy row stride. UUIDs are an additive sidecar,
-            // written only after their base rows in the same atomic round.
-            let mut sidecar_entries = al_cs.asset_locks.values().filter(|_| !incompatible);
-            for entry in sidecar_entries
-                .clone()
-                .filter(|_| extensions.persist_asset_lock_operations.is_none())
-            {
+            // written only after their base rows in the same atomic round. The
+            // ordered write carries both bindings, under the wallet's decision.
+            let mut sidecar_entries = al_cs
+                .asset_locks
+                .values()
+                .filter(|_| !incompatible && extensions.persist_asset_lock_operations.is_none());
+            for entry in sidecar_entries.clone() {
                 if let Some(operation_id) = entry.operation_id {
                     let Some(cb) = self
                         .tracked_masternodes_callbacks
@@ -6775,6 +6788,29 @@ fn load_asset_lock_operation_revisions(
         lock.operation_revision = revision;
     }
     Ok(())
+}
+
+/// The UUID stored for `out_point`, or `None` when none is stored or the read
+/// fails (the caller then requires the recipient binding instead).
+fn stored_asset_lock_operation_id(
+    callback: LoadAssetLockOperationIdFn,
+    context: *mut c_void,
+    wallet_id: &WalletId,
+    out_point: &dashcore::OutPoint,
+) -> Option<[u8; 16]> {
+    let out_point = outpoint_to_bytes(out_point);
+    let mut found = false;
+    let mut operation_id = [0; 16];
+    let rc = unsafe {
+        callback(
+            context,
+            wallet_id.as_ptr(),
+            out_point.as_ptr(),
+            &mut found,
+            operation_id.as_mut_ptr(),
+        )
+    };
+    (rc == 0 && found).then_some(operation_id)
 }
 
 fn load_asset_lock_operation_ids(

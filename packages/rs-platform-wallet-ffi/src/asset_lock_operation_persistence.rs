@@ -582,4 +582,142 @@ mod tests {
             .unwrap();
         assert!(called);
     }
+
+    fn round_with(entry: AssetLockEntry) -> PlatformWalletChangeSet {
+        PlatformWalletChangeSet {
+            asset_locks: Some(AssetLockChangeSet {
+                asset_locks: [(entry.out_point, entry)].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    unsafe extern "C" fn count_ordered_write(
+        context: *mut c_void,
+        _: *const u8,
+        _: *const AssetLockOperationEntryFFI,
+        _: usize,
+        _: *const [u8; 36],
+        _: usize,
+    ) -> i32 {
+        *context.cast::<usize>() += 1;
+        0
+    }
+
+    unsafe extern "C" fn stored_revision(
+        _: *mut c_void,
+        _: *const u8,
+        _: *const u8,
+        _: *mut u64,
+    ) -> i32 {
+        0
+    }
+
+    unsafe extern "C" fn stored_uuid(
+        _: *mut c_void,
+        _: *const u8,
+        _: *const u8,
+        found: *mut bool,
+        operation_id: *mut u8,
+    ) -> i32 {
+        *found = true;
+        operation_id.copy_from_nonoverlapping([9u8; 16].as_ptr(), 16);
+        0
+    }
+
+    unsafe extern "C" fn nothing_stored(
+        _: *mut c_void,
+        _: *const u8,
+        _: *const u8,
+        found: *mut bool,
+        _: *mut u8,
+    ) -> i32 {
+        *found = false;
+        0
+    }
+
+    /// A conflict CAS may omit the UUID its stored row carries. A UUID-only
+    /// host is judged by that stored UUID on first delivery and redelivery,
+    /// and a row stored without one still needs the recipient slots.
+    #[test]
+    fn should_accept_a_conflict_omitting_the_stored_uuid_on_a_uuid_only_host() {
+        let mut conflict = entry();
+        conflict.operation_id = None;
+        conflict.status = AssetLockStatus::Conflicted;
+        conflict.advance_operation_revision();
+        for (uuid_stored, recipient) in [
+            (true, None),
+            (true, Some([0x71; 43])),
+            (false, Some([0x71; 43])),
+        ] {
+            let mut writes = 0usize;
+            let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: (&mut writes as *mut usize).cast(),
+                    ..Default::default()
+                },
+                PersistenceCapabilities::NONE,
+                PersistenceExtensionCallbacks {
+                    persist_asset_lock_operations: Some(count_ordered_write),
+                    load_asset_lock_operation_revision: Some(stored_revision),
+                    load_asset_lock_operation_id: Some(if uuid_stored {
+                        stored_uuid
+                    } else {
+                        nothing_stored
+                    }),
+                    ..Default::default()
+                },
+            );
+            let conflict = AssetLockEntry {
+                shielded_recipient: recipient,
+                ..conflict.clone()
+            };
+            for _ in 0..2 {
+                assert_eq!(
+                    persister
+                        .store([42; 32], round_with(conflict.clone()))
+                        .is_ok(),
+                    uuid_stored,
+                    "stored UUID {uuid_stored}, recipient {recipient:?}"
+                );
+            }
+            assert_eq!(writes, if uuid_stored { 2 } else { 0 });
+        }
+    }
+
+    /// The ordered write carries the recipient and the host applies or
+    /// ignores it with the row. The recipient sidecar must not write it again.
+    #[test]
+    fn should_not_call_the_recipient_sidecar_after_an_ordered_write() {
+        unsafe extern "C" fn sidecar(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *const u8,
+        ) -> i32 {
+            *context.cast::<usize>() += 100;
+            0
+        }
+        let mut calls = 0usize;
+        let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: (&mut calls as *mut usize).cast(),
+                ..Default::default()
+            },
+            PersistenceCapabilities::NONE,
+            PersistenceExtensionCallbacks {
+                persist_asset_lock_operations: Some(count_ordered_write),
+                load_asset_lock_operation_revision: Some(stored_revision),
+                load_asset_lock_operation_id: Some(nothing_stored),
+                load_asset_lock_shielded_recipient: Some(nothing_stored),
+                persist_asset_lock_shielded_recipient: Some(sidecar),
+                ..Default::default()
+            },
+        );
+        let mut snapshot = entry();
+        snapshot.shielded_recipient = Some([0x71; 43]);
+        persister.store([42; 32], round_with(snapshot)).unwrap();
+        assert_eq!(calls, 1, "one ordered write and no sidecar write");
+    }
 }
