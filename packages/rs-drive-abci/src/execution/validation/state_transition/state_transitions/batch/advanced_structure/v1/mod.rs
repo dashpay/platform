@@ -222,7 +222,7 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         let document_type = contract
                             .document_type_for_name(create.base().document_type_name())
                             .map_err(ProtocolError::from)?;
-                        // Shipped v1 (PV14; PV15 via v2) edited in place, output-identical:
+                        // Shipped v1 (PV14; PV15 and PV16 via v2) edited in place, output-identical:
                         // see `consumption_in_bounds_matches_the_rule_it_replaced`.
                         let allowed = create_consumption_in_bounds(
                             bounds,
@@ -670,6 +670,7 @@ mod tests {
         let mut consuming_types = 0;
         for platform_version in [
             PlatformVersion::get(14).expect("expected protocol version 14"),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
             PlatformVersion::latest(),
         ] {
             for contract in consuming_contracts(platform_version) {

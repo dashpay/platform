@@ -1553,11 +1553,13 @@ mod commit_reveal_lookup_tests {
         (result, fixture.preorder_exists(preorder.id()))
     }
 
-    /// The protocol versions the consume bounds check runs at: the last
-    /// shipped one (14, `advanced_structure` v1) and the latest.
-    fn bounds_check_versions() -> [&'static PlatformVersion; 2] {
+    /// The protocol versions the consume bounds check runs at: 14
+    /// (`advanced_structure` v1), 15, the last shipped one (v2, which runs v1
+    /// first), and the latest.
+    fn bounds_check_versions() -> [&'static PlatformVersion; 3] {
         [
             PlatformVersion::get(14).expect("expected protocol version 14"),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
             PlatformVersion::latest(),
         ]
     }
@@ -1565,7 +1567,7 @@ mod commit_reveal_lookup_tests {
     /// A key bound to the `domain` type signs a domain that reveals and
     /// consumes a `preorder`: the consume deletes a document of a type outside
     /// the key's bounds, so the batch is refused and the commitment stays. The
-    /// same at protocol version 14 as at the latest.
+    /// same at protocol versions 14 and 15 as at the latest.
     #[tokio::test]
     async fn should_refuse_a_reveal_consuming_outside_the_signing_keys_bounds() {
         for platform_version in bounds_check_versions() {
