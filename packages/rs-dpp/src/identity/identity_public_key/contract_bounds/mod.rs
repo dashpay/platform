@@ -242,21 +242,49 @@ impl ContractBounds {
         &self,
         transition: BatchedTransitionRef<'_>,
     ) -> BatchedTransitionBoundsCheck {
-        match transition {
-            BatchedTransitionRef::Document(document) => self.check_scope(
-                document.data_contract_id(),
-                ContractBoundsScope::DocumentType(document.document_type_name()),
+        use BatchedTransitionBoundsCheck::{Allowed, Denied, RequiresContractGroupMembership};
+        let allowed_if = |inside: bool| if inside { Allowed } else { Denied };
+        match (self, transition) {
+            (SingleContract { id }, BatchedTransitionRef::Document(document)) => {
+                allowed_if(document.data_contract_id() == *id)
+            }
+            (SingleContract { id }, BatchedTransitionRef::Token(token)) => {
+                allowed_if(token.data_contract_id() == *id)
+            }
+            (
+                SingleContractDocumentType {
+                    id,
+                    document_type_name,
+                },
+                BatchedTransitionRef::Document(document),
+            ) => allowed_if(
+                document.data_contract_id() == *id
+                    && document.document_type_name() == document_type_name.as_str(),
             ),
-            BatchedTransitionRef::Token(token) => self.check_scope(
-                token.data_contract_id(),
-                ContractBoundsScope::Token(token.base().token_contract_position()),
-            ),
+            (SingleContractDocumentType { .. }, BatchedTransitionRef::Token(_)) => Denied,
+            (ContractGroup { id }, BatchedTransitionRef::Document(document)) => {
+                RequiresContractGroupMembership {
+                    contract_group_id: *id,
+                    contract_id: document.data_contract_id(),
+                    member: ContractGroupMember::DocumentType(
+                        document.document_type_name().to_string(),
+                    ),
+                }
+            }
+            (ContractGroup { id }, BatchedTransitionRef::Token(token)) => {
+                RequiresContractGroupMembership {
+                    contract_group_id: *id,
+                    contract_id: token.data_contract_id(),
+                    member: ContractGroupMember::Token(token.base().token_contract_position()),
+                }
+            }
         }
     }
 
     /// What authorizing an action on `scope` of `contract_id` with a key carrying these bounds
-    /// needs: [`Self::check_batched_transition`] for a transition not built yet, so a client
-    /// can choose a key before it builds and signs.
+    /// needs: the answer [`Self::check_batched_transition`] gives for a transition not built
+    /// yet, so a client can choose a key before it builds and signs. Consensus does not call
+    /// this; a parity test keeps the two in step.
     #[cfg(feature = "state-transitions")]
     pub fn check_scope(
         &self,
@@ -603,7 +631,7 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "state-transitions"))]
-mod batched_transition_tests {
+pub(crate) mod batched_transition_tests {
     use super::{BatchedTransitionBoundsCheck, ContractBounds, ContractBoundsScope};
     use crate::contract_group::ContractGroupMember;
     use crate::identifier::Identifier;
@@ -618,9 +646,17 @@ mod batched_transition_tests {
         token_transfer_transition::TokenTransferTransitionV0, BatchedTransitionRef,
         DocumentTransition, TokenTransition,
     };
+    use crate::state_transition::batch_transition::batched_transition::document_transition::{
+        DocumentTransitionV0Methods,
+    };
+    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+    use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
+    use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+    use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+    use std::collections::BTreeSet;
 
     // Default transitions target contract [0; 32] and the empty document type name.
-    fn documents() -> Vec<DocumentTransition> {
+    pub(crate) fn documents() -> Vec<DocumentTransition> {
         vec![
             DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
             DocumentTransition::Replace(DocumentReplaceTransitionV0::default().into()),
@@ -634,7 +670,8 @@ mod batched_transition_tests {
         ]
     }
 
-    fn tokens() -> Vec<TokenTransition> {
+    /// One transition per token action; `should_list_every_token_action` keeps it complete.
+    pub(crate) fn tokens() -> Vec<TokenTransition> {
         vec![
             TokenTransition::Burn(Default::default()),
             TokenTransition::Mint(Default::default()),
@@ -647,6 +684,13 @@ mod batched_transition_tests {
             TokenTransition::ConfigUpdate(Default::default()),
             TokenTransition::DirectPurchase(Default::default()),
             TokenTransition::SetPriceForDirectPurchase(Default::default()),
+            TokenTransition::Shield(Default::default()),
+            TokenTransition::Unshield(Default::default()),
+            TokenTransition::ShieldedTransfer(Default::default()),
+            TokenTransition::MintToPool(Default::default()),
+            TokenTransition::BurnFromPool(Default::default()),
+            TokenTransition::ClaimToPool(Default::default()),
+            TokenTransition::DirectPurchaseToPool(Default::default()),
         ]
     }
 
@@ -817,6 +861,77 @@ mod batched_transition_tests {
                 },
                 "{token:?}"
             );
+        }
+    }
+
+    #[test]
+    fn should_list_every_token_action() {
+        let actions: BTreeSet<String> = tokens()
+            .iter()
+            .map(|token| token.action_type().to_string())
+            .collect();
+        assert_eq!(actions.len(), 18, "{actions:?}");
+    }
+
+    /// `check_batched_transition` (consensus, protocol 14 onwards) and `check_scope` (the
+    /// wallet's pre-build check) are separate code; they must agree on every built transition.
+    #[test]
+    fn should_agree_with_check_scope_for_every_bounds_kind_and_transition() {
+        let contract = Identifier::from([0; 32]);
+        let other_contract = Identifier::from([1; 32]);
+        let mut documents_under_test = documents();
+        for mut document in documents() {
+            document.base_mut().set_data_contract_id(other_contract);
+            document
+                .base_mut()
+                .set_document_type_name("profile".to_string());
+            documents_under_test.push(document);
+        }
+        let mut tokens_under_test = tokens();
+        for mut token in tokens() {
+            token.set_data_contract_id(other_contract);
+            token.base_mut().set_token_contract_position(3);
+            tokens_under_test.push(token);
+        }
+        let bounds_under_test = [contract, other_contract]
+            .into_iter()
+            .flat_map(|id| {
+                [
+                    ContractBounds::SingleContract { id },
+                    ContractBounds::SingleContractDocumentType {
+                        id,
+                        document_type_name: String::new(),
+                    },
+                    ContractBounds::SingleContractDocumentType {
+                        id,
+                        document_type_name: "profile".to_string(),
+                    },
+                    ContractBounds::ContractGroup { id },
+                ]
+            })
+            .collect::<Vec<_>>();
+
+        for bounds in &bounds_under_test {
+            for document in &documents_under_test {
+                assert_eq!(
+                    bounds.check_batched_transition(BatchedTransitionRef::Document(document)),
+                    bounds.check_scope(
+                        document.data_contract_id(),
+                        ContractBoundsScope::DocumentType(document.document_type_name()),
+                    ),
+                    "{bounds:?} / {document:?}"
+                );
+            }
+            for token in &tokens_under_test {
+                assert_eq!(
+                    bounds.check_batched_transition(BatchedTransitionRef::Token(token)),
+                    bounds.check_scope(
+                        token.data_contract_id(),
+                        ContractBoundsScope::Token(token.base().token_contract_position()),
+                    ),
+                    "{bounds:?} / {token:?}"
+                );
+            }
         }
     }
 }
