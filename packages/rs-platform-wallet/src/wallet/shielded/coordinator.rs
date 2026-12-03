@@ -1741,9 +1741,10 @@ impl NetworkShieldedCoordinator {
     /// Rehydrate per-subwallet state from a host-persisted
     /// snapshot for the wallet identified by `wallet_id`. Should
     /// be called after [`register_wallet`](Self::register_wallet)
-    /// and before the first sync pass so the in-memory store
-    /// matches what the host already has on disk (notes, spent
-    /// marks, sync watermarks, nullifier checkpoints).
+    /// and before the first sync pass to restore notes, spent marks,
+    /// sync watermarks and nullifier checkpoints. If the snapshot lists a
+    /// note as unspent and the store has recorded its spend, this call queues
+    /// the spent note and its nullifier on the wallet's registered host persister.
     ///
     /// Filters the supplied [`ShieldedSyncStartState`] in three
     /// ways:
