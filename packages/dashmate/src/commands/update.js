@@ -8,7 +8,6 @@ import readline from 'node:readline';
 import { Errors, Flags } from '@oclif/core';
 import { asValue } from 'awilix';
 import chalk from 'chalk';
-import dotenv from 'dotenv';
 import { Listr } from 'listr2';
 import graceful from 'node-graceful';
 import semver from 'semver';
@@ -52,14 +51,6 @@ function confirm(question) {
       prompt.close();
     });
   });
-}
-
-/**
- * Wait for the installer and the apply process even if the parent is signalled.
- */
-function ignorePackageSignals() {
-  graceful.clear();
-  ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => process.on(signal, () => {}));
 }
 
 /**
@@ -156,25 +147,18 @@ export default class UpdateCommand extends ConfigBaseCommand {
   };
 
   async init() {
+    this.handoffEnvironment = { ...process.env };
     const packageFlag = this.argv?.some((arg) => /^--(?:apply|upgrade)(?:=|$)/.test(arg));
     const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
     if (packageFlag || terminal) {
       const { flags } = await this.parse(this.constructor);
       this.parsedFlags = flags;
 
-      if (flags.apply && process.geteuid?.() === 0) {
-        const home = rootApplyHome();
-        await super.init({
-          loadDotenv: false,
-          environment: { ...process.env, DASHMATE_HOME_DIR: home },
-        });
+      if ((flags.apply || flags.upgrade || isInteractiveSession({ flags }))
+        && (process.geteuid?.() ?? process.getuid?.()) === 0) {
+        this.handoffEnvironment.DASHMATE_HOME_DIR = rootApplyHome();
+        await super.init({ loadDotenv: false, environment: this.handoffEnvironment });
         return;
-      }
-
-      dotenv.config();
-      if ((flags.upgrade || (!flags.apply && isInteractiveSession({ flags })))
-        && process.geteuid?.() === 0) {
-        rootApplyHome();
       }
     }
 
@@ -342,11 +326,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   async handOff(version, flags) {
-    const argv = [process.argv[1], 'update', '--apply'];
-    for (const name of ['config', 'format']) {
-      if (flags[name]) {
-        argv.push(`--${name}`, flags[name]);
-      }
+    const argv = [process.argv[1], 'update', '--apply', '--config', this.applyConfigName];
+    if (flags.format) {
+      argv.push('--format', flags.format);
     }
     for (const name of ['verbose', 'non-interactive', 'skip-certificate-check']) {
       if (flags[name]) {
@@ -359,8 +341,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       exitCode = await new Promise((resolve, reject) => {
         const child = childProcess.spawn(process.execPath, argv, {
           stdio: 'inherit',
-          env: { ...process.env, DASHMATE_UPDATED_FROM: DASHMATE_VERSION },
+          env: { ...this.handoffEnvironment, DASHMATE_UPDATED_FROM: DASHMATE_VERSION },
         });
+        this.applyChild = child;
         child.once('error', reject);
         child.once('exit', resolve);
       });
@@ -368,6 +351,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       await writeBeforeExit(`dashmate is now ${version}; run ${APPLY_COMMAND}`);
     }
 
+    this.applyChild = undefined;
     process.exit(exitCode ?? 1);
   }
 
@@ -447,7 +431,13 @@ export default class UpdateCommand extends ConfigBaseCommand {
       }
     }
 
-    ignorePackageSignals();
+    // Wait for replacement to finish. Once the apply child exists it owns cancellation.
+    graceful.clear();
+    ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => {
+      process.on(signal, () => {
+        this.applyChild?.kill(signal);
+      });
+    });
     let installed;
     try {
       installed = await upgradePackage({
@@ -456,6 +446,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
         expectedDebVersion: isDeb ? candidate.packageVersion : null,
         binPath: installMethod.binPath,
         npmGlobalPrefix: installMethod.evidence?.npmGlobalPrefix,
+        registryUrl: candidate.details?.registryUrl,
         rootAccess,
       });
     } catch (e) {

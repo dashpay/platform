@@ -708,7 +708,6 @@ describe('Update command', () => {
 
     beforeEach(function it() {
       sandbox = this.sinon;
-      command = new UpdateCommand();
       input = new PassThrough();
       input.isTTY = true;
       this.sinon.stub(process, 'stdin').get(() => input);
@@ -720,6 +719,8 @@ describe('Update command', () => {
       this.sinon.stub(process, 'env').value({
         ...process.env, CI: '0', DASHMATE_NON_INTERACTIVE: '0', DASHMATE_UPDATED_FROM: '',
       });
+      command = new UpdateCommand();
+      command.handoffEnvironment = { ...process.env };
       const configFile = { isChanged: this.sinon.stub().returns(false), getConfig: () => config };
       const configFilePath = homeDir.joinPath('config.json');
       fs.writeFileSync(configFilePath, '{}');
@@ -763,6 +764,7 @@ describe('Update command', () => {
         process.on.withArgs(signal).returns(process);
       }
       child = new EventEmitter();
+      child.kill = this.sinon.stub().returns(true);
       spawn = this.sinon.stub(childProcess, 'spawn').callsFake(() => {
         queueMicrotask(() => child.emit('exit', 0, null));
         return child;
@@ -817,6 +819,25 @@ describe('Update command', () => {
         expect(updateNode).to.have.been.calledOnce();
         expect(spawn).not.to.have.been.called();
       });
+    });
+
+    it('should refuse another user’s home before the root terminal offer', async function it() {
+      if (!process.geteuid) {
+        this.skip();
+      }
+      sandbox.stub(process, 'geteuid').returns(0);
+      process.env.DASHMATE_HOME_DIR = '/root/.dashmate';
+      const lstat = sandbox.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
+      lstat.withArgs('/root/.dashmate').returns({ uid: 123, mode: 0o755, isDirectory: () => true });
+      sandbox.stub(command, 'parse').resolves({ flags: { format: 'plain' } });
+      const loadDotenv = sandbox.stub(dotenv, 'config');
+      const baseInit = sandbox.stub(BaseCommand.prototype, 'init').resolves();
+
+      await expect(command.init()).to.be.rejectedWith(/uid 123/);
+
+      expect(loadDotenv).not.to.have.been.called();
+      expect(baseInit).not.to.have.been.called();
+      expect(updater.detectInstallMethod).not.to.have.been.called();
     });
 
     it('should cancel the update on Ctrl-C during the offer', async () => {
@@ -1039,6 +1060,56 @@ describe('Update command', () => {
       expect(spawn).not.to.have.been.called();
     });
 
+    it('should install from the same npm registry that supplied the candidate', async () => {
+      const registryUrl = 'https://registry.example/';
+      updater.resolveUpdateCandidate.resolves({ ...candidate(), details: { registryUrl } });
+
+      await run({ upgrade: true });
+
+      expect(updater.upgradePackage.firstCall.firstArg).to.include({
+        registryUrl,
+        npmGlobalPrefix: installed.evidence.npmGlobalPrefix,
+      });
+    });
+
+    it('should hand off the environment captured before dotenv could add settings', async () => {
+      process.env.DASHMATE_TRUSTED_SETTING = 'original';
+      sandbox.stub(command, 'parse').resolves({ flags: { format: 'json' } });
+      sandbox.stub(BaseCommand.prototype, 'init').callsFake(async () => {
+        process.env.DASHMATE_DOTENV_ONLY = 'workspace';
+      });
+      await command.init();
+
+      await run({ upgrade: true });
+
+      const { env } = spawn.firstCall.args[2];
+      expect(env.DASHMATE_TRUSTED_SETTING).to.equal('original');
+      expect(env).not.to.have.property('DASHMATE_DOTENV_ONLY');
+    });
+
+    it('should ignore cancellation during package replacement and forward it during apply', async () => {
+      const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+      const signalParent = () => signals.forEach((name) => process.on.withArgs(name).firstCall.args[1]());
+
+      updater.upgradePackage.callsFake(async () => {
+        signalParent();
+        expect(child.kill).not.to.have.been.called();
+        return { version: next };
+      });
+      spawn.callsFake(() => {
+        queueMicrotask(() => {
+          signalParent();
+          child.emit('exit', null, 'SIGTERM');
+        });
+        return child;
+      });
+
+      await run({ upgrade: true });
+
+      expect(child.kill.args).to.deep.equal(signals.map((name) => [name]));
+      expect(exit).to.have.been.calledOnceWithExactly(1);
+    });
+
     it('should inherit stdio, carry the apply flags and previous version, and exit with the child status', async () => {
       spawn.callsFake(() => {
         queueMicrotask(() => child.emit('exit', 42, null));
@@ -1048,7 +1119,7 @@ describe('Update command', () => {
       try {
         await run({
           upgrade: true,
-          config: 'testnet',
+          config: config.getName(),
           verbose: true,
           'non-interactive': true,
           'skip-certificate-check': true,
@@ -1058,7 +1129,7 @@ describe('Update command', () => {
       }
 
       expect(spawn).to.have.been.calledOnceWithExactly(process.execPath, [
-        process.argv[1], 'update', '--apply', '--config', 'testnet', '--format', 'json',
+        process.argv[1], 'update', '--apply', '--config', config.getName(), '--format', 'json',
         '--verbose', '--non-interactive', '--skip-certificate-check',
       ], { stdio: 'inherit', env: { ...process.env, DASHMATE_UPDATED_FROM: DASHMATE_VERSION } });
       expect(stdout).not.to.have.been.called();
@@ -1077,7 +1148,7 @@ describe('Update command', () => {
       }
     });
 
-    it('should exit 1 when the child is signalled and omit an implicit config', async () => {
+    it('should pin the resolved default config and exit 1 when the child is signalled', async () => {
       spawn.callsFake(() => {
         queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
         return child;
@@ -1085,7 +1156,7 @@ describe('Update command', () => {
       await run({ upgrade: true });
 
       expect(spawn.firstCall.args[1]).to.deep.equal([
-        process.argv[1], 'update', '--apply', '--format', 'json',
+        process.argv[1], 'update', '--apply', '--config', config.getName(), '--format', 'json',
       ]);
       expect(exit).to.have.been.calledOnceWithExactly(1);
     });
@@ -1100,6 +1171,18 @@ describe('Update command', () => {
       expect(stderr).to.contain(`dashmate is now ${next}; run dashmate update --apply`);
       expect(exit).to.have.been.calledOnceWithExactly(1);
     });
+  });
+
+  it('should refuse apply if the selected config disappeared even when another default exists', async function it() {
+    const command = new UpdateCommand();
+    command.parsedFlags = { apply: true, config: 'removed', format: 'json' };
+    const getDefaultConfigName = this.sinon.stub().returns('another-node');
+    command.container = {
+      resolve: () => ({ isConfigExists: () => false, getDefaultConfigName }),
+    };
+
+    await expect(command.run()).to.be.rejectedWith(/removed/);
+    expect(getDefaultConfigName).not.to.have.been.called();
   });
 
   describe('home ownership', () => {
@@ -1173,13 +1256,31 @@ describe('Update command', () => {
       const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
       lstat.withArgs('/root/parent').returns({ uid: 0, mode: 0o1777, isDirectory: () => true });
       const loadDotenv = this.sinon.stub(dotenv, 'config');
-      const createContainer = this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
+      const createCommandContainer = this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
 
       await expect(command.init()).to.be.rejectedWith('container reached');
 
-      expect(createContainer).to.have.been.calledOnce();
-      expect(createContainer.firstCall.firstArg.DASHMATE_HOME_DIR).to.equal('/root/parent/.dashmate');
+      expect(createCommandContainer).to.have.been.calledOnce();
+      expect(createCommandContainer.firstCall.firstArg.DASHMATE_HOME_DIR).to.equal('/root/parent/.dashmate');
       expect(loadDotenv).not.to.have.been.called();
+    });
+
+    it('should ignore cwd dotenv before resolving the home for a root upgrade', async function it() {
+      const command = new UpdateCommand(['--upgrade']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { upgrade: true, format: 'json' } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: '/root/.dashmate' });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
+      const loadDotenv = this.sinon.stub(dotenv, 'config').callsFake(() => {
+        process.env.DASHMATE_HOME_DIR = '/unexpected/.dashmate';
+      });
+      const createCommandContainer = this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
+
+      await expect(command.init()).to.be.rejectedWith('container reached');
+
+      expect(loadDotenv).not.to.have.been.called();
+      expect(lstat).to.have.been.calledWith('/root/.dashmate');
+      expect(createCommandContainer.firstCall.firstArg.DASHMATE_HOME_DIR).to.equal('/root/.dashmate');
     });
 
     it('should keep the bare path away from the ownership check', async function it() {
