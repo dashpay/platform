@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::v2::DataContractInSerializationFormatV2;
+use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::validation::operations::ProtocolValidationOperation;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -97,7 +98,104 @@ impl DataContractV1 {
 
                 Ok(data_contract)
             }
+            DataContractInSerializationFormat::V3(serialization_format_v3) => {
+                let data_contract = DataContractV1::try_from_platform_versioned_v3(
+                    serialization_format_v3,
+                    full_validation,
+                    validation_operations,
+                    platform_version,
+                )?;
+
+                Ok(data_contract)
+            }
         }
+    }
+
+    /// A contract in format version 3, its document types built from their typed definitions
+    /// ([`DocumentType::create_document_types_from_definitions`], refused before protocol
+    /// version 16). Each document type keeps the schema its definition writes back to, and the
+    /// contract the `$defs` its definitions write back to, as a contract built from schemas
+    /// keeps them: its stored form and every reader of its schemas are those of any contract.
+    #[cfg(feature = "json-conversion")]
+    pub(in crate::data_contract) fn try_from_platform_versioned_v3(
+        data_contract_data: DataContractInSerializationFormatV3,
+        full_validation: bool,
+        validation_operations: &mut Vec<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let DataContractInSerializationFormatV3 {
+            id,
+            config,
+            version,
+            owner_id,
+            definitions,
+            document_definitions,
+            created_at,
+            updated_at,
+            created_at_block_height,
+            updated_at_block_height,
+            created_at_epoch,
+            updated_at_epoch,
+            groups,
+            tokens,
+            keywords,
+            description,
+        } = data_contract_data;
+        let document_types = DocumentType::create_document_types_from_definitions(
+            id,
+            1,
+            config.version(),
+            &document_definitions,
+            definitions.as_ref(),
+            &tokens,
+            &config,
+            full_validation,
+            !tokens.is_empty(),
+            validation_operations,
+            platform_version,
+        )?;
+        // Every document type was built with these, so they write
+        let schema_defs = definitions
+            .map(|definitions| definitions.to_schema_defs(platform_version))
+            .transpose()?;
+
+        Self::with_document_types(
+            DataContractInSerializationFormatV1 {
+                id,
+                config,
+                version,
+                owner_id,
+                schema_defs,
+                document_schemas: BTreeMap::new(),
+                created_at,
+                updated_at,
+                created_at_block_height,
+                updated_at_block_height,
+                created_at_epoch,
+                updated_at_epoch,
+                groups,
+                tokens,
+                keywords,
+                description,
+            },
+            document_types,
+        )
+    }
+
+    /// A contract in format version 3 is built from typed definitions, which this crate reads
+    /// only with the `json-conversion` feature.
+    #[cfg(not(feature = "json-conversion"))]
+    pub(in crate::data_contract) fn try_from_platform_versioned_v3(
+        _data_contract_data: DataContractInSerializationFormatV3,
+        _full_validation: bool,
+        _validation_operations: &mut Vec<ProtocolValidationOperation>,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Err(ProtocolError::NotSupported(
+            "a contract in format version 3 is built from its typed definitions only with the \
+             `json-conversion` feature"
+                .to_string(),
+        ))
     }
 
     pub(in crate::data_contract) fn try_from_platform_versioned_v0(

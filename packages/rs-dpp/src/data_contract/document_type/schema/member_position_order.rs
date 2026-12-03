@@ -23,6 +23,10 @@ use platform_version::version::PlatformVersion;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod definitions;
+
+pub use definitions::DefinitionMemberPositionOrder;
+
 /// Why an object's members are refused by their order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberPositionOrderError {
@@ -304,18 +308,10 @@ impl<'a> MemberPositionOrder<'a> {
         depth: usize,
     ) -> Option<MemberPositionOrderError> {
         if !reference.starts_with("#/$defs/") {
-            return Some(reference_refusal(
-                path,
-                reference,
-                "from protocol version 15 a `$ref` a contract gains points into its `$defs`",
-            ));
+            return Some(reference_refusal(path, reference, NOT_INTO_DEFINITIONS));
         }
         let Some(target) = self.new_definitions.resolve_as_parsed(reference, None) else {
-            return Some(reference_refusal(
-                path,
-                reference,
-                "the document type parser follows it to nothing in the contract's `$defs`",
-            ));
+            return Some(reference_refusal(path, reference, REACHES_NOTHING));
         };
         self.gained_target_error(target, reference, path, call, depth)
     }
@@ -343,8 +339,7 @@ impl<'a> MemberPositionOrder<'a> {
             return Some(reference_refusal(
                 path,
                 reference,
-                "it reaches no property schema (a map with a `type`), which the document type \
-                 parser could read",
+                REACHES_NO_PROPERTY_SCHEMA,
             ));
         }
         let error = self.judged_gained_reference(target, reference, call, depth);
@@ -423,12 +418,7 @@ impl<'a> MemberPositionOrder<'a> {
         let key = std::ptr::from_ref(new);
         let judged = self.judged_gained_references.borrow().get(&key).cloned();
         match judged {
-            Some(Judged::Walking) => {
-                return Some(MemberPositionOrderError::ListedOutOfPositionOrder(format!(
-                    "the `$ref` '{reference}' reaches the schema it is written in, which no \
-                     document type may"
-                )))
-            }
+            Some(Judged::Walking) => return Some(reaches_its_own_schema(reference)),
             Some(Judged::Done { error, height }) => {
                 return self.reached(depth + 1 + height, reference).or(error);
             }
@@ -464,11 +454,7 @@ impl<'a> MemberPositionOrder<'a> {
         self.deepest.set(self.deepest.get().max(depth));
         (depth > self.max_depth).then(|| {
             self.cut_short.set(true);
-            MemberPositionOrderError::ListedOutOfPositionOrder(format!(
-                "the schemas reached from '{path}' are nested deeper than {} members and `$ref`s, \
-                 deeper than any document type may be",
-                self.max_depth
-            ))
+            nested_too_deep(path, self.max_depth)
         })
     }
 
@@ -481,6 +467,34 @@ impl<'a> MemberPositionOrder<'a> {
         }
     }
 }
+
+/// The refusal of a walk that reached `path` deeper than `max_depth` members and `$ref`s.
+fn nested_too_deep(path: &str, max_depth: usize) -> MemberPositionOrderError {
+    MemberPositionOrderError::ListedOutOfPositionOrder(format!(
+        "the schemas reached from '{path}' are nested deeper than {max_depth} members and \
+         `$ref`s, deeper than any document type may be"
+    ))
+}
+
+/// The refusal of the `$ref` `reference` the contract gains, reaching the schema it is
+/// written in.
+fn reaches_its_own_schema(reference: &str) -> MemberPositionOrderError {
+    MemberPositionOrderError::ListedOutOfPositionOrder(format!(
+        "the `$ref` '{reference}' reaches the schema it is written in, which no document type \
+         may"
+    ))
+}
+
+/// Why a `$ref` the contract gains does not point into `$defs`.
+const NOT_INTO_DEFINITIONS: &str =
+    "from protocol version 15 a `$ref` a contract gains points into its `$defs`";
+/// Why a `$ref` the contract gains reaches nothing.
+const REACHES_NOTHING: &str =
+    "the document type parser follows it to nothing in the contract's `$defs`";
+/// Why the target of a `$ref` the contract gains is refused for its kind.
+const REACHES_NO_PROPERTY_SCHEMA: &str =
+    "it reaches no property schema (a map with a `type`), which the document type parser could \
+     read";
 
 /// The refusal of the `$ref` at `path`, which reads `reference`, for `detail`.
 fn reference_refusal(path: &str, reference: &str, detail: &str) -> MemberPositionOrderError {
@@ -550,17 +564,28 @@ fn not_at_consecutive_positions(
     members: &[(Value, Value)],
     path: &str,
 ) -> Option<MemberPositionOrderError> {
+    members_not_at_consecutive_positions(
+        members
+            .iter()
+            .filter_map(|(name, member)| Some((name.as_text()?, position(member)))),
+        path,
+    )
+}
+
+/// [`not_at_consecutive_positions`] for the members of an object as their names and positions,
+/// in the order the object lists them: a member without an integer position has none.
+fn members_not_at_consecutive_positions<'n>(
+    members: impl IntoIterator<Item = (&'n str, Option<u64>)>,
+    path: &str,
+) -> Option<MemberPositionOrderError> {
     let refused = |detail: String| {
         Some(MemberPositionOrderError::ListedOutOfPositionOrder(format!(
             "the object '{path}' must list its members at consecutive positions: {detail}"
         )))
     };
     let mut previous: Option<(&str, u64)> = None;
-    for (name, member) in members {
-        let Some(name) = name.as_text() else {
-            continue;
-        };
-        let Some(member_position) = position(member) else {
+    for (name, member_position) in members {
+        let Some(member_position) = member_position else {
             return refused(format!("'{name}' needs a position, an integer from 0"));
         };
         if let Some((previous_name, previous_position)) = previous {

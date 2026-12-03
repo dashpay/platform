@@ -108,4 +108,4 @@ helper in the Rust library first.
 
 Capability parity between the two SDKs and example apps is tracked in
 `docs/sdk/sdk-parity-manifest.json`. See "Keeping parity with iOS" in
-`packages/kotlin-sdk/CLAUDE.md` for the rules and the regeneration command.
+`packages/kotlin-sdk/CLAUDE.md` for the rules and how to see the rendered summary.

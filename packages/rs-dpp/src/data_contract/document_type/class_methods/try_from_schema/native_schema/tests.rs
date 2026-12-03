@@ -2420,6 +2420,127 @@ fn should_read_as_a_typed_definition_every_change_registration_reads() {
     assert!(unread > 20, "{unread}");
 }
 
+/// Why `read`, a definition read from a schema, is not the definition the schema it writes back
+/// to reads as: `None` when it is.
+fn definition_round_trip_difference(
+    read: &DocumentTypeDefinition,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let written = match read.to_schema(platform_version) {
+        Ok(written) => written,
+        Err(error) => return Some(format!("not written: {error}")),
+    };
+    match DocumentTypeDefinition::try_from_schema(&written, platform_version) {
+        Ok(again) if again == *read => None,
+        Ok(_) => Some("written back, and read as another definition".to_string()),
+        Err(error) => Some(format!("written back, and not read again: {error}")),
+    }
+}
+
+/// [`definition_round_trip_difference`] for a contract's `$defs`.
+fn definitions_round_trip_difference(
+    read: &SchemaDefinitions,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let written = match read.to_schema_defs(platform_version) {
+        Ok(written) => written,
+        Err(error) => return Some(format!("`$defs` not written: {error}")),
+    };
+    match SchemaDefinitions::try_from_schema_defs(&written, platform_version) {
+        Ok(again) if again == *read => None,
+        Ok(_) => Some("`$defs` written back, and read as other definitions".to_string()),
+        Err(error) => Some(format!("`$defs` written back, and not read again: {error}")),
+    }
+}
+
+/// A definition read from a schema, written back and read again, is the definition it was: on
+/// the written document types, the corpus and the changes generated on both, wherever a schema
+/// reads as a definition, registered or not. Proof verification relies on it: a contract
+/// stored from definitions keeps the schemas they write back to, and must give the same
+/// definitions back.
+#[test]
+fn should_read_the_definition_a_schema_reads_as_from_the_schema_it_writes_back() {
+    let platform_version = PlatformVersion::latest();
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(17);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..300)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().flat_map(|case| {
+        (0..2)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let (mut read, mut defs_read) = (0, 0);
+    // Each kind of difference once, with how many cases show it and the smallest of them
+    let mut differences: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
+    let mut record = |case: &Case, difference: String| {
+        let size = case.schema.to_string().len()
+            + case.defs.as_ref().map_or(0, |defs| defs.to_string().len());
+        let kind: String = difference.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let example = format!(
+            "{}: {difference}\nschema: {}\n$defs: {}",
+            case.origin,
+            case.schema,
+            case.defs.clone().unwrap_or(JsonValue::Null)
+        );
+        let entry = differences
+            .entry(kind)
+            .or_insert((0, usize::MAX, String::new()));
+        entry.0 += 1;
+        if size < entry.1 {
+            entry.1 = size;
+            entry.2 = example;
+        }
+    };
+    for case in &cases {
+        let schema = Value::from(case.schema.clone());
+        if let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version) {
+            read += 1;
+            if let Some(difference) =
+                definition_round_trip_difference(&definition, platform_version)
+            {
+                record(case, difference);
+            }
+        }
+        if let Some(Some(schema_defs)) = case.schema_defs() {
+            if let Ok(definitions) =
+                SchemaDefinitions::try_from_schema_defs(&schema_defs, platform_version)
+            {
+                defs_read += 1;
+                if let Some(difference) =
+                    definitions_round_trip_difference(&definitions, platform_version)
+                {
+                    record(case, difference);
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} kinds of difference over {read} definitions and {defs_read} `$defs` read of {} \
+         cases:\n{}",
+        differences.len(),
+        cases.len(),
+        differences
+            .values()
+            .map(|(count, _, smallest)| format!("{count} x, the smallest: {smallest}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    // The corpus reads whole, and enough of the generated changes read for the comparison to
+    // mean something
+    // 2,449 definitions and 2,390 `$defs` of 7,218 cases when this was written
+    assert!(read > corpus.len() + written.len() + 500, "{read}");
+    assert!(defs_read > 1000, "{defs_read}");
+}
+
 /// A `contains` and the schema of a system property are the two places registration reads a
 /// schema and passes over the keys it does not know. The definition has no place for them: it
 /// refuses the schema, and so reads less than registration admits there, by intent.
@@ -7447,5 +7568,145 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
     assert!(
         count > 100,
         "expected the fixture and deployed-contract corpus, got {count}"
+    );
+}
+
+/// The readers of a contract that is not parsed yet (`requiredSince` at creation, moderator
+/// abilities and the moderation declarations that read them, the action fees charging
+/// moderators, member order, the registration cost and the pattern bound) answer a contract
+/// holding the definition of a document type as they answer the schema it writes back to: on
+/// the written document types, the corpus and the changes generated on both, wherever the
+/// schema and its `$defs` read as definitions.
+#[cfg(feature = "validation")]
+#[test]
+fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_its_schema() {
+    use crate::data_contract::serialized_version::reader_parity::{answers, written_back};
+    use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+
+    let platform_version = PlatformVersion::latest();
+    let values = generated_values();
+    let written = written_cases();
+    let mut rng = StdRng::seed_from_u64(18);
+    let mut cases = written.clone();
+    cases.extend(written.iter().flat_map(|case| {
+        (0..100)
+            .map(|_| mutated(case, &mut rng, &values))
+            .collect::<Vec<_>>()
+    }));
+    let corpus = corpus_cases();
+    cases.extend(corpus.iter().cloned());
+    cases.extend(corpus.iter().map(|case| mutated(case, &mut rng, &values)));
+
+    let mut compared = 0;
+    // How many cases each reader answered with something other than nothing
+    let mut reached: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for case in &cases {
+        let schema = Value::from(case.schema.clone());
+        let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+        else {
+            continue;
+        };
+        let definitions = match case.schema_defs() {
+            None => continue,
+            Some(None) => None,
+            Some(Some(defs)) => {
+                match SchemaDefinitions::try_from_schema_defs(&defs, platform_version) {
+                    Ok(definitions) => Some(definitions),
+                    Err(_) => continue,
+                }
+            }
+        };
+        // What does not write back has no schema to compare with
+        if definition.to_schema(platform_version).is_err()
+            || definitions
+                .as_ref()
+                .is_some_and(|definitions| definitions.to_schema_defs(platform_version).is_err())
+        {
+            continue;
+        }
+        let format: DataContractInSerializationFormat = DataContractInSerializationFormatV3 {
+            id: case.contract_id,
+            config: case.config.clone(),
+            version: 1,
+            owner_id: Identifier::from([8; 32]),
+            definitions,
+            document_definitions: BTreeMap::from([(case.name.clone(), definition)]),
+            created_at: None,
+            updated_at: None,
+            created_at_block_height: None,
+            updated_at_block_height: None,
+            created_at_epoch: None,
+            updated_at_epoch: None,
+            groups: Default::default(),
+            tokens: case.tokens.clone(),
+            keywords: vec![],
+            description: None,
+        }
+        .into();
+        compared += 1;
+        let from_definitions = answers(&format);
+        let from_schemas = answers(&written_back(&format));
+        for (reader, answered) in [
+            ("requiredSince", from_definitions.required_since.is_some()),
+            (
+                "moderator abilities",
+                from_definitions.has_document_type_with_moderator_abilities,
+            ),
+            (
+                "charging moderators",
+                from_definitions.charging_moderators.is_some(),
+            ),
+            (
+                "member order",
+                from_definitions.member_position_order.is_some(),
+            ),
+            (
+                "pattern refusal",
+                from_definitions
+                    .patterns
+                    .iter()
+                    .any(|errors| !errors.is_empty()),
+            ),
+        ] {
+            *reached.entry(reader).or_default() += usize::from(answered);
+        }
+        if from_definitions != from_schemas {
+            let difference = format!("{from_definitions:?}\n  !=\n{from_schemas:?}");
+            let entry = differences
+                .entry(
+                    case.origin
+                        .split(' ')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+                .or_insert((0, format!("{}: {difference}", case.origin)));
+            entry.0 += 1;
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} kinds of difference over {compared} cases:\n{}",
+        differences.len(),
+        differences
+            .values()
+            .map(|(count, first)| format!("{count} x {first}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    assert!(compared > corpus.len() + written.len() + 300, "{compared}");
+    assert_eq!(compared, 1856);
+    assert_eq!(
+        reached,
+        BTreeMap::from([
+            ("charging moderators", 6),
+            ("member order", 5),
+            ("moderator abilities", 16),
+            ("pattern refusal", 2),
+            ("requiredSince", 18),
+        ]),
+        "the answers reached over {compared} cases"
     );
 }

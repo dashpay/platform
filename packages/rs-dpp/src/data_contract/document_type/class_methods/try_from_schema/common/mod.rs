@@ -342,7 +342,7 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
 /// done either way and the fee must not depend on whether the schema turned out
 /// to be valid.
 #[cfg(feature = "validation")]
-pub(super) fn validate_schema_depth_and_account_for_size(
+pub(in crate::data_contract::document_type::class_methods) fn validate_schema_depth_and_account_for_size(
     root_schema: &Value,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
