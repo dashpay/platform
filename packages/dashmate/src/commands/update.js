@@ -19,7 +19,9 @@ import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
 import CertificateUnresolvedError from '../ssl/errors/CertificateUnresolvedError.js';
-import { describeStatus, gatewayCannotLoadCertificate } from '../ssl/checkGatewayCertificateFactory.js';
+import {
+  CERTIFICATE_STATUS, describeStatus, gatewayCannotLoadCertificate,
+} from '../ssl/checkGatewayCertificateFactory.js';
 import {
   reportUnresolved as reportUnresolved_,
   writeDiagnostics,
@@ -69,12 +71,40 @@ function writeBeforeExit(message) {
  */
 const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
+function assertTrustedHomeContents(directory) {
+  for (const name of fs.readdirSync(directory)) {
+    const entry = path.join(directory, name);
+    const stats = fs.lstatSync(entry, { throwIfNoEntry: false });
+    if (!stats) {
+      // A concurrent Dashmate process can remove its lock or a temporary file.
+      continue;
+    }
+    if (!stats.isDirectory() && !stats.isFile()) {
+      throw new Error(`Dashmate home requires a regular file or directory at ${entry}.`);
+    }
+    if (stats.uid !== 0) {
+      throw new Error(`Dashmate home entry ${entry} belongs to uid ${stats.uid}. Run dashmate as that user.`);
+    }
+    // eslint-disable-next-line no-bitwise
+    if (stats.mode & 0o022) {
+      throw new Error(`Dashmate home entry ${entry} allows writes by other users.`);
+    }
+    if (stats.isDirectory()) {
+      assertTrustedHomeContents(entry);
+    }
+  }
+}
+
 /**
  * Resolve the Dashmate home for root without following symlinks.
  *
  * @return {string}
  */
 function rootApplyHome() {
+  if (process.platform !== 'linux') {
+    throw new Error('Running dashmate update --apply as root is supported only on Linux. Run dashmate as the node user.');
+  }
+
   const home = path.resolve(process.env.DASHMATE_HOME_DIR ?? path.join(os.homedir(), '.dashmate'));
   const { root } = path.parse(home);
   const ancestors = home.slice(root.length).split(path.sep).filter(Boolean);
@@ -87,7 +117,7 @@ function rootApplyHome() {
       // A sticky parent can accept new entries from other users. Create the
       // leaf ourselves so it cannot be substituted before initialization.
       fs.mkdirSync(home, { mode: 0o700 });
-      break;
+      return home;
     }
     if (!directory?.isDirectory()) {
       throw new Error(`Dashmate home requires a real directory at ${current}.`);
@@ -102,6 +132,10 @@ function rootApplyHome() {
       throw new Error(`Dashmate home path ${current} allows writes by other users.`);
     }
   }
+
+  // Initialization may migrate every config, so check the existing service
+  // files and legacy data as well as the top-level config and lock directories.
+  assertTrustedHomeContents(home);
 
   return home;
 }
@@ -227,7 +261,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
   }
 
   async applyUpdate(config, {
-    docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, flags,
+    docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, onPreStopCertificate, flags,
   }) {
     const repository = this.container.resolve('configFileRepository');
     // Save the authoritative config before rendering. On a lost lock, write
@@ -245,8 +279,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
       throw new Error('The node was not restarted because some images failed to pull.');
     }
 
-    const assertGatewayCanStart = () => {
-      if (config.get('platform.enable') && gatewayCannotLoadCertificate(checkGatewayCertificate(config))) {
+    const assertGatewayCanStart = ({ beforeStop = false } = {}) => {
+      if (!config.get('platform.enable')) {
+        return;
+      }
+      const verdict = checkGatewayCertificate(config);
+      if (beforeStop) {
+        onPreStopCertificate?.(verdict);
+      }
+      if (gatewayCannotLoadCertificate(verdict)) {
         throw new Error('The gateway cannot load its certificate files. Repair them before applying the update.');
       }
     };
@@ -275,8 +316,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
             throw new Error('The configuration changed while preparing the restart. Run dashmate update --apply again.');
           }
         },
-        createRpcClient: this.container.resolve('createRpcClient'),
-        getConnectionHost: this.container.resolve('getConnectionHost'),
         getServiceList: this.container.resolve('getServiceList'),
         homeDir: this.container.resolve('homeDir'),
         restartNodeTask: this.container.resolve('restartNodeTask'),
@@ -744,11 +783,45 @@ export default class UpdateCommand extends ConfigBaseCommand {
     }
 
     if (apply) {
-      this.appliedNode = await this.applyUpdate(config, {
-        docker, dockerCompose, assertPlatformCanStart, checkGatewayCertificate, flags,
-      });
+      let preStopCertificate;
+      try {
+        this.appliedNode = await this.applyUpdate(config, {
+          docker,
+          dockerCompose,
+          assertPlatformCanStart,
+          checkGatewayCertificate,
+          onPreStopCertificate: isGated && !skipCertificateCheck
+            ? (verdict) => { preStopCertificate = verdict; }
+            : undefined,
+          flags,
+        });
+      } finally {
+        if (preStopCertificate) {
+          if (format === OUTPUT_FORMATS.JSON) {
+            writeDiagnostics(preStopCertificate, config, {
+              phase: 'before-restart', enforcementSkipped: false, pull: this.pullResult ?? null,
+            });
+          }
+
+          const initialReasons = unresolved?.getVerdict().reasons ?? [];
+          if (preStopCertificate.status === CERTIFICATE_STATUS.INVALID
+            && (preStopCertificate.reasons.length !== initialReasons.length
+              || preStopCertificate.reasons.some(({ code }, index) => code !== initialReasons[index].code))) {
+            await reportUnresolved(preStopCertificate);
+          } else if (unresolved
+            && format !== OUTPUT_FORMATS.JSON
+            && preStopCertificate.status !== CERTIFICATE_STATUS.INVALID) {
+            process.stderr.write(
+              `Gateway certificate re-checked before restart: the certificate ${describeStatus(preStopCertificate.status)}.\n\n`,
+            );
+          }
+        }
+      }
+      const certificateFailed = preStopCertificate
+        ? preStopCertificate.status === CERTIFICATE_STATUS.INVALID
+        : unresolved !== undefined;
       const packageFailed = this.packageOutcome === 'unknown' || this.packageOutcome === 'failed';
-      process.exitCode = unresolved || packageFailed ? 1 : 0;
+      process.exitCode = certificateFailed || packageFailed ? 1 : 0;
 
       return;
     }

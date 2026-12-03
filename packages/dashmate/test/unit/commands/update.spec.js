@@ -16,6 +16,7 @@ import UpdateCommand from '../../../src/commands/update.js';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../../../src/constants.js';
 import HomeDir from '../../../src/config/HomeDir.js';
+import DockerComposeError from '../../../src/docker/errors/DockerComposeError.js';
 import RenewalRecordRepository from '../../../src/ssl/renewalRecord/RenewalRecordRepository.js';
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
 import updateNodeFactory from '../../../src/update/updateNodeFactory.js';
@@ -256,6 +257,12 @@ describe('Update command', () => {
     const helper = (Image) => ({ Service: 'dashmate_helper', State: 'running', Image });
     const current = [core, ...platform, helper(DASHMATE_HELPER_DOCKER_IMAGE)];
     const old = [core, ...platform, helper('dashpay/dashmate-helper:5.0.0')];
+    const requirements = Object.fromEntries(current.map(({ Service }) => [Service, 1]));
+    const fullnodeReply = new DockerComposeError({
+      exitCode: 91,
+      err: 'error code: -32603\nerror message:\nThis node does not run an active masternode.\n',
+      out: '',
+    });
     const images = [{ name: 'core', title: 'Core', updated: 'up to date', image: 'dashpay/dashd:23' }];
     let command;
     let deps;
@@ -309,6 +316,8 @@ describe('Update command', () => {
       };
       dockerCompose.getContainersList = this.sinon.stub().resolves(old);
       dockerCompose.getContainersList.onThirdCall().resolves(current);
+      dockerCompose.getServiceReplicas = this.sinon.stub().resolves(requirements);
+      dockerCompose.execCommand = this.sinon.stub().rejects(fullnodeReply);
       assertPlatformCanStart = this.sinon.stub().resolves();
       updateNode = this.sinon.stub().resolves(images);
       checkCertificate = this.sinon.stub().resolves();
@@ -424,6 +433,7 @@ describe('Update command', () => {
 
     it('should restart after an unresolved certificate and exit non-zero', async () => {
       const verdict = invalidVerdict();
+      readCertificate.returns(verdict);
       checkCertificate.callsFake((ctx) => {
         ctx.certificate = verdict;
         throw new CertificateUnresolvedError(verdict);
@@ -462,6 +472,66 @@ describe('Update command', () => {
       expect(stop).not.to.have.been.called();
     });
 
+    it('should report a certificate that expired during the DKG wait and finish the restart with exit 1', async () => {
+      checkCertificate.callsFake((ctx) => { ctx.certificate = passingVerdict(); });
+      duringDkgWait.callsFake(() => readCertificate.returns(invalidVerdict()));
+
+      const output = await apply();
+      const finalDiagnostics = stderr.split('\n').filter((line) => line.startsWith('{')).at(-1);
+
+      expect(output.node.state).to.equal('restarted');
+      expect(output.ok).to.equal(false);
+      expect(JSON.parse(finalDiagnostics).reasons).to.include('EXPIRED');
+      expect(stderr).to.contain('is not valid');
+      expect(stop).to.have.been.calledOnce();
+      expect(process.exitCode).to.equal(1);
+    });
+
+    it('should keep certificate enforcement skipped when the certificate expires while waiting', async () => {
+      duringDkgWait.callsFake(() => readCertificate.returns(invalidVerdict()));
+
+      expect((await apply('json', { 'skip-certificate-check': true })).ok).to.equal(true);
+      expect(stop).to.have.been.calledOnce();
+      expect(process.exitCode).to.equal(0);
+    });
+
+    it('should print a superseding note in plain output when renewal clears an initial certificate failure', async () => {
+      const verdict = invalidVerdict();
+      readCertificate.returns(verdict);
+      checkCertificate.callsFake((ctx) => {
+        ctx.certificate = verdict;
+        throw new CertificateUnresolvedError(verdict);
+      });
+      duringDkgWait.callsFake(() => readCertificate.returns(passingVerdict()));
+
+      const output = await apply('plain');
+
+      expect(output).to.contain(`Restarted ${config.getName()} with dashmate ${DASHMATE_VERSION}.`);
+      expect(stderr).to.contain('is not valid');
+      expect(stderr).to.contain('Gateway certificate re-checked before restart: the certificate is valid.');
+      expect(process.exitCode).to.equal(0);
+    });
+
+    it('should keep the superseding plain note out of JSON stderr when renewal clears an initial failure', async () => {
+      const verdict = invalidVerdict();
+      readCertificate.returns(verdict);
+      checkCertificate.callsFake((ctx) => {
+        ctx.certificate = verdict;
+        throw new CertificateUnresolvedError(verdict);
+      });
+      duringDkgWait.callsFake(() => readCertificate.returns(passingVerdict()));
+
+      const output = await apply('json');
+      const finalDiagnostics = stderr.split('\n').filter((line) => line.startsWith('{')).at(-1);
+
+      expect(output.ok).to.equal(true);
+      expect(output.node.state).to.equal('restarted');
+      expect(JSON.parse(finalDiagnostics).phase).to.equal('before-restart');
+      expect(JSON.parse(finalDiagnostics).status).to.equal(CERTIFICATE_STATUS.CHECKS_PASSED);
+      expect(stderr).not.to.contain('Gateway certificate re-checked before restart:');
+      expect(process.exitCode).to.equal(0);
+    });
+
     it('should still check the certificate when apply will repair the rendered Tenderdash key', async () => {
       findPendingSetup.callsFake(async (_, options) => (options?.willRender
         ? null
@@ -491,6 +561,107 @@ describe('Update command', () => {
       expect(process.exitCode).to.equal(1);
     });
 
+    it('should restart an old node to start a newly enabled service', async () => {
+      const quorumList = { Service: 'quorum_list', State: 'running' };
+      config.set('platform.quorumList.enabled', true);
+      dockerCompose.getServiceReplicas.resolves({ ...requirements, quorum_list: 1 });
+      dockerCompose.getContainersList.onThirdCall().resolves([...current, quorumList]);
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(stop).to.have.been.calledOnce();
+    });
+
+    it('should refuse to restart when previously deployed Platform services are stopped', async () => {
+      dockerCompose.getContainersList.resolves([
+        core,
+        ...platform.map((service) => ({ ...service, State: 'exited' })),
+        helper('dashpay/dashmate-helper:5.0.0'),
+      ]);
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('partially running');
+      expect(output.node.message).to.include('gateway');
+      expect(dockerCompose.getContainersList).to.have.been.calledOnceWithExactly(config, { all: true });
+      expect(deps.restartNodeTask).not.to.have.been.called();
+      expect(stop).not.to.have.been.called();
+      expect(process.exitCode).to.equal(1);
+    });
+
+    it('should refuse to restart when a previously deployed service stops before the guard probe', async () => {
+      dockerCompose.getContainersList.onSecondCall().resolves([
+        core,
+        ...platform.map((service) => (service.Service === 'gateway' ? { ...service, State: 'exited' } : service)),
+        helper('dashpay/dashmate-helper:5.0.0'),
+      ]);
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('partially running');
+      expect(output.node.message).to.include('gateway');
+      expect(deps.restartNodeTask).not.to.have.been.called();
+      expect(stop).not.to.have.been.called();
+      expect(process.exitCode).to.equal(1);
+    });
+
+    [
+      ['string', 'com.docker.compose.service=gateway,com.docker.compose.oneoff=True'],
+      ['object', { 'com.docker.compose.oneoff': 'True' }],
+    ].forEach(([labelFormat, Labels]) => {
+      it(`should not let a running one-off container (${labelFormat} labels) mask a stopped required service`, async () => {
+        dockerCompose.getContainersList.resolves([
+          core,
+          ...platform.map((service) => (service.Service === 'gateway'
+            ? { ...service, State: 'exited', Labels: 'com.docker.compose.oneoff=False' }
+            : service)),
+          { Service: 'gateway', State: 'running', Labels },
+          helper(DASHMATE_HELPER_DOCKER_IMAGE),
+        ]);
+
+        const output = await apply();
+
+        expect(output.node.state).to.equal('failed');
+        expect(output.node.message).to.include('partially running');
+        expect(output.node.message).to.include('gateway (0/1)');
+        expect(deps.restartNodeTask).not.to.have.been.called();
+        expect(process.exitCode).to.equal(1);
+      });
+    });
+
+    it('should ignore an exited one-off container when checking stopped services', async () => {
+      const quorumList = { Service: 'quorum_list', State: 'running' };
+      config.set('platform.quorumList.enabled', true);
+      dockerCompose.getServiceReplicas.resolves({ ...requirements, quorum_list: 1 });
+      const withExitedOneOff = [
+        ...old,
+        { Service: 'quorum_list', State: 'exited', Labels: 'com.docker.compose.oneoff=True' },
+      ];
+      dockerCompose.getContainersList.onFirstCall().resolves(withExitedOneOff);
+      dockerCompose.getContainersList.onSecondCall().resolves(withExitedOneOff);
+      dockerCompose.getContainersList.onThirdCall().resolves([...current, quorumList]);
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(stop).to.have.been.calledOnce();
+    });
+
+    it('should accept zero replicas in the target Compose model', async () => {
+      dockerCompose.getServiceReplicas.resolves({ ...requirements, rs_dapi: 0 });
+      dockerCompose.getContainersList.onThirdCall().resolves(current.filter(({ Service }) => Service !== 'rs_dapi'));
+
+      expect((await apply()).node.state).to.equal('restarted');
+    });
+
+    it('should fail verification when only some of the requested replicas are running', async () => {
+      dockerCompose.getServiceReplicas.resolves({ ...requirements, rs_dapi: 2 });
+
+      const output = await apply();
+
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.include('rs_dapi');
+    });
+
     it('should disregard a previous-version hint equal to the running version', async () => {
       process.env.DASHMATE_UPDATED_FROM = DASHMATE_VERSION;
       dockerCompose.getContainersList.resolves(current);
@@ -500,18 +671,25 @@ describe('Update command', () => {
       });
     });
 
-    it('should leave Core running when its live masternode mode disagrees with the saved config', async () => {
+    it('should use the running Core service after the saved RPC port and masternode mode change', async () => {
       config.set('core.masternode.enable', false);
-      masternodeStatus.resolves({ result: { state: 'WAITING_FOR_PROTX' } });
+      config.set('core.rpc.port', 31998);
+      dockerCompose.execCommand.resolves({ exitCode: 0, out: '{"state":"WAITING_FOR_PROTX"}', err: '' });
 
       expect((await apply()).node.state).to.equal('failed');
-      expect(masternodeStatus).to.have.been.calledOnceWithExactly('masternode', ['status']);
+      expect(dockerCompose.execCommand).to.have.been.calledOnceWithExactly(config, 'core', [
+        'dash-cli', '-datadir=/home/dash/.dashcore', '-rpcconnect=127.0.0.1', '-rpcclienttimeout=5',
+        'masternode', 'status',
+      ]);
+      expect(masternodeStatus).not.to.have.been.called();
       expect(deps.restartNodeTask).not.to.have.been.called();
     });
 
     it('should leave Core running when the live masternode mode cannot be determined', async () => {
       config.set('core.masternode.enable', false);
-      masternodeStatus.rejects(Object.assign(new Error('unrelated RPC error'), { code: -32603 }));
+      dockerCompose.execCommand.rejects(new DockerComposeError({
+        exitCode: 91, err: 'error code: -32603\nerror message:\nUnrelated RPC error.\n',
+      }));
 
       expect((await apply()).node.state).to.equal('failed');
       expect(deps.restartNodeTask).not.to.have.been.called();
@@ -521,7 +699,8 @@ describe('Update command', () => {
       config.set('core.masternode.enable', false);
 
       expect((await apply()).node.state).to.equal('restarted');
-      expect(masternodeStatus).to.have.been.calledOnceWithExactly('masternode', ['status']);
+      expect(dockerCompose.execCommand).to.have.been.calledOnce();
+      expect(masternodeStatus).not.to.have.been.called();
     });
 
     ['changed', 'removed'].forEach((action) => {
@@ -605,9 +784,12 @@ describe('Update command', () => {
 
     it('should read the helper image from Docker when Compose omits it', async function it() {
       const inspect = this.sinon.stub().resolves({
-        Config: { Image: DASHMATE_HELPER_DOCKER_IMAGE },
+        Config: { Image: DASHMATE_HELPER_DOCKER_IMAGE }, Image: 'sha256:current',
       });
       mockDocker.getContainer = this.sinon.stub().returns({ inspect });
+      mockDocker.getImage = this.sinon.stub().returns({
+        inspect: this.sinon.stub().resolves({ Id: 'sha256:current' }),
+      });
       dockerCompose.getContainersList.onFirstCall().resolves([
         core, ...platform, { Service: 'dashmate_helper', State: 'running', ID: 'helper-id' },
       ]);
@@ -615,6 +797,24 @@ describe('Update command', () => {
       expect((await apply()).node.state).to.equal('up-to-date');
       expect(mockDocker.getContainer).to.have.been.calledOnceWithExactly('helper-id');
       expect(deps.restartNodeTask).not.to.have.been.called();
+    });
+
+    it('should restart when the running helper has the current tag but an older image ID', async function it() {
+      mockDocker.getContainer = this.sinon.stub().returns({
+        inspect: this.sinon.stub().resolves({
+          Config: { Image: DASHMATE_HELPER_DOCKER_IMAGE }, Image: `sha256:${'a'.repeat(64)}`,
+        }),
+      });
+      mockDocker.getImage = this.sinon.stub().returns({
+        inspect: this.sinon.stub().resolves({ Id: `sha256:${'b'.repeat(64)}` }),
+      });
+      const running = [core, ...platform, { ...helper(`sha256:${'a'.repeat(64)}`), ID: 'helper-id' }];
+      dockerCompose.getContainersList.onFirstCall().resolves(running);
+      dockerCompose.getContainersList.onSecondCall().resolves(running);
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(mockDocker.getImage).to.have.been.calledWithExactly(DASHMATE_HELPER_DOCKER_IMAGE);
+      expect(stop).to.have.been.calledOnce();
     });
 
     it('should skip a locally built helper reported by image ID', async function it() {
@@ -825,6 +1025,7 @@ describe('Update command', () => {
       if (!process.geteuid) {
         this.skip();
       }
+      sandbox.stub(process, 'platform').value('linux');
       sandbox.stub(process, 'geteuid').returns(0);
       process.env.DASHMATE_HOME_DIR = '/root/.dashmate';
       const lstat = sandbox.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
@@ -1186,10 +1387,42 @@ describe('Update command', () => {
   });
 
   describe('home ownership', () => {
+    let platform;
+
     beforeEach(function skipWithoutEuid() {
       if (!process.geteuid) {
         this.skip();
       }
+      platform = this.sinon.stub(process, 'platform').value('linux');
+    });
+
+    it('should refuse root apply on non-Linux platforms before initializing config', async function it() {
+      platform.value('darwin');
+      const command = new UpdateCommand(['--apply']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { apply: true, format: 'json' } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: homeDir.getPath() });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      const lstat = this.sinon.stub(fs, 'lstatSync');
+      const loadDotenv = this.sinon.stub(dotenv, 'config');
+      const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+
+      const stdout = this.sinon.stub(process.stdout, 'write').returns(true);
+      try {
+        await command.init();
+      } catch (e) {
+        await command.catch(e);
+        await command.finally(e);
+      } finally {
+        stdout.restore();
+      }
+
+      const output = JSON.parse(stdout.args.map(([chunk]) => chunk).join(''));
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.contain('Linux');
+      expect(process.exitCode).to.equal(1);
+      expect(lstat).not.to.have.been.called();
+      expect(loadDotenv).not.to.have.been.called();
+      expect(baseInit).not.to.have.been.called();
     });
 
     it('should refuse another user’s home before loading config when applying as root', async function it() {
@@ -1247,6 +1480,40 @@ describe('Update command', () => {
       });
     });
 
+    const unsafeEntries = [
+      ['config.json', { uid: 0, mode: 0o777, isDirectory: () => false }],
+      ['.config.json.lock', { uid: 123, mode: 0o755 }],
+      ['.update-restart.lock', { uid: 0, mode: 0o775 }],
+      ['service-configs/gateway/envoy.yaml', { uid: 0, mode: 0o662 }],
+      ['testnet/core/dash.conf', { uid: 123, mode: 0o600 }],
+    ];
+
+    unsafeEntries.forEach(([entry, stat]) => {
+      it(`should refuse an untrusted ${entry} before privileged initialization`, async function it() {
+        const command = new UpdateCommand(['--apply']);
+        const dashmateHome = '/root/.dashmate';
+        const unsafePath = `${dashmateHome}/${entry}`;
+        this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
+        this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: dashmateHome });
+        this.sinon.stub(process, 'geteuid').returns(0);
+        const directory = { uid: 0, mode: 0o755, isDirectory: () => true };
+        const lstat = this.sinon.stub(fs, 'lstatSync').returns(directory);
+        lstat.withArgs(unsafePath).returns({
+          ...directory, isFile: () => false, isSymbolicLink: () => false, ...stat,
+        });
+        const readdir = this.sinon.stub(fs, 'readdirSync');
+        let parent = dashmateHome;
+        for (const component of entry.split('/')) {
+          readdir.withArgs(parent).returns([component]);
+          parent = `${parent}/${component}`;
+        }
+        const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+
+        await expect(command.init()).to.be.rejectedWith(unsafePath);
+        expect(baseInit).not.to.have.been.called();
+      });
+    });
+
     it('should use a root-owned home below a sticky directory without loading cwd dotenv', async function it() {
       const command = new UpdateCommand(['--apply']);
       this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
@@ -1255,6 +1522,7 @@ describe('Update command', () => {
       this.sinon.stub(fs, 'statSync').withArgs('/root/parent/.dashmate').returns({ uid: 0 });
       const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
       lstat.withArgs('/root/parent').returns({ uid: 0, mode: 0o1777, isDirectory: () => true });
+      this.sinon.stub(fs, 'readdirSync').withArgs('/root/parent/.dashmate').returns([]);
       const loadDotenv = this.sinon.stub(dotenv, 'config');
       const createCommandContainer = this.sinon.stub(command, 'createContainer').rejects(new Error('container reached'));
 
@@ -1271,6 +1539,7 @@ describe('Update command', () => {
       this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: '/root/.dashmate' });
       this.sinon.stub(process, 'geteuid').returns(0);
       const lstat = this.sinon.stub(fs, 'lstatSync').returns({ uid: 0, mode: 0o755, isDirectory: () => true });
+      this.sinon.stub(fs, 'readdirSync').withArgs('/root/.dashmate').returns([]);
       const loadDotenv = this.sinon.stub(dotenv, 'config').callsFake(() => {
         process.env.DASHMATE_HOME_DIR = '/unexpected/.dashmate';
       });
