@@ -2032,10 +2032,16 @@ mod tests {
         migrations::run_for_open(&mut conn, LoadPolicy::Recovery)
             .expect("Recovery must complete V022 past an undecodable kept record");
 
-        // Every later migration runs too, so the version is at least V022's.
-        assert!(
-            schema_version(&conn) >= 22,
-            "the upgrade must complete V022"
+        // Every later migration runs too, up to the latest embedded one.
+        let latest = migrations::embedded_migrations()
+            .into_iter()
+            .map(|(version, _)| version)
+            .max()
+            .expect("embedded migrations");
+        assert_eq!(
+            i64::from(latest),
+            schema_version(&conn),
+            "the upgrade must complete V022 and every migration after it"
         );
     }
 

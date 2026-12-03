@@ -906,3 +906,100 @@ fn should_extend_an_upgraded_funding_pool_past_a_lock_stored_on_chain() {
         "the next lock takes the address after the confirmed one"
     );
 }
+
+/// A funding snapshot that puts another address and key at an occupied index
+/// is refused like any other typed-key conflict. `restore_pools` rejects a
+/// row that disagrees with the account derivation, so accepting it would
+/// commit a snapshot that stops the wallet from reopening; the stored row is
+/// kept as it was.
+#[test]
+fn should_refuse_a_funding_snapshot_that_replaces_a_stored_address_and_key() {
+    use key_wallet::account::AccountType;
+    use platform_wallet::changeset::AccountAddressPoolEntry;
+
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xE7);
+    let wallet = Wallet::from_seed_bytes(
+        [0x47; 64],
+        key_wallet::Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let mut info = ManagedWalletInfo::from_wallet(&wallet, 7);
+    let manifest: Vec<AccountRegistrationEntry> = wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .map(|a| AccountRegistrationEntry {
+            account_type: a.account_type,
+            account_xpub: a.account_xpub,
+        })
+        .collect();
+    let pool = info
+        .accounts
+        .identity_topup_not_bound
+        .as_mut()
+        .expect("managed unbound top-up account")
+        .managed_account_type_mut()
+        .address_pools_mut()
+        .into_iter()
+        .next()
+        .expect("one pool");
+    let pool_type = pool.pool_type();
+    let stored = pool.addresses()[&0].clone();
+    let snapshot = AccountAddressPoolEntry {
+        account_type: AccountType::IdentityTopUpNotBoundToIdentity,
+        pool_type,
+        addresses: vec![stored.clone()],
+    };
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: key_wallet::Network::Testnet,
+                    wallet_group_id: [0u8; 32],
+                    birth_height: 7,
+                }),
+                account_registrations: manifest,
+                account_address_pools: vec![snapshot],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Index 1's address and key, written at index 0.
+    let mut wrong = pool.addresses()[&1].clone();
+    wrong.index = 0;
+    assert_ne!(wrong.address, stored.address);
+    assert_ne!(wrong.public_key, stored.public_key);
+    let conflicting = AccountAddressPoolEntry {
+        account_type: AccountType::IdentityTopUpNotBoundToIdentity,
+        pool_type,
+        addresses: vec![wrong],
+    };
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                account_address_pools: vec![conflicting],
+                ..Default::default()
+            },
+        )
+        .expect_err("a different address and key at a stored index conflict");
+    drop(persister);
+
+    let state = reopen(&path).load().expect("the wallet still reopens");
+    let mut restored = state.wallets[&w].wallet_info.clone();
+    let pool = restored
+        .accounts
+        .identity_topup_not_bound
+        .as_mut()
+        .expect("restored unbound top-up account")
+        .managed_account_type_mut()
+        .address_pools_mut()
+        .into_iter()
+        .next()
+        .expect("one pool");
+    assert_eq!(pool.addresses()[&0].address, stored.address);
+}
