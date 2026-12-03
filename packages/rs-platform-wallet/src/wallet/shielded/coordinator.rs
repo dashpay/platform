@@ -608,6 +608,9 @@ impl ShieldedInstall<'_> {
     }
 
     /// See [`restore_for_wallet`](NetworkShieldedCoordinator::restore_for_wallet).
+    ///
+    /// Unlike `restore_for_wallet`, this only returns the spent corrections; the
+    /// caller must pass them to [`Self::persist_restored_spends`].
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
