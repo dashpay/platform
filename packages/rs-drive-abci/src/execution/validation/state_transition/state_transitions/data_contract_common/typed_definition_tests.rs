@@ -1384,8 +1384,11 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
 }
 
 /// A contract carried as definitions with neither a document type nor a token is refused for
-/// having no document type, whatever its `$defs` hold, and `check_tx` gives the error a block
-/// gives: it does not walk the `$defs` of such a contract, which a block never reaches.
+/// having no document type. The mempool's depth and reference walk passes over the `$defs` of
+/// such a contract, which a block never reaches, so the unresolved reference in this fixture
+/// does not hide that error: `check_tx` gives the one a block gives. This holds for that walk
+/// alone; what the mempool's other checks before parsing read in `$defs`, the pattern bound
+/// among them, is not covered here.
 #[test]
 fn should_give_the_same_first_error_in_check_tx_and_a_block_for_a_contract_of_definitions_alone() {
     on_a_large_stack(|| async {
