@@ -21,6 +21,7 @@ use super::DataContractDefinitions;
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use crate::data_contract::config::v1::DataContractConfigV1;
 use crate::data_contract::config::DataContractConfig;
@@ -29,17 +30,17 @@ use crate::data_contract::document_type::definition::{
     DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
 };
 use crate::data_contract::document_type::typed_update_rule::harness::{self, Asked, Rule};
+use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
-use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
-use platform_value::Identifier;
+use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -150,6 +151,30 @@ impl Kind {
             }
             _ => Kind::Other,
         }
+    }
+}
+
+/// `built` with the schema of each document type and the `$defs` the contract holds replaced
+/// by values no schema is: whatever reads them is given something else than the definitions
+/// write back to.
+fn with_decoy_schemas(built: &Built) -> Built {
+    let mut contract = built.contract.clone();
+    let decoy = || Value::Text("a decoy, not a schema".to_string());
+    for document_type in contract.document_types_mut().values_mut() {
+        match document_type {
+            DocumentType::V0(v0) => v0.schema = decoy(),
+            DocumentType::V1(v1) => v1.schema = decoy(),
+            DocumentType::V2(v2) => v2.schema = decoy(),
+        }
+    }
+    let decoy_defs = Some(BTreeMap::from([("decoy".to_string(), decoy())]));
+    match &mut contract {
+        DataContract::V0(v0) => v0.schema_defs = decoy_defs,
+        DataContract::V1(v1) => v1.schema_defs = decoy_defs,
+    }
+    Built {
+        format: built.format.clone(),
+        contract,
     }
 }
 
@@ -273,8 +298,6 @@ enum Config {
     Plain,
     /// With moderators, which `moderatorAbilities` and `retractedWhen` need.
     Moderated,
-    /// With the key requirements a document type takes when it declares none.
-    BoundedKeys,
 }
 
 /// A contract written here: its name, its config, its document types and its `$defs`.
@@ -340,6 +363,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                             "minItems": 1,
                             "maxItems": 5,
                             "uniqueItems": true,
+                            "contains": { "type": "string", "minLength": 2 },
                             "position": 3,
                         },
                         "meta": {
@@ -406,8 +430,14 @@ fn written_contracts() -> Vec<WrittenContract> {
                             "maxItems": 64,
                             "position": 12,
                         },
+                        "since": {
+                            "type": "string",
+                            "maxLength": 10,
+                            "requiredSince": 1,
+                            "position": 13,
+                        },
                     },
-                    "required": ["name", "$createdAt", "$updatedAt"],
+                    "required": ["name", "since", "$createdAt", "$updatedAt"],
                     "minProperties": 1,
                     "maxProperties": 20,
                     "dependentRequired": { "score": ["name"] },
@@ -443,6 +473,7 @@ fn written_contracts() -> Vec<WrittenContract> {
             types: json!({
                 "reference": {
                     "type": "object",
+                    "deleteConstraints": { "kept": { "present": "other" } },
                     "properties": {
                         "user": user,
                         "friends": {
@@ -477,6 +508,12 @@ fn written_contracts() -> Vec<WrittenContract> {
                         },
                         "other": identifier(5),
                         "rival": rival,
+                        "thirdKeyId": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 4294967295_u64,
+                            "position": 7,
+                        },
                     },
                     "required": ["user"],
                     "additionalProperties": false,
@@ -520,6 +557,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                 "summed": {
                     "type": "object",
                     "documentsCountable": true,
+                    "rangeCountable": true,
                     "documentsSummable": "amount",
                     "rangeSummable": true,
                     "indices": [
@@ -559,6 +597,32 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "required": ["day", "amount"],
                     "additionalProperties": false,
                 },
+                "everyAggregate": {
+                    "type": "object",
+                    "documentsCountable": true,
+                    "rangeCountable": true,
+                    "documentsSummable": "amount",
+                    "rangeSummable": true,
+                    "documentsAverageable": "amount",
+                    "rangeAverageable": true,
+                    "properties": {
+                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                    },
+                    "required": ["day", "amount"],
+                    "additionalProperties": false,
+                },
+                "ranged": {
+                    "type": "object",
+                    "documentsAverageable": "amount",
+                    "rangeAverageable": true,
+                    "properties": {
+                        "day": { "type": "integer", "minimum": 0, "maximum": 100000, "position": 0 },
+                        "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                    },
+                    "required": ["day", "amount"],
+                    "additionalProperties": false,
+                },
                 "averaged": {
                     "type": "object",
                     "documentsAverageable": "amount",
@@ -573,11 +637,45 @@ fn written_contracts() -> Vec<WrittenContract> {
             defs: None,
         },
         WrittenContract {
-            name: "keyed",
-            config: Config::BoundedKeys,
+            name: "dotted",
+            config: Config::Plain,
             types: json!({
-                "keyed": {
+                "dotted": {
                     "type": "object",
+                    "properties": {
+                        "place": { "$ref": "#/$defs/shared", "position": 0 },
+                        "meta": {
+                            "type": "object",
+                            "properties": {
+                                "a": { "type": "string", "maxLength": 5, "position": 0 },
+                            },
+                            "additionalProperties": false,
+                            "position": 1,
+                        },
+                    },
+                    "required": ["place.zzAdded", "meta.zzAdded", "meta.a"],
+                    "additionalProperties": false,
+                },
+            }),
+            defs: Some(json!({
+                "shared": {
+                    "type": "object",
+                    "properties": {
+                        "city": { "type": "string", "maxLength": 20, "position": 0 },
+                    },
+                    "additionalProperties": false,
+                },
+            })),
+        },
+        WrittenContract {
+            name: "sealed",
+            config: Config::Plain,
+            types: json!({
+                "sealed": {
+                    "type": "object",
+                    "private": { "entrySize": 256 },
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
                     "properties": {
                         "text": { "type": "string", "maxLength": 50, "position": 0 },
                     },
@@ -767,6 +865,7 @@ fn written_contracts() -> Vec<WrittenContract> {
                     "keepsPricingHistory": true,
                     "transferable": 1,
                     "tradeMode": 1,
+                    "creatorRefersTo": { "type": "identity" },
                     "properties": {
                         "text": { "type": "string", "maxLength": 50, "position": 0 },
                         "choice": { "type": "string", "const": "yes", "maxLength": 3, "position": 1 },
@@ -797,21 +896,14 @@ fn written_format(contract: &WrittenContract) -> DataContractInSerializationForm
     let platform_version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(platform_version)
         .expect("expected a default config");
-    let config = match (contract.config, config) {
-        (Config::Moderated, config) => config.with_moderation(Some(ContractModerationConfig {
+    let config = match contract.config {
+        Config::Moderated => config.with_moderation(Some(ContractModerationConfig {
             banlist: true,
             suspensions: false,
             moderators: ContractModerators::ContractOwner,
             warnings: false,
         })),
-        (Config::BoundedKeys, DataContractConfig::V1(config)) => {
-            DataContractConfig::V1(DataContractConfigV1 {
-                requires_identity_encryption_bounded_key: Some(StorageKeyRequirements::Unique),
-                requires_identity_decryption_bounded_key: Some(StorageKeyRequirements::Multiple),
-                ..config
-            })
-        }
-        (_, config) => config,
+        Config::Plain => config,
     };
     let empty = DataContractInSerializationFormatV3 {
         id: Identifier::new([7; 32]),
@@ -1008,7 +1100,10 @@ fn property_keyword_values(new_version: u32) -> Vec<(&'static str, Vec<JsonValue
             vec![json!(["a"]), json!([1, 2]), json!([{ "a": 1 }])],
         ),
         ("items", vec![json!({ "type": "string", "maxLength": 5 })]),
-        ("$ref", vec![json!("#/$defs/label")]),
+        (
+            "$ref",
+            vec![json!("#/$defs/label"), json!("#/$defs/unused")],
+        ),
         ("description", vec![json!("described")]),
         ("maxBytes", vec![json!(100), json!(400)]),
         ("refersTo", vec![json!({ "type": "identity" })]),
@@ -1041,7 +1136,7 @@ fn property_keyword_values(new_version: u32) -> Vec<(&'static str, Vec<JsonValue
         ("dependentRequired", vec![json!({ "a": ["b"] })]),
         ("examples", vec![json!(["a"])]),
         ("$comment", vec![json!("a comment")]),
-        ("$id", vec![json!("x")]),
+        ("$id", vec![json!("#x"), json!("x")]),
     ]
 }
 
@@ -1126,7 +1221,11 @@ fn document_type_keyword_values() -> Vec<(&'static str, Vec<JsonValue>)> {
         ),
         (
             "actionFees",
-            vec![json!({ "pricing": "fixed", "create": { "owner": 1000 } })],
+            vec![
+                json!({ "pricing": "fixed", "create": { "owner": 1000 } }),
+                json!({ "pricing": "fixed" }),
+                json!({}),
+            ],
         ),
         ("ttl", vec![json!(3600)]),
         ("indexOnly", flags()),
@@ -1247,7 +1346,34 @@ fn alternatives(key: &str) -> Vec<JsonValue> {
         "terminal" => vec![json!("$ownerId"), json!(["$ownerId"])],
         "distinctFrom" => vec![json!("$ownerId"), json!("user"), json!("other")],
         "recipient" => vec![json!("$ownerId"), json!("user"), json!("other")],
-        "recipientKey" | "senderKey" => vec![json!("recipientKeyId"), json!("senderKeyId")],
+        "recipientKey" | "senderKey" => vec![
+            json!("recipientKeyId"),
+            json!("senderKeyId"),
+            json!("thirdKeyId"),
+        ],
+        "ownerRefersTo" | "creatorRefersTo" => vec![
+            json!({ "type": "identity" }),
+            json!({
+                "type": "permanentDocument",
+                "documentType": "second",
+                "findBy": { "$ownerId": "." },
+            }),
+            json!({
+                "type": "deletableDocument",
+                "documentType": "history",
+                "findBy": { "$ownerId": "." },
+            }),
+            json!({
+                "anyOf": [
+                    { "type": "identity" },
+                    {
+                        "type": "deletableDocument",
+                        "documentType": "history",
+                        "findBy": { "$ownerId": "." },
+                    },
+                ],
+            }),
+        ],
         _ => vec![],
     }
 }
@@ -1653,15 +1779,17 @@ fn targeted_changes(base: &JsonValue, new_version: u32) -> Vec<Change> {
             (
                 "taking its members from a definition and closing them",
                 json!({
-                    "$ref": "#/$defs/place",
-                    "properties": {},
+                    "$ref": "#/$defs/zzShared",
+                    "properties": {
+                        "zip": { "type": "string", "maxLength": 10, "position": 1 },
+                    },
                     "additionalProperties": false,
                 }),
             ),
             (
                 "taking its members from a definition, with an entry requiring a dotted name",
                 json!({
-                    "$ref": "#/$defs/place",
+                    "$ref": "#/$defs/zzShared",
                     "properties": {
                         "extra": { "type": "object", "required": ["a.b"] },
                     },
@@ -1670,7 +1798,7 @@ fn targeted_changes(base: &JsonValue, new_version: u32) -> Vec<Change> {
             (
                 "taking its members from a definition, with an entry requiring too many",
                 json!({
-                    "$ref": "#/$defs/place",
+                    "$ref": "#/$defs/zzShared",
                     "properties": {
                         "extra": { "type": "object", "required": ["a", "b"], "maxProperties": 1 },
                     },
@@ -1678,7 +1806,11 @@ fn targeted_changes(base: &JsonValue, new_version: u32) -> Vec<Change> {
             ),
             (
                 "taking its members from a definition, requiring one of them",
-                json!({ "$ref": "#/$defs/place", "required": ["city"] }),
+                json!({ "$ref": "#/$defs/zzShared", "required": ["city"] }),
+            ),
+            (
+                "taking its members from a definition, requiring one it does not hold",
+                json!({ "$ref": "#/$defs/zzShared", "required": ["missing"] }),
             ),
         ];
         for (what, mut object) in gained {
@@ -1688,6 +1820,23 @@ fn targeted_changes(base: &JsonValue, new_version: u32) -> Vec<Change> {
                 format!("add an object {what} to {place}"),
                 move |json| {
                     at(json, &path)["properties"]["zzObject"] = object.clone();
+                    if object.get("$ref").is_some() {
+                        let shared = json!({
+                            "type": "object",
+                            "properties": {
+                                "city": { "type": "string", "maxLength": 20, "position": 0 },
+                                "zip": { "type": "string", "maxLength": 10, "position": 1 },
+                            },
+                            "required": ["city"],
+                            "additionalProperties": false,
+                        });
+                        match &mut json["defs"] {
+                            JsonValue::Object(defs) => {
+                                defs.insert("zzShared".to_string(), shared);
+                            }
+                            defs => *defs = json!({ "zzShared": shared }),
+                        }
+                    }
                 },
             ));
         }
@@ -1928,6 +2077,14 @@ struct Judgement {
     judged: Vec<Judged>,
     asked: BTreeMap<Rule, Asked>,
     differences: Vec<String>,
+    /// The pairs a comparison of what the contracts are written as refused, and how many of
+    /// them the typed check refused with the very same errors.
+    compared: usize,
+    compared_alike: usize,
+    /// The pairs judged again with the schemas the contracts hold replaced by decoys.
+    decoyed: usize,
+    /// The pairs of two versions of one contract.
+    versions: usize,
     contracts: usize,
     unchanged: usize,
     written: Generated,
@@ -1958,6 +2115,29 @@ fn judge(pairs: Vec<Pair>, judgement: &mut Judgement) {
                 .differences
                 .push(format!("{}\n    {difference}", pair.label));
         }
+        if matches!(oracle_kinds.first(), Some(kind) if *kind != Kind::Other) {
+            judgement.compared += 1;
+            judgement.compared_alike += usize::from(oracle == typed);
+        }
+        // The typed check reads no schema: with the schemas the two contracts hold replaced
+        // by decoys, it judges the pair as it did. Every pair of a written contract is judged
+        // so, and one corpus pair in ten.
+        if pair.label.starts_with("written") || judgement.judged.len() % 10 == 0 {
+            judgement.decoyed += 1;
+            let decoyed = Pair {
+                label: String::new(),
+                old: Arc::new(with_decoy_schemas(&pair.old)),
+                new: Arc::new(with_decoy_schemas(&pair.new)),
+            };
+            let (with_decoys, _) = decoyed.typed();
+            harness::take_asked();
+            if with_decoys != typed {
+                judgement.differences.push(format!(
+                    "{}\n    typed: {typed:?}\n    with decoy schemas: {with_decoys:?}",
+                    pair.label
+                ));
+            }
+        }
         judgement.judged.push(Judged {
             pair,
             oracle,
@@ -1972,6 +2152,10 @@ fn judgement() -> Judgement {
         judged: Vec::new(),
         asked: BTreeMap::new(),
         differences: Vec::new(),
+        compared: 0,
+        compared_alike: 0,
+        decoyed: 0,
+        versions: 0,
         contracts: 0,
         unchanged: 0,
         written: Generated::default(),
@@ -1981,8 +2165,14 @@ fn judgement() -> Judgement {
     // The contracts written here, with every change of them
     for contract in written_contracts() {
         let format = written_format(&contract);
-        let base = Base::of(format!("written {}", contract.name), format)
-            .unwrap_or_else(|| panic!("the written contract {} does not build", contract.name));
+        let base =
+            Base::of(format!("written {}", contract.name), format.clone()).unwrap_or_else(|| {
+                panic!(
+                    "the written contract {} does not build: {:?}",
+                    contract.name,
+                    try_built(&format, false).err()
+                )
+            });
         let unchanged = base.unchanged().unwrap_or_else(|| {
             panic!(
                 "the written contract {} does not register: {:?}",
@@ -2002,12 +2192,18 @@ fn judgement() -> Judgement {
 
     // Every system and corpus contract against itself, and some changes of each
     let mut rng = StdRng::seed_from_u64(16);
+    let mut by_id: BTreeMap<Identifier, Vec<(String, DataContractInSerializationFormatV3)>> =
+        BTreeMap::new();
     for (label, contract) in system_contracts().into_iter().chain(corpus_contracts()) {
         judgement.contracts += 1;
         let Some(base) = written(&contract).and_then(|format| Base::of(label.clone(), format))
         else {
             panic!("{label} does not build from its definitions");
         };
+        by_id
+            .entry(contract.id())
+            .or_default()
+            .push((label.clone(), base.format.clone()));
         let mut pairs = Vec::new();
         if let Some(unchanged) = base.unchanged() {
             judgement.unchanged += 1;
@@ -2035,6 +2231,39 @@ fn judgement() -> Judgement {
         judgement.corpus = generated;
         judge(pairs, &mut judgement);
     }
+
+    // A contract the corpus and the system contracts hold in several versions (a system
+    // contract as each network holds it and as this build writes it): each as the update of
+    // the one before it, and of the one after it
+    for (_, mut versions) in by_id {
+        versions.sort_by_key(|(_, format)| format.version);
+        for index in 1..versions.len() {
+            for (old, new) in [(index - 1, index), (index, index - 1)] {
+                let ((old_label, old), (new_label, new)) = (&versions[old], &versions[new]);
+                if (&old.document_definitions, &old.definitions)
+                    == (&new.document_definitions, &new.definitions)
+                {
+                    continue;
+                }
+                let update = next_version(&DataContractInSerializationFormatV3 {
+                    document_definitions: new.document_definitions.clone(),
+                    definitions: new.definitions.clone(),
+                    ..old.clone()
+                });
+                if let (Some(old), Some(new)) = (built(old, false), built(&update, true)) {
+                    judgement.versions += 1;
+                    judge(
+                        vec![Pair {
+                            label: format!("{old_label} updated to {new_label}"),
+                            old: Arc::new(old),
+                            new: Arc::new(new),
+                        }],
+                        &mut judgement,
+                    );
+                }
+            }
+        }
+    }
     judgement
 }
 
@@ -2060,9 +2289,99 @@ fn tally(judged: &[Judged]) -> BTreeMap<String, usize> {
     tally
 }
 
-fn shared() -> &'static (Vec<String>, String) {
-    static SHARED: OnceLock<(Vec<String>, String)> = OnceLock::new();
-    SHARED.get_or_init(|| {
+/// The sources of the typed rules, by the end of their path, to name a rule by what is written
+/// where it is.
+const RULE_SOURCES: [(&str, &str); 4] = [
+    (
+        "validate_update/definitions/schema_compatibility.rs",
+        include_str!(
+            "../../../document_type/methods/validate_update/definitions/schema_compatibility.rs"
+        ),
+    ),
+    (
+        "nested_members/definitions.rs",
+        include_str!(
+            "../../../document_type/methods/validate_update/v2/nested_members/definitions.rs"
+        ),
+    ),
+    (
+        "member_position_order/definitions.rs",
+        include_str!("../../../document_type/schema/member_position_order/definitions.rs"),
+    ),
+    (
+        "methods/validate_update/definitions/mod.rs",
+        include_str!("mod.rs"),
+    ),
+];
+
+/// The name of `rule`. A rule of the comparison of what two contracts declare is named by its
+/// keyword, read where the rule is written, and its case: `document type `ttl`: replace`. Any
+/// other is named by its file and what its line says.
+fn rule_name(rule: &Rule) -> String {
+    let (file, line, _, case) = *rule;
+    let Some((end, source)) = RULE_SOURCES
+        .iter()
+        .find(|(end, _)| file.replace('\\', "/").ends_with(end))
+    else {
+        return format!("{file}:{line} {case}");
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    let written = |index: usize| lines.get(index).copied().unwrap_or_default();
+    let index = line as usize - 1;
+    if !end.ends_with("schema_compatibility.rs") {
+        let file = end.rsplit('/').nth(1).unwrap_or(end);
+        return format!("{file}: {}", written(index).trim());
+    }
+    // The keyword is the first text written on the rule's line, or on the lines after it
+    // where the call is written over several, or on the line before it
+    let keyword = [
+        ("self.identifier(", "$id"),
+        ("self.element(", "items"),
+        ("self.allowed_values(", "enum"),
+        ("self.dependent_required(", "dependentRequired"),
+        ("self.property_members(", "properties"),
+    ]
+    .into_iter()
+    .find_map(|(call, keyword)| written(index).contains(call).then_some(keyword))
+    .or_else(|| {
+        [
+            index,
+            index + 1,
+            index + 2,
+            index + 3,
+            index.saturating_sub(1),
+        ]
+        .into_iter()
+        .find_map(|index| written(index).split('"').nth(1))
+    })
+    .unwrap_or("?");
+    let starts = |what: &str| lines.iter().position(|line| line.contains(what));
+    let scope = match (starts("fn property("), starts("fn document_type(")) {
+        (_, Some(document_type)) if index > document_type => "document type",
+        (Some(property), _) if index > property => "property",
+        _ => "contract",
+    };
+    format!("{scope} `{keyword}`: {case}")
+}
+
+/// What judging every pair gave.
+struct Outcome {
+    differences: Vec<String>,
+    report: String,
+    pairs: usize,
+    accepted: usize,
+    refused: usize,
+    failed: usize,
+    rules: usize,
+    /// The rules no pair needs: left out alone, each leaves every verdict as it was.
+    unheld: BTreeSet<String>,
+    /// The rules never asked without refusing.
+    never_held: BTreeSet<String>,
+}
+
+fn outcome() -> &'static Outcome {
+    static OUTCOME: OnceLock<Outcome> = OnceLock::new();
+    OUTCOME.get_or_init(|| {
         let judgement = judgement();
         let mut report = Vec::new();
         report.push(format!(
@@ -2073,6 +2392,11 @@ fn shared() -> &'static (Vec<String>, String) {
             "{} pairs: {:#?}",
             judgement.judged.len(),
             tally(&judgement.judged)
+        ));
+        report.push(format!(
+            "{} pairs of two versions of one contract; {} pairs judged again with decoy schemas; \
+             of {} pairs a comparison refused, {} with the same errors",
+            judgement.versions, judgement.decoyed, judgement.compared, judgement.compared_alike
         ));
         if std::env::var("TYPED_UPDATE_SAMPLES").is_ok() {
             let mut seen: BTreeMap<String, usize> = BTreeMap::new();
@@ -2093,54 +2417,202 @@ fn shared() -> &'static (Vec<String>, String) {
         }
 
         // Each rule left out alone must change the verdict of a pair it refused
-        let mut unheld = Vec::new();
-        let mut never_held = Vec::new();
+        let mut unheld = BTreeSet::new();
+        let mut never_held = BTreeSet::new();
+        let mut listed = Vec::new();
         for (rule, asked) in &judgement.asked {
+            let name = rule_name(rule);
             if asked.held == 0 {
-                never_held.push(format!("{}:{}:{} {}", rule.0, rule.1, rule.2, rule.3));
+                never_held.insert(name.clone());
             }
             let noticed = judgement
                 .judged
                 .iter()
                 .filter(|judged| judged.refused_by.contains(rule))
-                .any(|judged| {
+                .find(|judged| {
                     let (typed, typed_kinds) = harness::without(*rule, || judged.pair.typed());
                     difference(&judged.oracle, &judged.oracle_kinds, &typed, &typed_kinds).is_some()
                 });
-            if !noticed {
-                unheld.push(format!(
-                    "{}:{}:{} {} (held {}, refused {})",
-                    rule.0, rule.1, rule.2, rule.3, asked.held, asked.refused
-                ));
+            listed.push(format!(
+                "{name} (held {}, refused {}){}",
+                asked.held,
+                asked.refused,
+                match noticed {
+                    Some(judged) => format!(" needed by: {}", judged.pair.label),
+                    None => " NEEDED BY NO PAIR".to_string(),
+                }
+            ));
+            if noticed.is_none() {
+                unheld.insert(name);
             }
         }
         harness::take_asked();
         report.push(format!(
-            "{} rules; {} no pair needs:\n{}",
+            "{} rules, {} no pair needs:\n{}",
             judgement.asked.len(),
             unheld.len(),
-            unheld.join("\n")
+            listed.join("\n")
         ));
-        report.push(format!(
-            "{} rules never seen to hold:\n{}",
-            never_held.len(),
-            never_held.join("\n")
-        ));
-        (judgement.differences, report.join("\n"))
+        let count = |wanted: fn(&Verdict) -> bool| {
+            judgement
+                .judged
+                .iter()
+                .filter(|judged| wanted(&judged.oracle))
+                .count()
+        };
+        Outcome {
+            pairs: judgement.judged.len(),
+            accepted: count(|verdict| matches!(verdict, Verdict::Accepted)),
+            refused: count(|verdict| matches!(verdict, Verdict::Refused(_))),
+            failed: count(|verdict| matches!(verdict, Verdict::Failed(_))),
+            rules: judgement.asked.len(),
+            differences: judgement.differences,
+            report: report.join("\n"),
+            unheld,
+            never_held,
+        }
     })
 }
 
 #[test]
 fn should_judge_every_generated_update_as_generation_2_does() {
-    let (differences, report) = shared();
-    println!("{report}");
+    let outcome = outcome();
+    println!("{}", outcome.report);
     assert!(
-        differences.is_empty(),
-        "{} differences:\n{}\n{report}",
-        differences.len(),
-        differences
+        outcome.differences.is_empty(),
+        "{} differences:\n{}",
+        outcome.differences.len(),
+        outcome
+            .differences
             .iter()
             .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // Every contract is paired, and the pairs are refused and accepted in numbers
+    assert_eq!(
+        outcome.pairs,
+        outcome.accepted + outcome.refused + outcome.failed
+    );
+    assert!(outcome.accepted > 5000, "{} accepted", outcome.accepted);
+    assert!(outcome.refused > 10000, "{} refused", outcome.refused);
+    assert_eq!(outcome.failed, 0);
+}
+
+/// The rules no pair needs, each with why none can: left out alone, such a rule changes no
+/// verdict, because another rule refuses whatever it refuses.
+fn rules_no_pair_needs() -> BTreeMap<String, &'static str> {
+    // A value that an earlier step compares as the parsed document type holds it
+    const PARSED: &str = "a change of it changes the parsed document type, which an earlier step \
+                          compares and refuses";
+    let mut rules = BTreeMap::new();
+    // Changed, each of these changes the parsed type
+    for keyword in [
+        "documentsMutable",
+        "canBeDeleted",
+        "documentsKeepHistory",
+        "transferable",
+        "tradeMode",
+        "creationRestrictionMode",
+        "signatureSecurityLevelRequirement",
+        "rangeCountable",
+        "documentsSummable",
+        "rangeSummable",
+        "documentsAverageable",
+        "keepsTransferHistory",
+        "keepsPurchaseHistory",
+        "keepsPricingHistory",
+        "canBeErased",
+        "indexOnly",
+    ] {
+        rules.insert(format!("document type `{keyword}`: replace"), PARSED);
+    }
+    // Added, removed or changed, each of these changes the parsed type: none has a value the
+    // parse reads as the keyword left out
+    for keyword in [
+        "requiresIdentityEncryptionBoundedKey",
+        "requiresIdentityDecryptionBoundedKey",
+        "ttl",
+        "private",
+    ] {
+        for case in ["add", "remove", "replace"] {
+            rules.insert(format!("document type `{keyword}`: {case}"), PARSED);
+        }
+    }
+    for keyword in ["retractedWhen", "actionFees"] {
+        for case in ["add", "remove"] {
+            rules.insert(format!("document type `{keyword}`: {case}"), PARSED);
+        }
+    }
+    // The parsed type holds the names as a set, as this rule compares them
+    for case in [
+        "add",
+        "remove",
+        "add an entry",
+        "remove an entry",
+        "replace an entry",
+    ] {
+        rules.insert(format!("document type `entryPayload`: {case}"), PARSED);
+    }
+    rules.insert(
+        "property `byteArray`: replace".to_string(),
+        "the keyword takes one value, `true`",
+    );
+    rules.insert(
+        "property `$id`: replace".to_string(),
+        "no `$id` registers (it must start with `#` and be a plain name, which has no `#`), so \
+         no update holds one",
+    );
+    rules.insert(
+        "property `items`: add".to_string(),
+        "an array without `items` is a byte array, which takes none, so `items` is added only \
+         where `byteArray` is removed, which is refused too",
+    );
+    rules.insert(
+        "nested_members: if refuses(old.get(*added).is_some_and(|member| !member.required)) {"
+            .to_string(),
+        "the next step, which compares the requiredness of the parsed members, refuses the \
+         same change with the same words",
+    );
+    rules.insert(
+        "member_position_order: return if refuses(error.is_some()) {".to_string(),
+        "it judges a `$ref` the stored contract holds that names no definition of it, and a \
+         stored contract with such a `$ref` does not build",
+    );
+    rules
+}
+
+/// Every typed rule, left out alone, changes the verdict of a pair against generation 2,
+/// except those listed with the reason none can; and every rule is seen to hold as well as to
+/// refuse.
+#[test]
+fn should_have_a_pair_each_typed_rule_alone_refuses() {
+    let outcome = outcome();
+    let expected: BTreeSet<String> = rules_no_pair_needs().into_keys().collect();
+    assert!(
+        outcome.unheld == expected,
+        "of {} rules, no pair needs these and no reason is given:\n{}\nand a pair needs these, \
+         listed as needed by none:\n{}",
+        outcome.rules,
+        outcome
+            .unheld
+            .difference(&expected)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        expected
+            .difference(&outcome.unheld)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert!(
+        outcome.never_held.is_empty(),
+        "never seen to hold:\n{}",
+        outcome
+            .never_held
+            .iter()
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
