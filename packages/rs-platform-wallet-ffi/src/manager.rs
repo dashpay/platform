@@ -842,8 +842,12 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_wit
 /// [`platform_wallet_manager_get_wallet`] per `wallet_id` it knows
 /// about.
 ///
-/// On error the handle stays valid and the manager is unchanged: fix the
-/// store and call again, or destroy the manager and reconstruct it. Reopening
+/// # Errors
+///
+/// Once shutdown starts, new reads return `ErrorWalletOperation` (6) and
+/// retrying on the same manager will be refused.
+/// On error the handle stays valid. Before shutdown, fix the store and call
+/// again, or destroy the manager and reconstruct it. Reopening
 /// the same store path requires all persister references to be released.
 /// [`platform_wallet_manager_destroy`] drops the manager's own references;
 /// wallet handles, workers and in-flight operations can retain others after
@@ -910,12 +914,12 @@ pub unsafe extern "C" fn platform_wallet_manager_get_wallet(
 /// concurrent start/stop and in-flight client queries. Always returns
 /// `Success` for a live handle.
 ///
-/// A non-clean shutdown — a worker that outlived its join budget — is
+/// A non-clean shutdown, including an outstanding persister read, is
 /// logged, **not** surfaced as an error, because it is no longer a
-/// safety problem the host could act on: a straggling worker holds a
+/// safety problem the host could act on: each straggler holds a
 /// strong reference to the callback vtables, and creation guarantees
 /// every context-carrying vtable is owned (`release_fn` required), so
-/// the host objects stay alive until that worker exits, at which point
+/// the host objects stay alive until the remaining work exits, at which point
 /// Rust releases them. Nothing dangles, nothing needs a retry, nothing
 /// needs a deliberate leak on the host side.
 #[no_mangle]
@@ -936,14 +940,12 @@ pub unsafe extern "C" fn platform_wallet_manager_destroy(
         let report = runtime().block_on(manager.shutdown());
         if !report.all_clean() {
             // A worker panicked, exceeded its join budget, or stayed
-            // detached. Its persister/event-handler Arcs keep the host
+            // detached, or a persister read remains. Their Arcs keep the host
             // callback contexts alive until it actually exits, so this
             // is diagnostic, not a UAF hazard.
             tracing::warn!(
                 ?report,
-                "platform wallet manager shutdown did not join every worker \
-                 cleanly; stragglers keep their callback contexts alive and \
-                 release them on exit"
+                "wallet manager shutdown found an unclean worker or an outstanding persister read"
             );
         }
         // Host contexts release with their last reference, which may outlive
@@ -3128,6 +3130,30 @@ mod big_stack_polling_tests {
         let result = unsafe { platform_wallet_manager_load_from_persistor(manager.handle) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert_polled_on_big_stack(&manager.threads.take(), "load_tracked_masternodes");
+    }
+
+    #[test]
+    fn should_report_a_refused_blocking_persister_load_as_a_wallet_operation_error() {
+        let manager = ProbedManager::new();
+        let report = PLATFORM_WALLET_MANAGER_STORAGE
+            .with_item(manager.handle, |native| {
+                runtime().block_on(native.shutdown())
+            })
+            .unwrap();
+        assert!(report.all_clean(), "{report:?}");
+        let result = unsafe { platform_wallet_manager_load_from_persistor(manager.handle) };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.message.is_null(), "expected a shutdown diagnostic");
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
+        assert_eq!(message, "Wallet manager shutdown has started");
+        assert!(!result.retryable);
     }
 
     #[cfg(feature = "shielded")]

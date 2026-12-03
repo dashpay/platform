@@ -370,6 +370,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AssetLockTooManyInputs { .. } => true,
         E::DocumentEraseBusy
         | E::WalletCreation(..)
+        | E::ManagerShuttingDown
         | E::PersisterLoad(..)
         | E::PersisterStore(..)
         | E::PersisterFlush(..)

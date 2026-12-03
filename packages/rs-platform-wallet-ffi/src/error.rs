@@ -1885,6 +1885,9 @@ impl PlatformWalletFFIResult {
                 cause: None,
                 ..
             }) => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+            PlatformWalletError::ManagerShuttingDown => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
             _ => PlatformWalletFFIResultCode::ErrorUnknown,
         };
         PlatformWalletFFIResult::err(code, error.to_string()).with_consensus_of(&error)

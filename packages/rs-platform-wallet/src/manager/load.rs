@@ -35,7 +35,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use super::accessors::is_watch_only_contact;
-use super::{run_blocking_load, PlatformWalletManager};
+use super::PlatformWalletManager;
 
 /// How long the load-time re-dispatch waits for the SPV transport before
 /// giving up for this launch. Readiness means the client started AND at
@@ -75,12 +75,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// the inner [`WalletManager`] refuses, is neither a read nor a restore
     /// failure and stays
     /// [`WalletCreation`](PlatformWalletError::WalletCreation).
+    /// Once [`shutdown`](Self::shutdown) starts, new reads return
+    /// [`ManagerShuttingDown`](PlatformWalletError::ManagerShuttingDown).
+    /// A retry on the same manager will be refused.
     ///
     /// Persister errors surface after one attempt so the caller controls retry
     /// policy. The synchronous read runs on the blocking pool.
     ///
-    /// Any `Err` rolls back partial inserts and leaves the manager usable: fix
-    /// the store and call again, or reconstruct. Reconstructing over the same
+    /// Any `Err` rolls back partial inserts. Before shutdown, fix the store
+    /// and call again, or reconstruct. Reconstructing over the same
     /// path needs every strong persister reference released first. Dropping
     /// the manager releases its own references; wallet handles, workers and
     /// in-flight operations can retain others. [`shutdown`](Self::shutdown)
@@ -88,14 +91,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// [`WalletManager`]: key_wallet_manager::WalletManager
     pub async fn load_from_persistor(&self) -> Result<(), PlatformWalletError> {
-        let persister = Arc::clone(&self.persister);
-        let start_state = match run_blocking_load(move || persister.load()).await {
+        let start_state = match self.load_persisted_state().await {
             Ok(state) => state,
             Err(e) => {
                 // Debug, not Display: it carries the real cause (e.g. a
                 // bincode decode failure) rather than flattening the chain.
                 tracing::debug!(error = ?e, "persister load failed during rehydration");
-                return Err(PlatformWalletError::from_load_failure(e));
+                return Err(e);
             }
         };
         let ClientStartState {
@@ -463,11 +465,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     continue 'load;
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
-                    let persister = Arc::clone(&self.persister);
-                    let current = match run_blocking_load(move || persister.load()).await {
+                    let current = match self.load_persisted_state().await {
                         Ok(mut state) => state.wallets.remove(&expected_wallet_id),
                         Err(e) => {
-                            load_error = Some(PlatformWalletError::from_load_failure(e));
+                            load_error = Some(e);
                             break 'load;
                         }
                     };
@@ -599,6 +600,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 Arc::clone(&self.sync_fault),
                 Arc::clone(&self.durable_cursors),
                 self.asset_lock_wait_cancel.child_token(),
+                self.blocking_persister_reads.clone(),
             );
 
             // Initialize the platform-address provider. If the snapshot
