@@ -317,6 +317,38 @@ mod tests {
         }
     }
 
+    /// A contract applied again at the version it is stored at, declaring something else, is
+    /// another contract: it is written, whether the stored one holds its schemas (protocol
+    /// version 15) or its typed definitions (from 16). Only a contract that declares what the
+    /// stored one declares is left as it is.
+    #[test]
+    fn should_rewrite_a_contract_applied_changed_at_the_version_it_is_stored_at() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let mut contract = fixture_contract(platform_version);
+            apply_at(&drive, &contract, 0, platform_version);
+            let stored = stored_bytes(&drive, &contract);
+
+            // A default of the contract's config: read from the contract, it changes no
+            // document type the contract already holds
+            contract.config_mut().set_can_be_deleted(true);
+            apply_at(&drive, &contract, 0, platform_version);
+            let rewritten = stored_bytes(&drive, &contract);
+            assert_ne!(
+                rewritten, stored,
+                "protocol version {}",
+                platform_version.protocol_version
+            );
+
+            // And the contract as it now stands is left alone
+            apply_at(&drive, &contract, 0, platform_version);
+            assert_eq!(stored_bytes(&drive, &contract), rewritten);
+        }
+    }
+
     /// A contract stored with its schemas at protocol version 15 (format version 2) and
     /// applied again unchanged from protocol version 16 is the contract applied: its typed
     /// definitions are the ones its stored schemas read as, nothing is written, and it stays
