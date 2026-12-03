@@ -3,7 +3,6 @@ import { Listr } from 'listr2';
 import { Flags } from '@oclif/core';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../../oclif/errors/MuteOneLineError.js';
-import ReindexConfigRestoreError from '../../core/ReindexConfigRestoreError.js';
 import printUnwrapped from '../../oclif/errors/printUnwrapped.js';
 
 export default class ReindexCommand extends ConfigBaseCommand {
@@ -79,9 +78,6 @@ export default class ReindexCommand extends ConfigBaseCommand {
         isForce,
       });
     } catch (e) {
-      if (e instanceof ReindexConfigRestoreError) {
-        throw printUnwrapped(e);
-      }
       throw new MuteOneLineError(e);
     }
   }

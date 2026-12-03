@@ -26,11 +26,12 @@ export default function restartNodeTaskFactory(
    * @typedef {restartNodeTask}
    *
    * @param {Config} config
-   * @param {startNodeTask} [start] Start task to run after preparation and shutdown
+   * @param {Object} [options]
+   * @param {boolean} [options.skipPullMissingImages=false]
    *
    * @return {Listr}
    */
-  function restartNodeTask(config, start = startNodeTask) {
+  function restartNodeTask(config, { skipPullMissingImages = false } = {}) {
     return new Listr([
       {
         enabled: () => isServiceBuildRequired(config),
@@ -44,6 +45,7 @@ export default function restartNodeTaskFactory(
         // Missing images must be fetched while the node is still running,
         // otherwise a failed pull leaves it stopped
         title: 'Pull missing images',
+        enabled: () => !skipPullMissingImages,
         task: (ctx, task) => {
           // Pull only what the following start is going to create
           const profiles = ctx.platformOnly ? selectPlatformProfiles(config) : [];
@@ -65,7 +67,7 @@ export default function restartNodeTaskFactory(
       },
       {
         title: 'Start node',
-        task: () => start(config),
+        task: () => startNodeTask(config),
       },
     ]);
   }

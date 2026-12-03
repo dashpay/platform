@@ -3,7 +3,6 @@ import { Listr } from 'listr2';
 import { Flags } from '@oclif/core';
 import GroupBaseCommand from '../../../oclif/command/GroupBaseCommand.js';
 import MuteOneLineError from '../../../oclif/errors/MuteOneLineError.js';
-import ReindexConfigRestoreError from '../../../core/ReindexConfigRestoreError.js';
 import printUnwrapped from '../../../oclif/errors/printUnwrapped.js';
 
 export default class GroupReindexCommand extends GroupBaseCommand {
@@ -133,9 +132,6 @@ export default class GroupReindexCommand extends GroupBaseCommand {
         isVerbose,
       });
     } catch (e) {
-      if (e instanceof ReindexConfigRestoreError) {
-        throw printUnwrapped(e);
-      }
       throw new MuteOneLineError(e);
     }
   }

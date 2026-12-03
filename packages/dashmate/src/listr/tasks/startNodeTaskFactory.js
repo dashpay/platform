@@ -37,10 +37,9 @@ export default function startNodeTaskFactory(
   /**
    * @typedef {startNodeTask}
    * @param {Config} config
-   * @param {Function} [beforeStartServices] Prepare service configuration immediately before Compose starts
    * @return {Object}
    */
-  function startNodeTask(config, beforeStartServices) {
+  function startNodeTask(config) {
     const isMinerEnabled = config.get('core.miner.enable');
 
     if (isMinerEnabled === true && config.get('network') !== NETWORK_LOCAL) {
@@ -170,7 +169,6 @@ export default function startNodeTaskFactory(
 
           const profiles = ctx.platformOnly ? selectPlatformProfiles(config) : [];
 
-          beforeStartServices?.();
           await dockerCompose.up(config, { profiles });
         },
       },
