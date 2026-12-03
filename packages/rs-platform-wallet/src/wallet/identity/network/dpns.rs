@@ -22,12 +22,13 @@ use super::{DPNS_USERNAMES_MAX_PAGES, DPNS_USERNAMES_PAGE_LIMIT};
 
 use super::*;
 
-/// The key that signs both DPNS registration documents, `preorder` then `domain`: an
-/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting `requirement` whose bounds
-/// cover both document types of the DPNS contract `dpns_contract_id`. MASTER is reserved for identity operations and refused on document
-/// writes. Both come from the
+/// The DPNS registration key: an AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`]
+/// meeting `requirement`, the stronger of the preorder and domain signing requirements, whose
+/// bounds cover both document types of the DPNS contract `dpns_contract_id`; it signs each
+/// write this registration submits. MASTER is reserved for identity operations and refused on
+/// document writes. Both come from the
 /// [`DpnsNameRegistration`](dash_sdk::platform::dpns_usernames::DpnsNameRegistration) the key
-/// will sign, so the key is judged by the contract the documents are built against.
+/// will sign, so the key is judged by the DPNS contract used to build the prepared documents.
 fn dpns_registration_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -152,10 +153,10 @@ impl IdentityWallet {
     /// [`register_name_with_external_signer`](Self::register_name_with_external_signer),
     /// this method does **not** look up the identity in the internal
     /// `IdentityManager`. The caller supplies the `Identity`, the
-    /// signing key, and a `Signer` directly. The key is checked by the rules the
-    /// wallet's own choice follows, against the DPNS contract the network stores now (the
-    /// one the registration's documents are built against), before anything is signed; a
-    /// key Platform would refuse returns its typed refusal.
+    /// signing key, and a `Signer` directly. Before signing, the wallet checks the supplied
+    /// key against the signing requirement and contract scope of the prepared DPNS
+    /// registration; a key Platform would refuse returns its typed refusal. Platform evaluates
+    /// remaining budget and group membership.
     ///
     /// `contest_fund` is the most the registration pays into the contest a contested name
     /// joins (the fund to join doubles once a contest holds 250 contenders and again for every
@@ -241,10 +242,10 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
 
-        // One DPNS contract snapshot, the one the network stores now, decides both the key
-        // and the documents it signs. Preparing also registers that contract with the SDK's
-        // context provider, which the post-broadcast proof of the documents needs on a host
-        // that doesn't pre-seed known contracts.
+        // One DPNS contract snapshot, the one used to build the prepared documents, decides
+        // both the key and the documents it signs. Preparing also registers that contract with
+        // the SDK's context provider, which the post-broadcast proof of the documents needs on
+        // a host that doesn't pre-seed known contracts.
         let registration = self
             .sdk
             .prepare_dpns_name_registration(name, *identity_id)

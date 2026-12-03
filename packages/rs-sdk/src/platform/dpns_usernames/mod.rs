@@ -316,8 +316,8 @@ impl fmt::Debug for DpnsNameRegistration {
 }
 
 impl DpnsNameRegistration {
-    /// The security level the one key signing both registration documents must meet: the
-    /// strongest the `preorder` and `domain` document types require.
+    /// The registration key must meet the stronger of the preorder and domain signing
+    /// requirements. It signs each write this registration submits.
     pub fn signing_security_level_requirement(&self) -> SecurityLevel {
         self.documents.signing_requirement
     }

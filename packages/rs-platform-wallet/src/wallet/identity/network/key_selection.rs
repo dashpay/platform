@@ -452,8 +452,8 @@ fn first_signable_key<'a>(
     first_available(candidates, signer)
 }
 
-/// Check a key the caller chose to sign in `scope` against the rules [`usable_signing_key`]
-/// applies, so an explicit choice is refused before anything is built or signed.
+/// Validate an explicitly supplied signing key against the caller's policy for this scope
+/// before signing, by the rules [`usable_signing_key`] applies.
 ///
 /// Type, purpose, level, disabled, bounds and expiry failures are reported with the consensus
 /// signature error types Platform uses, checked in Drive's order: a key type outside
@@ -463,9 +463,9 @@ fn first_signable_key<'a>(
 /// then the batch operation `security_levels` and contract bounds that do not cover `scope`
 /// (batch structure validation); then an expired key (fee validation). `key_types`, `purposes`
 /// and `security_levels` are the caller's policy: narrowing them refuses keys Platform would
-/// accept, with the same error types. In a batch scope the bounds step defers a key bound to a
-/// contract group to Platform, which alone can read the group's memberships; the key still
-/// goes through the expiry and signer checks. Platform also checks the remaining budget.
+/// accept, with the same error types. For a group-bound AUTHENTICATION key in a batch, this
+/// helper leaves the membership decision to Platform at validation time and continues with the
+/// expiry and signer checks. Platform also checks the remaining budget.
 ///
 /// An otherwise eligible key with an expiry needs a readable clock: when the system clock
 /// reads before the Unix epoch it is refused with [`dash_sdk::Error::Config`]. After these
