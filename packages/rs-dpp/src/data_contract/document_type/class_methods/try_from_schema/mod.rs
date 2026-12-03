@@ -63,7 +63,7 @@ use typed_properties::TypedProperty;
 
 mod common;
 #[cfg(feature = "validation")]
-pub(in crate::data_contract::document_type::class_methods) use common::validate_schema_depth_and_account_for_size;
+pub(in crate::data_contract::document_type::class_methods) use common::validate_definition_depth_and_account_for_size;
 mod dynamic_reference;
 #[cfg(feature = "validation")]
 mod native_schema;
@@ -77,6 +77,8 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+#[cfg(test)]
+pub(crate) mod written_back_decoy;
 
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use native_schema::DOCUMENT_SCHEMA_ROOT_KEYS;

@@ -124,7 +124,9 @@ use crate::consensus::ConsensusError;
 #[cfg(feature = "validation")]
 use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::schema::validate_max_depth;
+use crate::data_contract::document_type::schema::{
+    validate_definition_max_depth, validate_max_depth, MaxDepthValidationResult,
+};
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
 #[cfg(feature = "validation")]
@@ -132,6 +134,8 @@ use crate::validation::meta_validators::{
     DOCUMENT_META_SCHEMA_V0, DOCUMENT_META_SCHEMA_V1, DOCUMENT_META_SCHEMA_V2,
     DOCUMENT_META_SCHEMA_V3,
 };
+#[cfg(feature = "validation")]
+use crate::validation::ConsensusValidationResult;
 #[cfg(feature = "validation")]
 use jsonschema::JSONSchema;
 #[cfg(feature = "validation")]
@@ -347,8 +351,33 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_schema_de
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let mut result = validate_max_depth(root_schema, platform_version)?;
+    let result = validate_max_depth(root_schema, platform_version)?;
+    account_for_depth_and_size(result, validation_operations)
+}
 
+/// [`validate_schema_depth_and_account_for_size`] for a document type built from its typed
+/// `definition`, with the contract's `definitions`: the walk of the schema they write back to
+/// ([`validate_definition_max_depth`]), without `definition` the walk of a contract of tokens
+/// alone, and the same refusal and the same operation recorded. Registration records the size
+/// of a definition in bytes, in place of the values the walk counts
+/// (`DefinitionSizeBilling`).
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type::class_methods) fn validate_definition_depth_and_account_for_size(
+    definition: Option<&DocumentTypeDefinitionV0>,
+    definitions: Option<&SortedMap<DefinedProperty>>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let result = validate_definition_max_depth(definition, definitions, platform_version)?;
+    account_for_depth_and_size(result, validation_operations)
+}
+
+/// Records the size a depth walk measured, `result`, and refuses with its first error.
+#[cfg(feature = "validation")]
+fn account_for_depth_and_size(
+    mut result: ConsensusValidationResult<MaxDepthValidationResult>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
     if !result.is_valid() {
         let error = result.errors.remove(0);
 
@@ -594,12 +623,29 @@ pub(super) fn parse_document_type_core(
         platform_version,
     };
 
-    // Create a full root JSON Schema from shorten contract document type schema
-    let root_schema = DocumentType::enrich_with_base_schema(
-        schema.clone(),
-        schema_defs.map(|defs| Value::from(defs.clone())),
-        platform_version,
-    )?;
+    // Create a full root JSON Schema from shorten contract document type schema. A document type
+    // built from its definition reads neither `schema` nor `schema_defs`: every stage below
+    // reads the definition, but the walk of the properties, which still follows the schema the
+    // definition writes back to (`TypedSource::written_back`), enriched as a schema is
+    let root_schema = match ctx.definition {
+        Some(_) => typed
+            .and_then(|typed| typed.written_back)
+            .map(|written_back| {
+                DocumentType::enrich_with_base_schema(
+                    written_back.schema.clone(),
+                    written_back
+                        .schema_defs
+                        .map(|defs| Value::from(defs.clone())),
+                    platform_version,
+                )
+            })
+            .transpose()?,
+        None => Some(DocumentType::enrich_with_base_schema(
+            schema.clone(),
+            schema_defs.map(|defs| Value::from(defs.clone())),
+            platform_version,
+        )?),
+    };
 
     #[cfg(not(feature = "validation"))]
     if full_validation {
@@ -613,25 +659,54 @@ pub(super) fn parse_document_type_core(
 
     #[cfg(feature = "validation")]
     if full_validation {
-        validate_document_type_schema(
-            &ctx,
-            &root_schema,
-            &json_schema_validator,
-            validation_operations,
-        )?;
+        match (ctx.definition, &root_schema) {
+            (Some(definition), _) => {
+                validate_document_type_definition(&ctx, definition, validation_operations)?
+            }
+            (None, Some(root_schema)) => validate_document_type_schema(
+                &ctx,
+                root_schema,
+                &json_schema_validator,
+                validation_operations,
+            )?,
+            (None, None) => return Err(no_schema_to_walk()),
+        }
     }
 
     // This has already been validated, but we leave the map_err here for consistency
-    let schema_map = schema.to_map().map_err(|err| {
-        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
-            format!("document schema must be an object: {err}"),
-        ))
-    })?;
+    let schema_map: &[(Value, Value)] = match ctx.definition {
+        Some(_) => &[],
+        None => schema.to_map().map_err(|err| {
+            consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+                format!("document schema must be an object: {err}"),
+            ))
+        })?,
+    };
 
     let flags = parse_document_type_flags(&ctx, schema_map)?;
 
+    // The walk of the properties of a definition follows the schema it writes back to: the
+    // properties it lists, and the enriched schema its `$ref`s resolve in
+    let properties_map: &[(Value, Value)] = match ctx.definition {
+        Some(_) => typed
+            .and_then(|typed| typed.written_back)
+            .ok_or_else(no_schema_to_walk)?
+            .schema
+            .to_map()
+            .map_err(|err| {
+                consensus_or_protocol_data_contract_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "document schema must be an object: {err}"
+                    )),
+                )
+            })?,
+        None => schema_map,
+    };
+    let Some(root_schema) = &root_schema else {
+        return Err(no_schema_to_walk());
+    };
     let properties =
-        parse_document_properties(&ctx, schema_map, &root_schema, validation_operations)?;
+        parse_document_properties(&ctx, properties_map, root_schema, validation_operations)?;
 
     let (indices, index_structure) = parse_indices(
         &ctx,
@@ -734,6 +809,43 @@ fn validate_document_type_schema(
     check_document_type_schema(ctx, root_schema, json_schema_validator)
 }
 
+/// [`validate_document_type_schema`] for a document type built from its typed `definition`, in
+/// its order: the name, the depth of the schema the definition writes back to (and the fee for
+/// its size), walked from the definition, then the definition checked as one, with the rules
+/// the schema check makes of that schema.
+#[cfg(feature = "validation")]
+fn validate_document_type_definition(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
+    validate_document_type_name(ctx.name)?;
+
+    validate_definition_depth_and_account_for_size(
+        Some(definition),
+        ctx.definitions,
+        validation_operations,
+        ctx.platform_version,
+    )?;
+
+    typed_schema_check::check_document_type_definition(
+        ctx.name,
+        definition,
+        ctx.definitions,
+        ctx.platform_version,
+    )
+}
+
+/// The error of a parse with no schema for a stage that walks one: a document type built from
+/// its definition is handed the schema it writes back to, which the walk of its properties
+/// follows, and one built from its schema always has it.
+fn no_schema_to_walk() -> ProtocolError {
+    ProtocolError::CorruptedCodeExecution(
+        "a document type is parsed without the schema the walk of its properties follows"
+            .to_string(),
+    )
+}
+
 /// The first rule of full validation under `check_document_type_schema` 1 (protocol version
 /// 15), run by the parser on the `schema` of the type `name` and the contract's `schema_defs`
 /// as sent, before it expands their property type shorthands: no object of either names a
@@ -770,6 +882,37 @@ pub(super) fn refuse_a_repeated_doctype_key(
             );
             *read = Some(values_read);
             walked
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
+}
+
+/// [`refuse_a_repeated_doctype_key`] for a document type built from its typed definition, which
+/// names no key twice: every group of its keywords and every map of names holds a name once,
+/// and so does the schema it writes back to. Version 1 refuses nothing and records that the
+/// walk ran, which holds back the size the depth check records until the parse is judged, as
+/// it does for a schema; the size is the one registration records for a definition
+/// (`DefinitionSizeBilling`), so the count of values read is not kept. Version 0 walks nothing.
+#[cfg(feature = "validation")]
+pub(super) fn definition_repeats_no_doctype_key(
+    read: &mut Option<u64>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 => Ok(()),
+        1 => {
+            *read = Some(0);
+            Ok(())
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
@@ -875,16 +1018,7 @@ fn check_document_type_schema(
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
-    // A definition is checked as one, with the rules this check makes of the schema it writes
-    // back to
-    if let Some(definition) = ctx.definition {
-        return typed_schema_check::check_document_type_definition(
-            ctx.name,
-            definition,
-            ctx.definitions,
-            ctx.platform_version,
-        );
-    }
+    // A definition is checked as one, by `validate_document_type_definition`
     match ctx
         .platform_version
         .dpp
@@ -1142,6 +1276,7 @@ fn parse_document_properties(
                     TypedSource {
                         definition,
                         definitions: ctx.definitions,
+                        written_back: None,
                     },
                     property,
                 ))

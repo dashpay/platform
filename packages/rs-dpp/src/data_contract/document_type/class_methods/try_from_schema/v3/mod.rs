@@ -75,7 +75,7 @@ use super::common;
 use super::dynamic_reference::validate_dynamic_reference_sources;
 use super::schema_at_path;
 use super::typed_keywords;
-use super::typed_properties::TypedSource;
+use super::typed_properties::{TypedSource, WrittenBack};
 use super::typed_references;
 use super::{
     apply_property_constraints, parse_doctype_reference, validate_encrypted_for_declarations,
@@ -557,35 +557,74 @@ fn parse_generation_3(
     // `$defs` name twice, read here as sent: the expansion below keeps the
     // last of a repeated `type` or `size`, which would hide the repeat from
     // every stage after it while the contract stores both entries.
+    //
+    // A definition reads no schema here: it names no key twice and holds no shorthand, so the
+    // walk finds no repeat and the expansion changes nothing in the schema it writes back to
     #[cfg(feature = "validation")]
     if full_validation {
-        common::refuse_a_repeated_doctype_key(
-            &schema,
-            schema_defs,
-            name,
-            &mut validation_operations.repeated_key_walk_read,
-            platform_version,
-        )?;
-    }
-    let expanded_schema_defs = schema_defs
-        .map(|schema_defs| {
-            DocumentType::expand_schema_defs_property_type_shorthands(
-                schema_defs,
-                full_validation,
+        match definition {
+            Some(_) => common::definition_repeats_no_doctype_key(
+                &mut validation_operations.repeated_key_walk_read,
                 platform_version,
-            )
-        })
-        .transpose()?
-        .flatten();
-    let schema_defs = expanded_schema_defs.as_ref().or(schema_defs);
-    let (schema, schema_as_sent) = match DocumentType::expand_property_type_shorthands(
-        &schema,
-        full_validation,
-        platform_version,
-    )? {
-        Some(expanded_schema) => (expanded_schema, Some(schema)),
-        None => (schema, None),
+            )?,
+            None => common::refuse_a_repeated_doctype_key(
+                &schema,
+                schema_defs,
+                name,
+                &mut validation_operations.repeated_key_walk_read,
+                platform_version,
+            )?,
+        }
+    }
+    let expanded_schema_defs = match definition {
+        Some(_) => None,
+        None => schema_defs
+            .map(|schema_defs| {
+                DocumentType::expand_schema_defs_property_type_shorthands(
+                    schema_defs,
+                    full_validation,
+                    platform_version,
+                )
+            })
+            .transpose()?
+            .flatten(),
     };
+    let schema_defs = expanded_schema_defs.as_ref().or(schema_defs);
+    let (schema, schema_as_sent) = match definition {
+        Some(_) => (schema, None),
+        None => match DocumentType::expand_property_type_shorthands(
+            &schema,
+            full_validation,
+            platform_version,
+        )? {
+            Some(expanded_schema) => (expanded_schema, Some(schema)),
+            None => (schema, None),
+        },
+    };
+
+    // A document type built from its definition hands the stages up to the core parse no schema
+    // and no `$defs`: they read the definition. The schema it writes back to is set aside, for
+    // the walk of the properties (`TypedSource::written_back`) and for the stages after the core
+    // parse, and the document type keeps it
+    let (written_back, core_schema, core_schema_defs_owned) = match definition {
+        Some(_) => {
+            let (not_read, not_read_defs) = schema_not_read();
+            (Some(schema), not_read, not_read_defs)
+        }
+        None => (None, schema, None),
+    };
+    let core_schema_defs = match definition {
+        Some(_) => core_schema_defs_owned.as_ref(),
+        None => schema_defs,
+    };
+    let core_typed = typed.map(|typed| TypedSource {
+        written_back: written_back.as_ref().map(|schema| WrittenBack {
+            schema,
+            schema_defs,
+        }),
+        ..typed
+    });
+    let schema = core_schema;
 
     // A private document type (protocol version 15) is held to the doctype-level keywords it
     // may declare before any stage below reads one, so that a keyword it may not declare is
@@ -640,8 +679,8 @@ fn parse_generation_3(
         contract_config_version,
         name,
         schema,
-        schema_defs,
-        typed,
+        core_schema_defs,
+        core_typed,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -660,6 +699,11 @@ fn parse_generation_3(
     )?;
 
     let mut v2: DocumentTypeV2 = v1.into();
+    // The stages below still read the schema a definition writes back to, which the document
+    // type keeps
+    if let Some(written_back) = written_back {
+        v2.schema = written_back;
+    }
     // A private type's declaration and what else it may not hold, first after the core parse:
     // under full validation the native schema check there reports a malformed declaration,
     // and the flags, properties and references this reads are parsed
@@ -941,6 +985,17 @@ fn parse_generation_3(
     }
 
     Ok(v2)
+}
+
+/// What a document type built from its definition hands the stages up to its core parse for a
+/// schema and for `$defs`: nothing, since they read the definition. A test hands them a decoy
+/// instead (`written_back_decoy`), which shows that none of them reads what it is handed.
+fn schema_not_read() -> (Value, Option<BTreeMap<String, Value>>) {
+    #[cfg(test)]
+    if let Some(decoy) = super::written_back_decoy::current() {
+        return decoy;
+    }
+    (Value::Null, None)
 }
 
 /// Registers the derived index properties the type's indexes name, each

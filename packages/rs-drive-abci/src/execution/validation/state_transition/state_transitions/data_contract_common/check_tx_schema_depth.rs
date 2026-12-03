@@ -25,12 +25,11 @@ use dpp::ProtocolError;
 /// there. This checks the same rewritten schema and definitions. Without full validation the
 /// rewrite refuses nothing: a shorthand the block refuses is left as sent here.
 ///
-/// A contract carried as typed definitions (format version 3, protocol version 16) has no
-/// typed depth check yet. A block checks the schemas its definitions write back to, and so
-/// does this ([`DataContractInSerializationFormat::schemas_for_depth_check`]). A contract of
-/// tokens alone with non-empty `$defs` has no schema there: a block walks its `$defs` in the
-/// schema a first document type would be checked with, and so does this
-/// ([`DataContractInSerializationFormat::definitions_schema_for_depth_check`]).
+/// A contract carried as typed definitions (format version 3, protocol version 16) is walked
+/// from its definitions, as a block walks it
+/// ([`DataContractInSerializationFormat::first_definition_depth_error`]): each document type's
+/// definition with the contract's definitions, and for a contract of tokens alone with non-empty
+/// `$defs` the schema a first document type would be checked with.
 pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
     contract: &DataContractInSerializationFormat,
     validation_mode: ValidationMode,
@@ -50,6 +49,15 @@ pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
         .validate_max_depth;
     if depth_check_version < 1 {
         return Ok(());
+    }
+
+    // A contract carried as typed definitions (format version 3) is walked from them, as a block
+    // walks it, without reading the schemas they write back to
+    if contract.document_definitions().is_some() {
+        return match contract.first_definition_depth_error(platform_version)? {
+            Some(error) => Err(ProtocolError::ConsensusError(Box::new(error))),
+            None => Ok(()),
+        };
     }
 
     // The raw schemas and `$defs` of format versions 0 and 1, or those the definitions of format

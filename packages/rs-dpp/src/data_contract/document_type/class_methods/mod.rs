@@ -20,6 +20,8 @@ mod system_properties;
 mod try_from_definition;
 mod try_from_schema;
 
+#[cfg(test)]
+pub(crate) use try_from_schema::written_back_decoy;
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]

@@ -1,4 +1,6 @@
 use super::EMPTY_KEYWORDS;
+#[cfg(feature = "validation")]
+use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::accessors::v1::DataContractV1Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
@@ -14,6 +16,8 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::schema::validate_definition_max_depth;
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
@@ -533,9 +537,9 @@ impl DataContractInSerializationFormat {
     /// ([`DocumentTypeDefinition::to_schema`], [`SchemaDefinitions::to_schema_defs`]).
     ///
     /// This exists only for that check, which `check_tx` runs before it parses a contract. A
-    /// block runs the same check on the same written-back schemas when it builds a document
-    /// type from its definition (`DocumentType::try_from_definition`). A later change replaces
-    /// both with a check of the definitions themselves, and this function goes with it.
+    /// contract in format version 3 is walked from its definitions
+    /// ([`Self::first_definition_depth_error`]), as a block walks it, which calls this only for
+    /// its refusal of a definition that does not write back.
     ///
     /// A definition that does not write back, because its schema would nest deeper than a
     /// schema registers, is refused with the error a block refuses it with: a consensus error
@@ -608,6 +612,51 @@ impl DataContractInSerializationFormat {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The first error of the depth, `$ref` cycle and reference walk registration runs on a
+    /// contract in format version 3, walked from its definitions
+    /// (`validate_definition_max_depth`): the walk of the schema each document type's definition
+    /// writes back to, in name order, with the `$defs` the contract's definitions write back to,
+    /// and for a contract of tokens alone with non-empty `$defs` the walk of the schema a first
+    /// document type would be checked with. `None` where the walk accepts the contract, and for a
+    /// contract in another format, whose schemas are walked as they are
+    /// ([`Self::schemas_for_depth_check`]).
+    ///
+    /// A definition that does not write back is refused first, with the error a block refuses it
+    /// with, in the order [`Self::schemas_for_depth_check`] and
+    /// [`Self::definitions_schema_for_depth_check`] refuse it; what they write is not walked.
+    #[cfg(feature = "validation")]
+    pub fn first_definition_depth_error(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, ProtocolError> {
+        let DataContractInSerializationFormat::V3(v3) = self else {
+            return Ok(None);
+        };
+        // For the refusal of a definition that does not write back
+        self.schemas_for_depth_check(platform_version)?;
+        let definitions = v3
+            .definitions
+            .as_ref()
+            .map(|SchemaDefinitions::V0(definitions)| definitions);
+        for definition in v3.document_definitions.values() {
+            let DocumentTypeDefinition::V0(definition) = definition;
+            let result =
+                validate_definition_max_depth(Some(definition), definitions, platform_version)?;
+            if let Some(error) = result.errors.into_iter().next() {
+                return Ok(Some(error));
+            }
+        }
+        if v3.document_definitions.is_empty()
+            && definitions.is_some_and(|entries| !entries.is_empty())
+        {
+            // For the refusal of definitions that do not write back
+            self.definitions_schema_for_depth_check(platform_version)?;
+            let result = validate_definition_max_depth(None, definitions, platform_version)?;
+            return Ok(result.errors.into_iter().next());
+        }
+        Ok(None)
     }
 
     /// The raw document schemas, to change. Refuses a contract in format version 2, the stored

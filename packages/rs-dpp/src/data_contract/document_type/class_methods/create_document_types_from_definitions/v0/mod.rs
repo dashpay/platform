@@ -13,7 +13,7 @@ use crate::data_contract::document_type::class_methods::try_from_definition::{
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::check_shared_definitions;
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::class_methods::try_from_schema::validate_schema_depth_and_account_for_size;
+use crate::data_contract::document_type::class_methods::try_from_schema::validate_definition_depth_and_account_for_size;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
@@ -150,9 +150,9 @@ impl DocumentType {
 
 /// Holds the `definitions` of a contract without document types to what the first document
 /// type an update adds would hold them to, in its order: the depth, `$ref` cycle and reference
-/// walk of the schema that type is checked with (its base schema, the contract's written-back
-/// `$defs` in it), then the check of the definitions as definitions. Each refusal is the one a
-/// contract with a document type gets for the same definitions.
+/// walk of the schema that type is checked with (its base schema, the contract's `$defs` in
+/// it), walked from the definitions, then the check of the definitions as definitions. Each
+/// refusal is the one a contract with a document type gets for the same definitions.
 ///
 /// Registration bills it as it bills a document type: one `DocumentTypeSchemaValidationForSize`
 /// holding the bytes the definitions encode to, recorded on a refusal as on an acceptance. The
@@ -167,18 +167,17 @@ fn check_definitions_without_document_types(
 ) -> Result<(), ProtocolError> {
     let SchemaDefinitions::V0(entries) = definitions;
     let size = encoded_size(definitions)?;
-    // The schema `check_tx` walks too, before its parse
-    let root_schema =
-        match definitions.schema_for_depth_check_without_document_types(platform_version) {
-            Ok(root_schema) => root_schema,
-            Err(error) => {
-                validation_operations
-                    .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
-                return Err(error);
-            }
-        };
-    validate_schema_depth_and_account_for_size(
-        &root_schema,
+    // Definitions that do not write back are refused as a document type's are; what they write
+    // is not walked
+    if let Err(error) = definitions.to_schema_defs(platform_version) {
+        validation_operations
+            .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
+        return Err(refusal_of_the_contract(error));
+    }
+    // The walk `check_tx` runs too, before its parse
+    validate_definition_depth_and_account_for_size(
+        None,
+        Some(entries),
         &mut DefinitionSizeBilling::new(validation_operations, size),
         platform_version,
     )?;

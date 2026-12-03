@@ -26,7 +26,7 @@ use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a document type is built from when it is built from its typed definition: the
 /// definition, and the definitions of its contract (`$defs`), which a property may refer to.
@@ -38,6 +38,21 @@ pub(in crate::data_contract::document_type::class_methods) struct TypedSource<'a
     /// The definitions of the contract, by name.
     pub(in crate::data_contract::document_type::class_methods) definitions:
         Option<&'a SortedMap<Property>>,
+    /// The schema the definition writes back to, and the contract's `$defs` written back, for
+    /// the one stage of the core parse that still follows them: the walk of the properties
+    /// (`parse_document_properties`). `None` until the generation-3 parse hands them over.
+    pub(in crate::data_contract::document_type::class_methods) written_back:
+        Option<WrittenBack<'a>>,
+}
+
+/// The schema a definition writes back to, with the contract's `$defs` written back.
+#[derive(Clone, Copy)]
+pub(in crate::data_contract::document_type::class_methods) struct WrittenBack<'a> {
+    /// The document schema.
+    pub(in crate::data_contract::document_type::class_methods) schema: &'a Value,
+    /// The contract's `$defs`.
+    pub(in crate::data_contract::document_type::class_methods) schema_defs:
+        Option<&'a BTreeMap<String, Value>>,
 }
 
 /// A property of a definition as the walk of the properties carries it beside the schema
