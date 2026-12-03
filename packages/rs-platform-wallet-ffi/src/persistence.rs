@@ -1974,6 +1974,12 @@ pub struct FFIPersister {
     /// each round atomic with respect to every other round and the complete
     /// restore read (including additive sidecars).
     round_lock: Mutex<RoundGuardState>,
+    /// The Platform-address recipients this persister read back from the
+    /// host, per wallet and outpoint, as `PlatformAddressRecipients::to_bytes`.
+    /// The host already holds each of them, and the column is immutable, so a
+    /// later write of the same row with the same recipients is a status-only
+    /// update even for a host that wires the loader but not the writer.
+    loaded_platform_address_recipients: Mutex<BTreeMap<(WalletId, dashcore::OutPoint), Vec<u8>>>,
 }
 
 /// Releases the host callback context when the persister's last owner
@@ -2087,6 +2093,7 @@ impl FFIPersister {
                 .load_wallet_locked_outpoints_free,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
+            loaded_platform_address_recipients: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -3562,15 +3569,28 @@ impl PlatformWalletPersistence for FFIPersister {
                 let Some(recipients) = entry.platform_address_recipients.as_ref() else {
                     continue;
                 };
+                let bytes = recipients.to_bytes();
                 let Some(cb) = self
                     .tracked_masternodes_callbacks
                     .persist_asset_lock_platform_address_recipients
                 else {
-                    outcome.record(1);
+                    // A host that can read the recipients but not write them
+                    // took no fresh external funding (that needs the writer),
+                    // so the recipients it read back are the row's. Their
+                    // column is immutable and already stored: the row's
+                    // status advances without them. Any other recipients
+                    // have no slot to take them and fail the round.
+                    let loaded = self
+                        .loaded_platform_address_recipients
+                        .lock()
+                        .get(&(wallet_id, entry.out_point))
+                        .is_some_and(|stored| *stored == bytes);
+                    if !loaded {
+                        outcome.record(1);
+                    }
                     continue;
                 };
                 let out_point = outpoint_to_bytes(&entry.out_point);
-                let bytes = recipients.to_bytes();
                 let rc = unsafe {
                     cb(
                         self.callbacks.context,
@@ -4446,6 +4466,16 @@ impl PlatformWalletPersistence for FFIPersister {
                     &entry.wallet_id,
                     &mut wallet_state.unused_asset_locks,
                 )?;
+                let mut loaded = self.loaded_platform_address_recipients.lock();
+                for lock in wallet_state
+                    .unused_asset_locks
+                    .values()
+                    .flat_map(|locks| locks.values())
+                {
+                    if let Some(recipients) = &lock.platform_address_recipients {
+                        loaded.insert((entry.wallet_id, lock.out_point), recipients.to_bytes());
+                    }
+                }
             }
             if let (Some(load), Some(free)) = (
                 self.tracked_masternodes_callbacks
@@ -12666,6 +12696,7 @@ mod tests {
     /// host that wires the loader but not the writer, or declares no atomic
     /// round, still loads them, and a failing loader fails the load. Skipped,
     /// the row would record no payees and an owned resume could consume it.
+    /// Such a host then commits the row's later writes as status-only updates.
     #[test]
     fn should_load_saved_platform_address_recipients_without_the_write_capability() {
         use dpp::address_funds::PlatformAddress;
@@ -12802,6 +12833,60 @@ mod tests {
                 );
             }
         }
+
+        // A reader-only host (loader, no writer) commits a later write of a
+        // row it read back: a proof or consumed status with the same
+        // recipients is a status-only update. Recipients it did not read
+        // back, for that row or another wallet, still fail the round.
+        host.fail = false;
+        let reader_only = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: std::ptr::addr_of!(host).cast_mut().cast(),
+                on_changeset_begin_fn: Some(noop_begin),
+                on_changeset_end_fn: Some(noop_end),
+                on_persist_asset_locks_fn: Some(noop_asset_locks),
+                on_load_wallet_list_fn: Some(load_wallet),
+                on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                ..Default::default()
+            },
+            recipients_bit.union(atomic),
+            PersistenceExtensionCallbacks {
+                load_asset_lock_platform_address_recipients: Some(load_recipients),
+                ..Default::default()
+            },
+        );
+        let row_write = |wallet: WalletId, recorded: &PlatformAddressRecipients| {
+            let mut advanced = entry.clone();
+            advanced.status = platform_wallet::AssetLockStatus::Consumed;
+            advanced.platform_address_recipients = Some(recorded.clone());
+            reader_only.store(
+                wallet,
+                PlatformWalletChangeSet {
+                    asset_locks: Some(platform_wallet::changeset::AssetLockChangeSet {
+                        asset_locks: [(entry.out_point, advanced)].into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(
+            row_write([42; 32], &recipients).is_err(),
+            "nothing read back yet"
+        );
+        reader_only.load().expect("saved payees load");
+        row_write([42; 32], &recipients).expect("a status-only update of a row read back");
+        let other =
+            PlatformAddressRecipients::new([(PlatformAddress::P2pkh([0x02; 20]), None)].into())
+                .unwrap();
+        assert!(
+            row_write([42; 32], &other).is_err(),
+            "recipients not read back"
+        );
+        assert!(
+            row_write([43; 32], &recipients).is_err(),
+            "another wallet's row"
+        );
     }
 
     #[test]
