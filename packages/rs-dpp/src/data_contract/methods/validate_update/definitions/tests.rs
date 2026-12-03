@@ -16,6 +16,15 @@
 //! and property, an entry put at the front, the middle and the end of every list, every map
 //! and list reordered, members added at the next free position and at others, renamed and
 //! removed, a document type and the whole `$defs` added and removed.
+//!
+//! Each rule the typed check makes is then left out alone, and some pair must be judged
+//! otherwise than generation 2 judges it: a rule no pair needs is listed with the reason none
+//! can ([`rules_no_pair_needs`]).
+//!
+//! To see what becomes of a change, run the tests with `TYPED_UPDATE_EXPLAIN` set to a part of
+//! its name (`written profile: add ttl`): each change whose name holds it is printed with what
+//! generation 2 says of it as the update and as the stored contract, or why it does not
+//! register.
 
 use super::DataContractDefinitions;
 use crate::block::block_info::BlockInfo;
@@ -2122,7 +2131,7 @@ fn judge(pairs: Vec<Pair>, judgement: &mut Judgement) {
         // The typed check reads no schema: with the schemas the two contracts hold replaced
         // by decoys, it judges the pair as it did. Every pair of a written contract is judged
         // so, and one corpus pair in ten.
-        if pair.label.starts_with("written") || judgement.judged.len() % 10 == 0 {
+        if pair.label.starts_with("written") || judgement.judged.len().is_multiple_of(10) {
             judgement.decoyed += 1;
             let decoyed = Pair {
                 label: String::new(),
@@ -2398,23 +2407,6 @@ fn outcome() -> &'static Outcome {
              of {} pairs a comparison refused, {} with the same errors",
             judgement.versions, judgement.decoyed, judgement.compared, judgement.compared_alike
         ));
-        if std::env::var("TYPED_UPDATE_SAMPLES").is_ok() {
-            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-            for judged in &judgement.judged {
-                let class = tally(std::slice::from_ref(judged))
-                    .into_keys()
-                    .next()
-                    .unwrap_or_default();
-                let count = seen.entry(class.clone()).or_default();
-                *count += 1;
-                if *count <= 4 {
-                    report.push(format!(
-                        "SAMPLE {class}\n  {}\n  {:?}",
-                        judged.pair.label, judged.oracle
-                    ));
-                }
-            }
-        }
 
         // Each rule left out alone must change the verdict of a pair it refused
         let mut unheld = BTreeSet::new();
@@ -2637,4 +2629,166 @@ fn should_add_every_keyword_of_the_grammar() {
         listed(document_type_keyword_values()),
         keywords_of::<DocumentTypeDefinitionV0>()
     );
+}
+
+/// The verdicts of generation 2 and of the typed check on the update of a contract of the
+/// document types `old`, with the `$defs` `old_defs`, to `new` and `new_defs`: `None` when the
+/// stored contract does not build or the update does not register.
+fn verdicts_on(
+    old: JsonValue,
+    old_defs: Option<JsonValue>,
+    new: JsonValue,
+    new_defs: Option<JsonValue>,
+) -> Option<(Verdict, Verdict)> {
+    let format = |types: JsonValue, defs: Option<JsonValue>| {
+        written_format(&WrittenContract {
+            name: "case",
+            config: Config::Plain,
+            types,
+            defs,
+        })
+    };
+    let pair = Pair {
+        label: String::new(),
+        old: Arc::new(built(&format(old, old_defs), false)?),
+        new: Arc::new(built(&next_version(&format(new, new_defs)), true)?),
+    };
+    Some((pair.oracle().0, pair.typed().0))
+}
+
+/// Whether both checks accept the update of the document type `old` to `new`: they must
+/// agree, the stored contract must build and the update must register.
+fn accepted(old: &JsonValue, new: &JsonValue) -> bool {
+    let (oracle, typed) = verdicts_on(json!({ "note": old }), None, json!({ "note": new }), None)
+        .unwrap_or_else(|| panic!("expected {old} to build and {new} to register"));
+    assert_eq!(
+        matches!(oracle, Verdict::Accepted),
+        matches!(typed, Verdict::Accepted),
+        "{old} to {new}\ngeneration 2: {oracle:?}\ntyped: {typed:?}"
+    );
+    assert!(!matches!(oracle, Verdict::Failed(_)), "{oracle:?}");
+    matches!(typed, Verdict::Accepted)
+}
+
+/// A document type of the one property `schema`.
+fn of_property(schema: JsonValue) -> JsonValue {
+    let mut schema = schema;
+    schema["position"] = json!(0);
+    json!({
+        "type": "object",
+        "properties": { "value": schema },
+        "additionalProperties": false,
+    })
+}
+
+/// A list is compared entry by entry at the same place, as the comparison of the schemas
+/// compares it, so what an update may do to an `enum` depends on where it puts a member.
+#[test]
+fn should_compare_a_list_entry_by_entry_at_the_same_place() {
+    let choice = |members: JsonValue| {
+        of_property(json!({ "type": "string", "enum": members, "maxLength": 1 }))
+    };
+    let old = choice(json!(["a", "b"]));
+    for (members, admitted, why) in [
+        (json!(["a", "b", "c"]), true, "a member is added at the end"),
+        (
+            json!(["c", "a", "b"]),
+            false,
+            "a member at the front replaces every member behind it, the first by one the list \
+             did not hold",
+        ),
+        (
+            json!(["a", "c", "b"]),
+            false,
+            "a member in the middle replaces the one at its place",
+        ),
+        (
+            json!(["b", "a"]),
+            true,
+            "each member is replaced by one the list held",
+        ),
+        (
+            json!(["b", "a", "c"]),
+            true,
+            "reordered, then one added at the end",
+        ),
+        (json!(["a"]), false, "a member is removed"),
+    ] {
+        assert_eq!(
+            accepted(&old, &choice(members.clone())),
+            admitted,
+            "{members}: {why}"
+        );
+    }
+}
+
+/// A bound is the same when it is written the same: an integer is not the float it equals, so
+/// writing one as the other is a change, and one that admits no more. A zero is a zero
+/// whatever its sign.
+#[test]
+fn should_refuse_a_bound_written_as_another_kind_of_number() {
+    let bounded = |minimum: JsonValue, maximum: JsonValue| {
+        of_property(json!({ "type": "number", "minimum": minimum, "maximum": maximum }))
+    };
+    let old = bounded(json!(0.0), json!(10));
+    for (minimum, maximum, admitted, why) in [
+        (json!(0.0), json!(11), true, "the maximum is raised"),
+        (json!(0.0), json!(9), false, "the maximum is lowered"),
+        (
+            json!(0.0),
+            json!(10.0),
+            false,
+            "the maximum is written as a float: changed, and no higher",
+        ),
+        (
+            json!(-0.0),
+            json!(10),
+            true,
+            "a zero of the other sign is the same bound",
+        ),
+        (
+            json!(0),
+            json!(10),
+            false,
+            "the minimum is written as an integer: changed, and no lower",
+        ),
+        (json!(-1), json!(10), true, "the minimum is lowered"),
+    ] {
+        assert_eq!(
+            accepted(&old, &bounded(minimum.clone(), maximum.clone())),
+            admitted,
+            "minimum {minimum}, maximum {maximum}: {why}"
+        );
+    }
+}
+
+/// A map of names is the same whatever order it is written in, which a definition keeps: the
+/// rules of a document type may be written in another order, and none changed.
+#[test]
+fn should_read_a_map_of_names_whatever_its_order() {
+    let ruled = |rules: JsonValue| {
+        json!({
+            "type": "object",
+            "propertyConstraints": rules,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 0 },
+                "text": { "type": "string", "maxLength": 50, "position": 1 },
+            },
+            "additionalProperties": false,
+        })
+    };
+    let (cheap, worded) = (
+        json!({ "lessThanOrEqual": ["price", 100] }),
+        json!({ "present": "text" }),
+    );
+    let old = ruled(json!({ "cheap": cheap, "worded": worded }));
+    assert!(accepted(
+        &old,
+        &ruled(json!({ "worded": worded, "cheap": cheap }))
+    ));
+    assert!(!accepted(
+        &old,
+        &ruled(json!({ "cheap": { "lessThanOrEqual": ["price", 101] }, "worded": worded }))
+    ));
+    assert!(!accepted(&old, &ruled(json!({ "cheap": cheap }))));
 }
