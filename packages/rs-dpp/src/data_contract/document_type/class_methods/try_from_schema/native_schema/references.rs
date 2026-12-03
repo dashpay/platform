@@ -6,7 +6,7 @@ use super::*;
 /// The prefix a `refersTo` reads a value from the referring document with: a `contractId`
 /// and a `documentType` written `"$self.<property>"` name the target through the document
 /// (protocol version 15).
-const REFERRING_DOCUMENT_PREFIX: &str = "$self.";
+pub(in super::super) const REFERRING_DOCUMENT_PREFIX: &str = "$self.";
 
 /// Whether `value` is written with the prefix that reads from the referring document.
 fn is_read_from_referring_document(value: &JsonValue) -> bool {
