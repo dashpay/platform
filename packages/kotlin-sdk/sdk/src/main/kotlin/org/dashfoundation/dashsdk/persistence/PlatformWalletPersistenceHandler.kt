@@ -125,7 +125,7 @@ import java.util.concurrent.Executors
  *   native/Keystore backing. The manager injects a real implementation
  *   (see [IdentityKeyPrivateKeyDeriver]); tests inject a fake.
  */
-class PlatformWalletPersistenceHandler(
+class PlatformWalletPersistenceHandler internal constructor(
     private val database: DashDatabase,
     dispatcher: CoroutineDispatcher? = null,
     private val privateKeyDeriver: PrivateKeyDeriver? = null,
@@ -178,12 +178,28 @@ class PlatformWalletPersistenceHandler(
     private val canonicalTokenIds: CanonicalTokenIds = NativeCanonicalTokenIds,
     /**
      * The wallet's rules the ordered asset-lock write asks before it changes
-     * or removes a row. The production default calls the native rules; tests
+     * or removes a row. The public constructor passes the native rules; tests
      * inject a fake, since the native library is not loadable under
      * Robolectric.
      */
-    private val assetLockOperationRules: AssetLockOperationRules = NativeAssetLockOperationRules,
+    private val assetLockOperationRules: AssetLockOperationRules,
 ) : NativePersistenceBridge(), AutoCloseable {
+
+    /** The public constructor, with the JVM signature earlier SDKs compiled against. */
+    constructor(
+        database: DashDatabase,
+        dispatcher: CoroutineDispatcher? = null,
+        privateKeyDeriver: PrivateKeyDeriver? = null,
+        network: org.dashfoundation.dashsdk.Network? = null,
+        storedTransactionInputs: StoredTransactionInputs = NativeStoredTransactionInputs(network),
+        recordRemovedIdentityKeys: (suspend (List<PendingIdentityKeyDelete>) -> Unit)? = null,
+        settlePendingKeyDeletesAfterRound: (suspend (inFlight: Set<String>) -> Unit)? = null,
+        canonicalTokenIds: CanonicalTokenIds = NativeCanonicalTokenIds,
+    ) : this(
+        database, dispatcher, privateKeyDeriver, network, storedTransactionInputs,
+        recordRemovedIdentityKeys, settlePendingKeyDeletesAfterRound, canonicalTokenIds,
+        NativeAssetLockOperationRules,
+    )
 
     override fun persistenceCapabilitiesVersion(): Int = PERSISTENCE_CAPABILITIES_VERSION
 

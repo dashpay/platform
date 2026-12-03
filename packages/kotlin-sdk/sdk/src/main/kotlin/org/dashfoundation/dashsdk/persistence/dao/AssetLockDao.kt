@@ -117,8 +117,9 @@ interface AssetLockDao {
     suspend fun getByOutPointHex(outPointHex: String): AssetLockEntity?
 
     /**
-     * Strongest finalized status any asset lock funded by [txidHex] has
-     * reached, or null when the transaction funds no tracked lock.
+     * Strongest finalized status (2..6) any asset lock funded by [txidHex]
+     * has reached, or null when no lock it funds is finalized: a lock still
+     * Built (0), Broadcast (1) or Conflicted (7) reads as null, like no lock.
      *
      * [txidHex] is the explorer DISPLAY txid hex (64 chars, wire order
      * reversed) — the prefix of the `outPointHex` PK
