@@ -57,6 +57,7 @@
 //! — once Platform finally accepts the submission.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dashcore::OutPoint;
@@ -402,22 +403,29 @@ impl IdentityWallet {
     {
         let funding = apply_top_up_minimum(funding)?;
         // Step 1: retrieve the identity + its HD index.
-        let (identity, identity_index) = {
+        let looked_up = {
             let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            let identity = manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let index = manager
-                .identity_index(identity_id)
-                .ok_or(PlatformWalletError::IdentityIndexNotSet(*identity_id))?;
-            (identity, index)
+            wm.get_wallet_info(&self.wallet_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::WalletNotFound(
+                        "Wallet info not found in wallet manager".to_string(),
+                    )
+                })
+                .and_then(|info| {
+                    let manager = &info.identity_manager;
+                    let identity = manager
+                        .identity(identity_id)
+                        .map(|m| m.identity.clone())
+                        .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+                    let index = manager
+                        .identity_index(identity_id)
+                        .ok_or(PlatformWalletError::IdentityIndexNotSet(*identity_id))?;
+                    Ok((identity, index))
+                })
+        };
+        let (identity, identity_index) = match looked_up {
+            Ok(found) => found,
+            Err(error) => return Err(self.pre_submit_top_up_error(error, &funding).await),
         };
 
         // Steps 2–3. A resumed unbound top-up lock pays this identity only if
@@ -487,32 +495,24 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let funding = apply_top_up_minimum(funding)?;
-        // For a tracked existing lock the lookup runs after the lock went
-        // out, so its failure is classed as a funded lock's: the lock is named
-        // as held while a resume can take it on, and otherwise (recovered
-        // from the chain, consumed) the error is `MaybeSent`, never a `NotSent`
-        // that invites funding another lock. A new lock, or an outpoint the
-        // wallet does not track, has sent nothing yet.
+        // A failed lookup is classed by `pre_submit_top_up_error`.
         let identity = match self.fetch_identity_to_pay(identity_id).await {
             Ok(identity) => identity,
-            Err(error) => {
-                return Err(match &funding {
-                    AssetLockFunding::FromExistingAssetLock { out_point, .. }
-                        if self
-                            .asset_locks
-                            .tracked_resume_metadata(out_point)
-                            .await
-                            .is_some() =>
-                    {
-                        self.asset_locks
-                            .funded_lock_error(error, Some(*out_point))
-                            .await
-                    }
-                    _ => error,
-                })
-            }
+            Err(error) => return Err(self.pre_submit_top_up_error(error, &funding).await),
         };
 
+        // A new unbound lock reports its outpoint before its row is stored or
+        // anything is sent, so a failure before the report sent nothing: it
+        // is `NotSent` even when its variant alone would read as maybe sent
+        // (a missing persister capability, a wallet gone during the build).
+        let new_lock = !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. });
+        let built = AtomicBool::new(false);
+        let observe_built = |out_point| {
+            built.store(true, Ordering::Relaxed);
+            if let Some(on_built) = on_built {
+                on_built(out_point);
+            }
+        };
         let (new_balance, metadata) = self
             .submit_top_up_with_funding(
                 &identity,
@@ -521,9 +521,16 @@ impl IdentityWallet {
                 0,
                 asset_lock_signer,
                 settings,
-                on_built,
+                Some(&observe_built),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if new_lock && !built.load(Ordering::Relaxed) {
+                    error.before_dispatch()
+                } else {
+                    error
+                }
+            })?;
         // The caller may name an identity this wallet holds after all; its
         // local balance then follows Platform's, as on the managed route. The
         // proved balance is what this route reports, not the local one: on
@@ -585,6 +592,34 @@ impl IdentityWallet {
                 &self.generation,
             )
             .await
+    }
+
+    /// The class of a top-up's failure before its funding is resolved (the
+    /// identity lookup). For a tracked existing lock it is a funded lock's:
+    /// the lock went out before this call, so it is named as held while a
+    /// resume can take it on, and otherwise (recovered from the chain,
+    /// consumed) the error is `MaybeSent`, never a `NotSent` that invites
+    /// funding another lock. A new lock, or an outpoint the wallet does not
+    /// track, has sent nothing yet.
+    async fn pre_submit_top_up_error(
+        &self,
+        error: PlatformWalletError,
+        funding: &AssetLockFunding,
+    ) -> PlatformWalletError {
+        match funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. }
+                if self
+                    .asset_locks
+                    .tracked_resume_metadata(out_point)
+                    .await
+                    .is_some() =>
+            {
+                self.asset_locks
+                    .funded_lock_error(error, Some(*out_point))
+                    .await
+            }
+            _ => error,
+        }
     }
 
     /// Fetch an identity this wallet may not manage, before anything pays it.
@@ -1219,12 +1254,47 @@ mod tests {
             )
             .await;
 
+        let error = result.expect_err("the persister cannot record the recipient");
         assert!(
-            matches!(&result, Err(PlatformWalletError::Persistence(message))
+            matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
                 if message.contains("asset_lock_identity_recipients")),
-            "{result:?}"
+            "{error:?}"
         );
+        // Nothing was built, so nothing was sent: never "maybe sent".
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(wallet.asset_locks().list_tracked_locks().await.is_empty());
+    }
+
+    /// The managed top-up of a tracked lock names the lock as held when the
+    /// identity lookup fails: the lock went out before this call, so the
+    /// failure is never `NotSent`.
+    #[tokio::test]
+    async fn should_hold_a_tracked_lock_when_a_managed_top_up_cannot_find_its_identity() {
+        let unknown = Identifier::from([0x67u8; 32]);
+        let (wallet, signer) = wallet_where_platform_answers(unknown, None).await;
+        let lock = track_lock(&wallet, 7, AssetLockFundingType::IdentityTopUp, None).await;
+
+        let error = wallet
+            .identity()
+            .top_up_identity_with_funding(
+                &unknown,
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point: lock,
+                    consume_invitation_voucher: false,
+                },
+                &signer,
+                None,
+            )
+            .await
+            .expect_err("the wallet does not hold the identity");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::IdentityNotFound(id) if *id == unknown
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::LockHeld(lock));
     }
 
     /// Records nothing, but declares that it keeps an unbound top-up's

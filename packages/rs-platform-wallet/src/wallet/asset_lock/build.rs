@@ -1826,13 +1826,26 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // manager read waits must not drop the pin with its default
                 // pending verdict for a lock that is durably gone from a
                 // wallet still current, which nothing would ever clear.
-                let (in_broadcast_pin, still_current) = settle_abandoned_pin_on_current_generation(
-                    in_broadcast_pin,
-                    removal.is_ok(),
-                    Arc::clone(&self.wallet_manager),
-                    self.wallet_id,
-                )
-                .await;
+                let Some((in_broadcast_pin, still_current)) =
+                    settle_abandoned_pin_on_current_generation(
+                        in_broadcast_pin,
+                        removal.is_ok(),
+                        Arc::clone(&self.wallet_manager),
+                        self.wallet_id,
+                    )
+                    .await
+                else {
+                    // The runtime shut down and cancelled the task: its pin
+                    // dropped with the verdict pending, so the inputs stay
+                    // reserved, as for any outcome not known.
+                    return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                        format!(
+                            "asset lock {out_point} was not sent, but the runtime shut \
+                             down while its abandoned row was being settled, so its \
+                             outcome is unknown and its inputs stay reserved: {error}"
+                        ),
+                    ));
+                };
                 if still_current {
                     self.hand_back_unsent_funding_index(
                         &in_broadcast_pin,
@@ -2457,12 +2470,16 @@ fn map_builder_error(e: AssetLockError, requested: u64) -> PlatformWalletError {
 /// verdict is set, so cancelling the caller cannot leave the fence pending for
 /// a lock no wallet can send: the task finishes, and the pin it then drops (or
 /// hands back) carries the verdict the read decided.
+///
+/// `None` when the runtime cancelled the task (it is shutting down): the pin
+/// dropped with it, its verdict still pending. A panic in the task is
+/// resumed.
 async fn settle_abandoned_pin_on_current_generation(
     mut pin: InBroadcastPin,
     removal_durable: bool,
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
-) -> (InBroadcastPin, bool) {
+) -> Option<(InBroadcastPin, bool)> {
     let task = tokio::spawn(async move {
         let still_current = removal_durable
             && wallet_manager
@@ -2476,8 +2493,11 @@ async fn settle_abandoned_pin_on_current_generation(
         (pin, still_current)
     });
     match task.await {
-        Ok(settled) => settled,
-        Err(join_error) => std::panic::resume_unwind(join_error.into_panic()),
+        Ok(settled) => Some(settled),
+        Err(join_error) if join_error.is_panic() => {
+            std::panic::resume_unwind(join_error.into_panic())
+        }
+        Err(_) => None,
     }
 }
 

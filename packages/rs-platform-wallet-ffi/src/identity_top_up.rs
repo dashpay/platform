@@ -525,7 +525,8 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 /// built, on success and on failure alike (a panic included), and is all zero
 /// when nothing was built, or when the lock was built but its row could not
 /// be stored and was removed with its inputs released before anything was
-/// sent: then too a new call is safe. The error code alone does not tell a failure
+/// sent (`ErrorAssetLockAbandonedBeforeSend`, 93): then too a new call is
+/// safe. The error code alone does not tell a failure
 /// before the build from one after it (a failed lookup and a failed Platform
 /// submit can share a code); the outpoint does. Once it is non-zero:
 ///
@@ -561,8 +562,15 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     out_new_balance: *mut u64,
     out_asset_lock_outpoint: *mut OutPointFFI,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(identity_id);
     check_ptr!(out_asset_lock_outpoint);
+    if identity_id.is_null() {
+        // Nothing was built: the outpoint is all zero, as documented.
+        *out_asset_lock_outpoint = OutPointFFI {
+            txid: [0; 32],
+            vout: 0,
+        };
+    }
+    check_ptr!(identity_id);
     // Copied before the outpoint output is cleared: a caller may stage the
     // identity id in that output's buffer.
     let identity_id: [u8; 32] = *identity_id;
@@ -851,7 +859,7 @@ mod top_up_with_funding_guard_tests {
                 out_outpoint,
             )
         };
-        for code in [
+        assert_eq!(
             call(
                 std::ptr::null(),
                 dangling_core_signer(),
@@ -859,6 +867,14 @@ mod top_up_with_funding_guard_tests {
                 outpoint_ptr,
             )
             .code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert_eq!(
+            (outpoint.txid, outpoint.vout),
+            ([0; 32], 0),
+            "a null identity id still leaves the outpoint all zero"
+        );
+        for code in [
             call(&id, std::ptr::null_mut(), &mut balance, outpoint_ptr).code,
             call(
                 &id,
@@ -892,12 +908,9 @@ mod top_up_with_funding_guard_tests {
         );
     }
 
-    /// The built lock's outpoint reaches the host whatever the call returns:
-    /// on a failure after the build, and after a panic the body caught. It
-    /// stays all zero when nothing was built.
     /// The export's outpoint after a lock was built and reported, for typed
     /// wallet results through the production conversion: all zero only for
-    /// a lock abandoned before it was sent; kept for a failed submit (99) and
+    /// a lock abandoned before it was sent (93); kept for a failed submit (99) and
     /// for an unknown outcome such as a wallet turned over meanwhile (20).
     #[test]
     fn should_withdraw_the_built_outpoint_only_for_a_lock_abandoned_before_send() {
@@ -908,7 +921,7 @@ mod top_up_with_funding_guard_tests {
                     out_point: built_at,
                     reason: "recipient row not durable".into(),
                 },
-                PlatformWalletFFIResultCode::ErrorUnknown,
+                PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend,
                 None,
             ),
             (

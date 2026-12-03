@@ -987,10 +987,11 @@ pub enum PlatformWalletFFIResultCode {
     /// without `acknowledge_unknown_consumption`. Such a lock was not built
     /// with a recipient (it was rebuilt from the chain or recovered from a
     /// host's record), so whether Platform already used it is unknown.
-    /// Nothing was assigned; the lock stays tracked. Retryable with the
-    /// acknowledgement, once the user has been told the lock may be spent:
-    /// Platform uses an outpoint once, so a spent lock is refused there
-    /// (24 on the resume) and nothing is paid twice. Distinct from
+    /// Nothing was assigned and nothing was sent (`NotSent`). The same call
+    /// is refused again; the assignment made with the acknowledgement, once
+    /// the user has been told the lock may be spent, proceeds: Platform uses
+    /// an outpoint once, so a spent lock is refused there (24 on the resume)
+    /// and nothing is paid twice. Distinct from
     /// [`Self::ErrorAssetLockAlreadyConsumed`] (24), which says the wallet
     /// will not use the lock again (it is not proof that Platform consumed
     /// it): this one refuses only the assignment, until the user
@@ -1004,6 +1005,13 @@ pub enum PlatformWalletFFIResultCode {
     /// fits: `platform_address_wallet_preflight_withdrawal_amount` reports
     /// the bounds.
     ErrorWithdrawalAmountOutOfRange = 92,
+    /// Maps `PlatformWalletError::AssetLockAbandonedBeforeSend`: an asset lock
+    /// was built, but its row could not be made durable before the broadcast,
+    /// so the row was removed and its inputs released. Nothing was sent and
+    /// nothing can send it (`NotSent`, retryable): a new call builds another
+    /// lock and cannot pay twice. An export that reports the built outpoint
+    /// reports it all zero for this code.
+    ErrorAssetLockAbandonedBeforeSend = 93,
 
     /// The named thing does not exist.
     ///
@@ -1687,6 +1695,9 @@ impl PlatformWalletFFIResult {
             // can tell a lock that may still be unspent on Platform.
             PlatformWalletError::AssetLockConsumptionUnknown(..) => {
                 PlatformWalletFFIResultCode::ErrorAssetLockConsumptionUnknown
+            }
+            PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => {
+                PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
             }
             PlatformWalletError::InvitationNotReady(..) => {
                 PlatformWalletFFIResultCode::ErrorInvitationNotReady
@@ -3548,6 +3559,23 @@ mod tests {
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorAssetLockConsumptionUnknown
+        );
+    }
+
+    #[test]
+    fn should_pin_the_abandoned_before_send_code_at_93() {
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend as i32,
+            93
+        );
+        let result: PlatformWalletFFIResult = PlatformWalletError::AssetLockAbandonedBeforeSend {
+            out_point: dashcore::OutPoint::null(),
+            reason: "row not durable".into(),
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
         );
     }
 

@@ -830,24 +830,31 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         cl_wait: Option<Duration>,
         identity: Identifier,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        let chain_proof = self
-            .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
-            .await?;
-        let authorize = |current: &TrackedResumeMetadata| {
-            authorize_top_up_resume(*out_point, identity, current)
-        };
-        let (_, path) = match self
-            .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
-            .await
-        {
-            Ok(resumed) => resumed,
-            Err(error) => {
-                return Err(self
-                    .after_acceptance(out_point, "its proof was used", error)
-                    .await)
-            }
-        };
-        Ok((chain_proof, path))
+        // As in the sibling: the lock was broadcast before the InstantSend
+        // wait timed out, so no failure from here on is `NotSent`, not even
+        // a refusal (the row gone, its recipient unknown) during the long
+        // ChainLock wait.
+        self.with_funded_lock(Some(*out_point), async {
+            let chain_proof = self
+                .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
+                .await?;
+            let authorize = |current: &TrackedResumeMetadata| {
+                authorize_top_up_resume(*out_point, identity, current)
+            };
+            let (_, path) = match self
+                .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
+                .await
+            {
+                Ok(resumed) => resumed,
+                Err(error) => {
+                    return Err(self
+                        .after_acceptance(out_point, "its proof was used", error)
+                        .await)
+                }
+            };
+            Ok((chain_proof, path))
+        })
+        .await
     }
 
     /// [`Self::resolve_chain_proof_after_is_timeout`] for a Platform-address
@@ -868,39 +875,44 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         requested: Option<&PlatformAddressRecipients>,
         must_be_recorded: bool,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        let chain_proof = self
-            .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
-            .await?;
-        let authorize = |current: &TrackedResumeMetadata| {
-            if current.status.is_consumed() {
-                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
-            }
-            validate_existing_asset_lock_role(
-                *out_point,
-                AssetLockFundingType::AssetLockAddressTopUp,
-                0,
-                RecipientCheck {
-                    requested_platform_addresses: requested,
-                    recorded_platform_addresses: current.platform_address_recipients.as_ref(),
-                    platform_addresses_must_be_recorded: must_be_recorded,
-                    ..Default::default()
-                },
-                current.funding_type,
-                current.identity_index,
-            )
-        };
-        let (_, path) = match self
-            .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
-            .await
-        {
-            Ok(resumed) => resumed,
-            Err(error) => {
-                return Err(self
-                    .after_acceptance(out_point, "its proof was used", error)
-                    .await)
-            }
-        };
-        Ok((chain_proof, path))
+        // Under the same seam as the identity top-up: the lock was broadcast
+        // before the InstantSend wait timed out.
+        self.with_funded_lock(Some(*out_point), async {
+            let chain_proof = self
+                .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
+                .await?;
+            let authorize = |current: &TrackedResumeMetadata| {
+                if current.status.is_consumed() {
+                    return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+                }
+                validate_existing_asset_lock_role(
+                    *out_point,
+                    AssetLockFundingType::AssetLockAddressTopUp,
+                    0,
+                    RecipientCheck {
+                        requested_platform_addresses: requested,
+                        recorded_platform_addresses: current.platform_address_recipients.as_ref(),
+                        platform_addresses_must_be_recorded: must_be_recorded,
+                        ..Default::default()
+                    },
+                    current.funding_type,
+                    current.identity_index,
+                )
+            };
+            let (_, path) = match self
+                .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
+                .await
+            {
+                Ok(resumed) => resumed,
+                Err(error) => {
+                    return Err(self
+                        .after_acceptance(out_point, "its proof was used", error)
+                        .await)
+                }
+            };
+            Ok((chain_proof, path))
+        })
+        .await
     }
 
     /// Resolve an [`AssetLockFunding`] to a concrete proof + path +

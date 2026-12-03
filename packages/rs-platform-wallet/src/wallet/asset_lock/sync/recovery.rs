@@ -4802,7 +4802,7 @@ mod tests {
     /// same outpoint, still `Built` (cleanup removed it, and a build for
     /// another identity recreated it), the retry sends nothing.
     #[tokio::test(start_paused = true)]
-    async fn a_deferred_retry_stands_down_when_the_row_was_replaced_meanwhile() {
+    async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile() {
         // The replacement records another identity recipient, another
         // shielded one, or other Platform addresses.
         for replaced in [
