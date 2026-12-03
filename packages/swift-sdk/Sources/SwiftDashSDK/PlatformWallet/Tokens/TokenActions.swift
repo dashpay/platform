@@ -102,11 +102,89 @@ public enum TokenActionTakers: Sendable, Equatable {
     }
 }
 
+/// One localization of a token's name: rs-dpp's
+/// `TokenConfigurationLocalization`. (`TokenLocalization` in this SDK is the
+/// form a stored token keeps, which has no `shouldCapitalize`.)
+public struct TokenNameLocalization: Sendable, Equatable {
+    /// Whether the name is shown capitalized.
+    public var shouldCapitalize: Bool
+    public var singularForm: String
+    public var pluralForm: String
+
+    public init(shouldCapitalize: Bool, singularForm: String, pluralForm: String) {
+        self.shouldCapitalize = shouldCapitalize
+        self.singularForm = singularForm
+        self.pluralForm = pluralForm
+    }
+}
+
+/// A token's conventions, as a configuration update sends them: rs-dpp's
+/// `TokenConfigurationConvention`.
+public struct TokenConventions: Sendable, Equatable {
+    /// The token's names by language code, e.g. `"en"`.
+    public var localizations: [String: TokenNameLocalization]
+    /// How many decimal places an amount of the token is shown with.
+    public var decimals: UInt8
+
+    public init(localizations: [String: TokenNameLocalization], decimals: UInt8) {
+        self.localizations = localizations
+        self.decimals = decimals
+    }
+
+    /// rs-dpp's JSON form of the value: the conventions and each
+    /// localization are tagged by `$formatVersion`. The keys are sorted, so
+    /// equal conventions render the same text.
+    func json() -> String {
+        let wire = Wire(
+            decimals: decimals,
+            localizations: localizations.mapValues {
+                Wire.Localization(
+                    shouldCapitalize: $0.shouldCapitalize,
+                    singularForm: $0.singularForm,
+                    pluralForm: $0.pluralForm
+                )
+            }
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        // Encoding strings, booleans and a small integer cannot fail. If it
+        // ever did, the FFI refuses the null as not being conventions.
+        guard let data = try? encoder.encode(wire) else { return "null" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private struct Wire: Encodable {
+        struct Localization: Encodable {
+            var formatVersion = "0"
+            let shouldCapitalize: Bool
+            let singularForm: String
+            let pluralForm: String
+
+            enum CodingKeys: String, CodingKey {
+                case formatVersion = "$formatVersion"
+                case shouldCapitalize, singularForm, pluralForm
+            }
+        }
+
+        var formatVersion = "0"
+        let decimals: UInt8
+        let localizations: [String: Localization]
+
+        enum CodingKeys: String, CodingKey {
+            case formatVersion = "$formatVersion"
+            case decimals, localizations
+        }
+    }
+}
+
 /// One variant of `dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem`
 /// surfaceable through the FFI.
 ///
-/// The Rust enum has 35 variants; this Swift mirror only carries the
-/// ones the FFI currently knows how to decode. Platform alone decides
+/// The Rust enum has 35 variants. This Swift mirror carries all of them
+/// except two: `TokenConfigurationNoChange`, which changes nothing, and
+/// `PerpetualDistribution`, which Platform refuses as an unsupported feature
+/// at protocol version 16 (the FFI decodes it under tag 33, from rs-dpp's
+/// JSON form of the distribution). Platform alone decides
 /// whether a change is accepted (the signer may make it, and the identity
 /// or group it names exists); its refusal is thrown by `tokenUpdateConfig`. New variants are added
 /// here alongside a matching `change_item_tag` on the Rust side; the
@@ -151,6 +229,16 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// identity up.
     case actionTakers(TokenConfigRuleItem, TokenActionTakers)
 
+    /// Conventions(TokenConfigurationConvention): the token's names by
+    /// language code and its decimals. The change replaces all of them at
+    /// once, so it carries the localizations that stay as well as the ones
+    /// that change. Platform decides whether the signing identity may change
+    /// the conventions. On a configuration update at protocol version 16 it
+    /// does not check the names, the language codes or the decimals, which
+    /// it checks when a contract is created or updated as a whole: what is
+    /// sent here is what the token gets.
+    case conventions(TokenConventions)
+
     /// FFI tag for `change_item_tag`. Must agree with the constants in
     /// `packages/rs-platform-wallet-ffi/src/tokens/update_config.rs`.
     public var ffiTag: UInt8 {
@@ -162,6 +250,7 @@ public enum TokenConfigChange: Sendable, Equatable {
         case .mainControlGroup: return 4
         case .minimumPoolNotesForOutgoing: return 5
         case .actionTakers(let item, _): return item.rawValue
+        case .conventions: return 32
         }
     }
 
@@ -174,7 +263,8 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// MainControlGroup it is `groupPosition` (a number or null); for
     /// MinimumPoolNotesForOutgoing it is `minimumPoolNotes` (string-encoded
     /// u64); for every `actionTakers` item it is `actionTakers`, rs-dpp's
-    /// JSON form of the takers.
+    /// JSON form of the takers; for Conventions it is `conventions`, rs-dpp's
+    /// JSON form of the conventions.
     public func payloadJSON() -> String {
         switch self {
         case .maxSupply(let newValue):
@@ -200,6 +290,8 @@ public enum TokenConfigChange: Sendable, Equatable {
             return "{\"minimumPoolNotes\":\"\(minimum)\"}"
         case .actionTakers(_, let takers):
             return "{\"actionTakers\":\(takers.json())}"
+        case .conventions(let conventions):
+            return "{\"conventions\":\(conventions.json())}"
         }
     }
 }
