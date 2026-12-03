@@ -6490,7 +6490,8 @@ fn build_wallet_start_state(
 
     // Selectively repopulate the in-memory `transactions()` map with
     // the funding-tx records of any tracked asset locks still at
-    // `statusRaw < 2` (Built / Broadcast). The wallet's load path
+    // `statusRaw < 2` (Built / Broadcast), or conflicted (`7`) with their
+    // funding back in a block. The wallet's load path
     // otherwise leaves `transactions()` empty for these accounts —
     // most tx history is consumed reactively from SwiftData rather
     // than the in-memory map, so the bulk-restore cost isn't

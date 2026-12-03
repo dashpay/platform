@@ -53,8 +53,14 @@ interface AssetLockDao {
         statusRaw: Int,
     ): List<AssetLockEntity>
 
-    /** Load-time rehydration: not-yet-InstantSendLocked rows (`statusRaw < 2`). */
-    @Query("SELECT * FROM asset_locks WHERE walletId = :walletId AND statusRaw < 2")
+    /**
+     * Load-time rehydration: not-yet-InstantSendLocked rows (`statusRaw < 2`)
+     * and conflicted rows (`7`), whose recovery needs their funding record.
+     */
+    @Query(
+        "SELECT * FROM asset_locks WHERE walletId = :walletId " +
+            "AND (statusRaw < 2 OR statusRaw = 7)"
+    )
     suspend fun getUnresolvedByWallet(walletId: ByteArray): List<AssetLockEntity>
 
     /**

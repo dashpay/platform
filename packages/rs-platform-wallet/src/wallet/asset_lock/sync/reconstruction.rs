@@ -472,10 +472,11 @@ fn apply_record(
 /// evidence upgrades proof-less `Broadcast`, `InstantSendLocked` and
 /// `Conflicted` entries to `RecoveredFromChain`.
 ///
-/// The event keys promoted txids by owning account type;
-/// funding-family filtering happens on those keys, so the common case
-/// (a chainlock promoting plain payments, or promoting nothing) never
-/// takes the wallet-manager write lock.
+/// The event keys promoted txids by owning account type. A `Conflicted`
+/// entry matches its txid under any account: after a restart the host
+/// restores its funding record on the source account only. The other
+/// statuses match only under a funding family, so a chainlock promoting
+/// plain payments takes the write lock only while a conflict is tracked.
 pub(crate) async fn enrich_tracked_asset_locks_from_chain_lock(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -483,20 +484,34 @@ pub(crate) async fn enrich_tracked_asset_locks_from_chain_lock(
     locked_transactions: &BTreeMap<AccountType, Vec<dashcore::Txid>>,
 ) -> AssetLockChangeSet {
     let mut cs = AssetLockChangeSet::default();
-    let funding_txids: std::collections::BTreeSet<dashcore::Txid> = locked_transactions
-        .iter()
-        .filter(|(account_type, _)| funding_family(account_type).is_some())
-        .flat_map(|(_, txids)| txids.iter().copied())
-        .collect();
+    let mut funding_txids = std::collections::BTreeSet::new();
+    let mut other_txids = std::collections::BTreeSet::new();
+    for (account_type, txids) in locked_transactions {
+        match funding_family(account_type) {
+            Some(_) => funding_txids.extend(txids.iter().copied()),
+            None => other_txids.extend(txids.iter().copied()),
+        }
+    }
     if funding_txids.is_empty() {
-        return cs;
+        let wm = wallet_manager.read().await;
+        let conflict_promoted = wm.get_wallet_info(wallet_id).is_some_and(|info| {
+            info.tracked_asset_locks.iter().any(|(out_point, entry)| {
+                entry.status == AssetLockStatus::Conflicted && other_txids.contains(&out_point.txid)
+            })
+        });
+        if !conflict_promoted {
+            return cs;
+        }
     }
     let mut wm = wallet_manager.write().await;
     let Some(info) = wm.get_wallet_info_mut(wallet_id) else {
         return cs;
     };
     for (out_point, entry) in info.tracked_asset_locks.iter_mut() {
-        if !funding_txids.contains(&out_point.txid) {
+        if !funding_txids.contains(&out_point.txid)
+            && !(entry.status == AssetLockStatus::Conflicted
+                && other_txids.contains(&out_point.txid))
+        {
             continue;
         }
         let upgradable = entry.proof.is_none()
@@ -991,6 +1006,61 @@ mod tests {
         )
         .await;
         assert!(Merge::is_empty(&cs));
+    }
+
+    /// After a restart the host restores a conflicted lock's in-block funding
+    /// record on its source account, so the chainlock names the txid only
+    /// under that account. The conflict must still recover to the same
+    /// outpoint and bindings.
+    #[tokio::test]
+    async fn should_recover_a_conflicted_lock_from_a_chain_lock_keyed_by_its_source_account() {
+        let (wallet_manager, wallet_id, tx) =
+            wallet_with_built_asset_lock(AssetLockFundingType::AssetLockShieldedAddressTopUp, 0)
+                .await;
+        let out_point = OutPoint::new(tx.txid(), 0);
+        let record = record_for(
+            &tx,
+            AccountType::AssetLockShieldedAddressTopUp,
+            TransactionContext::Mempool,
+        );
+        reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record]).await;
+        {
+            let mut wm = wallet_manager.write().await;
+            let lock = wm
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet")
+                .tracked_asset_locks
+                .get_mut(&out_point)
+                .expect("tracked lock");
+            lock.operation_id = Some([0x32; 16]);
+            lock.shielded_recipient = Some([0x41; 43]);
+        }
+        remove_tracked_asset_locks_for_swept(&wallet_manager, &wallet_id, &[tx.txid()]).await;
+        let source_account = AccountType::Standard {
+            index: 0,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+
+        let cs = enrich_tracked_asset_locks_from_chain_lock(
+            &wallet_manager,
+            &wallet_id,
+            88,
+            &BTreeMap::from([(source_account, vec![tx.txid()])]),
+        )
+        .await;
+
+        let recovered = cs
+            .asset_locks
+            .get(&out_point)
+            .expect("the chainlock must recover the conflict");
+        assert_eq!(recovered.status, AssetLockStatus::RecoveredFromChain);
+        assert_eq!(recovered.operation_id, Some([0x32; 16]));
+        assert_eq!(recovered.shielded_recipient, Some([0x41; 43]));
+        assert_eq!(recovered.expected_operation_revision, Some(1));
+        assert_eq!(
+            recovered.proof.as_ref().and_then(AssetLockProof::out_point),
+            Some(out_point)
+        );
     }
 
     /// Enrichment must not touch entries a live flow owns: a `Built`

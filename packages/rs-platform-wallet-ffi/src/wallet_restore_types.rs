@@ -493,9 +493,10 @@ pub struct UtxoRestoreEntryFFI {
 /// ride this array, and a host must supply both:
 ///
 /// * **Funding transactions** of tracked asset locks still at `Built` /
-///   `Broadcast` (`statusRaw < 2`): their record must live in the
-///   in-memory map at the moment the next chain-lock event fires, or
-///   `WalletManager::apply_chain_lock` finds nothing to promote and
+///   `Broadcast` (`statusRaw < 2`), and of `Conflicted` locks (`7`) whose
+///   funding transaction is back in a block (context `2` / `3`): their record
+///   must live in the in-memory map at the moment the next chain-lock event
+///   fires, or `WalletManager::apply_chain_lock` finds nothing to promote and
 ///   the bridge has no `chain_lock_promotions` to emit.
 /// * **Settled spenders of those locks' inputs** (context `2` / `3`):
 ///   the double-spend screen in `resume_asset_lock` scans live

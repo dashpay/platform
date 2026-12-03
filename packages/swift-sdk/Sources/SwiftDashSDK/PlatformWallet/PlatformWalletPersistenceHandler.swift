@@ -8966,10 +8966,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // already-chain-locked rows don't end up in the array —
         // those locks have their proof bytes persisted on the
         // `PersistentAssetLock` row and the Rust side doesn't need
-        // the funding tx in the in-memory map to use them.
+        // the funding tx in the in-memory map to use them. A conflicted
+        // lock (7) whose funding came back in a block rides along too: only
+        // the chainlock promoting that record can recover it after a restart.
         let descriptor = FetchDescriptor<PersistentAssetLock>(
             predicate: #Predicate { entry in
-                entry.walletId == walletId && entry.statusRaw < 2
+                entry.walletId == walletId && (entry.statusRaw < 2 || entry.statusRaw == 7)
             }
         )
         guard let locks = try? backgroundContext.fetch(descriptor), !locks.isEmpty else {
@@ -9025,6 +9027,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // funding account is load-bearing for any wallet that
             // funded an asset lock from a non-zero account index.
             guard let txRow = try? backgroundContext.fetch(txDescriptor).first,
+                  lock.statusRaw < 2 || txRow.context >= 2,
                   let entry = recordEntry(
                       for: txRow,
                       accountIndex: UInt32(bitPattern: lock.accountIndexRaw)

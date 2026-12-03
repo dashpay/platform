@@ -5302,7 +5302,8 @@ class PlatformWalletPersistenceHandler(
     /**
      * Assemble the [UnresolvedAssetLockTxRecordData] rows for one wallet:
      * one per asset-lock row at `statusRaw < 2` (Built / Broadcast) whose
-     * funding tx has a matching `transactions` row. The Rust load path
+     * funding tx has a matching `transactions` row, and per conflicted row
+     * (`7`) whose funding tx is back in a block. The Rust load path
      * re-inserts each into the matching BIP44 account's in-memory
      * `transactions()` map so the next chain-lock event can cascade-promote
      * it via `apply_chain_lock`.
@@ -5324,6 +5325,7 @@ class PlatformWalletPersistenceHandler(
             val txid = outpointTxid(outPoint)
             val tx = database.transactionDao().getByTxid(txid) ?: continue
             if (tx.transactionData.isEmpty()) continue
+            if (lock.statusRaw == ASSET_LOCK_STATUS_CONFLICTED && tx.context < 2) continue
             out.add(
                 UnresolvedAssetLockTxRecordData(
                     accountIndex = lock.accountIndexRaw,
@@ -6218,6 +6220,9 @@ class PlatformWalletPersistenceHandler(
          * still move to.
          */
         private const val ASSET_LOCK_STATUS_DRAIN_COMPLETED = 6
+
+        /** `AssetLockStatus::Conflicted`: funding lost a Core input conflict. */
+        private const val ASSET_LOCK_STATUS_CONFLICTED = 7
 
         /**
          * Whether upserting [incoming] over a stored [existing] status would

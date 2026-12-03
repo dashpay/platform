@@ -5794,6 +5794,46 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
+    fun shouldRestoreTheFundingRecordOfAConflictedAssetLockOnlyOnceItIsBackInABlock() = runTest {
+        // A restart between the conflicted funding's return to a block and its
+        // chainlock: only the restored record lets that chainlock recover it.
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        handler.onPersistAccountRegistration(
+            walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
+        )
+        val inBlockTxid = ByteArray(32) { 81 }
+        val mempoolTxid = ByteArray(32) { 82 }
+        handler.onChangesetBegin(walletId)
+        for ((txid, context) in listOf(inBlockTxid to 2, mempoolTxid to 0)) {
+            val txData = ByteArray(24) { txid[0] }
+            recordTransaction(
+                handler,
+                walletId, txid, txData, context, if (context == 2) 300 else 0, ByteArray(32) { 60 },
+                1_700_000_000, 0, "Standard", 0, 90_000, 0, false, "", 1_699_999_000,
+                ByteArray(0), 0,
+            )
+            handler.onPersistAssetLockUpsert(
+                walletId = walletId,
+                outPoint = makeOutpoint(txid, 0),
+                transactionBytes = txData,
+                accountIndex = 0,
+                fundingType = 5, // AssetLockShieldedAddressTopUp
+                identityIndex = 0,
+                amountDuffs = 90_000,
+                status = 7, // Conflicted
+                proofBytes = null,
+            )
+        }
+        handler.onChangesetEnd(walletId, success = true)
+
+        val records = handler.onLoadWalletList().single().unresolvedAssetLockTxRecords
+        assertEquals(1, records.size)
+        assertTrue(ByteArray(24) { 81 }.contentEquals(records[0].txBytes))
+        assertEquals(2, records[0].contextRaw)
+        assertEquals(300, records[0].blockHeight)
+    }
+
+    @Test
     fun assetLockPersistRoundTrips() = runTest {
         val outpoint = makeOutpoint(ByteArray(32) { 40 }, 1)
         handler.onChangesetBegin(walletId)

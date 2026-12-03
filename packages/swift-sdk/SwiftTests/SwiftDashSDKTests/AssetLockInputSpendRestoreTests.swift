@@ -212,4 +212,43 @@ final class AssetLockInputSpendRestoreTests: XCTestCase {
 
         XCTAssertEqual(restoredRecordCount(handler), 0)
     }
+
+    /// A conflicted lock (7) needs its funding record back once that funding
+    /// is in a block: after a restart only the chainlock promoting the record
+    /// can recover it. A funding still in the mempool is not restored.
+    func testTheInBlockFundingOfAConflictedLockIsRestored() throws {
+        for (context, expected) in [(UInt32(2), 1), (UInt32(0), 0)] {
+            let (handler, container) = try makeHandler()
+            let modelContext = ModelContext(container)
+            let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+            modelContext.insert(wallet)
+            let account = PersistentAccount(
+                wallet: wallet,
+                accountType: 0,
+                accountIndex: 0,
+                accountTypeName: "Standard"
+            )
+            account.accountExtendedPubKeyBytes = Data(repeating: 0x30, count: 78)
+            modelContext.insert(account)
+            modelContext.insert(PersistentTransaction(
+                txid: lockTxid,
+                transactionData: Data(repeating: 0x06, count: 10),
+                context: context,
+                blockHeight: context >= 2 ? 102 : 0,
+                netAmount: 0
+            ))
+            modelContext.insert(PersistentAssetLock(
+                outPointHex: outPointHex(txid: lockTxid, vout: 0),
+                walletId: walletId,
+                transactionBytes: Data(repeating: 0x06, count: 10),
+                fundingTypeRaw: 5,
+                identityIndexRaw: 0,
+                amountDuffs: 100_000,
+                statusRaw: 7
+            ))
+            try modelContext.save()
+
+            XCTAssertEqual(restoredRecordCount(handler), expected, "funding context \(context)")
+        }
+    }
 }
