@@ -29,7 +29,7 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
     static let shared = TokenOncePerIdentityDistributionCache()
 
     /// Cached contract payloads to retain. Entries are small (one optional
-    /// amount per token position) but the JSON they came from is not, and a
+    /// amount and one flag per token position) but the JSON they came from is not, and a
     /// device can hold far more contracts than any one screen looks at, so
     /// the oldest insertion is dropped past this many.
     private static let capacity = 32
@@ -48,16 +48,16 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
         let lastUpdated: Date
     }
 
-    /// What one contract payload says about its tokens. Both members hold
-    /// only the positions that depart from the common case, which is what
-    /// makes a cache hit able to answer for any position without
-    /// re-decoding.
+    /// What one contract payload says about its tokens, which is what makes
+    /// a cache hit able to answer for any position without re-decoding.
     private struct Parsed {
         /// Token position -> once-per-identity block, for the positions
         /// that declare one.
         var distributions: [Int: TokenOncePerIdentityDistribution] = [:]
-        /// Positions whose token is declared non-transferable.
-        var nonTransferablePositions: Set<Int> = []
+        /// Token position -> whether that token is transferable, for every
+        /// token configuration the payload holds. A position missing here
+        /// was not read, which is not the same as transferable.
+        var transferable: [Int: Bool] = [:]
     }
 
     private let lock = NSLock()
@@ -100,20 +100,20 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
     }
 
     /// Whether the token at `position` of a contract payload may be moved
-    /// to another identity. True unless the payload declares that token
-    /// non-transferable, so an unreadable payload or an unknown position
-    /// answers true and Platform stays the one that refuses a transfer.
+    /// to another identity, or nil when the payload holds no readable token
+    /// configuration at that position (unreadable JSON included). Nil means
+    /// "not known", never "transferable".
     func isTransferable(
         contractId: Data,
         serializedContract: Data,
         lastUpdated: Date,
         position: Int
-    ) -> Bool {
-        !parsed(
+    ) -> Bool? {
+        parsed(
             contractId: contractId,
             serializedContract: serializedContract,
             lastUpdated: lastUpdated
-        ).nonTransferablePositions.contains(position)
+        ).transferable[position]
     }
 
     /// The memoised decode of one contract payload, decoding it on the
@@ -150,9 +150,8 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
 
     /// Decode the contract payload once and collect, per token position,
     /// the once-per-identity distribution it declares and whether it is
-    /// declared non-transferable. A position whose distribution block is
-    /// absent or malformed is left out of `distributions`, so it reads back
-    /// as nil.
+    /// transferable. A position whose distribution block is absent or
+    /// malformed is left out of `distributions`, so it reads back as nil.
     private static func parseAllPositions(_ serialized: Data) -> Parsed {
         guard let root = try? JSONSerialization.jsonObject(with: serialized, options: []),
               let contract = root as? [String: Any],
@@ -168,9 +167,7 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
                   let tokenDict = tokenValue as? [String: Any] else {
                 continue
             }
-            if !DataContractParser.parseTokenTransferable(tokenDict) {
-                parsed.nonTransferablePositions.insert(position)
-            }
+            parsed.transferable[position] = DataContractParser.parseTokenTransferable(tokenDict)
             if let distributionRules = tokenDict["distributionRules"] as? [String: Any],
                let distribution = DataContractParser.parseOncePerIdentityDistribution(
                    distributionRules["oncePerIdentityDistribution"]

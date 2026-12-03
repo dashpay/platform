@@ -227,11 +227,13 @@ extension PersistentToken {
     /// stored, for the reasons given on `oncePerIdentityDistribution`, and
     /// memoised by the same cache.
     ///
-    /// True when there is nothing to derive from (no `dataContract`, or a
-    /// contract persisted without its JSON): this only reports what the
-    /// contract declares, and Platform is the one that refuses a transfer.
-    public var isTransferable: Bool {
-        guard let contract = dataContract else { return true }
+    /// Nil when there is nothing to read it from (no `dataContract`, a
+    /// contract persisted without its JSON, or no token configuration at
+    /// this position): the value is then not known, and what to offer in
+    /// that case is the caller's choice. Platform refuses a transfer it
+    /// does not allow either way.
+    public var isTransferable: Bool? {
+        guard let contract = dataContract else { return nil }
         return TokenOncePerIdentityDistributionCache.shared.isTransferable(
             contractId: contract.id,
             serializedContract: contract.serializedContract,

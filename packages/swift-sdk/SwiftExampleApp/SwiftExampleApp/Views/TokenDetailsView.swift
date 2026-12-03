@@ -179,7 +179,18 @@ struct TokenDetailsView: View {
                                 isEnabled: token.unfreezeRules?.hasAuthorizedTakers ?? false)
                 TokenFeatureRow(label: "Can destroy frozen funds",
                                 isEnabled: token.destroyFrozenFundsRules?.hasAuthorizedTakers ?? false)
-                TokenFeatureRow(label: "Transferable", isEnabled: token.isTransferable)
+                if let isTransferable = token.isTransferable {
+                    TokenFeatureRow(label: "Transferable", isEnabled: isTransferable)
+                } else {
+                    // The stored contract cannot say: not the same as yes.
+                    HStack {
+                        Text("Transferable")
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text("Unknown")
+                            .foregroundColor(.secondary)
+                    }
+                }
                 TokenFeatureRow(label: "Transfer to frozen allowed", isEnabled: token.allowTransferToFrozenBalance)
                 TokenFeatureRow(label: "Emergency action available",
                                 isEnabled: token.emergencyActionRules?.hasAuthorizedTakers ?? false)

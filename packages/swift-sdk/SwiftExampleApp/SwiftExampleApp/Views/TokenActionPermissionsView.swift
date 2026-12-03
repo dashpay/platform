@@ -320,9 +320,10 @@ enum TokenActionResolver {
     /// flag is fixed when the contract is created, so resuming the token
     /// would not make a transfer possible. Platform always refuses such a
     /// transfer (consensus 40726), which is why the row is disabled rather
-    /// than left to fail.
+    /// than left to fail. When the stored contract cannot say (nil), the
+    /// row stays enabled and Platform decides.
     static func resolveTransfer(token: PersistentToken) -> TokenActionPermission {
-        if !token.isTransferable {
+        if token.isTransferable == false {
             return .denied(reason: "Token is not transferable")
         }
         if token.isPaused {

@@ -12,7 +12,8 @@ import SwiftData
 /// ```
 ///
 /// A format-0 configuration has no such key and is always transferable, and
-/// rs-dpp reads a missing key as true.
+/// rs-dpp reads a missing key as true. When no token configuration can be read
+/// at all the value is nil: not known, which is not the same as true.
 ///
 /// Like `oncePerIdentityDistribution` the value has no column on
 /// `PersistentToken`: it is derived from the contract JSON stored on the
@@ -93,21 +94,21 @@ final class DataContractParserTransferableTests: XCTestCase {
         let context = try makeContext()
         let token = try parseSingleToken(tokenDict(transferable: false), in: context)
 
-        XCTAssertFalse(token.isTransferable)
+        XCTAssertEqual(token.isTransferable, false)
     }
 
     func testShouldReportATokenDeclaredTransferable() throws {
         let context = try makeContext()
         let token = try parseSingleToken(tokenDict(transferable: true), in: context)
 
-        XCTAssertTrue(token.isTransferable)
+        XCTAssertEqual(token.isTransferable, true)
     }
 
     func testShouldReportATokenWithoutTheKeyAsTransferable() throws {
         let context = try makeContext()
         let token = try parseSingleToken(tokenDict(transferable: nil), in: context)
 
-        XCTAssertTrue(token.isTransferable)
+        XCTAssertEqual(token.isTransferable, true)
     }
 
     func testShouldAnswerPerTokenPosition() throws {
@@ -122,13 +123,13 @@ final class DataContractParserTransferableTests: XCTestCase {
 
         let first = try XCTUnwrap(tokens.first { $0.position == 0 })
         let second = try XCTUnwrap(tokens.first { $0.position == 1 })
-        XCTAssertFalse(first.isTransferable)
-        XCTAssertTrue(second.isTransferable)
+        XCTAssertEqual(first.isTransferable, false)
+        XCTAssertEqual(second.isTransferable, true)
     }
 
-    /// A contract persisted without its JSON has nothing to derive from, so
-    /// the token reads as transferable and Platform stays the one to refuse.
-    func testShouldReportTransferableWhenTheContractJsonIsUnreadable() throws {
+    /// A contract persisted without its JSON has nothing to read the value
+    /// from, so it is not known: nil, never true.
+    func testShouldReportUnknownWhenTheContractJsonIsUnreadable() throws {
         let context = try makeContext()
         let token = try parseSingleToken(
             tokenDict(transferable: false),
@@ -136,10 +137,25 @@ final class DataContractParserTransferableTests: XCTestCase {
             in: context
         )
 
-        XCTAssertTrue(token.isTransferable)
+        XCTAssertNil(token.isTransferable)
     }
 
-    func testShouldReportTransferableWithoutAContractRelationship() {
+    /// The stored JSON holds a token at another position only.
+    func testShouldReportUnknownWhenTheContractJsonLacksThePosition() throws {
+        let context = try makeContext()
+        let token = try parseSingleToken(
+            tokenDict(transferable: false),
+            serializedContract: try JSONSerialization.data(
+                withJSONObject: ["tokens": ["1": tokenDict(transferable: false)]],
+                options: []
+            ),
+            in: context
+        )
+
+        XCTAssertNil(token.isTransferable)
+    }
+
+    func testShouldReportUnknownWithoutAContractRelationship() {
         let token = PersistentToken(
             contractId: contractId,
             position: 0,
@@ -147,7 +163,7 @@ final class DataContractParserTransferableTests: XCTestCase {
             baseSupply: "0"
         )
 
-        XCTAssertTrue(token.isTransferable)
+        XCTAssertNil(token.isTransferable)
     }
 
     /// Both derived values come from one decode of the contract payload.
@@ -164,7 +180,7 @@ final class DataContractParserTransferableTests: XCTestCase {
         XCTAssertEqual(cache.decodeCount, 0)
 
         for _ in 0..<3 {
-            XCTAssertFalse(token.isTransferable)
+            XCTAssertEqual(token.isTransferable, false)
             XCTAssertEqual(token.oncePerIdentityDistribution?.amount, "100")
         }
         XCTAssertEqual(cache.decodeCount, 1)

@@ -2698,7 +2698,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PersistentToken.isTransferable reads the token configuration's transferable key (protocol version 14; a missing key is true) from the contract JSON already stored on PersistentDataContract, with no new column. The SDK refuses nothing: tokenTransfer is unchanged and Platform's consensus 40726 stays the authority. SwiftExampleApp disables the Transfer row with the reason \"Token is not transferable\" and shows a Transferable row in the token details. Not yet run against a network."
+          "reason": "PersistentToken.isTransferable reads the token configuration's transferable key (protocol version 14; a missing key is true) from the contract JSON already stored on PersistentDataContract, with no new column, and is nil when that JSON holds no readable configuration for the token. The SDK refuses nothing: tokenTransfer is unchanged and Platform's consensus 40726 stays the authority. SwiftExampleApp disables the Transfer row with the reason \"Token is not transferable\", keeps it enabled when the value is nil, and shows a Transferable row (Unknown for nil) in the token details. Not yet run against a network."
         },
         "kotlin": {
           "sdk": "unsupported",

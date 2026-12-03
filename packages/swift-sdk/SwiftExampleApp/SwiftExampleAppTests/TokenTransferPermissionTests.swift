@@ -79,6 +79,22 @@ final class TokenTransferPermissionTests: XCTestCase {
         XCTAssertEqual(TokenActionResolver.resolveTransfer(token: undeclared), .allowed)
     }
 
+    /// No contract row to read the flag from: the app keeps offering
+    /// Transfer and Platform decides.
+    func testShouldAllowTransferWhenTransferabilityIsUnknown() throws {
+        let context = try makeContext()
+        let token = PersistentToken(
+            contractId: Data(repeating: 0x3F, count: 32),
+            position: 0,
+            name: "Detached",
+            baseSupply: "0"
+        )
+        context.insert(token)
+
+        XCTAssertNil(token.isTransferable)
+        XCTAssertEqual(TokenActionResolver.resolveTransfer(token: token), .allowed)
+    }
+
     func testShouldDenyTransferOfAPausedToken() throws {
         let context = try makeContext()
         let token = try makeToken(transferable: true, isPaused: true, in: context)
