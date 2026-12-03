@@ -162,7 +162,9 @@ fn registered_size(
 }
 
 /// The bytes `value` encodes to, counted without writing them.
-fn encoded_size(value: &impl Encode) -> Result<u64, ProtocolError> {
+pub(in crate::data_contract::document_type::class_methods) fn encoded_size(
+    value: &impl Encode,
+) -> Result<u64, ProtocolError> {
     let mut written = SizeWriter::default();
     bincode::encode_into_writer(value, &mut written, PLATFORM_BINCODE_CONFIG).map_err(|error| {
         ProtocolError::PlatformSerializationError(format!(
@@ -177,9 +179,19 @@ fn encoded_size(value: &impl Encode) -> Result<u64, ProtocolError> {
 /// the definition writes back to, in values, and what registration was given is the
 /// definition, so the operation is recorded with the bytes the definition and the contract's
 /// definitions encode to.
-struct DefinitionSizeBilling<'a, E> {
+pub(in crate::data_contract::document_type::class_methods) struct DefinitionSizeBilling<'a, E> {
     operations: &'a mut E,
     size: u64,
+}
+
+impl<'a, E> DefinitionSizeBilling<'a, E> {
+    /// Forwards to `operations`, the size registration bills recorded as `size`.
+    pub(in crate::data_contract::document_type::class_methods) fn new(
+        operations: &'a mut E,
+        size: u64,
+    ) -> Self {
+        Self { operations, size }
+    }
 }
 
 impl<E: Extend<ProtocolValidationOperation>> Extend<ProtocolValidationOperation>
@@ -199,7 +211,9 @@ impl<E: Extend<ProtocolValidationOperation>> Extend<ProtocolValidationOperation>
 
 /// An error of the contract's structure as registration reports one: a consensus error where
 /// the rules of registration are compiled. Any other error is passed on as it is.
-fn refusal_of_the_contract(error: ProtocolError) -> ProtocolError {
+pub(in crate::data_contract::document_type::class_methods) fn refusal_of_the_contract(
+    error: ProtocolError,
+) -> ProtocolError {
     match error {
         ProtocolError::DataContractError(error) => consensus_or_protocol_data_contract_error(error),
         error => error,

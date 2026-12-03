@@ -131,6 +131,102 @@ export interface DataContractJSON {
 }
 
 /**
+ * The contract a DataContractCreateTransition or DataContractUpdateTransition carries, as a
+ * plain object, told apart by its `$formatVersion`. Through protocol version 15 a transition
+ * carries format version 0 or 1: the document types as `documentSchemas` and the shared
+ * definitions as `schemaDefs`, JSON schemas. From protocol version 16 it carries format version
+ * 3: the same declarations as typed definitions, `documentDefinitions` and `definitions`, each
+ * written as the schema it declares. A standalone contract and a query's answer are always a
+ * `DataContractObject`.
+ */
+export type CarriedDataContractObject =
+    | CarriedSchemasDataContractObject
+    | CarriedDefinitionsDataContractObject;
+
+/**
+ * The fields every carried contract object has, as `toObject()` writes them: plain data, not
+ * the live classes. Identifiers are bytes, the 64-bit time fields `bigint` and the epochs
+ * numbers, a field the contract leaves out `undefined`, and the config, each group and each
+ * token a plain object (a group's members keyed by base58 identifier). Format version 0
+ * (before protocol version 9) carries no time fields, groups, tokens, keywords or description.
+ */
+export interface CarriedDataContractObjectFields {
+    id: Uint8Array;
+    ownerId: Uint8Array;
+    version: number;
+    config: { $formatVersion: string; [key: string]: unknown };
+    createdAt?: bigint;
+    updatedAt?: bigint;
+    createdAtBlockHeight?: bigint;
+    updatedAtBlockHeight?: bigint;
+    createdAtEpoch?: number;
+    updatedAtEpoch?: number;
+    groups?: Record<string, {
+        $formatVersion: string;
+        members: Record<string, number>;
+        requiredPower: number;
+    }>;
+    tokens?: Record<string, { $formatVersion: string; [key: string]: unknown }>;
+    keywords?: string[];
+    description?: string;
+}
+
+/** A carried contract in format version 0 or 1, its document types as schemas. */
+export interface CarriedSchemasDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "0" | "1";
+    documentSchemas: Record<string, object>;
+    schemaDefs?: Record<string, object>;
+}
+
+/** A carried contract in format version 3 (protocol version 16), its document types as typed definitions. */
+export interface CarriedDefinitionsDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "3";
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object>;
+}
+
+/**
+ * What the `fromObject()` of a contract create or update transition reads as its carried
+ * contract: a `CarriedDataContractObject`, with what the reader defaults or takes as absent
+ * left out or `null`: the config (a default config is taken) and the shared definitions
+ * (`schemaDefs` or `definitions`).
+ */
+export type CarriedDataContractObjectInput =
+    | (Omit<CarriedSchemasDataContractObject, "config" | "schemaDefs"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        schemaDefs?: Record<string, object> | null;
+    })
+    | (Omit<CarriedDefinitionsDataContractObject, "config" | "definitions"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        definitions?: Record<string, object> | null;
+    });
+
+/** CarriedDataContractObject serialized as JSON (with string identifiers). */
+export type CarriedDataContractJSON =
+    | CarriedSchemasDataContractJSON
+    | CarriedDefinitionsDataContractJSON;
+
+/** A carried contract in format version 0 or 1, as JSON. */
+export interface CarriedSchemasDataContractJSON extends DataContractJSON {
+    $formatVersion: "0" | "1";
+    schemaDefs?: Record<string, object> | null;
+}
+
+/** A carried contract in format version 3 (protocol version 16), as JSON. */
+export interface CarriedDefinitionsDataContractJSON {
+    $formatVersion: "3";
+    id: string;
+    ownerId: string;
+    version: number;
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object> | null;
+    config?: DataContractConfig;
+    groups?: Record<number, object>;
+    tokens?: Record<number, object>;
+    [key: string]: unknown;
+}
+
+/**
  * DataContract configuration.
  */
 export interface DataContractConfig {

@@ -82,6 +82,13 @@ impl DataContractInSerializationFormat {
             .registration_cost
         {
             0 => Ok(0), // Before 2.0 it's just 0 (There was some validation cost)
+            // Format version 3 exists from protocol version 16, which bills by generation 3: the
+            // generations before read the schemas, which it does not hold
+            1 | 2 if self.document_definitions().is_some() => Err(ProtocolError::NotSupported(
+                "a contract in format version 3 is billed by registration cost generation 3 \
+                 and later"
+                    .to_string(),
+            )),
             1 => Ok(self.registration_cost_v1(platform_version)),
             2 => Ok(self.registration_cost_v2(platform_version)),
             3 => Ok(self.registration_cost_v3(platform_version)),

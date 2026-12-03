@@ -1257,9 +1257,12 @@ struct TransitionDetailView: View {
         documentId: documentId,
         signer: signer
       )
-    } catch PlatformWalletError.transactionBroadcastUnconfirmed(_) {
+    } catch let error where PaymentFailure.holdsSubmission(after: error) {
+      // Keep Rust's class on the rethrow, as it came (none stays none):
+      // the class, not this case, is what holds the erase.
       throw PlatformWalletError.transactionBroadcastUnconfirmed(
-        "Erase outcome unknown; do not resubmit automatically; read history first."
+        "Erase outcome unknown; do not resubmit automatically; read history first.",
+        payment: PaymentFailure.paymentClass(of: error)
       )
     }
     var result: [String: Any] = ["message": describeDocumentEraseOutcome(outcome)]

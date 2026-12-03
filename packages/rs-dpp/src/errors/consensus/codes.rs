@@ -129,6 +129,7 @@ impl ErrorWithCode for BasicError {
             Self::DataContractCompiledMaxSizeExceededError(_) => 10282,
             Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
             Self::InvalidDocumentTypeDefinitionError(_) => 10284,
+            Self::DataContractMaxSerializedSizeExceededError(_) => 10285,
             Self::InvalidTokenOrderPriceError(_) => 10462,
             Self::InvalidTokenOrderFillRangeError(_) => 10463,
             Self::InvalidTokenOrderValueError(_) => 10465,

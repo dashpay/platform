@@ -780,7 +780,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26005989310
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            26006020140
         );
 
         let check_result = platform
@@ -967,6 +970,10 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the invalid
+    /// document type here is invalid for an unknown keyword, `invalid`, which only a schema can
+    /// hold. From protocol version 16 a transition carries typed definitions, which hold no
+    /// unknown keyword, so no transition can carry this contract.
     #[test]
     fn data_contract_create_check_tx_for_invalid_contract() {
         let platform_config = PlatformConfig {
@@ -979,6 +986,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -1459,7 +1467,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26011978620
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            26012040280
         );
 
         let check_result = platform
@@ -1949,7 +1960,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26005989310
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            26006020140
         );
 
         platform
@@ -2051,7 +2065,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each compiled document type of the
             // contract read and of the one stored records the width of its sums (one byte each)
-            31006813300
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            31006872150
         );
 
         let check_result = platform
@@ -2551,8 +2568,13 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the update's
+    /// document type is invalid for an unknown keyword, `invalid`, which only a schema can hold.
+    /// From protocol version 16 a transition carries typed definitions, which hold no unknown
+    /// keyword, so no transition can carry this update. Named for protocol version 15 since it
+    /// stopped running at the latest one.
     #[test]
-    fn data_contract_update_check_tx_for_invalid_update_latest_protocol_version() {
+    fn data_contract_update_check_tx_for_invalid_update_protocol_version_15() {
         let platform_config = PlatformConfig {
             testing_configs: PlatformTestConfig {
                 disable_instant_lock_signature_verification: true,
@@ -2563,6 +2585,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();

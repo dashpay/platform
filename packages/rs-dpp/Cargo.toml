@@ -316,7 +316,9 @@ vote-serde-conversion = ["serde-conversion"]
 core-types = ["bls-signatures"]
 core-types-serialization = ["core-types"]
 core-types-serde-conversion = ["core-types"]
-state-transitions = []
+# A contract transition carries typed definitions from protocol version 16, which its
+# constructors read from the contract's document schemas: that reading is `json-conversion`
+state-transitions = ["json-conversion"]
 system_contracts = ["data-contracts", "factories", "platform-value-json"]
 # All system data contracts
 all-system_contracts = [

@@ -21,8 +21,11 @@ impl Drive {
     /// [`StateTransitionProofOutcome::ExecutionProved`]. For the transition
     /// families whose proof format cannot establish request-specific
     /// completion (balance top-ups, credit transfers and withdrawals,
-    /// address funds movements, shields, and no-history token
-    /// burn/mint/transfer), the proof only authenticates the affected keys'
+    /// address funds movements, shields, no-history token
+    /// burn/mint/transfer, contract updates, and contract creates carrying
+    /// typed definitions, which a create of the same id carrying schemas
+    /// before protocol version 16 leaves the same contract as), the proof
+    /// only authenticates the affected keys'
     /// state at the committed block, and the outcome is
     /// [`StateTransitionProofOutcome::AffectedState`]: a height-pinned
     /// snapshot (keys derived from the transition, values as of the proof's
@@ -128,12 +131,38 @@ impl Drive {
                 known_contracts_provider_fn,
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
+                Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
                 known_versions: vec![0, 1],
                 received: version,
+            })),
+        }
+    }
+
+    /// Whether a producer at `query_platform_version` registers a contract from a create
+    /// carrying typed definitions (contract format version 3, from protocol version 16). The
+    /// contract such a producer proves may have been registered by a create carrying
+    /// definitions or, before that version, by one of the same owner and nonce carrying
+    /// schemas, and the proof does not say which. A producer whose transitions carry formats
+    /// 0 or 1 registers from schemas alone. A format this build does not know is refused, as
+    /// an unknown layout of the producer's is.
+    fn producer_registers_contracts_from_definitions(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .dpp
+            .contract_versions
+            .contract_transition_serialization_version
+        {
+            0 | 1 => Ok(false),
+            3 => Ok(true),
+            received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "contract_transition_serialization_version".to_string(),
+                known_versions: vec![0, 1, 3],
+                received,
             })),
         }
     }
@@ -200,6 +229,36 @@ mod tests {
         assert!(matches!(Drive::proof_document_history_layout(&producer),
             Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received: 2, .. }))
                 if method == "document_history_storage_layout"));
+    }
+
+    #[test]
+    fn should_say_which_producers_register_contracts_from_definitions() {
+        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+            let producer = PlatformVersion::get(protocol_version).expect("expected the version");
+            assert_eq!(
+                Drive::producer_registers_contracts_from_definitions(producer)
+                    .expect("expected a known contract transition format"),
+                protocol_version >= 16,
+                "protocol version {protocol_version}"
+            );
+        }
+        // A format this build does not know, the reserved 2 and one past the last, is refused
+        for unknown in [2, 4] {
+            let mut producer = PlatformVersion::latest().clone();
+            producer
+                .dpp
+                .contract_versions
+                .contract_transition_serialization_version = unknown;
+            assert!(
+                matches!(
+                    Drive::producer_registers_contracts_from_definitions(&producer),
+                    Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received, .. }))
+                        if method == "contract_transition_serialization_version"
+                            && received == unknown
+                ),
+                "format {unknown}"
+            );
+        }
     }
 
     #[test]

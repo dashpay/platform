@@ -21,19 +21,19 @@ use crate::consensus::basic::data_contract::{
     ContestedUniqueIndexOnMutableDocumentTypeError, ContestedUniqueIndexWithUniqueIndexError,
     DataContractCompiledMaxSizeExceededError, DataContractHaveNewUniqueIndexError,
     DataContractImmutablePropertiesUpdateError, DataContractInvalidIndexDefinitionUpdateError,
-    DataContractInvalidRequiredFieldsUpdateError, DataContractTokenConfigurationUpdateError,
-    DataContractUniqueIndicesChangedError, DecimalsOverLimitError, DuplicateIndexError,
-    DuplicateIndexNameError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError,
-    GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError,
-    GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError, GroupPositionDoesNotExistError,
-    GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
-    IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
-    IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
-    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
-    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
-    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
-    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
-    InvalidTokenDistributionFunctionDivideByZeroError,
+    DataContractInvalidRequiredFieldsUpdateError, DataContractMaxSerializedSizeExceededError,
+    DataContractTokenConfigurationUpdateError, DataContractUniqueIndicesChangedError,
+    DecimalsOverLimitError, DuplicateIndexError, DuplicateIndexNameError,
+    GroupExceedsMaxMembersError, GroupHasTooFewMembersError, GroupMemberHasPowerOfZeroError,
+    GroupMemberHasPowerOverLimitError, GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError,
+    GroupPositionDoesNotExistError, GroupRequiredPowerIsInvalidError,
+    GroupTotalPowerLessThanRequiredError, IncompatibleDataContractSchemaError,
+    IncompatibleDocumentTypeSchemaError, IncompatibleRe2PatternError, InvalidCompoundIndexError,
+    InvalidDataContractIdError, InvalidDataContractVersionError,
+    InvalidDocumentTypeDefinitionError, InvalidDocumentTypeNameError,
+    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
+    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
+    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
@@ -918,6 +918,11 @@ pub enum BasicError {
     #[error(transparent)]
     InvalidDocumentTypeDefinitionError(InvalidDocumentTypeDefinitionError),
 
+    // A contract over the size Drive stores a contract at, measured in schema form, which a
+    // transition carrying typed definitions can reach (protocol version 16).
+    #[error(transparent)]
+    DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
     // A token order's structure (protocol version 16).
     #[error(transparent)]
     InvalidTokenOrderPriceError(InvalidTokenOrderPriceError),
@@ -1218,26 +1223,34 @@ mod tests {
             )),
             215
         );
+        // A contract over the size Drive stores a contract at, in schema form (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
+                DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
+            )),
+            216
+        );
         // A token order's structure (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderPriceError(
                 InvalidTokenOrderPriceError::new(0, 1)
             )),
-            216
+            217
         );
         // A token order's structure (protocol version 16).
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderFillRangeError(
                 InvalidTokenOrderFillRangeError::new(0, 1)
             )),
-            217
+            218
         );
         // A token order's structure (protocol version 16): the tail of the enum.
         assert_eq!(
             discriminant_of(BasicError::InvalidTokenOrderValueError(
                 InvalidTokenOrderValueError::new(u64::MAX, u64::MAX, 0)
             )),
-            218
+            219
         );
     }
 
