@@ -1599,6 +1599,13 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::InputMidBroadcast { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
+            // Load-by-index could not single out the wallet's own identity at
+            // the index. Not a network condition, so not a retry code; the
+            // index and counts travel in the message. A dedicated code is a
+            // registry change (see `InputMidBroadcast` above).
+            PlatformWalletError::AmbiguousIdentityForKey(..) => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
             // An address-nonce mismatch, which proves nothing about an earlier
             // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;

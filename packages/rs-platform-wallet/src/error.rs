@@ -15,6 +15,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::wallet::identity::network::AmbiguousIdentity;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -209,6 +210,14 @@ pub enum PlatformWalletError {
         #[source]
         source: Box<dash_sdk::Error>,
     },
+
+    /// A load by identity index found candidates for the index and could not
+    /// single out one that belongs to this wallet, so nothing was imported.
+    /// See [`AmbiguousIdentity`] for what a candidate is and how ownership is
+    /// verified. Retrying does not change the answer while Platform's state is
+    /// the same. Discovery reports such indices in its result instead.
+    #[error("{0}")]
+    AmbiguousIdentityForKey(AmbiguousIdentity),
 
     #[error(
         "DashPay receiving account already exists for identity {identity} with contact {contact} on network {network:?} (account index {account_index})"
@@ -1843,6 +1852,7 @@ impl PlatformWalletError {
             | Self::WalletAlreadyExists(_)
             | Self::IdentityAlreadyExists(_)
             | Self::IdentityNotFound(_)
+            | Self::AmbiguousIdentityForKey(_)
             | Self::IdentityBalanceUnavailable(_)
             | Self::IdentityLookupFailed { .. }
             | Self::NoPrimaryIdentity
@@ -2234,6 +2244,7 @@ impl PlatformWalletError {
                 | Self::WalletAlreadyExists(_)
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
+                | Self::AmbiguousIdentityForKey(_)
                 | Self::NoPrimaryIdentity
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
@@ -3382,7 +3393,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3523,6 +3534,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::AmbiguousIdentityForKey(_) => 132,
         }
     }
 
@@ -3916,6 +3928,15 @@ mod payment_delivery_tests {
                     min: 2,
                     max: 3,
                 },
+                NotSent,
+            ),
+            (
+                E::AmbiguousIdentityForKey(AmbiguousIdentity {
+                    identity_index: 0,
+                    candidates: vec![id()],
+                    owned: Vec::new(),
+                    more_candidates: false,
+                }),
                 NotSent,
             ),
             (
