@@ -2050,6 +2050,92 @@ mod tests {
         }
     }
 
+    /// Counts asset-lock stores; attests the reconciliation capabilities.
+    #[derive(Default)]
+    struct CountingReconciliationPersister {
+        lock_stores: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PlatformWalletPersistence for CountingReconciliationPersister {
+        fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+            crate::changeset::PersistenceCapabilities::ASSET_LOCK_RECONCILIATION
+        }
+
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            if changeset.asset_locks.is_some() {
+                self.lock_stores
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        }
+
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    /// The consumption-unknown marker is stored under the generation's
+    /// lifecycle gate: while the generation is being torn down it is refused
+    /// before anything is changed or stored, and it is recorded once the
+    /// generation is current again.
+    #[tokio::test]
+    async fn should_store_no_consumption_unknown_marker_during_teardown() {
+        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+
+        let persister = Arc::new(CountingReconciliationPersister::default());
+        let ctx = instant_reconciliation_context_with(persister.clone()).await;
+        let chain_proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point: ctx.out_point,
+        });
+        async fn status(ctx: &InstantReconciliationContext) -> AssetLockStatus {
+            ctx.wallet_manager
+                .read()
+                .await
+                .get_wallet_info(&ctx.wallet_id)
+                .unwrap()
+                .tracked_asset_locks[&ctx.out_point]
+                .status
+                .clone()
+        }
+
+        let teardown = ctx.manager.generation.teardown_guard().await;
+        assert!(matches!(
+            ctx.manager
+                .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof.clone())
+                .await,
+            Err(PlatformWalletError::WalletNotFound(_))
+        ));
+        assert_eq!(
+            persister
+                .lock_stores
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(status(&ctx).await, AssetLockStatus::InstantSendLocked);
+        drop(teardown);
+
+        ctx.manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await
+            .expect("recorded on the current generation");
+        assert_eq!(
+            persister
+                .lock_stores
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(status(&ctx).await, AssetLockStatus::RecoveredFromChain);
+    }
+
     /// The downgrade outcome both promotion-failure shapes must share:
     /// `reconcile_asset_lock_submit_result` (called with `None`, exactly
     /// what every production call site passes) still returns the typed

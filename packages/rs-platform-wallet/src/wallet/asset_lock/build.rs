@@ -9953,6 +9953,93 @@ mod tests {
         }
     }
 
+    /// A retry of a rolled-back drain checkpoint checks the wallet generation
+    /// before it writes the retained checkpoint, and holds its lifecycle gate
+    /// through the write and the publication: while the generation is being
+    /// torn down, or once another generation replaced it under the wallet id,
+    /// the retry is refused and nothing is stored or published.
+    #[cfg(feature = "shielded")]
+    #[tokio::test]
+    async fn should_store_no_drain_checkpoint_for_a_generation_no_longer_current() {
+        let (wallet_manager, wallet_id, generation, signer) =
+            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let persistence = Arc::new(CapturingPersistence {
+            commits_inline: true,
+            fail_lock_store: std::sync::atomic::AtomicBool::new(true),
+            restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
+            ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
+        });
+        let manager = AssetLockManager::new(
+            Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::new(CountingOkBroadcaster::default()),
+            WalletPersister::new(wallet_id, persistence.clone()),
+            Arc::clone(&generation),
+        );
+        let operation = Arc::new(super::AssetLockOperationContext::new([59; 16]));
+        let registration = manager.register_wallet_drain_operation(operation.clone());
+        manager.begin_wallet_drain(&operation).await.unwrap();
+        let result = manager
+            .broadcast_funded_asset_lock_with_operation(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &crate::ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+                Some(&operation),
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(PlatformWalletError::Persistence(_))));
+        drop(registration);
+        drop(operation);
+        persistence
+            .fail_lock_store
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let lock_stores = || {
+            persistence
+                .stored
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|cs| cs.asset_locks.is_some())
+                .count()
+        };
+        let before = lock_stores();
+        let retry = Arc::new(super::AssetLockOperationContext::new([59; 16]));
+        let _registration = manager.register_wallet_drain_operation(retry.clone());
+
+        let teardown = generation.teardown_guard().await;
+        assert!(matches!(
+            manager.begin_wallet_drain(&retry).await,
+            Err(PlatformWalletError::WalletNotFound(_))
+        ));
+        assert_eq!(lock_stores(), before, "nothing stored during teardown");
+        drop(teardown);
+
+        wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .unwrap()
+            .generation = Arc::new(WalletGeneration::new());
+        assert!(matches!(
+            manager.begin_wallet_drain(&retry).await,
+            Err(PlatformWalletError::WalletNotFound(_))
+        ));
+        assert_eq!(
+            lock_stores(),
+            before,
+            "the old checkpoint is not written into the replacement's store"
+        );
+        assert!(manager.list_tracked_locks().await.is_empty());
+    }
+
     #[tokio::test]
     async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
         let (wallet_manager, wallet_id, generation, signer) =

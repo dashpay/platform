@@ -523,6 +523,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 missing.bits(),
             )));
         }
+        // The marker is stored under the wallet id after the generation check
+        // below: hold the generation's lifecycle gate from that check through
+        // the store, so a replacement wallet cannot take this one's row.
+        // Taken without waiting: a funding may arrive holding `shield_guard`,
+        // which ranks after the gate.
+        let _lifecycle = self
+            .generation
+            .try_payment_guard_owned()
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
 
         let (previous, candidate, cs) = {
             let mut wm = self.wallet_manager.write().await;
