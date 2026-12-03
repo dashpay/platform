@@ -835,6 +835,15 @@ mod signing_tests {
             ),
             "{error:?}"
         );
+        assert!(
+            matches!(
+                error.consensus_error(),
+                Some(ConsensusError::SignatureError(
+                    SignatureError::PublicKeyExpiredError(_)
+                ))
+            ),
+            "the host reads Platform's verdict through the wrapper: {error:?}"
+        );
         assert_eq!(
             error.payment_delivery(),
             PaymentDelivery::NotSent,

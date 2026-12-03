@@ -1789,12 +1789,16 @@ impl PlatformWalletError {
     /// typed promotions (`AddressNonceMismatch`, `DocumentNotForSale`, …),
     /// which keep the values they need and have FFI codes of their own. The
     /// exception is [`Self::InvitationKeysAlreadyRegistered`] refused after
-    /// the broadcast, which keeps Platform's refusal beside its own code.
+    /// the broadcast, which keeps Platform's refusal beside its own code. A
+    /// [`Self::PaymentAlreadyDispatched`] or [`Self::RefusedBeforeDispatch`]
+    /// answers for its source, as the FFI boundary does.
     pub fn consensus_error(&self) -> Option<&ConsensusError> {
         match self {
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
                 source.consensus_error()
             }
+            Self::PaymentAlreadyDispatched { source, .. }
+            | Self::RefusedBeforeDispatch { source } => source.consensus_error(),
             Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(source),
                 ..
@@ -2773,6 +2777,31 @@ mod token_operation_failed_tests {
                 StateError::TokenOncePerIdentityDistributionAlreadyClaimedError(_)
             )
         ));
+    }
+
+    #[test]
+    fn should_keep_the_consensus_error_through_a_delivery_wrapper() {
+        let rejected = || {
+            PlatformWalletError::token_operation_failed(
+                "claim",
+                broadcast_rejection(already_claimed()),
+            )
+        };
+        let after = PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: None,
+            source: Box::new(rejected()),
+        };
+        let before = PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(rejected()),
+        };
+
+        for error in [after, before] {
+            assert_eq!(
+                error.consensus_error().map(|e| e.code()),
+                Some(40722),
+                "{error:?}"
+            );
+        }
     }
 
     /// The CheckTx shape, and the dapi-client's exhausted-retry envelope
