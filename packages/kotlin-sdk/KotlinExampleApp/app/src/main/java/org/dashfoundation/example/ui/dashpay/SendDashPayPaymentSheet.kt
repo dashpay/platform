@@ -68,7 +68,15 @@ fun SendDashPayPaymentSheet(
 
     LaunchedEffect(wallet) {
         val w = wallet ?: return@LaunchedEffect
-        recipientProfile = parseDashPayProfile(w.dashpay.getContactProfile(senderIdentityId, contactId))
+        // The profile is only shown: a cached one the wallet cannot read (a
+        // field holding a NUL, say) leaves the sheet without it.
+        recipientProfile = try {
+            parseDashPayProfile(w.dashpay.getContactProfile(senderIdentityId, contactId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         // Kotlin Balance has no `spendable`; confirmed is the spendable slice.
         senderBalanceDuffs = runCatching { w.balance().confirmed }.getOrNull()
     }

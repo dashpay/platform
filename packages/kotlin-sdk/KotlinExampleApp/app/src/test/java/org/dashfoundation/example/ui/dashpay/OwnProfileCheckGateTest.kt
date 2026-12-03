@@ -98,4 +98,29 @@ class OwnProfileCheckGateTest {
         assertEquals(1, answers.size)
         assertTrue(answers.single().checked)
     }
+
+    /**
+     * A cached profile the wallet cannot read is unknown, never "no
+     * profile" (which would offer a second, paid create), even after passes:
+     * the poll goes on instead of ending the screen's effect.
+     */
+    @Test
+    fun shouldKeepPollingWhenTheCachedProfileCannotBeRead() = runTest {
+        var lastSync = 1_000L
+        val checker = OwnProfileChecker(
+            readProfile = { throw IllegalStateException("profile field holds a NUL") },
+            readLastSync = { lastSync },
+        )
+        val answers = mutableListOf<OwnProfileChecker.Answer>()
+        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { answers += it } }
+        for (pass in listOf(1_015L, 1_030L, 1_045L)) {
+            runCurrent()
+            lastSync = pass
+            advanceTimeBy(2_000)
+        }
+        runCurrent()
+        assertTrue(answers.size >= 3)
+        assertTrue(answers.none { it.checked })
+        job.cancel()
+    }
 }

@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -531,8 +532,19 @@ internal class OwnProfileChecker(
 
     private val gate = OwnProfileCheckGate()
 
+    /**
+     * A cached profile the wallet cannot read (a field holding a NUL, say)
+     * is unknown: never "no profile", which would offer a second, paid
+     * create. The poll goes on.
+     */
     suspend fun read(): Answer {
-        val raw = readProfile()
+        val raw = try {
+            readProfile()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Answer(null, checked = false)
+        }
         val passed = gate.observe(readLastSync())
         return Answer(raw, raw != null || passed)
     }
