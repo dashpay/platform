@@ -5,6 +5,8 @@ use super::key_selection::{
     WALLET_SIGNING_KEY_TYPES,
 };
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::PlatformWalletError;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
@@ -125,8 +127,23 @@ pub(crate) fn credit_signing_key<'a>(
         )?;
         return Ok(key);
     }
+    automatic_credit_signing_key(identity, signer, &purposes)?.ok_or_else(|| {
+        ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
+            "No requested credit signing key available to signer".to_string(),
+        )
+        .into()
+    })
+}
+
+/// [`credit_signing_key`]'s automatic choice among `purposes`, in order. `Ok(None)` means no
+/// key is eligible; `Err` means eligible keys exist but `signer` cannot reach any of them.
+fn automatic_credit_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    purposes: &[Purpose],
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     let mut unavailable = None;
-    for purpose in purposes {
+    for &purpose in purposes {
         match usable_signing_key(
             identity,
             signer,
@@ -135,19 +152,33 @@ pub(crate) fn credit_signing_key<'a>(
             &PLATFORM_SIGNING_KEY_TYPES,
             SigningScope::NonBatch,
         ) {
-            Ok(Some(key)) => return Ok(key),
+            Ok(Some(key)) => return Ok(Some(key)),
             Ok(None) => {}
             Err(error) => {
                 unavailable.get_or_insert(error);
             }
         }
     }
-    Err(unavailable.unwrap_or_else(|| {
-        ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-            "No requested credit signing key available to signer".to_string(),
-        )
-        .into()
-    }))
+    unavailable.map_or(Ok(None), Err)
+}
+
+/// The TRANSFER key the wallet signs `transition`, a credit transfer or a withdrawal to a
+/// chosen address by `identity`, with. Both refusals are `NotSent`: the signer's refusal of
+/// an eligible key, or [`PlatformWalletError::NoUsableSigningKey`] when no key is eligible.
+pub(super) fn wallet_credit_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    transition: &str,
+) -> Result<&'a IdentityPublicKey, PlatformWalletError> {
+    automatic_credit_signing_key(identity, signer, &[Purpose::TRANSFER])?.ok_or_else(|| {
+        PlatformWalletError::NoUsableSigningKey {
+            identity_id: identity.id(),
+            purposes: vec![Purpose::TRANSFER],
+            security_levels: CREDIT_SIGNING_LEVELS.to_vec(),
+            key_types: PLATFORM_SIGNING_KEY_TYPES.to_vec(),
+            transition: transition.to_string(),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -680,6 +711,76 @@ pub(super) mod tests {
                 None,
             );
             assert_unavailable(withdraw.await.unwrap_err());
+        }
+    }
+
+    /// The only TRANSFER key is disabled and the signer cannot reach it: no key can sign, the
+    /// wallet sent nothing, and says which key it needs.
+    #[tokio::test]
+    async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
+        use dashcore::{Address as DashAddress, Network};
+        use std::collections::BTreeMap;
+
+        let mut holder = identity(
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_HASH160,
+        );
+        holder.public_keys_mut().remove(&2);
+        holder
+            .public_keys_mut()
+            .get_mut(&1)
+            .unwrap()
+            .set_disabled_at(1);
+        let holder_id = holder.id();
+        let wallet = wallet_with_identity(holder).await;
+        let signer = available(&[]);
+        let identity_wallet = wallet.identity();
+        let errors = [
+            identity_wallet
+                .transfer_credits_with_external_signer(
+                    &holder_id,
+                    &Identifier::from([2; 32]),
+                    1,
+                    &signer,
+                    None,
+                )
+                .await
+                .unwrap_err(),
+            identity_wallet
+                .transfer_credits_to_addresses_with_external_signer(
+                    &holder_id,
+                    BTreeMap::new(),
+                    &signer,
+                    None,
+                )
+                .await
+                .unwrap_err(),
+            identity_wallet
+                .withdraw_credits_with_external_signer(
+                    &holder_id,
+                    1,
+                    &DashAddress::dummy(Network::Testnet, 1),
+                    &signer,
+                    None,
+                )
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(
+                matches!(
+                    &error,
+                    PlatformWalletError::NoUsableSigningKey { purposes, .. }
+                        if *purposes == [Purpose::TRANSFER]
+                ),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.payment_delivery(),
+                crate::PaymentDelivery::NotSent,
+                "{error:?}"
+            );
         }
     }
 
