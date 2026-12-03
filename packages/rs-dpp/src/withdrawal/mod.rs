@@ -3,6 +3,7 @@ mod core_dust_threshold;
 pub mod daily_withdrawal_limit;
 #[cfg(all(feature = "withdrawals-contract", feature = "system_contracts"))]
 mod document_try_into_asset_unlock_base_transaction_info;
+pub mod payout_policy;
 
 pub use core_dust_threshold::core_dust_threshold_duffs;
 
