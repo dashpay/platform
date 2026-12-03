@@ -3,8 +3,10 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
+use dpp::data_contract::associated_token::token_configuration_convention::TokenConfigurationConvention;
 use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
 use dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
+use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
 use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::GroupContractPosition;
@@ -37,6 +39,10 @@ const TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING: u8 = 5;
 /// The first `change_item_tag` of the items that carry an
 /// `AuthorizedActionTakers`; see [`ACTION_TAKERS_ITEMS`].
 const TAG_FIRST_ACTION_TAKERS_ITEM: u8 = 6;
+/// `change_item_tag` for `TokenConfigurationChangeItem::Conventions`.
+const TAG_CONVENTIONS: u8 = 32;
+/// `change_item_tag` for `TokenConfigurationChangeItem::PerpetualDistribution`.
+const TAG_PERPETUAL_DISTRIBUTION: u8 = 33;
 
 /// A `TokenConfigurationChangeItem` variant that carries an
 /// `AuthorizedActionTakers`.
@@ -181,6 +187,27 @@ unsafe fn decode_change_item(
                 minimum,
             ))
         }
+        TAG_CONVENTIONS => {
+            let (item, field) = ("Conventions", "conventions");
+            // Through text, like the action takers: dpp tags the value and
+            // each localization by `$formatVersion`.
+            let conventions = payload_field(payload_json, item, field)?.to_string();
+            let conventions: TokenConfigurationConvention = serde_json::from_str(&conventions)
+                .map_err(|e| invalid_payload_field(item, field, e))?;
+            Ok(TokenConfigurationChangeItem::Conventions(conventions))
+        }
+        TAG_PERPETUAL_DISTRIBUTION => {
+            let (item, field) = ("PerpetualDistribution", "perpetualDistribution");
+            // Through text, like the action takers: the distribution, its
+            // interval type, its function and its recipient are all tagged.
+            let distribution = payload_field(payload_json, item, field)?.to_string();
+            let distribution: Option<TokenPerpetualDistribution> =
+                serde_json::from_str(&distribution)
+                    .map_err(|e| invalid_payload_field(item, field, e))?;
+            Ok(TokenConfigurationChangeItem::PerpetualDistribution(
+                distribution,
+            ))
+        }
         other => {
             let action_takers_item = other
                 .checked_sub(TAG_FIRST_ACTION_TAKERS_ITEM)
@@ -191,7 +218,7 @@ unsafe fn decode_change_item(
                 }
                 None => Err(PlatformWalletFFIResult::err(
                     PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                    format!("change_item_tag {other} not yet supported by FFI (tags 0 to 31 are wired in this release)"),
+                    format!("change_item_tag {other} is not a token configuration change item (the tags are 0 to 33)"),
                 )),
             }
         }
@@ -426,6 +453,20 @@ fn outcome_json(
 ///   `{"$type":"noOne"}`, `{"$type":"contractOwner"}`,
 ///   `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
 ///   or `{"$type":"group","position":<u16>}`.
+/// - `32`, conventions (the token's names by language code and its
+///   decimals): `{"conventions":<conventions>}`, where `<conventions>` is
+///   dpp's JSON form of a `TokenConfigurationConvention`. The change replaces
+///   every localization and the decimals at once, for example
+///   `{"conventions":{"$formatVersion":"0","localizations":{"en":{"$formatVersion":"0","shouldCapitalize":true,"singularForm":"Token","pluralForm":"Tokens"}},"decimals":8}}`.
+///   dpp's form gives `localizations` (none) and `decimals` (8) defaults, so
+///   a host that means a value sends it.
+/// - `33`, perpetual distribution: `{"perpetualDistribution":<distribution>}`,
+///   where `<distribution>` is dpp's JSON form of a
+///   `TokenPerpetualDistribution`, or `{"perpetualDistribution":null}` to
+///   remove it, for example
+///   `{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"blockBasedDistribution","interval":1000,"function":{"$type":"fixedAmount","amount":100}},"distributionRecipient":{"$type":"contractOwner"}}}`.
+///   At protocol version 16 Platform refuses every change of this item,
+///   removal included, as an unsupported feature (consensus code 10006).
 ///
 /// # Safety
 /// - `out_json` must be a writable `*mut *mut c_char`. On success it receives
@@ -504,8 +545,16 @@ pub unsafe extern "C" fn platform_wallet_token_update_config_and_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::data_contract::associated_token::token_configuration_convention::v0::TokenConfigurationConventionV0;
+    use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
+    use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::DistributionFunction;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_recipient::TokenDistributionRecipient;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_type::RewardDistributionType;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::v0::TokenPerpetualDistributionV0;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::tests::fixtures::get_data_contract_fixture;
+    use std::collections::BTreeMap;
 
     #[test]
     fn should_write_pending_and_not_refreshed_outcomes() {
@@ -913,13 +962,316 @@ mod tests {
         }
     }
 
+    fn localization(
+        capitalize: bool,
+        singular: &str,
+        plural: &str,
+    ) -> TokenConfigurationLocalization {
+        TokenConfigurationLocalization::V0(TokenConfigurationLocalizationV0 {
+            should_capitalize: capitalize,
+            singular_form: singular.to_string(),
+            plural_form: plural.to_string(),
+        })
+    }
+
+    fn conventions() -> TokenConfigurationConvention {
+        TokenConfigurationConvention::V0(TokenConfigurationConventionV0 {
+            localizations: BTreeMap::from([
+                ("en".to_string(), localization(true, "Token", "Tokens")),
+                ("pl".to_string(), localization(false, "żeton", "żetony")),
+            ]),
+            decimals: 2,
+        })
+    }
+
     #[test]
-    fn should_refuse_the_first_tag_past_the_action_takers_items() {
+    fn should_decode_conventions_under_tag_32() {
+        // The payload `TokenConfigChange.conventions` writes in the Swift SDK
+        // (`TokenConfigUpdateDecodingTests`), character for character.
+        let payload = cstr(
+            r#"{"conventions":{"$formatVersion":"0","decimals":2,"localizations":{"en":{"$formatVersion":"0","pluralForm":"Tokens","shouldCapitalize":true,"singularForm":"Token"},"pl":{"$formatVersion":"0","pluralForm":"żetony","shouldCapitalize":false,"singularForm":"żeton"}}}}"#,
+        );
         unsafe {
-            let payload = cstr(r#"{"actionTakers":{"$type":"mainGroup"}}"#);
-            match decode_change_item(32, payload.as_ptr()) {
+            assert_eq!(
+                decode_change_item(TAG_CONVENTIONS, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::Conventions(conventions())
+            );
+        }
+    }
+
+    #[test]
+    fn should_decode_the_conventions_json_dpp_writes() {
+        let conventions = conventions();
+        let payload = cstr(&format!(
+            r#"{{"conventions":{}}}"#,
+            serde_json::to_string(&conventions).unwrap()
+        ));
+        unsafe {
+            assert_eq!(
+                decode_change_item(TAG_CONVENTIONS, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::Conventions(conventions)
+            );
+        }
+    }
+
+    /// One distribution function of each of dpp's nine shapes, with a value
+    /// past 2^53 where the shape holds a `u64`.
+    fn distribution_functions() -> Vec<DistributionFunction> {
+        vec![
+            DistributionFunction::FixedAmount { amount: u64::MAX },
+            DistributionFunction::Random { min: 10, max: 100 },
+            DistributionFunction::StepDecreasingAmount {
+                step_count: 10,
+                decrease_per_interval_numerator: 1,
+                decrease_per_interval_denominator: 2,
+                start_decreasing_offset: Some(5),
+                max_interval_count: None,
+                distribution_start_amount: 1_000,
+                trailing_distribution_interval_amount: 1,
+                min_value: Some(1),
+            },
+            DistributionFunction::Stepwise(BTreeMap::from([(0, 100), (100, 50)])),
+            DistributionFunction::Linear {
+                a: -2,
+                d: 1,
+                start_step: None,
+                starting_amount: 1_000,
+                min_value: Some(10),
+                max_value: None,
+            },
+            DistributionFunction::Polynomial {
+                a: 2,
+                d: 1,
+                m: 2,
+                n: 1,
+                o: -1,
+                start_moment: Some(3),
+                b: 10,
+                min_value: None,
+                max_value: Some(1_000),
+            },
+            DistributionFunction::Exponential {
+                a: 2,
+                d: 1,
+                m: -1,
+                n: 2,
+                o: 0,
+                start_moment: None,
+                b: 10,
+                min_value: Some(1),
+                max_value: None,
+            },
+            DistributionFunction::Logarithmic {
+                a: 3,
+                d: 1,
+                m: 1,
+                n: 1,
+                o: 1,
+                start_moment: None,
+                b: 10,
+                min_value: None,
+                max_value: None,
+            },
+            DistributionFunction::InvertedLogarithmic {
+                a: -3,
+                d: 1,
+                m: 1,
+                n: 100,
+                o: 1,
+                start_moment: Some(1),
+                b: 10,
+                min_value: Some(1),
+                max_value: Some(100),
+            },
+        ]
+    }
+
+    #[test]
+    fn should_decode_every_shape_of_perpetual_distribution() {
+        let recipients = [
+            TokenDistributionRecipient::ContractOwner,
+            TokenDistributionRecipient::Identity(Identifier::from([7u8; 32])),
+            TokenDistributionRecipient::EvonodesByParticipation,
+        ];
+        let mut decoded = 0;
+        for function in distribution_functions() {
+            let distribution_types = [
+                RewardDistributionType::BlockBasedDistribution {
+                    interval: u64::MAX,
+                    function: function.clone(),
+                },
+                RewardDistributionType::TimeBasedDistribution {
+                    interval: 3_600_000,
+                    function: function.clone(),
+                },
+                RewardDistributionType::EpochBasedDistribution {
+                    interval: u16::MAX,
+                    function: function.clone(),
+                },
+            ];
+            for distribution_type in distribution_types {
+                for distribution_recipient in recipients {
+                    let distribution =
+                        TokenPerpetualDistribution::V0(TokenPerpetualDistributionV0 {
+                            distribution_type: distribution_type.clone(),
+                            distribution_recipient,
+                        });
+                    // The JSON dpp itself writes for the distribution.
+                    let payload = format!(
+                        r#"{{"perpetualDistribution":{}}}"#,
+                        serde_json::to_string(&distribution).unwrap()
+                    );
+                    let c_payload = cstr(&payload);
+                    unsafe {
+                        assert_eq!(
+                            decode_change_item(TAG_PERPETUAL_DISTRIBUTION, c_payload.as_ptr())
+                                .unwrap(),
+                            TokenConfigurationChangeItem::PerpetualDistribution(Some(distribution)),
+                            "{payload}"
+                        );
+                    }
+                    decoded += 1;
+                }
+            }
+        }
+        assert_eq!(decoded, 9 * 3 * 3);
+    }
+
+    #[test]
+    fn should_decode_the_perpetual_distribution_payloads_of_the_documentation() {
+        let identity = Identifier::from([7u8; 32]);
+        let stepwise = format!(
+            r#"{{"perpetualDistribution":{{"$formatVersion":"0","distributionType":{{"$type":"epochBasedDistribution","interval":1,"function":{{"$type":"stepwise","0":100,"100":50}}}},"distributionRecipient":{{"$type":"identity","identity":"{}"}}}}}}"#,
+            identity.to_string(Encoding::Base58)
+        );
+        unsafe {
+            let payload = cstr(
+                r#"{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"blockBasedDistribution","interval":1000,"function":{"$type":"fixedAmount","amount":100}},"distributionRecipient":{"$type":"contractOwner"}}}"#,
+            );
+            assert_eq!(
+                decode_change_item(TAG_PERPETUAL_DISTRIBUTION, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::PerpetualDistribution(Some(
+                    TokenPerpetualDistribution::V0(TokenPerpetualDistributionV0 {
+                        distribution_type: RewardDistributionType::BlockBasedDistribution {
+                            interval: 1000,
+                            function: DistributionFunction::FixedAmount { amount: 100 },
+                        },
+                        distribution_recipient: TokenDistributionRecipient::ContractOwner,
+                    })
+                ))
+            );
+
+            let payload = cstr(&stepwise);
+            assert_eq!(
+                decode_change_item(TAG_PERPETUAL_DISTRIBUTION, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::PerpetualDistribution(Some(
+                    TokenPerpetualDistribution::V0(TokenPerpetualDistributionV0 {
+                        distribution_type: RewardDistributionType::EpochBasedDistribution {
+                            interval: 1,
+                            function: DistributionFunction::Stepwise(BTreeMap::from([
+                                (0, 100),
+                                (100, 50)
+                            ])),
+                        },
+                        distribution_recipient: TokenDistributionRecipient::Identity(identity),
+                    })
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn should_decode_the_removal_of_perpetual_distribution() {
+        unsafe {
+            let payload = cstr(r#"{"perpetualDistribution":null}"#);
+            assert_eq!(
+                decode_change_item(TAG_PERPETUAL_DISTRIBUTION, payload.as_ptr()).unwrap(),
+                TokenConfigurationChangeItem::PerpetualDistribution(None)
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_conventions_or_distribution_payload_it_cannot_read() {
+        unsafe {
+            for (tag, payload) in [
+                (TAG_CONVENTIONS, r#"{}"#),
+                (TAG_CONVENTIONS, r#"{"conventions":null}"#),
+                (TAG_CONVENTIONS, r#"{"conventions":"Token"}"#),
+                (TAG_CONVENTIONS, r#"{"conventions":{}}"#),
+                (
+                    TAG_CONVENTIONS,
+                    r#"{"conventions":{"$formatVersion":"9","localizations":{},"decimals":8}}"#,
+                ),
+                (
+                    TAG_CONVENTIONS,
+                    r#"{"conventions":{"$formatVersion":"0","localizations":{},"decimals":256}}"#,
+                ),
+                (
+                    TAG_CONVENTIONS,
+                    r#"{"conventions":{"$formatVersion":"0","localizations":{"en":{"$formatVersion":"0","shouldCapitalize":true,"singularForm":"Token"}},"decimals":8}}"#,
+                ),
+                (TAG_PERPETUAL_DISTRIBUTION, r#"{}"#),
+                (
+                    TAG_PERPETUAL_DISTRIBUTION,
+                    r#"{"perpetualDistribution":{}}"#,
+                ),
+                (
+                    TAG_PERPETUAL_DISTRIBUTION,
+                    r#"{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"weekly","interval":1,"function":{"$type":"fixedAmount","amount":1}},"distributionRecipient":{"$type":"contractOwner"}}}"#,
+                ),
+                (
+                    TAG_PERPETUAL_DISTRIBUTION,
+                    r#"{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"blockBasedDistribution","interval":-1,"function":{"$type":"fixedAmount","amount":1}},"distributionRecipient":{"$type":"contractOwner"}}}"#,
+                ),
+                (
+                    TAG_PERPETUAL_DISTRIBUTION,
+                    r#"{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"blockBasedDistribution","interval":1,"function":{"$type":"doubling","amount":1}},"distributionRecipient":{"$type":"contractOwner"}}}"#,
+                ),
+                (
+                    TAG_PERPETUAL_DISTRIBUTION,
+                    r#"{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"blockBasedDistribution","interval":1,"function":{"$type":"fixedAmount","amount":1}},"distributionRecipient":{"$type":"everyone"}}}"#,
+                ),
+                (
+                    TAG_PERPETUAL_DISTRIBUTION,
+                    r#"{"perpetualDistribution":{"$formatVersion":"0","distributionType":{"$type":"blockBasedDistribution","interval":1,"function":{"$type":"fixedAmount","amount":1}},"distributionRecipient":{"$type":"identity"}}}"#,
+                ),
+            ] {
+                let c_payload = cstr(payload);
+                match decode_change_item(tag, c_payload.as_ptr()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorInvalidParameter => {}
+                    other => {
+                        panic!("tag {tag} {payload}: expected ErrorInvalidParameter, got {other:?}")
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_null_or_malformed_conventions_or_distribution_payload() {
+        unsafe {
+            for tag in [TAG_CONVENTIONS, TAG_PERPETUAL_DISTRIBUTION] {
+                match decode_change_item(tag, std::ptr::null()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorNullPointer => {}
+                    other => panic!("tag {tag}: expected ErrorNullPointer, got {other:?}"),
+                }
+                let payload = cstr("not json");
+                match decode_change_item(tag, payload.as_ptr()) {
+                    Err(r) if r.code == PlatformWalletFFIResultCode::ErrorDeserialization => {}
+                    other => panic!("tag {tag}: expected ErrorDeserialization, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_the_first_tag_past_the_last_item() {
+        unsafe {
+            let payload = cstr(r#"{"perpetualDistribution":null}"#);
+            match decode_change_item(34, payload.as_ptr()) {
                 Err(r) if r.code == PlatformWalletFFIResultCode::ErrorInvalidParameter => {}
-                other => panic!("expected ErrorInvalidParameter for tag 32, got {other:?}"),
+                other => panic!("expected ErrorInvalidParameter for tag 34, got {other:?}"),
             }
         }
     }
