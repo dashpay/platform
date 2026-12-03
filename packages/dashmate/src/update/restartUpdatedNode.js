@@ -1,11 +1,25 @@
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
 import { DASHMATE_HELPER_DOCKER_IMAGE, NETWORK_LOCAL, OUTPUT_FORMATS } from '../constants.js';
+import DockerComposeError from '../docker/errors/DockerComposeError.js';
 
-const PLATFORM_SERVICES = ['drive_abci', 'drive_tenderdash', 'rs_dapi', 'gateway'];
-const GATEWAY_RATE_LIMITER_SERVICES = ['gateway_rate_limiter', 'gateway_rate_limiter_redis'];
 const IMAGE_ID = /^(?:sha256:)?[a-f0-9]{12,64}$/i;
-const CORE_RPC_TIMEOUT_MS = 5000;
+const CORE_FULLNODE_REPLY = 'error code: -32603\nerror message:\nThis node does not run an active masternode.';
+// dash-cli returns the absolute RPC error code, truncated to one byte by Linux.
+const CORE_FULLNODE_EXIT = 32603 % 256;
+
+function assertRunningReplicas(running, expected) {
+  const counts = new Map();
+  for (const { Service: service } of running) {
+    counts.set(service, (counts.get(service) ?? 0) + 1);
+  }
+  const missing = Object.entries(expected)
+    .filter(([name, replicas]) => (counts.get(name) ?? 0) < replicas)
+    .map(([name, replicas]) => `${name} (${counts.get(name) ?? 0}/${replicas})`);
+  if (missing.length > 0) {
+    throw new Error(`The node is only partially running. Required service replicas missing: ${missing.join(', ')}.`);
+  }
+}
 
 /**
  * Read the node and its helper from the same Compose listing.
@@ -13,62 +27,73 @@ const CORE_RPC_TIMEOUT_MS = 5000;
  * @param {Config} config
  * @param {Docker} docker
  * @param {DockerCompose} dockerCompose
- * @param {string[]} requiredServices
- * @return {Promise<Object|null>} The reason to skip a restart, or null if needed
+ * @return {Promise<Object>} Running containers and the reason to skip, if any
  */
-async function probeNode(config, docker, dockerCompose, requiredServices) {
+async function probeNode(config, docker, dockerCompose) {
   const containers = await dockerCompose.getContainersList(config);
   const running = containers.filter(({ State: state }) => state === 'running');
   if (running.length === 0) {
-    return { state: 'not-running', message: 'The node is stopped. Run dashmate start to start it.' };
+    return { running, status: { state: 'not-running', message: 'The node is stopped. Run dashmate start to start it.' } };
   }
 
-  const runningServices = new Set(running.map(({ Service: service }) => service));
-  const missing = requiredServices.filter((service) => !runningServices.has(service));
-  if (missing.length > 0) {
-    throw new Error(`The node is only partially running. Required services down: ${missing.join(', ')}.`);
-  }
+  // Only Core is needed to classify the old node as running. Other services
+  // can be new to the target model and are verified before reporting success.
+  assertRunningReplicas(running, { core: 1 });
 
   const helper = running.find(({ Service: service }) => service === 'dashmate_helper');
-  let image = helper?.Image;
-  if (helper && (!image || IMAGE_ID.test(image))) {
-    // Compose can omit the image or show an ID when a tag has moved.
-    const { Config: { Image: configuredImage } } = await docker.getContainer(helper.ID).inspect();
-    image = configuredImage;
+  if (!helper) {
+    return { running, status: null };
   }
 
-  if (image === 'dashmate-helper:local') {
-    return { state: 'skipped', message: 'The running helper is built locally. Skipping the restart.' };
-  }
-  if (image === DASHMATE_HELPER_DOCKER_IMAGE) {
-    return { state: 'up-to-date', message: 'The running helper already matches this dashmate version.' };
+  const { Image: image } = helper;
+  const inspected = !image || IMAGE_ID.test(image)
+    ? await docker.getContainer(helper.ID).inspect()
+    : null;
+  if ((inspected?.Config.Image ?? image) === 'dashmate-helper:local') {
+    return {
+      running,
+      status: { state: 'skipped', message: 'The running helper is built locally. Skipping the restart.' },
+    };
   }
 
-  return null;
+  // A tag name recorded at container creation can now point to a different
+  // image. When Compose omits the name or shows an ID, compare image content.
+  let current = image === DASHMATE_HELPER_DOCKER_IMAGE;
+  if (inspected) {
+    const { Id: expectedId } = await docker.getImage(DASHMATE_HELPER_DOCKER_IMAGE).inspect();
+    if (!inspected.Image || !expectedId) {
+      throw new Error('Docker did not report the Dashmate helper image IDs.');
+    }
+    current = inspected.Image === expectedId;
+  }
+  if (current) {
+    return {
+      running,
+      status: { state: 'up-to-date', message: 'The running helper already matches this dashmate version.' },
+    };
+  }
+
+  return { running, status: null };
 }
 
 /**
  * Confirm Core can be stopped without a masternode DKG wait.
  *
  * @param {Config} config
- * @param {createRpcClient} createRpcClient
- * @param {getConnectionHost} getConnectionHost
+ * @param {DockerCompose} dockerCompose
  * @return {Promise<void>}
  */
-async function assertLiveCoreIsFullnode(config, createRpcClient, getConnectionHost) {
+async function assertLiveCoreIsFullnode(config, dockerCompose) {
   try {
-    const rpc = createRpcClient({
-      host: await getConnectionHost(config, 'core', 'core.rpc.host'),
-      port: config.get('core.rpc.port'),
-      user: 'dashmate',
-      pass: config.get('core.rpc.users.dashmate.password'),
-      timeout: CORE_RPC_TIMEOUT_MS,
-    });
-    await rpc.callWithParams('masternode', ['status']);
+    // Use Core's in-container cookie and loopback. If the mounted config's
+    // RPC port changed since start, an inconclusive probe must refuse restart.
+    await dockerCompose.execCommand(config, 'core', [
+      'dash-cli', '-datadir=/home/dash/.dashcore', '-rpcconnect=127.0.0.1', '-rpcclienttimeout=5',
+      'masternode', 'status',
+    ]);
   } catch (e) {
-    // Core sends this exact internal error when its active masternode context
-    // is absent. Other internal errors do not establish the running mode.
-    if (e.code === -32603 && e.message === 'This node does not run an active masternode.') {
+    const result = e instanceof DockerComposeError ? e.getDockerComposeResult() : null;
+    if (result?.exitCode === CORE_FULLNODE_EXIT && result.err?.trim() === CORE_FULLNODE_REPLY) {
       return;
     }
     throw new Error('Could not confirm the running Core masternode mode. The node was left running.', { cause: e });
@@ -86,7 +111,7 @@ async function assertLiveCoreIsFullnode(config, createRpcClient, getConnectionHo
  */
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, assertGatewayCanStart,
-  checkConfigBeforeStop, createRpcClient, getConnectionHost, restartNodeTask, flags,
+  checkConfigBeforeStop, restartNodeTask, flags,
 }) {
   if (config.get('network') === NETWORK_LOCAL) {
     return {
@@ -95,23 +120,20 @@ export default async function restartUpdatedNode(config, {
     };
   }
 
-  const serviceList = getServiceList(config);
-  const requiredServices = ['core'];
-  if (config.get('platform.enable')) {
-    requiredServices.push(...PLATFORM_SERVICES);
-    requiredServices.push(...GATEWAY_RATE_LIMITER_SERVICES.filter(
-      (name) => serviceList.some((service) => service.name === name),
-    ));
+  const initial = await probeNode(config, docker, dockerCompose);
+  if (initial.status && initial.status.state !== 'up-to-date') {
+    return initial.status;
   }
-  if (config.get('platform.quorumList.enabled')) {
-    requiredServices.push('quorum_list');
+  const expected = await dockerCompose.getServiceReplicas(config);
+  if (initial.status) {
+    assertRunningReplicas(initial.running, expected);
+    return initial.status;
   }
-  const status = await probeNode(config, docker, dockerCompose, requiredServices);
-  if (status) {
-    return status;
-  }
-  if (serviceList.some(({ name, isBuiltLocally }) => name === 'dashmate_helper' && isBuiltLocally)) {
+  if (getServiceList(config).some(({ name, isBuiltLocally }) => name === 'dashmate_helper' && isBuiltLocally)) {
     return { state: 'skipped', message: 'This config builds its helper locally. Skipping the restart.' };
+  }
+  if (!(expected.core > 0 && expected.dashmate_helper > 0)) {
+    throw new Error('The target Compose config must start Core and the Dashmate helper before it can be applied.');
   }
 
   await assertPlatformCanStart(config);
@@ -140,15 +162,18 @@ export default async function restartUpdatedNode(config, {
   const lockLost = 'Lost the dashmate update restart guard.';
   try {
     // Another update may have finished between the probe and acquisition.
-    const guardedStatus = await probeNode(config, docker, dockerCompose, requiredServices);
+    const guarded = await probeNode(config, docker, dockerCompose);
     if (compromised) {
       throw new Error(lockLost);
     }
-    if (guardedStatus) {
-      return guardedStatus;
+    if (guarded.status) {
+      if (guarded.status.state === 'up-to-date') {
+        assertRunningReplicas(guarded.running, expected);
+      }
+      return guarded.status;
     }
     if (config.get('core.masternode.enable') === false) {
-      await assertLiveCoreIsFullnode(config, createRpcClient, getConnectionHost);
+      await assertLiveCoreIsFullnode(config, dockerCompose);
     }
 
     const isVerbose = flags.verbose;
@@ -161,7 +186,7 @@ export default async function restartUpdatedNode(config, {
               throw new Error(lockLost);
             }
             checkConfigBeforeStop();
-            assertGatewayCanStart();
+            assertGatewayCanStart({ beforeStop: true });
           },
         }),
       }],
@@ -185,10 +210,11 @@ export default async function restartUpdatedNode(config, {
       platformOnly: false,
     });
 
-    const verified = await probeNode(config, docker, dockerCompose, requiredServices);
-    if (verified?.state !== 'up-to-date') {
+    const verified = await probeNode(config, docker, dockerCompose);
+    if (verified.status?.state !== 'up-to-date') {
       throw new Error(`The helper is not running ${DASHMATE_HELPER_DOCKER_IMAGE} after the restart. Check dashmate status.`);
     }
+    assertRunningReplicas(verified.running, expected);
     if (compromised) {
       throw new Error(lockLost);
     }
