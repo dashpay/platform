@@ -638,6 +638,7 @@ pub(crate) mod batched_transition_tests {
     use crate::state_transition::batch_transition::batched_transition::{
         document_create_transition::DocumentCreateTransitionV0,
         document_delete_transition::DocumentDeleteTransitionV0,
+        document_erase_transition::DocumentEraseTransitionV0,
         document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0,
         document_purchase_transition::DocumentPurchaseTransitionV0,
         document_replace_transition::DocumentReplaceTransitionV0,
@@ -667,6 +668,7 @@ pub(crate) mod batched_transition_tests {
             DocumentTransition::Transfer(DocumentTransferTransitionV0::default().into()),
             DocumentTransition::UpdatePrice(DocumentUpdatePriceTransitionV0::default().into()),
             DocumentTransition::Purchase(DocumentPurchaseTransitionV0::default().into()),
+            DocumentTransition::Erase(DocumentEraseTransitionV0::default().into()),
         ]
     }
 

@@ -1811,7 +1811,7 @@ mod tests {
     }
 
     /// The explicit key's check runs before anything is built: its consensus refusal (here a
-    /// disabled key the signer cannot reach either) is `NotSent` and keeps its typed error.
+    /// disabled key, refused without asking the signer) is `NotSent` and keeps its typed error.
     #[tokio::test]
     async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
         use super::super::signing_key::tests::{identity, wallet_with_identity};
@@ -1839,7 +1839,7 @@ mod tests {
                 1,
                 &super::super::dashpay_contract().unwrap(),
                 "contactRequest",
-                &available(&[]),
+                &KeyFilter(|_: &IdentityPublicKey| panic!("must not query the signer")),
             )
             .await
             .unwrap_err();

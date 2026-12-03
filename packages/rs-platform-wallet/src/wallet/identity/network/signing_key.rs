@@ -452,6 +452,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn should_prefer_an_ml_dsa_or_bls_transfer_key_over_a_lower_id_hash160_one() {
+        for key_type in [KeyType::ML_DSA_65, KeyType::BLS12_381] {
+            let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+            for (id, key_type) in [(3, KeyType::ECDSA_HASH160), (4, key_type)] {
+                identity.add_public_key(
+                    IdentityPublicKeyV0 {
+                        id,
+                        purpose: Purpose::TRANSFER,
+                        security_level: SecurityLevel::CRITICAL,
+                        key_type,
+                        data: vec![id as u8; key_type.default_size()].into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            let select = |ids: &[u32]| {
+                credit_signing_key(&identity, None, &available(ids), false)
+                    .unwrap()
+                    .id()
+            };
+            assert_eq!(
+                select(&[3, 4]),
+                4,
+                "a full {key_type:?} public key signs before the lower-id HASH160 key"
+            );
+            assert_eq!(
+                select(&[3]),
+                3,
+                "a signer holding only the HASH160 key still signs with it"
+            );
+        }
+    }
+
+    #[test]
     fn should_skip_disabled_transfer_keys_before_owner_fallback() {
         let mut identity = identity(
             Purpose::TRANSFER,
