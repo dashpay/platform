@@ -2618,6 +2618,55 @@ extension SDK {
         return try processUInt64Result(result)
     }
 
+    /// Get a token's pre-programmed distributions: the schedule in the
+    /// token's configuration that says which identity receives how many
+    /// tokens at which time.
+    ///
+    /// - Parameters:
+    ///   - tokenId: base58 token id.
+    ///   - startTimeMs: the time, in Unix milliseconds, the page starts at.
+    ///     `0` means no start point.
+    ///   - startRecipient: base58 identity id the page starts at within
+    ///     `startTimeMs`, or `nil`. The FFI refuses one given with a
+    ///     `startTimeMs` of `0`.
+    ///   - startRecipientIncluded: whether `startRecipient` itself belongs to
+    ///     the page. Read only together with `startRecipient`.
+    ///   - limit: the most distributions to return. `0` means the default.
+    /// - Returns: one entry per time, in the FFI's JSON shape:
+    ///   `["timestamp": <ms>, "distributions": [["recipient_id": <base58>, "amount": <tokens>]]]`,
+    ///   where both numbers are `u64` (read them with `UInt64(jsonValue:)`).
+    ///   Empty when the proof shows no distribution in the requested range,
+    ///   which is also the answer for a token that has none.
+    ///
+    /// `nonisolated`: the fetch blocks on the network inside Rust, so it runs
+    /// on the shared Platform query queue (see ``performBlockingQuery(_:)``)
+    /// instead of on the caller's actor.
+    public nonisolated func getTokenPreProgrammedDistributions(
+        tokenId: String,
+        startTimeMs: UInt64 = 0,
+        startRecipient: String? = nil,
+        startRecipientIncluded: Bool = true,
+        limit: UInt32 = 0
+    ) async throws -> sending [[String: Any]] {
+        let json = try await performBlockingQuery { handle in
+            // No data and no error is the FFI's "nothing found".
+            try Self.consumeOptionalStringResult(
+                dash_sdk_token_get_pre_programmed_distributions(
+                    handle,
+                    tokenId,
+                    startTimeMs,
+                    startRecipient,
+                    startRecipientIncluded,
+                    limit
+                )
+            )
+        }
+        guard let json else {
+            return []
+        }
+        return try Self.parseJSONArray(json)
+    }
+
     // MARK: - Group Queries
 
     /// Get group info
