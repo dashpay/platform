@@ -963,7 +963,9 @@ fn parse_generation_3(
 
 /// What the build of a document type from its definition is handed for a schema and for `$defs`:
 /// nothing, since every stage of it reads the definition. A test hands it a decoy instead
-/// (`written_back_decoy`), which shows that none of them reads what it is handed.
+/// (`written_back_decoy`) and compares what the build gives and records with and without one.
+/// Equal results, for the cases run, are what that shows: it observes no read, so it cannot
+/// tell a read that leaves the results as they were.
 pub(in crate::data_contract::document_type::class_methods) fn schema_not_read(
 ) -> (Value, Option<BTreeMap<String, Value>>) {
     #[cfg(test)]

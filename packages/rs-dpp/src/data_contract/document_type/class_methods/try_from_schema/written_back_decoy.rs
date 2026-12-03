@@ -22,8 +22,8 @@ std::thread_local! {
     static DECOY: RefCell<Option<Decoy>> = const { RefCell::new(None) };
 }
 
-/// Runs `build` with `decoy` handed to every stage of a build from a definition that reads no
-/// schema, in place of nothing.
+/// Runs `build` with `decoy` handed to every stage of a build from a definition that is handed
+/// no schema, in place of nothing.
 pub(crate) fn with_decoy<R>(decoy: Decoy, build: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
