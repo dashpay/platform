@@ -46,7 +46,7 @@ A first version of a small social contract. Its config states the defaults expli
 
 | Key | Value | What it is | Since |
 |---|---|---|---|
-| `$formatVersion` | `"0"` or `"1"` | The contract's serialization format. Format 1 is the default from protocol version 9 and is the one that carries `groups`, `tokens`, `keywords`, `description` and the timestamps. | 1 |
+| `$formatVersion` | `"0"`, `"1"` or `"3"` | The contract's serialization format. Format 1 is the default from protocol version 9 and is the one that carries `groups`, `tokens`, `keywords`, `description` and the timestamps. Format 3 holds what format 1 holds, with typed definitions (`documentDefinitions`, `definitions`) in place of `documentSchemas` and `schemaDefs`. A create or update transition carries format 3 from protocol version 16, and formats 0 and 1 only before it (see [What a contract transition carries](../data-model/data-contracts.md#what-a-contract-transition-carries)). Query responses and stored contracts keep the formats they had before protocol version 16. | 1 |
 | `id` | identifier | The contract's id: a hash of `ownerId` and the identity nonce of the create transition. A create whose id is not that hash is refused (`InvalidDataContractIdError`, 10204). | 1 |
 | `ownerId` | identifier | The identity that registers the contract, and the only one that can update it. | 1 |
 | `version` | integer | 1 when the contract is created; each update must raise it by exactly one (`InvalidDataContractVersionError`, 10212). | 1 |

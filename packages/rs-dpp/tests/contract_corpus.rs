@@ -514,6 +514,7 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
             DataContractInSerializationFormat::V0(v0) => v0.schema_defs = written_defs,
             DataContractInSerializationFormat::V1(v1) => v1.schema_defs = written_defs,
             DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+            DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
         }
         let rewritten =
             DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
@@ -575,6 +576,7 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
             DataContractInSerializationFormat::V0(_) => 0,
             DataContractInSerializationFormat::V1(_) => 1,
             DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+            DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
         };
         let definitions = format.schema_defs().map(|schema_defs| {
             SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
