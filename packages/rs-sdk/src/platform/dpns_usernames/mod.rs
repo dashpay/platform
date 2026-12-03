@@ -1185,6 +1185,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_prepare_the_signing_requirement_from_the_dpns_contract_the_network_stores() {
         use dpp::identity::SecurityLevel;
@@ -1212,6 +1213,7 @@ mod tests {
         assert_eq!(registration.dpns_contract_id(), stored.id());
     }
 
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_keep_the_name_and_preorder_salt_out_of_a_prepared_registrations_debug_output() {
         let mut sdk = SdkBuilder::new_mock()
