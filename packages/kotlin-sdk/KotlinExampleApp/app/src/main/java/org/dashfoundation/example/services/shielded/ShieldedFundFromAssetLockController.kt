@@ -108,12 +108,29 @@ class ShieldedFundFromAssetLockController(
      * nothing) or throws; it runs on its own dispatcher, the terminal
      * flip hops back to [scope]. ← Swift `submit`.
      */
+    /**
+     * Whether [operationId], resuming [resuming] (null for a fresh shield),
+     * may start now: as [Phase.permitsSubmit] allows, or as the resume of
+     * the failed operation's own lock. A resume under the failed operation's
+     * id goes on with that payment, not a new one: a Max drain resumes the
+     * lock Rust's status read named for that operation, and its failure may
+     * name none (no class, or no outpoint yet). A failure naming another lock
+     * still refuses it, and a fresh start stays refused.
+     */
+    fun permitsStart(operationId: String, resuming: AssetLockBuiltOutPoint?): Boolean {
+        val phase = _phase.value
+        if (phase.permitsSubmit(resuming)) return true
+        val failed = phase as? Phase.Failed ?: return false
+        val held = failed.failure.heldLock
+        return resuming != null && operationId == this.operationId && (held == null || held == resuming)
+    }
+
     fun submit(
         operationId: String,
         body: suspend () -> Unit,
         resuming: AssetLockBuiltOutPoint? = null,
     ) {
-        if (!_phase.value.permitsSubmit(resuming)) return
+        if (!permitsStart(operationId, resuming)) return
         this.operationId = operationId
         _phase.value = Phase.InFlight
         lastSubmittedAt = now()

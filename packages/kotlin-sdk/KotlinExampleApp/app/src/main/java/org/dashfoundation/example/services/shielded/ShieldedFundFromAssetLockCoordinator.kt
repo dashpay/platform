@@ -158,7 +158,7 @@ class ShieldedFundFromAssetLockCoordinator(
                     // may have left, or it holds a lock this call does not
                     // resume): re-present the failed state instead of paying
                     // again. The body passed here never runs.
-                    if (!phase.permitsSubmit(resuming)) {
+                    if (!existing.permitsStart(operationId, resuming)) {
                         return StartFundingResult.Started(existing, bodyScheduled = false)
                     }
                     existing.submit(operationId, body, resuming)
