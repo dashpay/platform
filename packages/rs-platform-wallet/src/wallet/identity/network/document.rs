@@ -811,7 +811,8 @@ impl IdentityWallet {
     {
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let signing_key = self
             .resolve_authentication_signing_key(
@@ -1894,6 +1895,47 @@ mod tests {
                 if message.contains("Signing key 99 not found")),
             "{error:?}"
         );
+    }
+
+    /// An erase naming a document type its contract lacks is refused at the contract lookup,
+    /// before any key is resolved or anything signed: `NotSent`, keeping the lookup error.
+    #[tokio::test]
+    async fn should_refuse_an_erase_of_a_document_type_the_contract_lacks_as_not_sent() {
+        use crate::PaymentDelivery;
+
+        let contract = contract_requiring(SecurityLevel::HIGH);
+        let mut sdk = proposals_sdk();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .expect("expects the contract read");
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = RecordingSigner::default();
+
+        let error = wallet
+            .identity()
+            .erase_document_with_signer(
+                &owner(),
+                &contract.id(),
+                "missing",
+                &Identifier::from(NOTE_ID),
+                1,
+                &signer,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains("Document type \"missing\" not found")),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert!(signer.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
