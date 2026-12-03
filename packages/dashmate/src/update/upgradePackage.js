@@ -8,7 +8,13 @@ import AbstractError from '../errors/AbstractError.js';
 import quoteShellArgument from '../util/quoteShellArgument.js';
 import { UNPRINTABLE } from '../util/sanitizeRemoteText.js';
 import { debVersionToApplicationVersion } from './debVersion.js';
-import { DEFAULT_NPM_REGISTRY, normalizeNpmRegistry } from './npmRegistry.js';
+import {
+  buildNpmEnv,
+  DEFAULT_NPM_REGISTRY,
+  isUsableAbsolutePath,
+  locateNpmExecutable,
+  normalizeNpmRegistry,
+} from './npmRegistry.js';
 import { INSTALL_METHOD_DEB, INSTALL_METHOD_NPM } from './detectInstallMethod.js';
 
 /**
@@ -315,22 +321,6 @@ function isValidDebVersion(debVersion) {
 }
 
 /**
- * Whether a value is usable as a filesystem path we will execute or read.
- *
- * A normalized absolute path can contain printable Unicode, including in an npm prefix.
- *
- * @param {*} value
- * @return {boolean}
- */
-function isUsableAbsolutePath(value) {
-  return typeof value === 'string'
-    && value.length > 0
-    && path.isAbsolute(value)
-    && value === path.normalize(value)
-    && value.search(UNPRINTABLE) === -1;
-}
-
-/**
  * Refuse anything that is not an absolute path or is not a plain string argument.
  *
  * A last barrier in front of the process boundary. Every caller below builds its argv from
@@ -566,30 +556,6 @@ function buildAptEnv() {
 }
 
 /**
- * Environment for npm.
- *
- * npm's launcher falls back to whatever `node` PATH resolves when it cannot find one beside
- * itself, so the directory of the node currently running dashmate is prepended - a value we
- * computed, never one we inherited. HOME is passed through because it is where npm's own
- * configuration and the global prefix an operator may have set both live.
- *
- * @param {Object} env
- * @param {string} nodeExecPath
- * @return {Object}
- */
-function buildNpmEnv(env, nodeExecPath) {
-  const home = homeFromEnv(env);
-  const nodeDir = path.dirname(nodeExecPath);
-
-  return {
-    PATH: `${nodeDir}:${CHILD_PATH}`,
-    LANG: 'C',
-    LC_ALL: 'C',
-    ...(home === null ? {} : { HOME: home }),
-  };
-}
-
-/**
  * The apt invocation, without any decision about how it becomes root.
  *
  * @param {Object} options
@@ -691,6 +657,78 @@ function classifySudoRefusal(output) {
 }
 
 /**
+ * Apply comma-separated sudo `Options:` tokens to the current passwordless state.
+ *
+ * Later tokens override earlier ones, matching sudoers evaluation order.
+ *
+ * @param {string} text
+ * @param {boolean} current
+ * @return {boolean}
+ */
+function applySudoAuthOptions(text, current) {
+  let passwordless = current;
+
+  for (const token of text.split(',')) {
+    const option = token.trim();
+
+    if (option === '!authenticate') {
+      passwordless = true;
+    } else if (option === 'authenticate') {
+      passwordless = false;
+    }
+  }
+
+  return passwordless;
+}
+
+/**
+ * Whether `sudo -n -l -l -- <command>` confirmed the matching rule requires no password.
+ *
+ * In sudo's long listing format, a rule carrying `NOPASSWD` (or `!authenticate`) prints an
+ * `Options:` line before `Commands:`/`Matched:` whose effective authentication option is
+ * `!authenticate`. Long option lists may wrap onto indented continuation lines when stdout is
+ * not a TTY, and a later `Sudoers entry:` / `LDAP Role:` block overrides an earlier one.
+ *
+ * @param {string} stdout
+ * @return {boolean}
+ */
+function isPasswordlessSudoListing(stdout) {
+  if (typeof stdout !== 'string' || stdout.length === 0) {
+    return false;
+  }
+
+  let passwordless = false;
+  let inEntryHeader = true;
+  let inOptions = false;
+
+  for (const line of stdout.split('\n')) {
+    if (/^\s*(?:Sudoers entry|LDAP Role):/.test(line)) {
+      passwordless = false;
+      inEntryHeader = true;
+      inOptions = false;
+    } else if (/^\s*(?:Commands|Matched):/.test(line)) {
+      inEntryHeader = false;
+      inOptions = false;
+    } else if (inEntryHeader) {
+      const optionsMatch = /^\s*Options:\s*(.*)$/.exec(line);
+
+      if (optionsMatch !== null) {
+        inOptions = true;
+        passwordless = applySudoAuthOptions(optionsMatch[1], passwordless);
+      } else if (inOptions) {
+        if (line.trim().length === 0 || /^\s*[A-Za-z][A-Za-z0-9_-]*:/.test(line)) {
+          inOptions = false;
+        } else {
+          passwordless = applySudoAuthOptions(line, passwordless);
+        }
+      }
+    }
+  }
+
+  return passwordless;
+}
+
+/**
  * Commands for an operator who must run the package update by hand.
  *
  * @param {string|null} expectedDebVersion
@@ -784,23 +822,30 @@ export async function ensureRootAccess(options = {}) {
   }
 
   const probeCommands = async () => {
+    let allPasswordless = true;
+
     for (const command of commands) {
       const { file, args } = wrapInEnv(buildAptEnv(), command);
-      // The probes run in order and stop at the first failure.
-      const probe = await runCommand(SUDO_PATH, ['-n', '-l', '--', file, ...args], {
+      // The probes run in order and stop at the first failure. `-l -l` prints the matching
+      // sudoers rule options so explicitly passwordless APT rules do not trigger `sudo -v`.
+      const probe = await runCommand(SUDO_PATH, ['-n', '-l', '-l', '--', file, ...args], {
         env: probeEnv,
         timeout: QUICK_TIMEOUT_MS,
       });
 
       if (probe.exitCode !== 0 || probe.spawnError !== null) {
-        return probe;
+        return { failure: probe, allPasswordless: false };
+      }
+
+      if (!isPasswordlessSudoListing(probe.stdout)) {
+        allPasswordless = false;
       }
     }
 
-    return null;
+    return { failure: null, allPasswordless };
   };
 
-  const probe = await probeCommands();
+  const { failure: probe, allPasswordless } = await probeCommands();
 
   if (probe?.spawnError) {
     throw fail(`Could not run ${SUDO_PATH}: ${probe.spawnError.message}`);
@@ -824,8 +869,9 @@ export async function ensureRootAccess(options = {}) {
     }
   }
 
-  // A permission listing may succeed without authenticating the requested command.
-  if (allowPrompt && isTTY) {
+  // A permission listing may succeed without authenticating the requested command unless every
+  // probed rule explicitly reported `!authenticate`.
+  if (allowPrompt && isTTY && (probe !== null || !allPasswordless)) {
     const prompted = await runInteractiveCommand(SUDO_PATH, ['-v'], { env: probeEnv });
 
     // sudo -v has separate policy from sudo for a specific command. If listing the
@@ -837,7 +883,7 @@ export async function ensureRootAccess(options = {}) {
       throw fail('sudo authentication failed or was cancelled.');
     }
 
-    if (probe !== null && await probeCommands() !== null) {
+    if (probe !== null && (await probeCommands()).failure !== null) {
       throw fail('sudo still requires authentication to run the upgrade.');
     }
   }
@@ -1232,20 +1278,11 @@ async function upgradeDebPackage(context) {
  * @return {Promise<string>}
  */
 async function locateNpm(context) {
-  const candidates = [
-    path.join(context.npmGlobalPrefix, 'bin', 'npm'),
-    path.join(path.dirname(context.nodeExecPath), 'npm'),
-  ];
-
-  const found = await candidates.reduce(async (previousPromise, candidate) => {
-    const previous = await previousPromise;
-
-    if (previous !== null) {
-      return previous;
-    }
-
-    return await context.pathExists(candidate) ? candidate : null;
-  }, Promise.resolve(null));
+  const found = await locateNpmExecutable({
+    npmGlobalPrefix: context.npmGlobalPrefix,
+    nodeExecPath: context.nodeExecPath,
+    pathExists: context.pathExists,
+  });
 
   if (found === null) {
     throw new PackageUpgradeError({
@@ -1343,25 +1380,15 @@ async function upgradeNpmPackage(context) {
       install.spawnError?.message ?? install.ioError?.message ?? install.signal,
     );
 
-    // A global prefix owned by root is the usual reason an npm upgrade fails, and it is the one
-    // case where the command to run by hand is not the command we just ran.
-    const permissionDenied = /\bEACCES\b|\bEPERM\b|permission denied/i.test(output);
-
     await failAfterPackageManager(context, {
       step: UPGRADE_STEP.NPM_INSTALL,
-      summary: permissionDenied
-        ? `npm could not write to its global directory (exit code ${install.exitCode}).`
-        + ' The global prefix is owned by another user, usually root, which is why the command below'
-        + ' is the one to run rather than the one that just failed.'
-        + '\nIf this dashmate came from nvm, volta or asdf, do not use sudo: installing as root into a'
-        + ' version manager\'s prefix leaves files the operator can no longer replace. Fix the'
-        + ' ownership of the prefix instead.'
-        : `npm exited with code ${install.exitCode}.`,
+      summary: `npm exited with code ${install.exitCode}.`
+        + ' If npm could not write to its global prefix, check the directory ownership and permissions'
+        + ' before retrying; for version managers such as nvm, volta or asdf, fix ownership instead of'
+        + ' using sudo.',
       output,
       exitCode: install.exitCode,
-      instructions: permissionDenied
-        ? [`sudo ${context.manualInstructions[0]}`]
-        : context.manualInstructions,
+      instructions: context.manualInstructions,
     });
   }
 

@@ -1,4 +1,5 @@
 import childProcess from 'child_process';
+import { promises as fsPromises, constants as fsConstants } from 'fs';
 import semver from 'semver';
 import { promisify } from 'util';
 
@@ -11,7 +12,12 @@ import {
 } from '../util/remoteInput.js';
 import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
 import { debVersionToApplicationVersion, DEB_VERSION_REGEX } from './debVersion.js';
-import { DEFAULT_NPM_REGISTRY, normalizeNpmRegistry } from './npmRegistry.js';
+import {
+  buildNpmEnv,
+  isUsableAbsolutePath,
+  locateNpmExecutable,
+  normalizeNpmRegistry,
+} from './npmRegistry.js';
 
 export { debVersionToApplicationVersion } from './debVersion.js';
 
@@ -75,6 +81,7 @@ export const CANDIDATE_REASON = {
   PACKAGE_HELD: 'package-held',
   // npm registry
   REGISTRY_INVALID: 'registry-invalid',
+  REGISTRY_CONFIG_UNREADABLE: 'registry-config-unreadable',
   REGISTRY_UNREACHABLE: 'registry-unreachable',
   REGISTRY_ERROR: 'registry-error',
   REGISTRY_RATE_LIMITED: 'registry-rate-limited',
@@ -114,6 +121,7 @@ const NPM_DIST_TAG = 'latest';
 
 const APT_CACHE_TIMEOUT_MS = 15000;
 const DPKG_TIMEOUT_MS = 5000;
+const NPM_CONFIG_TIMEOUT_MS = 5000;
 const COMMAND_MAX_BUFFER = 1024 * 1024;
 
 const REGISTRY_TIMEOUT_MS = 5000;
@@ -169,6 +177,20 @@ export function commandOptions(timeout) {
 }
 
 /**
+ * @param {string} filePath
+ * @return {Promise<boolean>}
+ */
+async function defaultPathExists(filePath) {
+  try {
+    await fsPromises.access(filePath, fsConstants.F_OK);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Run a command with an argv array and an allowlisted environment.
  *
  * execFile with an argv array, never exec and never shell: true, so nothing in a path, an
@@ -179,13 +201,23 @@ export function commandOptions(timeout) {
  * @param {string[]} args
  * @param {Object} [options]
  * @param {number} [options.timeout]
+ * @param {Object|null} [options.env]
  * @param {function} [options.execFile] - injection seam for tests
  * @return {Promise<string>} stdout
  */
 export async function defaultRunCommand(file, args, options = {}) {
-  const { timeout = APT_CACHE_TIMEOUT_MS, execFile = execFileAsync } = options;
+  const {
+    timeout = APT_CACHE_TIMEOUT_MS,
+    env = null,
+    execFile = execFileAsync,
+  } = options;
+  const spawnOptions = commandOptions(timeout);
 
-  const { stdout } = await execFile(file, args, commandOptions(timeout));
+  if (env !== null) {
+    spawnOptions.env = { ...env };
+  }
+
+  const { stdout } = await execFile(file, args, spawnOptions);
 
   return stdout;
 }
@@ -653,20 +685,109 @@ async function resolveFromApt(base, { runCommand }) {
 /**
  * Resolve the registry URL to forward unchanged to the installer.
  *
- * @param {string|null} explicitUrl
- * @param {NodeJS.ProcessEnv} env
- * @return {{url: string|null, source: string}}
+ * Explicit caller overrides and `npm_config_registry` take precedence over npmrc, matching npm's
+ * own config order. Otherwise the detected npm executable is asked for its effective global
+ * registry in the same sanitized environment that installation uses, so a mirror configured only
+ * in user or global npmrc is honored instead of silently overridden with public npm.
+ *
+ * @param {Object} options
+ * @param {string|null} options.explicitUrl
+ * @param {NodeJS.ProcessEnv} options.env
+ * @param {string} options.npmGlobalPrefix
+ * @param {string} options.nodeExecPath
+ * @param {function} options.runCommand
+ * @param {function} options.pathExists
+ * @return {Promise<{url: string|null, source: string, reason: string|null, ignored: string|null}>}
  */
-function resolveRegistryUrl(explicitUrl, env) {
+async function resolveRegistryUrl({
+  explicitUrl,
+  env,
+  npmGlobalPrefix,
+  nodeExecPath,
+  runCommand,
+  pathExists,
+}) {
   if (explicitUrl !== null) {
-    return { url: normalizeNpmRegistry(explicitUrl), source: 'caller' };
+    const url = normalizeNpmRegistry(explicitUrl);
+
+    return {
+      url,
+      source: 'caller',
+      reason: url === null ? CANDIDATE_REASON.REGISTRY_INVALID : null,
+      ignored: url === null ? 'invalid-registry-url' : null,
+    };
   }
 
   const configured = env?.npm_config_registry ?? env?.NPM_CONFIG_REGISTRY;
 
-  return configured === undefined || configured === ''
-    ? { url: DEFAULT_NPM_REGISTRY, source: 'default' }
-    : { url: normalizeNpmRegistry(configured), source: 'environment' };
+  if (configured !== undefined && configured !== '') {
+    const url = normalizeNpmRegistry(configured);
+
+    return {
+      url,
+      source: 'environment',
+      reason: url === null ? CANDIDATE_REASON.REGISTRY_INVALID : null,
+      ignored: url === null ? 'invalid-registry-url' : null,
+    };
+  }
+
+  if (!isUsableAbsolutePath(nodeExecPath)) {
+    return {
+      url: null,
+      source: 'npm-config',
+      reason: CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE,
+      ignored: 'npm-config-unreadable',
+    };
+  }
+
+  const npmPath = await locateNpmExecutable({ npmGlobalPrefix, nodeExecPath, pathExists });
+
+  if (npmPath === null) {
+    return {
+      url: null,
+      source: 'npm-config',
+      reason: CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE,
+      ignored: 'npm-config-unreadable',
+    };
+  }
+
+  let stdout;
+
+  try {
+    stdout = await runCommand(
+      npmPath,
+      ['config', 'get', 'registry', '--global', '--prefix', npmGlobalPrefix],
+      {
+        timeout: NPM_CONFIG_TIMEOUT_MS,
+        env: buildNpmEnv(env, nodeExecPath),
+      },
+    );
+  } catch {
+    return {
+      url: null,
+      source: 'npm-config',
+      reason: CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE,
+      ignored: 'npm-config-unreadable',
+    };
+  }
+
+  if (typeof stdout !== 'string') {
+    return {
+      url: null,
+      source: 'npm-config',
+      reason: CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE,
+      ignored: 'npm-config-unreadable',
+    };
+  }
+
+  const url = normalizeNpmRegistry(stdout.trim());
+
+  return {
+    url,
+    source: 'npm-config',
+    reason: url === null ? CANDIDATE_REASON.REGISTRY_INVALID : null,
+    ignored: url === null ? 'invalid-registry-url' : null,
+  };
 }
 
 /**
@@ -702,24 +823,42 @@ function isAmbiguousDetection(evidence) {
  */
 async function resolveFromNpmRegistry(base, options) {
   const {
-    fetchJson, registryUrl, distTag, env,
+    fetchJson,
+    registryUrl,
+    distTag,
+    env,
+    npmGlobalPrefix,
+    nodeExecPath,
+    runCommand,
+    pathExists,
   } = options;
 
-  const registry = resolveRegistryUrl(registryUrl, env);
+  const registry = await resolveRegistryUrl({
+    explicitUrl: registryUrl,
+    env,
+    npmGlobalPrefix,
+    nodeExecPath,
+    runCommand,
+    pathExists,
+  });
 
   const details = {
     registryUrl: registry.url,
     registryUrlSource: registry.source,
-    registryUrlIgnored: registry.url === null ? 'invalid-registry-url' : null,
+    registryUrlIgnored: registry.ignored,
     distTag,
   };
 
   if (registry.url === null) {
+    const message = registry.reason === CANDIDATE_REASON.REGISTRY_CONFIG_UNREADABLE
+      ? 'Could not read the configured npm registry for this installation'
+      : 'The configured npm registry must be an HTTPS URL without credentials, a query, or a fragment';
+
     return result(
       base,
       CANDIDATE_STATE.UNKNOWN,
-      CANDIDATE_REASON.REGISTRY_INVALID,
-      'The configured npm registry must be an HTTPS URL without credentials, a query, or a fragment',
+      registry.reason,
+      message,
       { source: CANDIDATE_SOURCE.NPM_REGISTRY, details },
     );
   }
@@ -851,10 +990,12 @@ async function resolveFromNpmRegistry(base, options) {
  * @param {string} [options.currentVersion]
  * @param {string} [options.platform]
  * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {string} [options.nodeExecPath]
  * @param {function(string, string[], Object=): Promise<string>} [options.runCommand]
+ * @param {function(string): Promise<boolean>} [options.pathExists]
  * @param {function(string): Promise<Object>} [options.fetchJson]
  * @param {function(Object): Promise<InstallMethodDetection>} [options.detect]
- * @param {string} [options.registryUrl] - overrides both the environment and the default
+ * @param {string} [options.registryUrl] - overrides both the environment and npm config
  * @param {string} [options.distTag]
  * @return {Promise<UpdateCandidate>}
  */
@@ -873,7 +1014,9 @@ export default async function resolveUpdateCandidate(options = {}) {
       currentVersion = DASHMATE_VERSION,
       platform = process.platform,
       env = process.env,
+      nodeExecPath = process.execPath,
       runCommand = defaultRunCommand,
+      pathExists = defaultPathExists,
       fetchJson = defaultFetchJson,
       detect = detectInstallMethod,
       registryUrl = null,
@@ -921,7 +1064,7 @@ export default async function resolveUpdateCandidate(options = {}) {
     }
 
     if (installMethod.method === INSTALL_METHODS.NPM) {
-      if (!installMethod.evidence?.npmGlobalPrefix) {
+      if (!isUsableAbsolutePath(installMethod.evidence?.npmGlobalPrefix)) {
         return result(
           base,
           CANDIDATE_STATE.UNKNOWN,
@@ -932,7 +1075,14 @@ export default async function resolveUpdateCandidate(options = {}) {
       }
 
       return await resolveFromNpmRegistry(base, {
-        fetchJson, registryUrl, distTag, env,
+        fetchJson,
+        registryUrl,
+        distTag,
+        env,
+        npmGlobalPrefix: installMethod.evidence.npmGlobalPrefix,
+        nodeExecPath,
+        runCommand,
+        pathExists,
       });
     }
 

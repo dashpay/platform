@@ -62,10 +62,44 @@ const APT_ENV_ARGS = [
 ];
 
 const SUDO_APT_ARGV = ['-n', '--', ...APT_ENV_ARGS, ...APT_ARGS];
-const SUDO_PREFLIGHT_ARGV = ['-n', '-l', '--', ...APT_ENV_ARGS, ...APT_ARGS];
+const SUDO_PREFLIGHT_ARGV = ['-n', '-l', '-l', '--', ...APT_ENV_ARGS, ...APT_ARGS];
 const REFRESH_ARGS = ['update', '--error-on=any'];
-const SUDO_REFRESH_PROBE_ARGV = ['-n', '-l', '--', ...APT_ENV_ARGS, ...REFRESH_ARGS];
+const SUDO_REFRESH_PROBE_ARGV = ['-n', '-l', '-l', '--', ...APT_ENV_ARGS, ...REFRESH_ARGS];
 const SUDO_REFRESH_ARGV = ['-n', '--', ...APT_ENV_ARGS, ...REFRESH_ARGS];
+const SUDO_NOPASSWD_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: !authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const SUDO_PASSWD_OVERRIDE_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: !authenticate, authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const SUDO_WRAPPED_NOPASSWD_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: setenv, noexec,',
+  '        !authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
+const SUDO_WRAPPED_PASSWD_OVERRIDE_ENTRY = [
+  'Sudoers entry: /etc/sudoers.d/dashmate',
+  '    RunAsUsers: root',
+  '    Options: setenv, !authenticate,',
+  '        authenticate',
+  '    Commands:',
+  '        /usr/bin/env -i ...',
+  '    Matched: /usr/bin/env -i ...',
+].join('\n');
 const MANUAL_APT_UPDATE = ['sudo apt-get update', 'sudo apt-get install --only-upgrade dashmate'];
 const MANUAL_APT_UPDATE_PINNED = [
   MANUAL_APT_UPDATE[0],
@@ -520,7 +554,7 @@ describe('upgradePackage', () => {
       expect(error.message).to.include('probably did happen');
     });
 
-    it('should print the sudo form of the command when npm cannot write to its global prefix', async () => {
+    it('should keep the unprivileged command and give ownership guidance on EACCES instead of suggesting sudo npm', async () => {
       runCommand.withArgs(NPM_PATH).resolves(commandResult({
         exitCode: 243,
         stderr: 'npm ERR! code EACCES\nnpm ERR! syscall mkdir\nnpm ERR! path /usr/lib/node_modules/dashmate',
@@ -530,23 +564,24 @@ describe('upgradePackage', () => {
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
       expect(error.step).to.equal(UPGRADE_STEP.NPM_INSTALL);
-      expect(error.instructions).to.deep.equal([`sudo ${NPM_INSTALL_MANUALLY}`]);
-      expect(error.message).to.include(`sudo ${NPM_INSTALL_MANUALLY}`);
-      // an operator whose node came from a version manager must not be told to use sudo blindly
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
+      expect(error.message).to.not.include('sudo npm');
+      expect(error.message).to.include('ownership');
       expect(error.message).to.include('nvm');
       expect(error.packageState).to.equal(PACKAGE_STATE.INTACT);
     });
 
-    it('should recognise EPERM as the same permission failure as EACCES', async () => {
+    it('should never recommend sudo npm when EPERM or permission text appears in npm output', async () => {
       runCommand.withArgs(NPM_PATH).resolves(commandResult({
-        exitCode: 243,
-        stderr: 'npm ERR! code EPERM\nnpm ERR! syscall rename',
+        exitCode: 1,
+        stderr: 'npm ERR! code EPERM\nnpm ERR! Registry error: permission denied',
       }));
       runCommand.withArgs(NPM_BIN_PATH).resolves(commandResult({ stdout: 'dashmate/4.1.0 linux-x64' }));
 
       const error = await expect(upgradeNpm()).to.be.rejectedWith(PackageUpgradeError);
 
-      expect(error.instructions).to.deep.equal([`sudo ${NPM_INSTALL_MANUALLY}`]);
+      expect(error.instructions).to.deep.equal([NPM_INSTALL_MANUALLY]);
+      expect(error.message).to.not.include('sudo npm');
     });
 
     it('should print the plain form of the command when npm failed for another reason', async () => {
@@ -869,6 +904,42 @@ process.exitCode = 17;
         SUDO_REFRESH_PROBE_ARGV, SUDO_PREFLIGHT_ARGV,
       ]);
       expect(runInteractiveCommand).to.have.not.been.called();
+    });
+
+    it('should skip sudo -v when every probed apt rule is explicitly passwordless', async () => {
+      runCommand.withArgs(SUDO, SUDO_REFRESH_PROBE_ARGV)
+        .resolves(commandResult({ stdout: SUDO_NOPASSWD_ENTRY }));
+      runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV)
+        .resolves(commandResult({ stdout: SUDO_WRAPPED_NOPASSWD_ENTRY }));
+
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.not.been.called();
+    });
+
+    it('should still authenticate interactively when wrapped sudo options re-enable authenticate', async () => {
+      runCommand.withArgs(SUDO, SUDO_REFRESH_PROBE_ARGV)
+        .resolves(commandResult({ stdout: SUDO_NOPASSWD_ENTRY }));
+      runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV)
+        .resolves(commandResult({ stdout: SUDO_WRAPPED_PASSWD_OVERRIDE_ENTRY }));
+
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
+    });
+
+    it('should still authenticate interactively when only one of the apt commands is passwordless', async () => {
+      runCommand.withArgs(SUDO, SUDO_REFRESH_PROBE_ARGV)
+        .resolves(commandResult({ stdout: SUDO_NOPASSWD_ENTRY }));
+      runCommand.withArgs(SUDO, SUDO_PREFLIGHT_ARGV)
+        .resolves(commandResult({ stdout: SUDO_PASSWD_OVERRIDE_ENTRY }));
+
+      const rootAccess = await preflight({ allowPrompt: true, isTTY: true });
+
+      expect(rootAccess.elevation).to.equal(ROOT_ACCESS.SUDO);
+      expect(runInteractiveCommand).to.have.been.calledOnceWith(SUDO, ['-v']);
     });
 
     it('should authenticate interactively even when sudo lists permitted commands without a password', async () => {
