@@ -920,6 +920,7 @@ mod top_up_with_funding_guard_tests {
                 PlatformWalletError::AssetLockAbandonedBeforeSend {
                     out_point: built_at,
                     reason: "recipient row not durable".into(),
+                    retryable: false,
                 },
                 PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend,
                 None,

@@ -181,10 +181,16 @@ pub enum PlatformWalletError {
     /// then was, and its inputs were released: nothing was sent, nothing can
     /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
+    ///
+    /// `retryable` is whether the store's failure was transient. A new call
+    /// cannot pay twice either way, but only a transient failure lets the
+    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// that cannot store the row) meets the same refusal again.
     #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
     AssetLockAbandonedBeforeSend {
         out_point: dashcore::OutPoint,
         reason: String,
+        retryable: bool,
     },
 
     #[error("Contact request not found: {0}")]
@@ -2280,8 +2286,9 @@ impl PlatformWalletError {
                 // it selects other notes.
                 Self::ShieldedSpendNotExecuted { .. } => true,
                 // A lock removed with its inputs released, never sent: a new
-                // call builds another and cannot pay twice.
-                Self::AssetLockAbandonedBeforeSend { .. } => true,
+                // call builds another and cannot pay twice, but gets past the
+                // store's refusal only when that was transient.
+                Self::AssetLockAbandonedBeforeSend { retryable, .. } => *retryable,
                 Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
                 // Not even when transient: a transient flush leaves the
                 // operation's record buffered, and it may still commit at a
@@ -3837,6 +3844,7 @@ mod payment_delivery_tests {
                 E::AssetLockAbandonedBeforeSend {
                     out_point: out_point(),
                     reason: s(),
+                    retryable: false,
                 },
                 NotSent,
             ),
@@ -4261,7 +4269,10 @@ mod payment_delivery_tests {
                 | PlatformWalletError::ShieldedOperationInProgress
                 | PlatformWalletError::TokenConfigurationUnavailable { .. }
                 | PlatformWalletError::ShieldedSpendNotExecuted { .. }
-                | PlatformWalletError::AssetLockAbandonedBeforeSend { .. }
+                | PlatformWalletError::AssetLockAbandonedBeforeSend {
+                    retryable: true,
+                    ..
+                }
         )
     }
 
@@ -4276,6 +4287,21 @@ mod payment_delivery_tests {
                 PaymentDelivery::NotSent => retryable_when_not_sent(&error),
             };
             assert_eq!(error.is_retryable(), expected, "{error:?}");
+        }
+    }
+
+    /// A lock abandoned before its send is retryable exactly when the store's
+    /// failure was transient: a permanent refusal meets the same refusal.
+    #[test]
+    fn should_retry_an_abandoned_lock_only_after_a_transient_store_failure() {
+        for retryable in [false, true] {
+            let error = PlatformWalletError::AssetLockAbandonedBeforeSend {
+                out_point: out_point(),
+                reason: "row not durable".into(),
+                retryable,
+            };
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert_eq!(error.is_retryable(), retryable);
         }
     }
 
