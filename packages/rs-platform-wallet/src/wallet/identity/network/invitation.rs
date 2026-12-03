@@ -13,7 +13,6 @@
 //! contact with the sender and, if so, calls the existing contact-request path
 //! ([`send_contact_request_with_external_signer`](IdentityWallet::send_contact_request_with_external_signer)).
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroize;
 
@@ -502,6 +501,9 @@ impl IdentityWallet {
     /// [`dash_sdk::Sdk::claim_invitation`]. This adds the identity and its
     /// keys to the wallet's identity manager at `identity_index`.
     ///
+    /// `keys` are the new identity's keys, validated by
+    /// [`Self::identity_creation_keys`].
+    ///
     /// An invitation whose identity this wallet already records (at any
     /// index) is reported as
     /// [`PlatformWalletError::InvitationClaimedByThisWallet`]: the host loads
@@ -517,16 +519,16 @@ impl IdentityWallet {
         &self,
         invitation: ParsedInvitation,
         identity_index: u32,
-        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        keys: IdentityCreationKeys,
         identity_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Identity, PlatformWalletError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = match self
-            .sdk
-            .claim_invitation(invitation, keys_map, identity_signer, settings)
+        let (sdk, keys) = keys.validate_for_operation(&self.sdk)?;
+        let identity = match sdk
+            .claim_invitation(invitation, keys.into_keys(), identity_signer, settings)
             .await
         {
             Ok(identity) => identity,

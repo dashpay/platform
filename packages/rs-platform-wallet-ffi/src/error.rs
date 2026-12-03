@@ -4,7 +4,8 @@ use dpp::consensus::ConsensusError;
 use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
-    handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
+    handback_failure_payment_class, panicked_payment_class, IdentityCreationKeysError,
+    PaymentDelivery, PlatformWalletError,
 };
 use std::ffi::CString;
 use std::os::raw::c_char;
@@ -1784,6 +1785,23 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::InvalidParameter(..) => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
+            PlatformWalletError::IdentityCreationKeys(error) => match error {
+                IdentityCreationKeysError::ValidationUnavailable(..) => {
+                    PlatformWalletFFIResultCode::ErrorUnknown
+                }
+                IdentityCreationKeysError::Empty
+                | IdentityCreationKeysError::KeyIdMismatch { .. }
+                | IdentityCreationKeysError::DisabledKey { .. }
+                | IdentityCreationKeysError::ExpiredKey { .. }
+                | IdentityCreationKeysError::ExpiresWithinMargin { .. }
+                | IdentityCreationKeysError::KeyZeroNotMasterAuthentication
+                | IdentityCreationKeysError::CannotWaiveAuthenticationLevel(..)
+                | IdentityCreationKeysError::MissingAuthenticationKey { .. }
+                | IdentityCreationKeysError::InactiveKeyFormat { .. }
+                | IdentityCreationKeysError::StructureRefused { .. } => {
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter
+                }
+            },
             // A second producer of code 31 (the arm above is the first),
             // reached without any marker inspection at this layer: message
             // signing found no signable account for the address, or the signer
