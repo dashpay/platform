@@ -1782,16 +1782,17 @@ impl PlatformWalletError {
         })
     }
 
-    /// The consensus error Platform rejected the operation with, when this
-    /// error still carries the `dash_sdk::Error` that holds one.
+    /// The typed consensus error carried by this error or by the source of its
+    /// delivery wrapper ([`Self::PaymentAlreadyDispatched`],
+    /// [`Self::RefusedBeforeDispatch`]). It can come from the wallet's own
+    /// preflight or from a Platform response: [`Self::payment_delivery`] tells
+    /// whether the operation may have been sent.
     ///
     /// `None` for the variants that stringified their cause, and for the
     /// typed promotions (`AddressNonceMismatch`, `DocumentNotForSale`, …),
     /// which keep the values they need and have FFI codes of their own. The
     /// exception is [`Self::InvitationKeysAlreadyRegistered`] refused after
-    /// the broadcast, which keeps Platform's refusal beside its own code. A
-    /// [`Self::PaymentAlreadyDispatched`] or [`Self::RefusedBeforeDispatch`]
-    /// answers for its source, as the FFI boundary does.
+    /// the broadcast, which keeps Platform's refusal beside its own code.
     pub fn consensus_error(&self) -> Option<&ConsensusError> {
         match self {
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
