@@ -1514,6 +1514,11 @@ pub(super) mod tests {
 
         // Drive also checks the consumed `preorder` type, so `domain` alone is out of bounds.
         assert!(!resolves(std::slice::from_ref(&domain_type)), "{verdict:?}");
+        // And it checks the created `domain` type, so `preorder` alone is out of bounds too.
+        assert!(
+            !resolves(std::slice::from_ref(&preorder_type)),
+            "{verdict:?}"
+        );
         assert!(resolves(&[domain_type, preorder_type]), "{verdict:?}");
         assert!(resolves(&[ContractGroupMember::Contract]), "{verdict:?}");
         check(
