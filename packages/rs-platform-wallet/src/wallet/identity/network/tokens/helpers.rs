@@ -760,7 +760,7 @@ mod signing_tests {
     #[tokio::test]
     async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_sent() {
         use crate::error::PaymentDelivery;
-        use crate::wallet::identity::network::key_selection::tests::{identity, SCRIPTED_CLOCK};
+        use crate::wallet::identity::network::key_selection::tests::{identity, ScriptedClock};
         use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
 
         let contract = some_contract();
@@ -780,11 +780,7 @@ mod signing_tests {
         let wallet = wallet_with_identity_on(sdk, identity).await;
         // Selection reads the clock just before the expiry; the explicit check that follows
         // reads it at the expiry.
-        SCRIPTED_CLOCK.with(|clock| {
-            clock
-                .borrow_mut()
-                .extend([Some(EXPIRES_AT - 1), Some(EXPIRES_AT)])
-        });
+        let clock = ScriptedClock::install([Some(EXPIRES_AT - 1), Some(EXPIRES_AT)]);
         let signer = SignatureCounter::default();
 
         let error = wallet
@@ -829,7 +825,7 @@ mod signing_tests {
         );
         assert_eq!(signer.0.load(Ordering::Relaxed), 0);
         assert!(
-            SCRIPTED_CLOCK.with(|clock| clock.borrow().is_empty()),
+            clock.remaining() == 0,
             "selection and the explicit check each read the clock once"
         );
     }

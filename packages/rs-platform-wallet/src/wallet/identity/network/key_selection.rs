@@ -449,13 +449,53 @@ pub(super) mod tests {
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::KeyID;
     use dpp::platform_value::BinaryData;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
 
     thread_local! {
         /// Readings [`wall_clock_ms`] returns on this thread, in order, before it reads the
-        /// system clock again.
-        pub(crate) static SCRIPTED_CLOCK: std::cell::RefCell<std::collections::VecDeque<Option<u64>>> =
+        /// system clock again. Install them with [`ScriptedClock`].
+        pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
             Default::default();
+    }
+
+    /// The clock readings a test scripted for its thread; dropped, even by an unwinding
+    /// test, it puts back the readings it replaced.
+    pub(crate) struct ScriptedClock(VecDeque<Option<u64>>);
+
+    impl ScriptedClock {
+        pub(crate) fn install(readings: impl IntoIterator<Item = Option<u64>>) -> Self {
+            Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
+        }
+
+        /// The scripted readings not yet read.
+        pub(crate) fn remaining(&self) -> usize {
+            SCRIPTED_CLOCK.with(|clock| clock.borrow().len())
+        }
+    }
+
+    impl Drop for ScriptedClock {
+        fn drop(&mut self) {
+            let replaced = std::mem::take(&mut self.0);
+            SCRIPTED_CLOCK.with(|clock| *clock.borrow_mut() = replaced);
+        }
+    }
+
+    #[test]
+    fn should_restore_the_replaced_clock_script_when_a_test_unwinds() {
+        let outer = ScriptedClock::install([Some(1)]);
+        let unwound = std::panic::catch_unwind(|| {
+            let _inner = ScriptedClock::install([Some(2), Some(3)]);
+            assert_eq!(wall_clock_ms(), Some(2));
+            panic!("the test fails with a scripted reading left");
+        });
+
+        assert!(unwound.is_err());
+        assert_eq!(
+            wall_clock_ms(),
+            Some(1),
+            "the outer script is back and the inner reading is gone"
+        );
+        assert_eq!(outer.remaining(), 0);
     }
 
     const CONTRACT: [u8; 32] = [0xDA; 32];
