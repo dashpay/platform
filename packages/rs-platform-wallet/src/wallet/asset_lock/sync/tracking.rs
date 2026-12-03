@@ -265,11 +265,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // its own recipient, which the store keeps. Never overwrite it.
             match lock.identity_recipient {
                 Some(recorded) if recorded != identity => {
-                    Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
-                        out_point,
-                        recorded,
-                        requested: identity,
-                    })
+                    Err(assignment_recipient_mismatch(lock, recorded, identity))
                 }
                 _ => {
                     lock.identity_recipient = Some(identity);
@@ -921,13 +917,30 @@ fn check_identity_recipient_assignable(
     }
     match lock.identity_recipient {
         Some(recorded) if recorded != identity => {
-            Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
-                out_point: lock.out_point,
-                recorded,
-                requested: identity,
-            })
+            Err(assignment_recipient_mismatch(lock, recorded, identity))
         }
         _ => Ok(()),
+    }
+}
+
+/// An assignment refused because `lock` records another identity. The lock
+/// is named as held only while a resume can take it on, as on a resume: a
+/// lock recovered from the chain is `MaybeSent`, with no held outpoint, and
+/// the code and the recorded identity stay in the diagnostic.
+fn assignment_recipient_mismatch(
+    lock: &TrackedAssetLock,
+    recorded: Identifier,
+    requested: Identifier,
+) -> PlatformWalletError {
+    let error = PlatformWalletError::AssetLockIdentityRecipientMismatch {
+        out_point: lock.out_point,
+        recorded,
+        requested,
+    };
+    if lock.status.is_resumable() {
+        error
+    } else {
+        error.without_held_lock()
     }
 }
 
@@ -1016,6 +1029,58 @@ pub(crate) type ResumeAuthorization<'a> =
 mod tests {
     use super::*;
     use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+
+    /// An assignment that names another identity than the lock records names
+    /// the lock as held only while a resume can take it on: a lock recovered
+    /// from the chain is `MaybeSent`, with no held outpoint.
+    #[test]
+    fn should_name_a_lock_held_on_an_assignment_mismatch_only_while_it_is_resumable() {
+        let out_point = OutPoint::new(dashcore::Txid::from_byte_array([0x31; 32]), 0);
+        let recorded = Identifier::from([0x41; 32]);
+        let requested = Identifier::from([0x42; 32]);
+        for (status, expected) in [
+            (
+                AssetLockStatus::Broadcast,
+                crate::PaymentDelivery::LockHeld(out_point),
+            ),
+            (
+                AssetLockStatus::RecoveredFromChain,
+                crate::PaymentDelivery::MaybeSent,
+            ),
+        ] {
+            let lock = TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
+                identity_recipient: Some(recorded),
+                platform_address_recipients: None,
+                out_point,
+                transaction: dashcore::Transaction {
+                    version: 3,
+                    lock_time: 0,
+                    input: Vec::new(),
+                    output: Vec::new(),
+                    special_transaction_payload: None,
+                },
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityTopUpNotBound,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: status.clone(),
+                proof: None,
+            };
+            let error = check_identity_recipient_assignable(&lock, requested, true)
+                .expect_err("the lock records another identity");
+            assert!(
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::AssetLockIdentityRecipientMismatch { recorded: r, .. }
+                        if *r == recorded
+                ),
+                "{status:?}: {error:?}"
+            );
+            assert_eq!(error.payment_delivery(), expected, "{status:?}");
+        }
+    }
 
     /// A resume snapshot's `Debug`, which the deferred-resume logs can carry
     /// next to the outpoint, never shows either recipient.
