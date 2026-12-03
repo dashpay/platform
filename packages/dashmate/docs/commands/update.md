@@ -35,7 +35,7 @@ With no `--apply` flag, the node keeps running its current containers. Run `dash
 
 Use `--apply` after a manual apt or npm package upgrade, including 5.1 → 5.2. It pulls images and renders the selected configuration's service files before restarting a running node whose helper is missing or uses a different release. It leaves stopped nodes stopped and skips local networks and locally built helpers.
 
-A failed image pull prevents the restart. An unresolved gateway certificate is reported and makes the command exit 1 even if the restart succeeds. A DKG wait has no upper bound. Use tmux or screen and avoid `timeout`. See [Updating Dashmate](../update.md) for the package upgrade, cron and local network procedures.
+A failed image pull or certificate files the gateway cannot load prevent the restart. Certificate expiry and trust failures are reported and make the command exit 1 even if the restart succeeds. Apply still requires the gateway to be able to load its files when certificate enforcement is skipped. If the config changes during the DKG wait, apply leaves the node running and asks you to run it again. A DKG wait has no upper bound. Use tmux or screen and avoid `timeout`. See [Updating Dashmate](../update.md) for the package upgrade, cron and local network procedures.
 
 With `--format=json`, ordinary updates print an array of image updates. With `--apply --format=json`, the command prints an object with `ok`, `dashmate`, `images` and `node`. The `images` array has the same format. The `node` object gives the config name, a message when applicable, and one of `restarted`, `up-to-date`, `not-running`, `skipped` or `failed`. The command exits 0 when all requested steps complete and 1 on failure.
 
