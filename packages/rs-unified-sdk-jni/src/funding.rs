@@ -1074,11 +1074,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// receives the value (minus a penalty) if creation fails a stateful check
 /// — it is bound into the transition sighash. `signer_handle` is the
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
-/// proof; returns the new 32-byte identity id, written on success and on an
-/// unconfirmed create (`ErrorShieldedBroadcastUnconfirmed`, 17). A create
-/// proven to have its inputs consumed without its identity
-/// (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible cause being
-/// the penalty path) writes no id and throws, as every other failure does.
+/// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
+/// and the new 32-byte identity id; on an unconfirmed create
+/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `1` tag, the 32-byte derived
+/// id and an optional UTF-8 diagnostic. Every other failure throws without a
+/// payload, including a create proven to have its inputs consumed without its
+/// identity (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible
+/// cause being the penalty path).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityCreateFromPool(
