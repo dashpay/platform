@@ -79,6 +79,13 @@ const RESERVED_HOME_ENTRIES = new Set([
   'service-configs',
 ]);
 
+const RESERVED_CONFIG_ENTRIES = new Set([
+  'core',
+  'platform',
+  'dynamic-compose.yml',
+  'service.env',
+]);
+
 /**
  * Collect configured service log file paths inside the Dashmate home so root
  * apply can permit mode 0666 log outputs created by node startup without
@@ -120,8 +127,9 @@ function collectAllowedWritableLogPaths(home) {
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
       return;
     }
-    const [topLevel] = relative.split(path.sep);
-    if (RESERVED_HOME_ENTRIES.has(topLevel) || configNames.has(topLevel)) {
+    const [topLevel, secondLevel] = relative.split(path.sep);
+    if (RESERVED_HOME_ENTRIES.has(topLevel)
+      || (configNames.has(topLevel) && (!secondLevel || RESERVED_CONFIG_ENTRIES.has(secondLevel)))) {
       return;
     }
     allowed.add(resolved);
