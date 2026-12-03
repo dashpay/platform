@@ -480,6 +480,15 @@ impl Sdk {
         prepared.check_address_mode(input.shielded_address.is_some())?;
 
         check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
+        // Another SDK may have prepared the request: this one must run a version with the
+        // address too.
+        if prepared.with_shielded_address {
+            self.require_protocol_version(
+                DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
+                "a contact request's shielded address",
+            )
+            .await?;
+        }
 
         // Fetch recipient identity if only ID was provided
         let recipient_identity = match input.recipient {
@@ -1913,6 +1922,72 @@ mod tests {
             );
             assert!(!asked.load(Ordering::SeqCst), "the host was not asked");
         }
+    }
+
+    /// A request prepared with a shielded address on an SDK at the latest protocol version and
+    /// signed by one pinned to 14, where contact requests have no address: the signing SDK
+    /// refuses it before the host is asked for any key, as its own `sign_contact_request` does.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_signing_a_shielded_address_on_an_sdk_below_protocol_version_15() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let latest = PlatformVersion::latest();
+        let (preparing, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
+        let prepared = preparing
+            .prepare_contact_request(true)
+            .await
+            .expect("the contact request is prepared");
+        let v14 = PlatformVersion::get(14).expect("protocol version 14");
+        let signing = crate::SdkBuilder::new_mock()
+            .with_version(v14)
+            .with_context_provider(DashPayProvider {
+                contract: Some(Arc::new(dashpay(v14))),
+                ..Default::default()
+            })
+            .build()
+            .expect("the signing SDK builds");
+        let asked = AtomicBool::new(false);
+        let signer = Arc::new(CountingSigner::default());
+
+        let refusal = signing
+            .sign_prepared_contact_request(
+                prepared,
+                SendContactRequestInput {
+                    contact_request: contact_request_input(Some([3u8; SHIELDED_ADDRESS_LEN])),
+                    identity_public_key:
+                        IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                            3,
+                            Some(1),
+                            latest,
+                        )
+                        .unwrap()
+                        .0,
+                    signer: Arc::clone(&signer),
+                },
+                EcdhProvider::<NoPrivateKey, _, _, _>::ClientSide {
+                    get_shared_secret: |_: &PublicKey| {
+                        asked.store(true, Ordering::SeqCst);
+                        std::future::ready(Ok(SHARED_KEY))
+                    },
+                },
+                |_| {
+                    asked.store(true, Ordering::SeqCst);
+                    std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN]))
+                },
+            )
+            .await
+            .expect_err("the request is refused");
+
+        assert!(
+            !asked.load(Ordering::SeqCst),
+            "the host was asked: {refusal}"
+        );
+        assert!(
+            refusal.to_string().contains("protocol version 15"),
+            "{refusal}"
+        );
+        assert_eq!(signer.0.load(Ordering::SeqCst), 0);
     }
 
     /// The same SDK creates a request without an address, as before: the host answers for
