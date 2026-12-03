@@ -2,8 +2,10 @@
 //!
 //! What stands here stands where `parse_document_properties` reads the schema: which
 //! properties the type has and in what order, and which of them, at any depth, are required or
-//! transient. Each property is still built from the schema the definition writes back for it,
-//! which the first function here hands over beside the property's name.
+//! transient. Each property is read from the definition; the walk of the properties follows
+//! the schema the definition writes back for its shape (the first function here hands that
+//! over beside the property's name), and a `$ref` leads it to the contract's typed definition
+//! the reference names, the only schema a `$ref` of a definition may name.
 
 use crate::data_contract::document_type::class_methods::apply_required_since::DeclaredRequiredSince;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
@@ -11,7 +13,9 @@ use crate::data_contract::document_type::class_methods::parse_typed_array::parse
 use crate::data_contract::document_type::class_methods::try_from_schema::{
     keyword_on_a_typed_array, DeclaredMaxBytes, DeclaredText,
 };
-use crate::data_contract::document_type::definition::v0::property::{EncryptedFor, Property};
+use crate::data_contract::document_type::definition::v0::property::{
+    names_no_definition, referred_definition_name, EncryptedFor, Property,
+};
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property::{
@@ -44,20 +48,6 @@ pub(in crate::data_contract::document_type::class_methods) struct TypedProperty<
     property: &'a Property,
 }
 
-/// Where a `$ref` has got to in a definition, one component of its path at a time.
-enum Referred<'a> {
-    /// At the root: the document type, with the contract's definitions beside it.
-    Root,
-    /// Among the contract's definitions (`$defs`).
-    Definitions,
-    /// Among the properties of the document type.
-    PropertiesOfTheType,
-    /// At a property.
-    Property(&'a Property),
-    /// Among the members of an object.
-    Members(&'a Property),
-}
-
 impl<'a> TypedProperty<'a> {
     /// A top-level property of the document type `source` defines.
     pub(super) fn of_the_document_type(source: TypedSource<'a>, property: &'a Property) -> Self {
@@ -86,86 +76,29 @@ impl<'a> TypedProperty<'a> {
             })
     }
 
-    /// The property this one's `$ref` refers to. `schema_ref` is followed as
-    /// `resolve_uri` follows it in a schema, one component of its path at a time, from the
-    /// document type with the contract's definitions beside it: `#/$defs/<name>` is a
-    /// definition of the contract and `#/properties/<name>` a property of the type, and from a
-    /// property, `properties/<name>` is a member, `items` the elements and `contains` what a
-    /// list must contain.
+    /// The property this one's `$ref` refers to: the definition of the contract it names,
+    /// `#/$defs/<name>`. A `$ref` of a definition names nothing else, and any other is refused
+    /// ([`names_no_definition`]), so a referred property is always read from the definition,
+    /// never from the schema written back for it. Registration refuses such a `$ref` first,
+    /// under full validation.
     ///
-    /// The caller has resolved `schema_ref` in the written schema first, so one that resolves
-    /// nowhere is refused there. A `$ref` that leads to something that is no property of the
-    /// definition (the literal of a `const` or of an `enum`, a keyword's value) is `None`: a
-    /// schema can spell a property schema in such a place, a definition holds a literal
-    /// there, and the walk goes on reading the schema written back for it, as it reads a
-    /// schema's.
-    pub(super) fn referred(self, schema_ref: &str) -> Result<Option<Self>, DataContractError> {
-        let not_a_property = || {
-            DataContractError::InvalidURI(format!(
-                "the ref '{schema_ref}' does not refer to a property schema"
-            ))
-        };
-        let path = schema_ref.strip_prefix("#/").ok_or_else(not_a_property)?;
-        let mut at = Referred::Root;
-        // As `resolve_uri` splits it: on `/`, and on a `.` within a component
-        for component in path.replace('/', ".").split('.') {
-            at = match at {
-                Referred::Root => match component {
-                    "$defs" => Referred::Definitions,
-                    property_names::PROPERTIES => Referred::PropertiesOfTheType,
-                    // A keyword of the type that holds no property
-                    _ => return Ok(None),
-                },
-                Referred::Definitions => Referred::Property(
-                    self.source
-                        .definitions
-                        .and_then(|definitions| definitions.get(component))
-                        .ok_or_else(not_a_property)?,
-                ),
-                Referred::PropertiesOfTheType => Referred::Property(
-                    self.source
-                        .definition
-                        .properties
-                        .get(component)
-                        .ok_or_else(not_a_property)?,
-                ),
-                Referred::Property(property) => match component {
-                    property_names::PROPERTIES => Referred::Members(property),
-                    "items" => Referred::Property(
-                        property
-                            .items
-                            .as_ref()
-                            .map(|items| &items.0)
-                            .ok_or_else(not_a_property)?,
-                    ),
-                    "contains" => Referred::Property(
-                        property
-                            .contains
-                            .as_ref()
-                            .map(|contains| &contains.0)
-                            .ok_or_else(not_a_property)?,
-                    ),
-                    // A keyword of the property that holds no property: `const`, `enum`
-                    _ => return Ok(None),
-                },
-                Referred::Members(object) => Referred::Property(
-                    object
-                        .properties
-                        .as_ref()
-                        .and_then(|members| members.get(component))
-                        .map(|member| &member.0)
-                        .ok_or_else(not_a_property)?,
-                ),
-            };
-        }
-        Ok(match at {
-            Referred::Property(property) => Some(TypedProperty {
-                source: self.source,
-                property,
-            }),
-            // The definitions, the properties of the type or the members of an object, which
-            // are no property themselves
-            _ => None,
+    /// The caller has resolved `schema_ref` in the written schema first, so a name the
+    /// contract has no definition of is refused there, as it is for a schema.
+    pub(super) fn referred(self, schema_ref: &str) -> Result<Self, DataContractError> {
+        let name =
+            referred_definition_name(schema_ref).ok_or_else(|| names_no_definition(schema_ref))?;
+        let property = self
+            .source
+            .definitions
+            .and_then(|definitions| definitions.get(name))
+            .ok_or_else(|| {
+                DataContractError::InvalidURI(format!(
+                    "the ref '{schema_ref}' does not refer to a property schema"
+                ))
+            })?;
+        Ok(TypedProperty {
+            source: self.source,
+            property,
         })
     }
 
