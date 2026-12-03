@@ -130,6 +130,11 @@ class VerdictTests(Repository):
             "an optionality change": ({MODEL_PATH: MODEL.replace("Payload?", "Payload")}, "var payload : Payload"),
             "an enum case": ({VALUES_PATH: VALUES.replace("case second", "case second\n    case third")},
                              "Kind: added `case third`"),
+            "a default hidden behind the word public": (
+                {MODEL_PATH: MODEL.replace('"none"', '"public none"')}, 'String = "none"'),
+            "reordered cases of an enum with implicit raw values": (
+                {VALUES_PATH: VALUES.replace("case first\n    case second", "case second\n    case first")},
+                "Kind: declarations reordered"),
             "a new schema version": ({gen.CONTAINER_FILE: CONTAINER.replace("V5", "V6").replace("(5,", "(6,")},
                                      "DashSchemaV5: removed"),
             "a computed helper becoming stored": (
@@ -164,6 +169,9 @@ class VerdictTests(Repository):
             "    var payload: Payload?\n", "    // moved\n").replace(
             "    public var name", "    var payload: Payload?\n    public var name")
         for name, files in {"comments, methods, computed, transient and order": {MODEL_PATH: harmless},
+                            "a comment after a schema declaration": {
+                                gen.CONTAINER_FILE: CONTAINER.replace("Schema.Version(5, 0, 0) }",
+                                                                      "Schema.Version(5, 0, 0) } // released")},
                             "another Swift SDK file": {OTHER_PATH: "let a = 2\n"},
                             "a file outside the Swift SDK": {"README.md": "x\n"}}.items():
             with self.subTest(name):
@@ -181,6 +189,13 @@ class VerdictTests(Repository):
         state, description, _ = self.judge({MODEL_PATH: MODEL.replace("var payload: Payload?", "var payload = Payload()")})
         self.assertEqual(state, "failure")
         self.assertRegex(description, "Cannot read the stored model shape while #9 is open: .*inferred stored types")
+
+    def test_should_refuse_a_malformed_inventory_instead_of_stopping(self):
+        for name, text, expected in (("invalid JSON", "{", "Expecting"), ("a missing key", '{"format_version": 1}', "models")):
+            with self.subTest(name):
+                state, description, _ = self.judge({gen.INVENTORY_FILE: text})
+                self.assertEqual(state, "failure")
+                self.assertRegex(description, f"Cannot read the stored model shape while #9 is open: .*{expected}")
 
     def test_should_name_every_open_freeze_and_count_further_differences(self):
         second = pull(10, guard.FREEZE_PREFIX + "6.0.0")
@@ -203,6 +218,12 @@ class FakeGitHub:
 
     def set_status(self, sha, state, description, target_url=None):
         self.statuses[sha] = state
+        self.posted = getattr(self, "posted", []) + [state]
+        for pr in self.arriving:
+            self.pulls[pr["number"]] = pr
+        self.arriving = []
+
+    arriving = []
 
 
 class EventTests(Repository):
@@ -213,8 +234,10 @@ class EventTests(Repository):
         self.plain = self.commit({OTHER_PATH: "let a = 4\n"})
         self.heads = {1: self.changed, 2: self.plain, 9: self.base}
 
-    def run_guard(self, pulls, **arguments):
+    def run_guard(self, pulls, arriving=(), **arguments):
         api = FakeGitHub(pulls)
+        api.arriving = list(arriving)
+        self.api = api
 
         def fetch(root, base, numbers):
             for number in numbers:
@@ -228,6 +251,7 @@ class EventTests(Repository):
     def test_should_choose_what_an_event_evaluates(self):
         self.assertEqual(guard.scope(FREEZE, "opened", REPO), "all")
         self.assertEqual(guard.scope(FREEZE, "closed", REPO), "all")
+        self.assertEqual(guard.scope(FREEZE, "edited", REPO), "all")
         self.assertEqual(guard.scope(FREEZE, "synchronize", REPO), "one")
         self.assertEqual(guard.scope(pull(1), "synchronize", REPO), "one")
         self.assertEqual(guard.scope(pull(1), "closed", REPO), "none")
@@ -249,6 +273,24 @@ class EventTests(Repository):
         self.assertEqual((refused, statuses), (1, {self.changed: "failure"}))
         refused, statuses = self.run_guard([pull(1), pull(2)], number=1, action="synchronize")
         self.assertEqual((refused, statuses), (0, {self.changed: "success"}))
+
+    def test_should_judge_again_when_a_freeze_pr_opens_while_the_status_is_written(self):
+        refused, statuses = self.run_guard([pull(1)], arriving=[FREEZE], number=1, action="synchronize")
+        self.assertEqual(self.api.posted, ["success", "failure"])
+        self.assertEqual((refused, statuses), (1, {self.changed: "failure"}))
+
+    def test_should_re_evaluate_both_bases_when_a_freeze_pr_moves(self):
+        moved = pull(9, guard.FREEZE_PREFIX + "5.0.0")
+        moved["base"] = {"ref": "v2-dev"}
+        other = pull(2)
+        other["base"] = {"ref": "v2-dev"}
+        self.git("checkout", "--quiet", "-b", "other", self.base)
+        self.heads[2] = self.commit({MODEL_PATH: MODEL.replace("Payload?", "Payload")})
+        refused, statuses = self.run_guard([pull(1), other, moved], number=9, action="edited",
+                                           previous_base="v1-dev")
+        self.assertEqual(refused, 1)
+        # Refused on the base the freeze PR moved to, released on the one it left.
+        self.assertEqual(statuses, {self.heads[2]: "failure", self.base: "success", self.changed: "success"})
 
     def test_should_ignore_a_closed_pull_request_and_set_nothing_on_a_dry_run(self):
         self.assertEqual(self.run_guard([pull(1, state="closed"), FREEZE], number=1, action="edited"), (0, {}))

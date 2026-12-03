@@ -98,10 +98,11 @@ def is_freeze(pr, repo):
 def scope(pr, action, repo):
     """Which pull requests an event on `pr` asks to evaluate: all, one or none.
 
-    A freeze PR opening or closing changes the answer for every open pull
-    request to its base, including ones whose CI finished long ago.
+    A freeze PR opening, closing or moving to another base (the only `edited`
+    the workflow delivers) changes the answer for every open pull request to
+    its base, including ones whose CI finished long ago.
     """
-    if is_freeze(pr, repo) and action in ("opened", "reopened", "closed"):
+    if is_freeze(pr, repo) and action in ("opened", "reopened", "closed", "edited"):
         return "all"
     return "none" if action == "closed" else "one"
 
@@ -131,8 +132,11 @@ def verdict(root, pr, freezes, repo, base_commit, head_commit):
     try:
         merge_base = gen.git(root, "merge-base", base_commit, head_commit).strip()
         differences = compare(root, merge_base, head_commit)
-    except SystemExit as error:
-        # Fail closed: an unreadable model graph may hide a shape change.
+    except (SystemExit, Exception) as error:  # noqa: BLE001
+        # Fail closed: an unreadable model graph may hide a shape change. Any
+        # error counts (malformed inventory JSON raises ValueError or KeyError,
+        # not SystemExit), so one bad head cannot stop the others being judged.
+        error = error if str(error) else type(error).__name__
         return "failure", f"Cannot read the stored model shape while {waiting} is open: {error}", url
     if not differences:
         return "success", f"Stored model shape is unchanged ({waiting} is open)", url
@@ -167,7 +171,31 @@ def evaluate(root, api, repo, base, pulls, freezes, dry_run=False):
     return refused
 
 
-def run(root, api, repo, *, number=None, action=None, base=None, dry_run=False):
+def settle(root, api, repo, base, event, action, everyone, dry_run):
+    """Evaluate until the statuses match the freeze PRs open afterwards.
+
+    A freeze PR can open between this run's listing and its status write, and
+    that PR's own run may already have refused the same head; a success posted
+    after it would stand. So list again after writing, and judge again if the
+    set of freeze PRs changed.
+    """
+    seen, refused = None, 0
+    for _ in range(3):
+        opened = api.open_pull_requests(base)
+        freezes = [pr for pr in opened if is_freeze(pr, repo)
+                   # The listing can lag the event that closed it.
+                   and not (event and action == "closed" and pr["number"] == event["number"])]
+        numbers = sorted(pr["number"] for pr in freezes)
+        if numbers == seen:
+            break
+        seen = numbers
+        refused = evaluate(root, api, repo, base, opened if everyone else [event], freezes, dry_run)
+        if dry_run:
+            break
+    return refused
+
+
+def run(root, api, repo, *, number=None, action=None, base=None, previous_base=None, dry_run=False):
     if number is not None:
         event = api.pull_request(number)
         base = event["base"]["ref"]
@@ -175,16 +203,16 @@ def run(root, api, repo, *, number=None, action=None, base=None, dry_run=False):
         if which == "none":
             print(f"#{number} {action}: nothing to evaluate")
             return 0
+        if which == "one" and event["state"] != "open":
+            print(f"#{number} is {event['state']}: nothing to evaluate")
+            return 0
     else:
         event, which = None, "all"
-    opened = api.open_pull_requests(base)
-    freezes = [pr for pr in opened if is_freeze(pr, repo)
-               # The listing can lag the event that closed it.
-               and not (event and action == "closed" and pr["number"] == event["number"])]
-    if which == "one" and event["state"] != "open":
-        print(f"#{number} is {event['state']}: nothing to evaluate")
-        return 0
-    return evaluate(root, api, repo, base, opened if which == "all" else [event], freezes, dry_run)
+    refused = settle(root, api, repo, base, event, action, which == "all", dry_run)
+    # A freeze PR that left a base no longer guards the pull requests there.
+    if which == "all" and previous_base and previous_base != base:
+        refused += settle(root, api, repo, previous_base, event, action, True, dry_run)
+    return refused
 
 
 def main():
@@ -192,6 +220,7 @@ def main():
     parser.add_argument("--repo", help="checkout to read; defaults to the current directory")
     parser.add_argument("--pr", type=int, help="pull request the event is about")
     parser.add_argument("--action", default="synchronize", help="pull_request event action for --pr")
+    parser.add_argument("--previous-base", help="the base --pr had before an `edited` event moved it")
     parser.add_argument("--all-open", action="store_true", help="evaluate every open pull request to --base")
     parser.add_argument("--base", help="base branch for --all-open")
     parser.add_argument("--dry-run", action="store_true", help="print verdicts without setting statuses")
@@ -216,7 +245,7 @@ def main():
     if not repo or not token:
         raise SystemExit("GITHUB_REPOSITORY and GITHUB_TOKEN are required")
     refused = run(root, GitHub(repo, token), repo, number=args.pr, action=args.action,
-                  base=args.base, dry_run=args.dry_run)
+                  base=args.base, previous_base=args.previous_base, dry_run=args.dry_run)
     print(f"{refused} pull request(s) refused")
 
 

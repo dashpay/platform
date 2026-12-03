@@ -203,17 +203,24 @@ def block_end(lines, start):
     raise SystemExit("unbalanced braces")
 
 
-def extract_value_type(source, name):
-    """A top-level `struct <name>` / `enum <name>` block, comments stripped."""
+def extract_value_type(source, name, *, raw=False):
+    """A top-level `struct <name>` / `enum <name>` block, comments stripped.
+
+    `raw` returns the source lines untouched, for a reader that tokenizes them.
+    """
     lines = source.splitlines()
     for i, line in enumerate(lines):
         if re.match(rf"^(public )?(struct|enum) {name}\b", line):
-            return strip_comments(lines[i : block_end(lines, i) + 1])
+            block = lines[i : block_end(lines, i) + 1]
+            return block if raw else strip_comments(block)
     raise SystemExit(f"{name}: no top-level struct or enum found")
 
 
-def extract_class(source, model):
-    """The `@Model ... final class <model> { ... }` block, comments stripped."""
+def extract_class(source, model, *, raw=False):
+    """The `@Model ... final class <model> { ... }` block, comments stripped.
+
+    `raw` returns the source lines untouched, for a reader that tokenizes them.
+    """
     lines = source.splitlines()
     start = None
     for i, line in enumerate(lines):
@@ -229,7 +236,7 @@ def extract_class(source, model):
     ):
         start -= 1
     end = block_end(lines, start)
-    return strip_comments(lines[start : end + 1])
+    return lines[start : end + 1] if raw else strip_comments(lines[start : end + 1])
 
 
 def extract_extensions(source, model):
@@ -716,24 +723,40 @@ def shape_of(inventory, sources, container):
     validate_inventory(inventory)
     names = set(inventory["models"]) | {name for group in inventory["value_types"] for name in group["names"]}
     shape = {}
-    for name, path in inventory["models"].items():
+
+    def collect(name, lines):
+        # The untouched source: stripping `public ` as text would also reach
+        # into a string default. The tokenizer drops comments and the
+        # collector drops access modifiers.
         collected = []
-        validate_storage_declaration(extract_class(sources[path], name), name, names, collected)
-        shape[name] = sorted(collected)
+        validate_storage_declaration(lines, name, names, collected)
+        # An enum's implicit raw values follow its case order, so that order
+        # is kept; the order of stored properties means nothing.
+        shape[name] = collected if "enum" in collected[0].split() else sorted(collected)
+
+    for name, path in inventory["models"].items():
+        collect(name, extract_class(sources[path], name, raw=True))
     for group in inventory["value_types"]:
         for name in group["names"]:
-            collected = []
-            validate_storage_declaration(extract_value_type(sources[group["path"]], name), name, names, collected)
-            shape[name] = sorted(collected)
+            collect(name, extract_value_type(sources[group["path"]], name, raw=True))
     lines = container.splitlines()
     for i, line in enumerate(lines):
         declared = re.match(r"^(?:public )?enum (DashSchemaV[0-9]+)\b", line)
         if declared:
-            shape[declared.group(1)] = [text.strip() for text in strip_comments(lines[i:block_end(lines, i) + 1])
-                                        if text.strip()]
+            body = (without_trailing_comment(text).strip()
+                    for text in strip_comments(lines[i:block_end(lines, i) + 1]))
+            shape[declared.group(1)] = [text for text in body if text]
     shape["live schema"] = sorted(code_only(line).strip() for line in lines
                                   if "versionedSchema:" in code_only(line))
     return shape
+
+
+def without_trailing_comment(line):
+    """`line` up to a `//` that is not inside a string literal."""
+    for found in re.finditer(STRING_LITERAL + "|//", line):
+        if found.group() == "//":
+            return line[:found.start()]
+    return line
 
 
 def shape_paths(inventory):
@@ -757,8 +780,11 @@ def shape_differences(old, new):
         elif name not in old:
             out.append(f"{name}: added")
         else:
-            out.extend(f"{name}: removed `{text}`" for text in old[name] if text not in new[name])
-            out.extend(f"{name}: added `{text}`" for text in new[name] if text not in old[name])
+            changed = ([f"{name}: removed `{text}`" for text in old[name] if text not in new[name]]
+                       + [f"{name}: added `{text}`" for text in new[name] if text not in old[name]])
+            if not changed and old[name] != new[name]:
+                changed = [f"{name}: declarations reordered"]
+            out.extend(changed)
     return out
 
 

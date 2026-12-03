@@ -57,6 +57,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           ACTION: ${{ github.event.action }}
+          # Set only when an `edited` event moved the pull request's base.
+          PREVIOUS_BASE: ${{ github.event.changes.base.ref.from }}
           BASE: ${{ github.ref_name }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         shell: bash
@@ -64,6 +66,7 @@ jobs:
           set -euo pipefail
           if [[ -n "$PR" ]]; then
             args=(--pr "$PR" --action "$ACTION")
+            if [[ -n "$PREVIOUS_BASE" ]]; then args+=(--previous-base "$PREVIOUS_BASE"); fi
           else
             # A manual run may pick any ref; freeze PRs only target these.
             if [[ "$BASE" != v*-dev ]]; then
