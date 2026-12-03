@@ -648,7 +648,10 @@ impl DataContractInSerializationFormat {
                 return Ok(Some(error));
             }
         }
+        // A contract with neither a document type nor a token is left to registration, which
+        // refuses it as missing document types before it walks any definition
         if v3.document_definitions.is_empty()
+            && !v3.tokens.is_empty()
             && definitions.is_some_and(|entries| !entries.is_empty())
         {
             // For the refusal of definitions that do not write back
