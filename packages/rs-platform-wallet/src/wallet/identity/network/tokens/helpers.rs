@@ -735,24 +735,14 @@ mod signing_tests {
         assert_no_usable_key(burn, identity_id, SecurityLevel::CRITICAL);
     }
 
-    fn wall_clock_ms() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64
-    }
-
-    /// Available for every key once the wall clock reaches `expires_at`; counts signatures.
-    #[derive(Debug)]
-    struct AvailableAfterExpiry {
-        expires_at: u64,
-        signatures: AtomicUsize,
-    }
+    /// Available for every key; counts signatures.
+    #[derive(Debug, Default)]
+    struct SignatureCounter(AtomicUsize);
 
     #[async_trait::async_trait]
-    impl Signer<IdentityPublicKey> for AvailableAfterExpiry {
+    impl Signer<IdentityPublicKey> for SignatureCounter {
         async fn sign(&self, _: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
-            self.signatures.fetch_add(1, Ordering::Relaxed);
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(vec![0; 65].into())
         }
         async fn sign_create_witness(
@@ -763,9 +753,6 @@ mod signing_tests {
             unreachable!("a token transition takes no address witness")
         }
         fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
-            while wall_clock_ms() < self.expires_at {
-                std::hint::spin_loop();
-            }
             true
         }
     }
@@ -773,7 +760,7 @@ mod signing_tests {
     #[tokio::test]
     async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_sent() {
         use crate::error::PaymentDelivery;
-        use crate::wallet::identity::network::key_selection::tests::identity;
+        use crate::wallet::identity::network::key_selection::tests::{identity, SCRIPTED_CLOCK};
         use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
 
         let contract = some_contract();
@@ -785,29 +772,20 @@ mod signing_tests {
             .expect_fetch(contract.id(), Some(contract.as_ref().clone()))
             .await
             .unwrap();
-        let identity = identity(vec![key(1, SecurityLevel::CRITICAL)]);
+        const EXPIRES_AT: u64 = 1_000_000;
+        let identity = identity(vec![
+            key(1, SecurityLevel::CRITICAL).with_limits(None, Some(EXPIRES_AT))
+        ]);
         let identity_id = identity.id();
         let wallet = wallet_with_identity_on(sdk, identity).await;
-        // Set once the wallet is built, so selection still reads the key as unexpired.
-        let expires_at = wall_clock_ms() + 500;
-        wallet
-            .identity()
-            .wallet_manager
-            .write()
-            .await
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
-            .identity_manager
-            .identity_mut(&identity_id)
-            .unwrap()
-            .identity
-            .add_public_key(key(1, SecurityLevel::CRITICAL).with_limits(None, Some(expires_at)));
-        // Selection reads the clock, then waits in the signer past the expiry; the explicit
-        // check that follows finds the key expired.
-        let signer = AvailableAfterExpiry {
-            expires_at,
-            signatures: AtomicUsize::new(0),
-        };
+        // Selection reads the clock just before the expiry; the explicit check that follows
+        // reads it at the expiry.
+        SCRIPTED_CLOCK.with(|clock| {
+            clock
+                .borrow_mut()
+                .extend([Some(EXPIRES_AT - 1), Some(EXPIRES_AT)])
+        });
+        let signer = SignatureCounter::default();
 
         let error = wallet
             .identity()
@@ -849,6 +827,10 @@ mod signing_tests {
             PaymentDelivery::NotSent,
             "{error:?}"
         );
-        assert_eq!(signer.signatures.load(Ordering::Relaxed), 0);
+        assert_eq!(signer.0.load(Ordering::Relaxed), 0);
+        assert!(
+            SCRIPTED_CLOCK.with(|clock| clock.borrow().is_empty()),
+            "selection and the explicit check each read the clock once"
+        );
     }
 }

@@ -398,6 +398,10 @@ fn expired_or_unknown(key: &IdentityPublicKey, now: Option<u64>) -> bool {
 
 /// Milliseconds since the Unix epoch, or `None` when the system clock reads before it.
 fn wall_clock_ms() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(now) = tests::SCRIPTED_CLOCK.with(|clock| clock.borrow_mut().pop_front()) {
+        return now;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -446,6 +450,13 @@ pub(super) mod tests {
     use dpp::identity::KeyID;
     use dpp::platform_value::BinaryData;
     use std::collections::BTreeMap;
+
+    thread_local! {
+        /// Readings [`wall_clock_ms`] returns on this thread, in order, before it reads the
+        /// system clock again.
+        pub(crate) static SCRIPTED_CLOCK: std::cell::RefCell<std::collections::VecDeque<Option<u64>>> =
+            Default::default();
+    }
 
     const CONTRACT: [u8; 32] = [0xDA; 32];
     const OTHER_CONTRACT: [u8; 32] = [0x0E; 32];
