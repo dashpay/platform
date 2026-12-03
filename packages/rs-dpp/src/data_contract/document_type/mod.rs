@@ -4,6 +4,13 @@ mod property;
 pub use property::*;
 pub mod class_methods;
 pub mod definition;
+mod held_definition;
+#[cfg(test)]
+pub(crate) use held_definition::write_backs;
+pub use held_definition::{
+    ContractSchemaDefinitions, DocumentTypeDeclaration, HeldAsSchemas, HeldDefinition,
+    HeldSchemaDefinitions, HeldSchemaDefs,
+};
 mod index;
 mod index_only_delete_values;
 pub mod methods;

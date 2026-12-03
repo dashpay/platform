@@ -87,11 +87,13 @@ impl DataContractV0 {
             // The structure of protocol versions 1 to 8 holds document types built from schemas:
             // a contract carrying typed definitions, which only protocol version 16 builds, has
             // no form in it
-            DataContractInSerializationFormat::V3(_) => Err(ProtocolError::NotSupported(format!(
-                "a contract in format version 3 is not read by the contract structure of protocol \
-                 version {}",
-                platform_version.protocol_version
-            ))),
+            DataContractInSerializationFormat::V3(_) | DataContractInSerializationFormat::V4(_) => {
+                Err(ProtocolError::NotSupported(format!(
+                    "a contract in format version 3 or 4 is not read by the contract structure \
+                     of protocol version {}",
+                    platform_version.protocol_version
+                )))
+            }
         }
     }
 

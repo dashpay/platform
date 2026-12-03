@@ -16,6 +16,7 @@ use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::{
     DocumentTypeDefinition, DocumentTypeDefinitionV0,
 };
+use crate::data_contract::document_type::held_definition::DeclaredRef;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
@@ -40,15 +41,16 @@ use crate::data_contract::document_type::{
     is_path_listed, is_referenced_system_agreement_property,
     is_referring_system_agreement_property, is_transient, property_at_path, property_names,
     ChooseFirstOrder, ContractReferenceModeration, ContractReferenceOwner,
-    ContractReferenceRequirements, DistinctFrom, DocumentProperty, DocumentPropertyReferenceTarget,
-    DocumentPropertyType, DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration,
-    DocumentReferenceKind, DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor,
-    EncryptedForRecipient, EncryptionScheme, GeneratedFrom, GenerationParam,
-    IdentityKeyReferenceRequirements, KeyIdReference, KeyReferenceIdentityProperty,
-    ListElementReference, LookupChooseFirst, LookupHashKey, LookupKeySource, PropertyReference,
-    ReferenceCombinator, ReferenceOperands, SystemFunction, TokenFunction, WhereBoundRead,
-    WhereCondition, WhereContainsBound, WhereLiteral, WhereLiteralKind, WhereNotEqualBound,
-    WhereOrdering, WhereOrderingBound, COMBINABLE_REFERENCE_TARGET_TYPES,
+    ContractReferenceRequirements, ContractSchemaDefinitions, DistinctFrom, DocumentProperty,
+    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentPropertyTypeParsingOptions,
+    DocumentReferenceDeclaration, DocumentReferenceKind, DocumentReferenceLookup, DocumentType,
+    DocumentTypeRef, EncryptedFor, EncryptedForRecipient, EncryptionScheme, GeneratedFrom,
+    GenerationParam, IdentityKeyReferenceRequirements, KeyIdReference,
+    KeyReferenceIdentityProperty, ListElementReference, LookupChooseFirst, LookupHashKey,
+    LookupKeySource, PropertyReference, ReferenceCombinator, ReferenceOperands, SystemFunction,
+    TokenFunction, WhereBoundRead, WhereCondition, WhereContainsBound, WhereLiteral,
+    WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
+    COMBINABLE_REFERENCE_TARGET_TYPES,
 };
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -5323,9 +5325,12 @@ fn referencing_property_error(document_type: DocumentTypeRef, reference: &str) -
 /// Why a `propertyConstraints` rule, `subject` in the messages, can not read
 /// what it reads through its reference `reference` of a document of
 /// `referenced`, a type the reference declares of `kind`; `None` when it can.
-/// `referenced_schema_defs` are the `$defs` of the referenced type's contract,
-/// which resolve the `enum`s its constants are checked against, and
-/// `records_creator_id` whether the referenced type records `$creatorId`.
+/// `referenced_definitions` are the `$defs` of the referenced type's contract,
+/// in the form it holds them, which resolve the `enum`s its constants are
+/// checked against, and `records_creator_id` whether the referenced type
+/// records `$creatorId`. A referenced type held as its typed definition, as a
+/// contract stored from protocol version 16 holds it, is read from the
+/// definition, with no schema written back.
 ///
 /// * `$id`, `$ownerId` and `$creatorId` are identifiers, compared by `equal`,
 ///   `notEqual`, `in` or `contains`; `$creatorId` only of a type that records
@@ -5350,9 +5355,11 @@ pub fn referenced_reads_error(
     reference: &str,
     kind: DocumentReferenceKind,
     referenced: DocumentTypeRef,
-    referenced_schema_defs: Option<&BTreeMap<String, Value>>,
+    referenced_definitions: ContractSchemaDefinitions,
     records_creator_id: bool,
 ) -> Result<Option<String>, DataContractError> {
+    let (_, referenced_schema_defs, referenced_typed) =
+        declared_source(referenced, referenced_definitions);
     referenced_reads_error_of(
         rule,
         subject,
@@ -5360,9 +5367,57 @@ pub fn referenced_reads_error(
         kind,
         referenced,
         referenced_schema_defs,
-        None,
+        referenced_typed,
         records_creator_id,
     )
+}
+
+/// The schema no reader reads: what a reader of a document type's schema is handed for a type
+/// read from its typed definition.
+static SCHEMA_NOT_READ: Value = Value::Null;
+
+/// What `document_type`, of a contract whose `$defs` are `contract_definitions`, is read
+/// from, as the readers here take it: its schema and the contract's `$defs`, or, for a type
+/// held as its typed definition, the definition and the contract's, with a schema nothing
+/// reads in the schema's place ([`DocumentTypeRef::declared_in`]).
+fn declared_source<'a>(
+    document_type: DocumentTypeRef<'a>,
+    contract_definitions: ContractSchemaDefinitions<'a>,
+) -> (
+    &'a Value,
+    Option<&'a BTreeMap<String, Value>>,
+    Option<TypedSource<'a>>,
+) {
+    match document_type.declared_in(contract_definitions) {
+        DeclaredRef::Schema {
+            schema,
+            schema_defs,
+        } => (schema, schema_defs, None),
+        DeclaredRef::Definition {
+            definition,
+            definitions,
+        } => (
+            &SCHEMA_NOT_READ,
+            None,
+            Some(TypedSource {
+                definition,
+                definitions,
+            }),
+        ),
+    }
+}
+
+/// The schema of `document_type` for a reader that reads it only where the type is not read
+/// from its typed definition: the schema it holds, and for a type read from `typed` a schema
+/// nothing reads, so that none is written back for it.
+fn schema_unless_typed<'a>(
+    document_type: DocumentTypeRef<'a>,
+    typed: Option<TypedSource<'_>>,
+) -> &'a Value {
+    match typed {
+        Some(_) => &SCHEMA_NOT_READ,
+        None => document_type.schema_lent(),
+    }
 }
 
 /// [`referenced_reads_error`], the `enum` of a property of `referenced` read from the definition
@@ -5451,7 +5506,7 @@ fn referenced_reads_error_of(
     if let Some(reason) = enum_miss(
         rule,
         subject,
-        referenced.schema(),
+        schema_unless_typed(referenced, referenced_typed),
         referenced_schema_defs,
         referenced_typed,
         &lookup,
@@ -5637,10 +5692,12 @@ pub fn referenced_peer_kind_mismatch<'a>(
 /// values distinct once read (`"cafe"` and `"CAFE"` are one byte array), and
 /// an ordering's integer leaves a value the property can hold on its side.
 /// Registration only, with the referenced type in hand: a stored contract
-/// passed it.
+/// passed it. `referenced_definitions` are the `$defs` of the referenced type's
+/// contract in the form it holds them; a referenced type held as its typed
+/// definition is read from it, with no schema written back.
 pub fn where_condition_literal_error(
     referenced: DocumentTypeRef,
-    referenced_schema_defs: Option<&BTreeMap<String, Value>>,
+    referenced_definitions: ContractSchemaDefinitions,
     property: &str,
     kind: WhereLiteralKind,
     condition: &WhereCondition,
@@ -5648,14 +5705,14 @@ pub fn where_condition_literal_error(
     match condition {
         WhereCondition::Constant(literal)
         | WhereCondition::NotEqual(WhereNotEqualBound::Constant(literal)) => {
-            where_literal_error(referenced, referenced_schema_defs, property, kind, literal)
+            where_literal_error(referenced, referenced_definitions, property, kind, literal)
         }
         WhereCondition::In(literals) => {
             let mut read: Vec<Value> = Vec::with_capacity(literals.len());
             for literal in literals {
                 if let Some(reason) = where_literal_error(
                     referenced,
-                    referenced_schema_defs,
+                    referenced_definitions,
                     property,
                     kind,
                     literal,
@@ -5680,7 +5737,7 @@ pub fn where_condition_literal_error(
             bound: WhereOrderingBound::Constant(bound),
         } => {
             let Some((minimum, maximum)) =
-                integer_range(referenced, referenced_schema_defs, property)?
+                integer_range(referenced, referenced_definitions, property)?
             else {
                 return Ok(None);
             };
@@ -5709,7 +5766,7 @@ pub fn where_condition_literal_error(
 /// integer).
 fn where_literal_error(
     referenced: DocumentTypeRef,
-    referenced_schema_defs: Option<&BTreeMap<String, Value>>,
+    referenced_definitions: ContractSchemaDefinitions,
     property: &str,
     kind: WhereLiteralKind,
     literal: &WhereLiteral,
@@ -5740,13 +5797,11 @@ fn where_literal_error(
                     .is_some_and(|maximum| text.len() > usize::from(maximum))
             {
                 Some("is not of a length the referenced property takes".to_string())
-            } else if !enum_admits(
-                referenced.schema(),
-                referenced_schema_defs,
-                None,
-                property,
-                text,
-            )? {
+            } else if !{
+                let (schema, schema_defs, typed) =
+                    declared_source(referenced, referenced_definitions);
+                enum_admits(schema, schema_defs, typed, property, text)?
+            } {
                 Some("is not one of the referenced property's enum values".to_string())
             } else {
                 None
@@ -5764,7 +5819,7 @@ fn where_literal_error(
         }
         (_, value) if kind == WhereLiteralKind::Integer => {
             match (
-                integer_range(referenced, referenced_schema_defs, property)?,
+                integer_range(referenced, referenced_definitions, property)?,
                 value.to_integer::<i128>().ok(),
             ) {
                 (Some((minimum, maximum)), Some(integer))
@@ -5785,10 +5840,13 @@ fn where_literal_error(
 
 /// The integers the property `property` of `referenced` can hold: those of
 /// its type, inside its schema's `minimum` and `maximum`. `None` for a
-/// property that is no integer.
+/// property that is no integer. For a type held as its typed definition the
+/// bounds are those of the property found in the definition
+/// ([`defined_schema_at_path`]), each read as the schema written back for it
+/// holds it.
 fn integer_range(
     referenced: DocumentTypeRef,
-    referenced_schema_defs: Option<&BTreeMap<String, Value>>,
+    referenced_definitions: ContractSchemaDefinitions,
     property: &str,
 ) -> Result<Option<(i128, i128)>, DataContractError> {
     let Some(declared) = referenced.flattened_properties().get(property) else {
@@ -5807,19 +5865,36 @@ fn integer_range(
         DocumentPropertyType::I128 => (i128::MIN, i128::MAX),
         _ => return Ok(None),
     };
-    if let Some(schema) = schema_at_path(referenced.schema(), referenced_schema_defs, property)? {
-        if let Some(declared_minimum) = schema
-            .get(property_names::MINIMUM)
-            .and_then(|value| whole_integer(value))
-        {
-            minimum = minimum.max(declared_minimum);
-        }
-        if let Some(declared_maximum) = schema
-            .get(property_names::MAXIMUM)
-            .and_then(|value| whole_integer(value))
-        {
-            maximum = maximum.min(declared_maximum);
-        }
+    let (schema, schema_defs, typed) = declared_source(referenced, referenced_definitions);
+    let (declared_minimum, declared_maximum) = match typed {
+        Some(source) => match defined_schema_at_path(source, property)? {
+            Some(defined) => (
+                defined
+                    .minimum
+                    .and_then(|bound| whole_integer(&bound.to_value())),
+                defined
+                    .maximum
+                    .and_then(|bound| whole_integer(&bound.to_value())),
+            ),
+            None => (None, None),
+        },
+        None => match schema_at_path(schema, schema_defs, property)? {
+            Some(schema) => (
+                schema
+                    .get(property_names::MINIMUM)
+                    .and_then(|value| whole_integer(value)),
+                schema
+                    .get(property_names::MAXIMUM)
+                    .and_then(|value| whole_integer(value)),
+            ),
+            None => (None, None),
+        },
+    };
+    if let Some(declared_minimum) = declared_minimum {
+        minimum = minimum.max(declared_minimum);
+    }
+    if let Some(declared_maximum) = declared_maximum {
+        maximum = maximum.min(declared_maximum);
     }
     Ok(Some((minimum, maximum)))
 }
@@ -6231,12 +6306,13 @@ fn validate_property_constraint_aggregates_with(
                                     // schema as sent, which may spell a property with a type
                                     // shorthand; only its `enum` is read here, which the
                                     // expansion never changes
+                                    let counted_typed = typed
+                                        .map(|typed| typed.source_of(counted_name))
+                                        .transpose()?;
                                     if !enum_admits(
-                                        counted.schema(),
+                                        schema_unless_typed(counted, counted_typed),
                                         schema_defs,
-                                        typed
-                                            .map(|typed| typed.source_of(counted_name))
-                                            .transpose()?,
+                                        counted_typed,
                                         key,
                                         constant,
                                     )? {

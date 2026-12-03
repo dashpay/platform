@@ -65,9 +65,13 @@ use crate::consensus::basic::data_contract::InvalidIndexedPropertyConstraintErro
 #[cfg(feature = "validation")]
 use crate::consensus::ConsensusError;
 #[cfg(feature = "validation")]
+use crate::data_contract::document_type::held_definition::DeclaredRef;
+#[cfg(feature = "validation")]
 use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validation_schema::keep_native_validator;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 #[cfg(feature = "validation")]
 use platform_value::btreemap_extensions::BTreeValueMapHelper;
 
@@ -1726,12 +1730,32 @@ impl DocumentTypeV2 {
     /// (`validate_contested_summed_value_bounds`, from protocol version 14). A type registered
     /// earlier may be one, so the end of a contest asks this of the stored type too, before
     /// it writes the winner's document into the type's sums.
+    ///
+    /// `contract_definitions` are the `$defs` of the type's contract in the form it holds
+    /// them. A type held as its typed definition, as a contract stored from protocol version
+    /// 16 holds it, has the property's bounds read from the definition, with no schema written
+    /// back.
     pub fn summed_property_past_contested_limit<'a>(
         &'a self,
-        schema_defs: Option<&'a BTreeMap<String, Value>>,
+        contract_definitions: ContractSchemaDefinitions<'a>,
         platform_version: &PlatformVersion,
     ) -> Result<Option<(&'a str, i64)>, ProtocolError> {
-        self.summed_property_past_contested_limit_of(schema_defs, None, platform_version)
+        match DocumentTypeRef::V2(self).declared_in(contract_definitions) {
+            DeclaredRef::Schema { schema_defs, .. } => {
+                self.summed_property_past_contested_limit_of(schema_defs, None, platform_version)
+            }
+            DeclaredRef::Definition {
+                definition,
+                definitions,
+            } => self.summed_property_past_contested_limit_of(
+                None,
+                Some(TypedSource {
+                    definition,
+                    definitions,
+                }),
+                platform_version,
+            ),
+        }
     }
 
     /// [`Self::summed_property_past_contested_limit`], the property's schema read from the
@@ -2040,7 +2064,10 @@ fn summed_property_schema<'a>(
     let Some(property) = summed_property(document_type) else {
         return Ok(None);
     };
-    let property_schema = schema_at_path(&document_type.schema, schema_defs, property)
+    // The schema the type holds; one held as a definition is read from it instead
+    // (`summed_property_schema_of`), and comes here only handed `$defs` as schemas
+    let schema = DocumentTypeRef::V2(document_type).schema_lent();
+    let property_schema = schema_at_path(schema, schema_defs, property)
         .map_err(consensus_or_protocol_data_contract_error)?;
     Ok(Some((property, property_schema)))
 }

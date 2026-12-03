@@ -4,6 +4,8 @@ use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::prelude::DataContract;
+#[cfg(feature = "json-conversion")]
+use crate::serialization::PlatformSerializableWithPlatformVersion;
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -115,12 +117,16 @@ fn contract_from_dense_definitions(
     (contract, wire_size)
 }
 
-/// From protocol version 16 a contract within the size of a transition can take more than
-/// `max_serialized_size` in the schema form Drive measures it in. Validation refuses it with
-/// the size Drive measures, so it never reaches Drive, and charges the one serialization.
+/// From protocol version 16 a contract is stored as its typed definitions with its document
+/// types compiled, and the size Drive holds to `max_serialized_size` is that of the
+/// definitions: the contract in format version 3, the stored format's base. Validation
+/// measures the same bytes and refuses with their size, so a contract over the cap never
+/// reaches Drive, and charges the one serialization. A contract whose schemas would be over
+/// the cap, as keywords written out take about six times the bytes of a definition's, is
+/// admitted: no schema is stored.
 #[cfg(feature = "json-conversion")]
 #[test]
-fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
+fn should_hold_the_definitions_of_a_contract_to_the_size_drive_stores_at() {
     let platform_version = PlatformVersion::latest();
     let max_serialized_size = platform_version.dpp.contract_versions.max_serialized_size;
     let (contract, wire_size) = contract_from_dense_definitions(12, platform_version);
@@ -131,14 +137,50 @@ fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
     let (stored, carried_size) = contract
         .serialize_to_storage_bytes_with_carried_size(platform_version)
         .expect("expected to measure the contract");
+    // The size measured is that of the contract in format version 3
+    let format_version_3 =
+        DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the contract as definitions");
+    assert_eq!(
+        carried_size,
+        bincode::encode_to_vec(&format_version_3, PLATFORM_BINCODE_CONFIG)
+            .expect("expected to encode")
+            .len()
+    );
+    // Its schemas would be over the cap; its definitions are not, and it is admitted
+    let schema_form_size = contract
+        .serialize_to_bytes_with_platform_version(platform_version)
+        .expect("expected the contract in format version 1")
+        .len();
     assert!(
-        carried_size > max_serialized_size as usize,
+        schema_form_size > max_serialized_size as usize,
+        "{schema_form_size}"
+    );
+    assert!(
+        carried_size <= max_serialized_size as usize,
         "{carried_size}"
     );
+    let mut operations = vec![];
+    assert!(contract
+        .validate_compiled_size(&mut operations, platform_version)
+        .expect("expected to validate")
+        .is_valid());
+    assert_eq!(
+        operations,
+        vec![ProtocolValidationOperation::ContractCompiledSizeValidation(
+            stored.len() as u64
+        )]
+    );
 
+    // With a cap its definitions are over, refused with the size Drive measures
+    let mut capped = platform_version.clone();
+    capped.dpp.contract_versions.max_serialized_size = carried_size as u32 - 1;
     let mut operations = vec![];
     let result = contract
-        .validate_compiled_size(&mut operations, platform_version)
+        .validate_compiled_size(&mut operations, &capped)
         .expect("expected to validate");
     assert!(
         matches!(
@@ -146,7 +188,7 @@ fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
             [ConsensusError::BasicError(
                 BasicError::DataContractMaxSerializedSizeExceededError(error)
             )] if error.serialized_size() == carried_size as u64
-                && error.max_serialized_size() == max_serialized_size
+                && error.max_serialized_size() == carried_size as u32 - 1
         ),
         "{result:?}"
     );
@@ -156,13 +198,6 @@ fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
             stored.len() as u64
         )]
     );
-
-    // Under the cap, admitted
-    let (contract, _) = contract_from_dense_definitions(10, platform_version);
-    assert!(contract
-        .validate_compiled_size(&mut vec![], platform_version)
-        .expect("expected to validate")
-        .is_valid());
 }
 
 /// Protocol version 15 carries schemas, so the size of a transition bounds the schema form

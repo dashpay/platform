@@ -9,6 +9,7 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::written_back_decoy;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::DocumentType;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::ProtocolError;
@@ -53,7 +54,7 @@ fn compiled(
                 .map(|(name, document_type)| {
                     let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
                         document_type.as_ref(),
-                        schema_defs,
+                        ContractSchemaDefinitions::of_schema_defs(schema_defs),
                         PlatformVersion::latest(),
                     )
                     .expect("expected the document type to compile");

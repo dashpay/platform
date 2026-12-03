@@ -1,13 +1,21 @@
 //! The typed update check against generation 2 of `validate_update`, the oracle.
 //!
 //! A pair is a contract and an update of it, both written as typed definitions (contract
-//! format version 3). Each is built as a block builds it at the latest protocol version, the
-//! stored contract without validation and the update under full validation, and judged twice:
-//! by [`DataContract::validate_update`] on the two contracts, which hold the schemas their
-//! definitions write back to, and by [`DataContract::validate_update_from_definitions`] on the
-//! same two contracts and their definitions. The two must give the same verdict, the same
-//! errors where a rule that reads the parsed types refuses, and the same kind of error where
-//! the comparison of what the contracts are written as refuses.
+//! format version 3). The update is built as a block builds it at the latest protocol version,
+//! under full validation, and the stored contract is read back from state without validation.
+//! The pair is judged twice:
+//!
+//! * by [`DataContract::validate_update`] as the latest protocol version selects it
+//!   (generation 3), on the contract read back from the format a node stores it in (format
+//!   version 4, its typed definitions) and the update as built, both held as definitions;
+//! * by generation 2 on the same two contracts as a node held them before contracts were
+//!   stored as definitions: the stored one read back from format version 2, holding the
+//!   schemas its definitions write back to, and the update holding the schemas its own do.
+//!
+//! The two must give the same verdict, the same errors where a rule that reads the parsed
+//! types refuses, and the same kind of error where the comparison of what the contracts are
+//! written as refuses. The first must write no schema back, which is counted
+//! (`write_backs`).
 //!
 //! The pairs are every system contract and every contract of the mainnet and testnet corpus
 //! against itself, and single changes of those and of contracts written here, each tried both
@@ -26,7 +34,6 @@
 //! generation 2 says of it as the update and as the stored contract, or why it does not
 //! register.
 
-use super::DataContractDefinitions;
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
@@ -39,8 +46,11 @@ use crate::data_contract::document_type::definition::{
     DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
 };
 use crate::data_contract::document_type::typed_update_rule::harness::{self, Asked, Rule};
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::write_backs;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
+use crate::data_contract::serialized_version::test_storage::{
+    loaded_from_storage, schema_storage_bytes,
+};
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
@@ -49,7 +59,7 @@ use crate::system_data_contracts::{load_system_data_contract, SystemDataContract
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
-use platform_value::{Identifier, Value};
+use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -61,36 +71,51 @@ const IDENTIFIER: &str = "application/x.dash.dpp.identifier";
 
 // ---- a contract, written and built ----
 
-/// A contract as its definitions, and built from them.
+/// A contract as its definitions, and as a node holds it.
 struct Built {
     format: DataContractInSerializationFormatV3,
+    /// The contract held as definitions: the stored contract as it is read back from the
+    /// format the latest protocol version stores it in, or the update as a block builds it.
     contract: DataContract,
+    /// The same contract held as the schemas its definitions write back to, as a node held it
+    /// before contracts were stored as definitions: the stored contract as it is read back
+    /// from format version 2, or the update holding its schemas.
+    schema_holding: DataContract,
 }
 
-impl Built {
-    fn definitions(&self) -> DataContractDefinitions<'_> {
-        DataContractDefinitions {
-            document_definitions: &self.format.document_definitions,
-            definitions: self.format.definitions.as_ref(),
-        }
-    }
-}
-
-/// `format` built as Drive loads a stored contract (`full_validation` off), or as a block
-/// builds the contract an update carries (on).
+/// `format` as Drive holds a stored contract (`full_validation` off), or as a block builds the
+/// contract an update carries (on).
 fn try_built(
     format: &DataContractInSerializationFormatV3,
     full_validation: bool,
 ) -> Result<Built, ProtocolError> {
-    DataContract::try_from_platform_versioned(
+    let platform_version = PlatformVersion::latest();
+    let built = DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::V3(format.clone()),
         full_validation,
         &mut vec![],
-        PlatformVersion::latest(),
-    )
-    .map(|contract| Built {
+        platform_version,
+    )?;
+    if full_validation {
+        return Ok(Built {
+            format: format.clone(),
+            schema_holding: built.clone().into_schema_holding(),
+            contract: built,
+        });
+    }
+    // A stored contract is what state gives back: stored as the latest protocol version
+    // stores it, and as protocol version 16 stored it before, with its schemas
+    let stored = built.serialize_to_storage_bytes(platform_version)?;
+    let contract = loaded_from_storage(&stored, platform_version)?;
+    assert_eq!(contract, built, "a contract read back is the one stored");
+    let schema_holding = loaded_from_storage(
+        &schema_storage_bytes(&built, platform_version)?,
+        platform_version,
+    )?;
+    Ok(Built {
         format: format.clone(),
         contract,
+        schema_holding,
     })
 }
 
@@ -163,30 +188,6 @@ impl Kind {
     }
 }
 
-/// `built` with the schema of each document type and the `$defs` the contract holds replaced
-/// by values no schema is: whatever reads them is given something else than the definitions
-/// write back to.
-fn with_decoy_schemas(built: &Built) -> Built {
-    let mut contract = built.contract.clone();
-    let decoy = || Value::Text("a decoy, not a schema".to_string());
-    for document_type in contract.document_types_mut().values_mut() {
-        match document_type {
-            DocumentType::V0(v0) => v0.schema = decoy(),
-            DocumentType::V1(v1) => v1.schema = decoy(),
-            DocumentType::V2(v2) => v2.schema = decoy(),
-        }
-    }
-    let decoy_defs = Some(BTreeMap::from([("decoy".to_string(), decoy())]));
-    match &mut contract {
-        DataContract::V0(v0) => v0.schema_defs = decoy_defs,
-        DataContract::V1(v1) => v1.schema_defs = decoy_defs,
-    }
-    Built {
-        format: built.format.clone(),
-        contract,
-    }
-}
-
 /// A stored contract and an update of it.
 struct Pair {
     label: String,
@@ -204,19 +205,26 @@ struct Judged {
 }
 
 impl Pair {
+    /// Generation 2, on the two contracts holding their schemas.
     fn oracle(&self) -> (Verdict, Vec<Kind>) {
-        Verdict::of(self.old.contract.validate_update(
-            &self.new.contract,
+        Verdict::of(self.old.schema_holding.validate_update_v2(
+            &self.new.schema_holding,
             &BlockInfo::default(),
             PlatformVersion::latest(),
         ))
     }
 
+    /// The check the latest protocol version selects, on the two contracts held as
+    /// definitions, which it judges from them.
     fn typed(&self) -> (Verdict, Vec<Kind>) {
-        Verdict::of(self.old.contract.validate_update_from_definitions(
-            self.old.definitions(),
+        assert!(
+            self.old.contract.held_definitions().is_some()
+                && self.new.contract.held_definitions().is_some(),
+            "{}: both contracts are held as definitions",
+            self.label
+        );
+        Verdict::of(self.old.contract.validate_update(
             &self.new.contract,
-            self.new.definitions(),
             &BlockInfo::default(),
             PlatformVersion::latest(),
         ))
@@ -2090,8 +2098,9 @@ struct Judgement {
     /// them the typed check refused with the very same errors.
     compared: usize,
     compared_alike: usize,
-    /// The pairs judged again with the schemas the contracts hold replaced by decoys.
-    decoyed: usize,
+    /// The pairs the wired check judged with no schema written back: every one, or a
+    /// difference says which did not.
+    unwritten: usize,
     /// The pairs of two versions of one contract.
     versions: usize,
     contracts: usize,
@@ -2107,7 +2116,9 @@ fn judge(pairs: Vec<Pair>, judgement: &mut Judgement) {
     for pair in pairs {
         let (oracle, oracle_kinds) = pair.oracle();
         harness::take_asked();
+        let written_back = write_backs();
         let (typed, typed_kinds) = pair.typed();
+        let written_back = write_backs() - written_back;
         let asked = harness::take_asked();
         let refused_by = asked
             .iter()
@@ -2128,24 +2139,18 @@ fn judge(pairs: Vec<Pair>, judgement: &mut Judgement) {
             judgement.compared += 1;
             judgement.compared_alike += usize::from(oracle == typed);
         }
-        // The typed check reads no schema: with the schemas the two contracts hold replaced
-        // by decoys, it judges the pair as it did. Every pair of a written contract is judged
-        // so, and one corpus pair in ten.
-        if pair.label.starts_with("written") || judgement.judged.len().is_multiple_of(10) {
-            judgement.decoyed += 1;
-            let decoyed = Pair {
-                label: String::new(),
-                old: Arc::new(with_decoy_schemas(&pair.old)),
-                new: Arc::new(with_decoy_schemas(&pair.new)),
-            };
-            let (with_decoys, _) = decoyed.typed();
-            harness::take_asked();
-            if with_decoys != typed {
-                judgement.differences.push(format!(
-                    "{}\n    typed: {typed:?}\n    with decoy schemas: {with_decoys:?}",
-                    pair.label
-                ));
-            }
+        // The wired check reads no schema: judging the pair wrote none back, and neither
+        // contract holds one written back
+        if written_back == 0
+            && !pair.old.contract.has_written_back_schema()
+            && !pair.new.contract.has_written_back_schema()
+        {
+            judgement.unwritten += 1;
+        } else {
+            judgement.differences.push(format!(
+                "{}\n    the wired check wrote {written_back} schemas back",
+                pair.label
+            ));
         }
         judgement.judged.push(Judged {
             pair,
@@ -2163,7 +2168,7 @@ fn judgement() -> Judgement {
         differences: Vec::new(),
         compared: 0,
         compared_alike: 0,
-        decoyed: 0,
+        unwritten: 0,
         versions: 0,
         contracts: 0,
         unchanged: 0,
@@ -2403,9 +2408,9 @@ fn outcome() -> &'static Outcome {
             tally(&judgement.judged)
         ));
         report.push(format!(
-            "{} pairs of two versions of one contract; {} pairs judged again with decoy schemas; \
+            "{} pairs of two versions of one contract; {} pairs judged with no schema written back; \
              of {} pairs a comparison refused, {} with the same errors",
-            judgement.versions, judgement.decoyed, judgement.compared, judgement.compared_alike
+            judgement.versions, judgement.unwritten, judgement.compared, judgement.compared_alike
         ));
 
         // Each rule left out alone must change the verdict of a pair it refused
@@ -2791,4 +2796,97 @@ fn should_read_a_map_of_names_whatever_its_order() {
         &ruled(json!({ "cheap": { "lessThanOrEqual": ["price", 101] }, "worded": worded }))
     ));
     assert!(!accepted(&old, &ruled(json!({ "cheap": cheap }))));
+}
+
+/// The comparison of what the contracts are written as leaves out the `required` list of an
+/// object written inline, which the rules on the parsed types judge, but not the list written
+/// beside a `$ref`, of an object that takes its members from a definition. So an empty list
+/// added or removed beside a `$ref` is a change the comparison refuses, where the same change
+/// to an object written inline is admitted. Any other change of a list beside a `$ref` is
+/// refused before the comparison, by the rule that such a list can not change, and a list
+/// written in another order is admitted by both.
+#[test]
+fn should_compare_the_required_list_written_beside_a_ref() {
+    let thing = json!({
+        "thing": {
+            "type": "object",
+            "properties": {
+                "a": { "type": "string", "maxLength": 4, "position": 0 },
+                "b": { "type": "string", "maxLength": 4, "position": 1 }
+            },
+            "additionalProperties": false
+        }
+    });
+    let referring = |required: Option<JsonValue>| {
+        let mut property = json!({ "type": "object", "$ref": "#/$defs/thing" });
+        if let Some(required) = required {
+            property["required"] = required;
+        }
+        json!({ "note": of_property(property) })
+    };
+    let inline = |required: Option<JsonValue>| {
+        let mut property = thing["thing"].clone();
+        if let Some(required) = required {
+            property["required"] = required;
+        }
+        json!({ "note": of_property(property) })
+    };
+    let judged = |old: JsonValue, new: JsonValue| {
+        let (oracle, typed) = verdicts_on(old, Some(thing.clone()), new, Some(thing.clone()))
+            .expect("expected the stored contract to build and the update to register");
+        assert_eq!(oracle, typed);
+        typed
+    };
+    let refused_by_the_comparison = |verdict: &Verdict, operation: &str| {
+        matches!(
+            verdict,
+            Verdict::Refused(errors) if matches!(
+                errors.as_slice(),
+                [error] if error.contains("IncompatibleDocumentTypeSchemaError")
+                    && error.contains(&format!("operation: \"{operation}\""))
+                    && error.contains("/properties/value/required")
+            )
+        )
+    };
+
+    // Beside a `$ref` the list is compared: an empty one added or removed is refused
+    let added = judged(referring(None), referring(Some(json!([]))));
+    assert!(refused_by_the_comparison(&added, "add"), "{added:?}");
+    let removed = judged(referring(Some(json!([]))), referring(None));
+    assert!(refused_by_the_comparison(&removed, "remove"), "{removed:?}");
+    // The list of an object written inline is left out of the comparison
+    assert_eq!(
+        judged(inline(None), inline(Some(json!([])))),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        judged(inline(Some(json!([]))), inline(None)),
+        Verdict::Accepted
+    );
+    // Written in another order, a list is the same list beside a `$ref` as inline
+    for of in [
+        &referring as &dyn Fn(Option<JsonValue>) -> JsonValue,
+        &inline,
+    ] {
+        assert_eq!(
+            judged(of(Some(json!(["a", "b"]))), of(Some(json!(["b", "a"])))),
+            Verdict::Accepted
+        );
+    }
+    // Any other change of a list beside a `$ref` is refused by the rule that it can not
+    // change, before the comparison
+    let grown = judged(
+        referring(Some(json!(["a"]))),
+        referring(Some(json!(["a", "b"]))),
+    );
+    assert!(
+        matches!(
+            &grown,
+            Verdict::Refused(errors) if matches!(
+                errors.as_slice(),
+                [error] if error.contains("DataContractInvalidRequiredFieldsUpdateError")
+            )
+        ),
+        "{grown:?}"
+    );
 }

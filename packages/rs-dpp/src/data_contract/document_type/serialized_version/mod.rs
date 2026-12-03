@@ -1,6 +1,7 @@
-//! The stored form of a document type: what parsing its schema decided, so that a contract
-//! stored in format version 2 is read back without parsing its schemas again, and keeps the
-//! meaning it was registered with whatever parser a later protocol version brings.
+//! The stored form of a document type: what parsing its schema or its typed definition
+//! decided, so that a contract stored in format version 2 or 4 is read back without parsing
+//! its schemas or definitions again, and keeps the meaning it was registered with whatever
+//! parser a later protocol version brings.
 //!
 //! The form carries its own version tag: the variant decides how it is read back, whatever
 //! version reads it. Which generation is written is the protocol version's choice
@@ -8,8 +9,9 @@
 
 pub mod v0;
 
-use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
-use crate::data_contract::DefinitionName;
+use crate::data_contract::document_type::{
+    ContractSchemaDefinitions, DocumentType, DocumentTypeDeclaration, DocumentTypeRef,
+};
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonSafeFields;
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
@@ -18,11 +20,10 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{PlatformDeserializeUntrusted, PlatformSerialize};
 use platform_value::string_encoding::{decode, encode, Encoding};
-use platform_value::{Identifier, Value};
+use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeMap;
 use std::fmt;
 pub use v0::DocumentTypeInSerializationFormatV0;
 
@@ -48,14 +49,14 @@ pub enum DocumentTypeInSerializationFormat {
 }
 
 impl DocumentTypeInSerializationFormat {
-    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled in the
-    /// generation of the stored form `platform_version` selects
+    /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled in
+    /// the generation of the stored form `platform_version` selects
     /// (`contract_storage_document_type_version`), with what its documents are checked against:
     /// the typed validation schema it was read back with, or the one the builder
-    /// `platform_version` selects builds.
+    /// `platform_version` selects builds, from the type's definition where it holds one.
     pub fn try_from_document_type(
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         match platform_version
@@ -65,7 +66,7 @@ impl DocumentTypeInSerializationFormat {
         {
             0 => Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
                 document_type,
-                schema_defs,
+                contract_definitions,
                 platform_version,
             )?
             .into()),
@@ -78,32 +79,34 @@ impl DocumentTypeInSerializationFormat {
     }
 
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are
-    /// `schema_defs`, compiles to at `platform_version` in this form's own generation, what its
-    /// documents are checked against included.
+    /// `contract_definitions`, compiles to at `platform_version` in this form's own generation,
+    /// what its documents are checked against included.
     pub(crate) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
         match self {
             DocumentTypeInSerializationFormat::V0(v0) => {
-                v0.is_compiled_from(document_type, schema_defs, platform_version)
+                v0.is_compiled_from(document_type, contract_definitions, platform_version)
             }
         }
     }
 
     /// The document type `name` of the contract `data_contract_id`, read back from this stored
-    /// form, with `schema`, the schema it was compiled from.
+    /// form, with `declaration`, what it was compiled from: the schema a contract stored in
+    /// format version 2 holds beside it, or the typed definition one stored in format version 4
+    /// does. The document type holds the one it is given, and not the other.
     pub fn into_document_type(
         self,
         name: &str,
         data_contract_id: Identifier,
-        schema: Value,
+        declaration: DocumentTypeDeclaration,
     ) -> Result<DocumentType, ProtocolError> {
         match self {
             DocumentTypeInSerializationFormat::V0(v0) => {
-                v0.into_document_type(name, data_contract_id, schema)
+                v0.into_document_type(name, data_contract_id, declaration)
             }
         }
     }

@@ -28,6 +28,7 @@ use crate::data_contract::document_type::schema::{
     MemberPositionOrder,
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
@@ -2266,7 +2267,7 @@ fn compiled(case: &Case) -> Option<DocumentTypeInSerializationFormat> {
     let schema_defs = case.schema_defs()?;
     DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        schema_defs.as_ref(),
+        ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
         PlatformVersion::latest(),
     )
     .ok()
@@ -2808,7 +2809,7 @@ fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<S
     let compiled = |document_type: &DocumentType| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            schema_defs.as_ref(),
+            ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
             platform_version,
         )
         .unwrap_or_else(|error| {
@@ -7579,7 +7580,7 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
                 let compile = |ty: &DocumentType| {
                     DocumentTypeInSerializationFormat::try_from_document_type(
                         ty.as_ref(),
-                        defs.as_ref(),
+                        ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
                         latest,
                     )
                     .unwrap()
@@ -8441,7 +8442,7 @@ fn built_from_definition(
     let compiled = match built {
         Ok(document_type) => Ok(DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            schema_defs.as_ref(),
+            ContractSchemaDefinitions::of_schema_defs(schema_defs.as_ref()),
             platform_version,
         )
         .unwrap_or_else(|error| panic!("{} does not compile: {error}", case.origin))),

@@ -21,6 +21,8 @@ pub struct DPPContractVersions {
     /// that state transitions carry or clients are sent. Each protocol version so far selects the
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
+    /// Format 4 (protocol version 16) holds the typed definitions of the document types and of
+    /// the `$defs` with the compiled document types, and no JSON schema.
     pub contract_storage_serialization_version: FeatureVersion,
     /// The format a contract create or update transition built at this protocol version
     /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
@@ -30,7 +32,7 @@ pub struct DPPContractVersions {
     /// version range.
     pub contract_transition_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
-    /// that a contract stored in format 2 holds each of its document types in. The stored form
+    /// that a contract stored in format 2 or 4 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
     /// generation is paired with the builders whose output it stores, so one that rebuilds an
     /// index structure on load (generation 0 rebuilds it with `index_levels_from_indices` 0)
@@ -48,6 +50,9 @@ pub struct DPPContractVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DataContractMethodVersions {
     pub validate_document: FeatureVersion,
+    /// `DataContract::validate_update`. 3 (protocol version 16) judges an update of a contract
+    /// held as typed definitions from the definitions of the two contracts, and any other as
+    /// generation 2 does.
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
@@ -76,7 +81,8 @@ pub struct DataContractMethodVersions {
     /// with a `required` list no document could meet, or a type whose parsed requiredness
     /// differs from what its lists name. Contract registration and update run it on the
     /// contract they would store. `None` on versions that predate the rule: the method refuses
-    /// nothing there.
+    /// nothing there. 1 (protocol version 16) reads the lists of a contract held as typed
+    /// definitions from them, and those of a contract held as schemas as generation 0 does.
     pub validate_gained_requirements: OptionalFeatureVersion,
     /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
     /// update and a token configuration update hold the contract they would store to. 0 refuses
@@ -84,7 +90,9 @@ pub struct DataContractMethodVersions {
     /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
     /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
     /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
-    /// far fewer bytes than the schemas they write back to.
+    /// far fewer bytes than the schemas they write back to. Where contracts are stored as
+    /// definitions (`contract_storage_serialization_version` 4) that form is the contract in
+    /// format version 3, the stored format's base.
     pub validate_compiled_size: FeatureVersion,
 }
 

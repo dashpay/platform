@@ -4,6 +4,7 @@ use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::OrderedMap;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::DocumentType;
 use crate::serialization::PlatformSerializable;
 use crate::validation::operations::ProtocolValidationOperation;
@@ -68,7 +69,7 @@ fn from_definition(
 fn compiled(document_type: &DocumentType) -> DocumentTypeInSerializationFormat {
     DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        None,
+        ContractSchemaDefinitions::None,
         PlatformVersion::latest(),
     )
     .expect("expected the document type to compile")

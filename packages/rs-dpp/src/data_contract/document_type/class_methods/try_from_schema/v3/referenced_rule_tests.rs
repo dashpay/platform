@@ -18,6 +18,7 @@ use crate::data_contract::document_type::property_constraints::{
     REFERENCED_DOCUMENT_KEY,
 };
 use crate::data_contract::document_type::property_constraints::{PropertyRead, SystemProperty};
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentType, DocumentTypeRef,
     WhereCondition, WhereLiteral, WhereLiteralKind, WhereNotEqualBound, WhereOrdering,
@@ -1256,8 +1257,14 @@ fn should_refuse_a_where_literal_the_referenced_property_never_holds() {
     let poll = types.get("poll").expect("the poll type").as_ref();
     let text = |text: &str| WhereLiteral::Text(text.to_string());
     let error = |property: &str, kind: WhereLiteralKind, condition: WhereCondition| {
-        where_condition_literal_error(poll, None, property, kind, &condition)
-            .expect("the schema reads")
+        where_condition_literal_error(
+            poll,
+            ContractSchemaDefinitions::None,
+            property,
+            kind,
+            &condition,
+        )
+        .expect("the schema reads")
     };
     for (property, kind, condition, reason) in [
         (

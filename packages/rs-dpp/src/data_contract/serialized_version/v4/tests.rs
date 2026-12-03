@@ -1,0 +1,1012 @@
+//! The stored format of typed definitions (format version 4) against the oracle: what
+//! protocol version 16 did before it, when a contract registered from definitions was stored
+//! in format version 2, holding the schemas its definitions write back to.
+//!
+//! Every system contract, every contract of the mainnet and testnet corpus and the contracts
+//! written here is built from its definitions and stored both ways. The contract read back
+//! from format version 4 must be the one built; its compiled document types, the bytes a query
+//! answers with, its verdict on every document, and what the three readers of a stored
+//! contract's declaration say of it must be those of the contract read back from format
+//! version 2. Nothing done with the contract read back from format version 4 on a node's
+//! consensus path may write a schema back, which is counted (`write_backs`).
+//!
+//! The update check is held to the same oracle beside the typed rules
+//! (`validate_update/definitions/tests.rs`), over the same contracts and every generated
+//! change of them.
+
+use super::DataContractInSerializationFormatV4;
+use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::accessors::{
+    DocumentTypeV0Getters, DocumentTypeV2Getters,
+};
+use crate::data_contract::document_type::class_methods::{
+    referenced_reads_error, where_condition_literal_error,
+};
+use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::random_document::CreateRandomDocument;
+use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::{
+    write_backs, DocumentReferenceKind, DocumentType, WhereCondition, WhereLiteral,
+    WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
+};
+use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
+use crate::data_contract::schema::DataContractSchemaMethodsV0;
+use crate::data_contract::serialized_version::test_storage::{
+    loaded_from_storage, schema_storage_bytes,
+};
+use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
+use crate::data_contract::serialized_version::{
+    DataContractInSerializationFormat, TransitionContractFormat,
+};
+use crate::data_contract::DataContract;
+use crate::document::DocumentV0Getters;
+use crate::serialization::{
+    PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
+    PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+    PlatformSerializableWithPlatformVersion,
+};
+use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::version::PlatformVersion;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
+use platform_value::string_encoding::{decode, Encoding};
+use platform_value::{Identifier, Value};
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+use serde_json::{json, Value as JsonValue};
+use std::collections::BTreeMap;
+
+/// The contracts of the mainnet and testnet corpus: with the 12 system contracts, 761.
+const CORPUS_CONTRACTS: usize = 749;
+
+// ---- the contracts ----
+
+/// Every contract of the mainnet and testnet corpus, as Drive loads it.
+fn corpus_contracts() -> Vec<(String, DataContract)> {
+    let platform_version = PlatformVersion::latest();
+    include_str!("../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
+        .lines()
+        .map(|line| ("mainnet", line))
+        .chain(
+            include_str!("../../../../tests/fixtures/contract_corpus/testnet.jsonl")
+                .lines()
+                .map(|line| ("testnet", line)),
+        )
+        .map(|(network, line)| {
+            let line: JsonValue = serde_json::from_str(line).expect("expected a JSON corpus line");
+            let id = line["id"].as_str().expect("expected a contract id");
+            let bytes = decode(
+                line["data"].as_str().expect("expected contract bytes"),
+                Encoding::Base64,
+            )
+            .expect("expected base64 contract bytes");
+            let contract =
+                DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
+                    .expect("expected a corpus contract to load");
+            (format!("{network} {id}"), contract)
+        })
+        .collect()
+}
+
+/// Every system contract the latest protocol version has, built from its JSON.
+fn system_contracts() -> Vec<(String, DataContract)> {
+    SystemDataContract::ALL
+        .into_iter()
+        // A reserved slot, with no contract at any version
+        .filter(|system_contract| *system_contract != SystemDataContract::FeatureFlags)
+        .map(|system_contract| {
+            let contract = load_system_data_contract(system_contract, PlatformVersion::latest())
+                .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"));
+            (format!("system {system_contract:?}"), contract)
+        })
+        .collect()
+}
+
+fn identifier(position: u64, refers_to: Option<JsonValue>) -> JsonValue {
+    let mut property = json!({
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "position": position,
+    });
+    if let Some(refers_to) = refers_to {
+        property["refersTo"] = refers_to;
+    }
+    property
+}
+
+/// A contract of `schemas` and `schema_defs`, read as a node reads a stored contract, without
+/// validation: what it declares need not register.
+fn written_contract(
+    seed: u8,
+    schemas: Vec<(&str, JsonValue)>,
+    schema_defs: Option<JsonValue>,
+) -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let format = DataContractInSerializationFormatV1 {
+        id: Identifier::new([seed; 32]),
+        config: DataContractConfig::default_for_version(platform_version)
+            .expect("expected a default config"),
+        version: 1,
+        owner_id: Identifier::new([seed.wrapping_add(1); 32]),
+        schema_defs: schema_defs.map(|defs| {
+            Value::from(defs)
+                .into_btree_string_map()
+                .expect("expected a map of definitions")
+        }),
+        document_schemas: schemas
+            .into_iter()
+            .map(|(name, schema)| (name.to_string(), Value::from(schema)))
+            .collect(),
+        created_at: None,
+        updated_at: None,
+        created_at_block_height: None,
+        updated_at_block_height: None,
+        created_at_epoch: None,
+        updated_at_epoch: None,
+        groups: Default::default(),
+        tokens: Default::default(),
+        keywords: Default::default(),
+        description: None,
+    };
+    DataContract::try_from_platform_versioned(format.into(), false, &mut vec![], platform_version)
+        .expect("expected the written contract to load")
+}
+
+/// Contracts written for what the three readers of a stored contract read: a poll with an
+/// `enum` it declares and one it takes from the contract's `$defs`, integers with and without
+/// bounds, a byte array, and votes whose rules read the poll through a reference; and types
+/// that sum a property whose bounds are within the contested limit, past it, left out, and
+/// taken from the `$defs`.
+fn written_contracts() -> Vec<(String, DataContract)> {
+    let poll = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "properties": {
+            "question": { "type": "string", "minLength": 1, "maxLength": 512, "position": 0 },
+            "option0": { "type": "string", "minLength": 1, "maxLength": 100, "position": 1 },
+            "option1": { "type": "string", "minLength": 1, "maxLength": 100, "position": 2 },
+            "multiChoice": { "type": "boolean", "position": 3 },
+            "endsAt": { "type": "integer", "minimum": 10, "maximum": 9007199254740991u64, "position": 4 },
+            "status": { "type": "string", "enum": ["open", "closed"], "maxLength": 10, "position": 5 },
+            "kind": { "$ref": "#/$defs/kind", "position": 6 },
+            "round": { "$ref": "#/$defs/round", "position": 7 },
+            "weight": { "type": "integer", "position": 8 },
+            "curatorId": identifier(9, None),
+            "payload": { "type": "array", "byteArray": true, "minItems": 2, "maxItems": 4, "position": 10 },
+            "details": {
+                "type": "object",
+                "properties": {
+                    "level": { "type": "integer", "minimum": -5, "maximum": 5, "position": 0 },
+                    "tag": { "type": "string", "enum": ["a", "b"], "maxLength": 3, "position": 1 }
+                },
+                "additionalProperties": false,
+                "position": 11
+            }
+        },
+        "required": ["question", "option0", "$createdAt"],
+        "additionalProperties": false,
+    });
+    let vote = json!({
+        "type": "object",
+        "documentsMutable": true,
+        "canBeDeleted": true,
+        "properties": {
+            "pollId": identifier(0, Some(json!({ "type": "deletableDocument", "documentType": "poll" }))),
+            "pollOwnerId": identifier(1, None),
+            "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 2 },
+            "label": { "type": "string", "maxLength": 20, "position": 3 },
+        },
+        "required": ["pollId", "pollOwnerId", "choice", "$createdAt", "$updatedAt"],
+        "propertyConstraints": {
+            "castBeforeTheEnd": {
+                "lessThan": [
+                    "$createdAt",
+                    { "ifAbsent": [{ "referenced": ["pollId", "endsAt"] }, 9007199254740991u64] }
+                ]
+            },
+            "singleChoicePoll": { "equal": [{ "referenced": ["pollId", "multiChoice"] }, 0] },
+            "pollIsOpen": {
+                "notEqual": [{ "referenced": ["pollId", "status"] }, { "const": "closed" }]
+            },
+            "pollIsNoStatus": {
+                "notEqual": [{ "referenced": ["pollId", "status"] }, { "const": "clsed" }]
+            },
+            "pollIsOfAKind": {
+                "notEqual": [{ "referenced": ["pollId", "kind"] }, { "const": "public" }]
+            },
+            "pollIsOfNoKind": {
+                "notEqual": [{ "referenced": ["pollId", "kind"] }, { "const": "pblic" }]
+            },
+            "ownPoll": {
+                "equal": [{ "referenced": ["pollId", "$ownerId"] }, "pollOwnerId"]
+            },
+            "labelIsTheStatus": {
+                "equal": ["label", { "referenced": ["pollId", "status"] }]
+            },
+            "labelIsTheKind": {
+                "equal": ["label", { "referenced": ["pollId", "kind"] }]
+            }
+        },
+        "additionalProperties": false,
+    });
+    let definitions = json!({
+        "kind": { "type": "string", "enum": ["public", "private"], "maxLength": 10 },
+        "round": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "amount": { "type": "integer", "minimum": -100, "maximum": 100 },
+        "wideAmount": { "type": "integer", "minimum": -1, "maximum": 9007199254740991u64 },
+    });
+    let summing = |amount: JsonValue| {
+        json!({
+            "type": "object",
+            "documentsSummable": "amount",
+            "documentsMutable": false,
+            "canBeDeleted": false,
+            "properties": {
+                "amount": amount,
+                "label": { "type": "string", "maxLength": 20, "position": 1 },
+            },
+            "required": ["amount"],
+            "additionalProperties": false,
+        })
+    };
+    vec![
+        (
+            "written pollr".to_string(),
+            written_contract(
+                40,
+                vec![("poll", poll), ("vote", vote)],
+                Some(definitions.clone()),
+            ),
+        ),
+        (
+            "written sums".to_string(),
+            written_contract(
+                41,
+                vec![
+                    (
+                        "within",
+                        summing(
+                            json!({ "type": "integer", "minimum": -1000, "maximum": 1000, "position": 0 }),
+                        ),
+                    ),
+                    (
+                        "past",
+                        summing(
+                            json!({ "type": "integer", "minimum": -1, "maximum": 9007199254740991u64, "position": 0 }),
+                        ),
+                    ),
+                    (
+                        "halfBounded",
+                        summing(json!({ "type": "integer", "minimum": -5, "position": 0 })),
+                    ),
+                    (
+                        "unbounded",
+                        summing(json!({ "type": "integer", "position": 0 })),
+                    ),
+                    (
+                        "referredWithin",
+                        summing(json!({ "$ref": "#/$defs/amount", "position": 0 })),
+                    ),
+                    (
+                        "referredPast",
+                        summing(json!({ "$ref": "#/$defs/wideAmount", "position": 0 })),
+                    ),
+                ],
+                Some(definitions),
+            ),
+        ),
+    ]
+}
+
+fn every_contract() -> Vec<(String, DataContract)> {
+    let corpus = corpus_contracts();
+    assert_eq!(corpus.len(), CORPUS_CONTRACTS);
+    system_contracts()
+        .into_iter()
+        .chain(corpus)
+        .chain(written_contracts())
+        .collect()
+}
+
+// ---- a contract stored both ways ----
+
+/// A contract built from its definitions, and read back from both stored formats.
+struct Stored {
+    label: String,
+    /// Built from format version 3 as a node loads a contract, without validation.
+    built: DataContract,
+    /// The bytes the latest protocol version stores it as, format version 4.
+    bytes: Vec<u8>,
+    /// Read back from those bytes: held as definitions.
+    from_definitions: DataContract,
+    /// The bytes protocol version 16 stored it as before: format version 2.
+    schema_bytes: Vec<u8>,
+    /// Read back from those: holding the schemas the definitions write back to.
+    from_schemas: DataContract,
+}
+
+/// `contract` built from its definitions and stored both ways. The first return is the count
+/// of schemas written back while the contract was built, stored as definitions and read back.
+fn stored(label: &str, contract: &DataContract) -> (u64, Stored) {
+    let platform_version = PlatformVersion::latest();
+    let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+        contract,
+        platform_version,
+    )
+    .unwrap_or_else(|error| panic!("{label} does not read as definitions: {error}"));
+    let before = write_backs();
+    let built =
+        DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+            .unwrap_or_else(|error| panic!("{label} does not build: {error}"));
+    let bytes = built
+        .serialize_to_storage_bytes(platform_version)
+        .unwrap_or_else(|error| panic!("{label} is not stored: {error}"));
+    let from_definitions = loaded_from_storage(&bytes, platform_version)
+        .unwrap_or_else(|error| panic!("{label} is not read back: {error}"));
+    let written_back = write_backs() - before;
+    let schema_bytes = schema_storage_bytes(&built, platform_version)
+        .unwrap_or_else(|error| panic!("{label} is not stored with its schemas: {error}"));
+    let from_schemas = loaded_from_storage(&schema_bytes, platform_version)
+        .unwrap_or_else(|error| panic!("{label} is not read back from its schemas: {error}"));
+    (
+        written_back,
+        Stored {
+            label: label.to_string(),
+            built,
+            bytes,
+            from_definitions,
+            schema_bytes,
+            from_schemas,
+        },
+    )
+}
+
+/// Each document type of `contract` as it compiles, by name.
+fn compiled(contract: &DataContract) -> BTreeMap<String, DocumentTypeInSerializationFormat> {
+    contract
+        .document_types()
+        .iter()
+        .map(|(name, document_type)| {
+            let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
+                document_type.as_ref(),
+                contract.contract_definitions(),
+                PlatformVersion::latest(),
+            )
+            .unwrap_or_else(|error| panic!("{name} does not compile: {error}"));
+            (name.clone(), compiled)
+        })
+        .collect()
+}
+
+/// A contract registered from definitions is stored as them, reads back as the contract
+/// built, compiles to the document types the schema path compiled, and is stored again as
+/// the same bytes, with no schema written back; and a query answers with the bytes it
+/// answered with before.
+#[test]
+fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built() {
+    let platform_version = PlatformVersion::latest();
+    let mut contracts = 0;
+    let mut document_types = 0;
+    let mut fully_validated = 0;
+    for (label, contract) in every_contract() {
+        let (written_back, stored) = stored(&label, &contract);
+        assert_eq!(
+            written_back, 0,
+            "{label} wrote a schema back when built or stored"
+        );
+        contracts += 1;
+
+        // Stored as definitions, with every document type compiled, and no schema
+        let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+            &stored.bytes,
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .unwrap_or_else(|error| panic!("{label} does not decode: {error}"));
+        let DataContractInSerializationFormat::V4(DataContractInSerializationFormatV4 {
+            base,
+            document_types: compiled_types,
+        }) = &format
+        else {
+            panic!("{label} is not stored in format version 4");
+        };
+        assert!(format.document_schemas().is_empty() && format.schema_defs().is_none());
+        assert!(compiled_types.keys().eq(base.document_definitions.keys()));
+
+        // Read back, the contract built, holding definitions and no schema
+        assert_eq!(stored.from_definitions, stored.built, "{label}");
+        assert!(
+            stored.from_definitions.held_definitions().is_some(),
+            "{label}"
+        );
+        assert!(
+            stored.from_schemas.held_definitions().is_none()
+                || contract.document_types().is_empty() && contract.schema_defs().is_none(),
+            "{label}"
+        );
+
+        // Its compiled document types are those of the schema path
+        let before = write_backs();
+        let from_definitions = compiled(&stored.from_definitions);
+        // Stored again, the same bytes
+        assert_eq!(
+            stored
+                .from_definitions
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected the contract to store again"),
+            stored.bytes,
+            "{label} is stored again as other bytes"
+        );
+        assert_eq!(
+            write_backs(),
+            before,
+            "{label} wrote a schema back to compile or store"
+        );
+        assert!(
+            !stored.from_definitions.has_written_back_schema(),
+            "{label}"
+        );
+        assert_eq!(from_definitions, compiled(&stored.from_schemas), "{label}");
+        document_types += from_definitions.len();
+
+        // A contract read back from its schemas is stored as the same definitions
+        assert_eq!(
+            stored
+                .from_schemas
+                .serialize_to_storage_bytes(platform_version)
+                .unwrap_or_else(|error| panic!("{label} read from schemas is not stored: {error}")),
+            stored.bytes,
+            "{label} read back from its schemas is stored as other bytes"
+        );
+
+        // Bytes nothing vouches for are built from the definitions, to the same contract
+        assert_eq!(
+            DataContract::versioned_deserialize_untrusted(&stored.bytes, false, platform_version)
+                .unwrap_or_else(|error| panic!("{label} is not read untrusted: {error}")),
+            stored.built,
+            "{label}"
+        );
+        // Fully validated, a contract today's rules admit is the same contract; the rules of
+        // registration refuse some contracts stored before them
+        if let Ok(validated) =
+            DataContract::versioned_deserialize_trusted(&stored.bytes, true, platform_version)
+        {
+            assert_eq!(validated, stored.built, "{label}");
+            fully_validated += 1;
+        }
+
+        // A query without proof answers with the bytes it answered with before
+        let answered = stored
+            .from_definitions
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("expected the contract in the format clients are sent");
+        assert_eq!(
+            answered,
+            stored
+                .from_schemas
+                .serialize_to_bytes_with_platform_version(platform_version)
+                .expect("expected the contract in the format clients are sent"),
+            "{label}"
+        );
+        assert_eq!(
+            DataContract::carried_bytes_from_storage_bytes(&stored.bytes, platform_version)
+                .expect("expected the stored contract in the format clients are sent"),
+            DataContract::carried_bytes_from_storage_bytes(&stored.schema_bytes, platform_version)
+                .expect("expected the stored contract in the format clients are sent"),
+            "{label}"
+        );
+        // The schemas it wrote for the answer are kept, and it is the contract it was
+        assert!(
+            stored.from_definitions.has_written_back_schema()
+                || stored.from_definitions.document_types().is_empty()
+                    && stored.from_definitions.definitions().is_none(),
+            "{label}"
+        );
+        assert_eq!(stored.from_definitions, stored.built, "{label}");
+        assert_eq!(
+            stored
+                .from_definitions
+                .document_schemas()
+                .into_iter()
+                .map(|(name, schema)| (name, schema.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            stored
+                .from_schemas
+                .document_schemas()
+                .into_iter()
+                .map(|(name, schema)| (name, schema.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            "{label}"
+        );
+        assert_eq!(
+            stored.from_definitions.schema_defs(),
+            stored.from_schemas.schema_defs(),
+            "{label}"
+        );
+    }
+    println!(
+        "{contracts} contracts, {document_types} document types, {fully_validated} read back \
+         under full validation"
+    );
+    assert_eq!(
+        contracts,
+        SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS + written_contracts().len()
+    );
+    assert!(fully_validated > contracts / 2, "{fully_validated}");
+}
+
+// ---- documents ----
+
+/// Documents of `document_type` to check: some it generates, and each with a property left
+/// out, a property it does not declare, and each property replaced by values of other kinds.
+fn documents(document_type: &DocumentType, rng: &mut StdRng) -> Vec<Value> {
+    let platform_version = PlatformVersion::latest();
+    let mut documents = vec![Value::Map(vec![])];
+    for _ in 0..2 {
+        let Ok(document) = document_type
+            .as_ref()
+            .random_document_with_rng(rng, platform_version)
+        else {
+            continue;
+        };
+        let properties = document.properties().clone();
+        documents.push(Value::from(properties.clone()));
+        let mut undeclared = properties.clone();
+        undeclared.insert("notDeclared".to_string(), Value::U64(1));
+        documents.push(Value::from(undeclared));
+        for name in properties.keys().take(8) {
+            let mut without = properties.clone();
+            without.remove(name);
+            documents.push(Value::from(without));
+            for other in [
+                Value::Null,
+                Value::Bool(true),
+                Value::I64(-1),
+                Value::U64(u64::MAX),
+                Value::Float(0.5),
+                Value::Text(String::new()),
+                Value::Text("x".repeat(600)),
+                Value::Bytes(vec![1; 33]),
+                Value::Array(vec![Value::U64(1), Value::U64(1)]),
+                Value::Map(vec![(Value::Text("a".to_string()), Value::U64(1))]),
+            ] {
+                let mut replaced = properties.clone();
+                replaced.insert(name.clone(), other);
+                documents.push(Value::from(replaced));
+            }
+        }
+    }
+    documents
+}
+
+/// What document validation says of each of `documents` as a `name` of `contract`.
+fn verdicts(contract: &DataContract, name: &str, documents: &[Value]) -> Vec<String> {
+    documents
+        .iter()
+        .map(|document| {
+            format!(
+                "{:?}",
+                contract.validate_document_properties(
+                    name,
+                    document.clone(),
+                    &DocumentSystemValues::default(),
+                    PlatformVersion::latest(),
+                )
+            )
+        })
+        .collect()
+}
+
+/// A document is judged alike, with the same errors, by a contract read back from its stored
+/// definitions and by one read back from the schemas they write back to, and judging it
+/// writes no schema back.
+#[test]
+fn should_validate_documents_as_a_contract_stored_with_its_schemas_does() {
+    let mut rng = StdRng::seed_from_u64(4);
+    let mut checked = 0;
+    let mut refused = 0;
+    let mut accepted = 0;
+    for (label, contract) in every_contract() {
+        let (_, stored) = stored(&label, &contract);
+        for (name, document_type) in stored.from_definitions.document_types() {
+            let documents = documents(document_type, &mut rng);
+            let before = write_backs();
+            let from_definitions = verdicts(&stored.from_definitions, name, &documents);
+            assert_eq!(
+                write_backs(),
+                before,
+                "{label} {name} wrote a schema back to check a document"
+            );
+            let from_schemas = verdicts(&stored.from_schemas, name, &documents);
+            for ((document, from_definitions), from_schemas) in
+                documents.iter().zip(&from_definitions).zip(&from_schemas)
+            {
+                assert_eq!(
+                    from_definitions, from_schemas,
+                    "{label} {name} judges {document:?} otherwise"
+                );
+                checked += 1;
+                if from_definitions.contains("errors: []") {
+                    accepted += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(
+            !stored.from_definitions.has_written_back_schema(),
+            "{label}"
+        );
+    }
+    println!("{checked} documents: {accepted} accepted, {refused} refused");
+    assert!(accepted > 1_000 && refused > 10_000, "{accepted} {refused}");
+}
+
+// ---- the readers of a stored contract's declaration ----
+
+fn text(value: &str) -> WhereLiteral {
+    WhereLiteral::Text(value.to_string())
+}
+
+/// `where` conditions a contract referring to a property might declare of it: literals of
+/// every kind, alone, in a list and negated, and integers a property is ordered against.
+fn conditions() -> Vec<WhereCondition> {
+    let literals = vec![
+        WhereLiteral::Integer(-1_000_000_000_000),
+        WhereLiteral::Integer(-6),
+        WhereLiteral::Integer(-1),
+        WhereLiteral::Integer(0),
+        WhereLiteral::Integer(2),
+        WhereLiteral::Integer(5),
+        WhereLiteral::Integer(11),
+        WhereLiteral::Integer(101),
+        WhereLiteral::Integer(1_000_000_000_000),
+        WhereLiteral::Integer(i128::from(u64::MAX) + 1),
+        WhereLiteral::Boolean(true),
+        text(""),
+        text("a"),
+        text("c"),
+        text("open"),
+        text("clsed"),
+        text("public"),
+        text("pblic"),
+        text("cafe"),
+        text("CAFE"),
+        text("cafecafecafe"),
+        WhereLiteral::Text("x".repeat(600)),
+        WhereLiteral::Text(Identifier::new([3; 32]).to_string(Encoding::Base58)),
+    ];
+    let mut conditions: Vec<WhereCondition> = literals
+        .iter()
+        .flat_map(|literal| {
+            [
+                WhereCondition::Constant(literal.clone()),
+                WhereCondition::NotEqual(WhereNotEqualBound::Constant(literal.clone())),
+            ]
+        })
+        .collect();
+    conditions.extend(
+        literals
+            .windows(2)
+            .map(|pair| WhereCondition::In(pair.to_vec())),
+    );
+    conditions.push(WhereCondition::In(vec![text("cafe"), text("CAFE")]));
+    for ordering in [
+        WhereOrdering::GreaterThan,
+        WhereOrdering::GreaterThanOrEqual,
+        WhereOrdering::LessThan,
+        WhereOrdering::LessThanOrEqual,
+    ] {
+        for bound in [
+            i128::MIN,
+            -1_000_000_000_000,
+            -5,
+            0,
+            1,
+            3,
+            5,
+            9,
+            10,
+            100,
+            9_007_199_254_740_991,
+            i128::MAX,
+        ] {
+            conditions.push(WhereCondition::Ordering {
+                ordering,
+                bound: WhereOrderingBound::Constant(bound),
+            });
+        }
+    }
+    conditions
+}
+
+/// What the readers of a stored contract's declaration say of `contract`: of each summed
+/// property against the contested limit, of every `where` condition on every property of
+/// every document type, and of what every rule of the contract reads through a reference, of
+/// every document type as the one referred to.
+fn readings(contract: &DataContract, conditions: &[WhereCondition]) -> Vec<String> {
+    let platform_version = PlatformVersion::latest();
+    let definitions = contract.contract_definitions();
+    let mut readings = Vec::new();
+    for (name, document_type) in contract.document_types() {
+        if let DocumentType::V2(v2) = document_type {
+            readings.push(format!(
+                "{name} sums {:?}",
+                v2.summed_property_past_contested_limit(definitions, platform_version)
+            ));
+        }
+        let referenced = document_type.as_ref();
+        for property in referenced
+            .flattened_properties()
+            .keys()
+            .map(String::as_str)
+            .chain(["$ownerId", "$id", "notDeclared"])
+        {
+            let Some(kind) = WhereLiteralKind::of_referenced(referenced, property) else {
+                continue;
+            };
+            for condition in conditions {
+                readings.push(format!(
+                    "{name}.{property} {condition:?}: {:?}",
+                    where_condition_literal_error(
+                        referenced,
+                        definitions,
+                        property,
+                        kind,
+                        condition
+                    )
+                ));
+            }
+        }
+    }
+    // Every rule that reads through a reference, of every document type as the one referred to
+    for (declaring_name, declaring) in contract.document_types() {
+        for (rule_name, rule) in declaring.property_constraints() {
+            let references: std::collections::BTreeSet<&str> = rule
+                .referenced_reads()
+                .into_iter()
+                .map(|(reference, _, _)| reference)
+                .collect();
+            for reference in references {
+                for (name, document_type) in contract.document_types() {
+                    for kind in [
+                        DocumentReferenceKind::Permanent,
+                        DocumentReferenceKind::Moderated,
+                        DocumentReferenceKind::Deletable,
+                    ] {
+                        for records_creator_id in [false, true] {
+                            readings.push(format!(
+                                "{declaring_name}.{rule_name} through {reference} of {name} \
+                                 {kind:?} {records_creator_id}: {:?}",
+                                referenced_reads_error(
+                                    rule,
+                                    &format!("rule \"{rule_name}\""),
+                                    reference,
+                                    kind,
+                                    document_type.as_ref(),
+                                    definitions,
+                                    records_creator_id,
+                                )
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    readings
+}
+
+/// The three readers of a stored contract's declaration say of a contract read back from its
+/// stored definitions what they say of one read back from the schemas they write back to, and
+/// read it with no schema written back.
+#[test]
+fn should_read_a_stored_contracts_declaration_as_from_its_schemas() {
+    let all_conditions = conditions();
+    // A corpus contract is read with a sample of the conditions, a written one with all
+    let sample: Vec<WhereCondition> = all_conditions.iter().step_by(7).cloned().collect();
+    let mut compared = 0;
+    let mut refusals = 0;
+    let mut sums_past_the_limit = 0;
+    let mut rule_reads = 0;
+    for (label, contract) in every_contract() {
+        let (_, stored) = stored(&label, &contract);
+        let conditions = if label.starts_with("written") {
+            &all_conditions
+        } else {
+            &sample
+        };
+        let before = write_backs();
+        let from_definitions = readings(&stored.from_definitions, conditions);
+        assert_eq!(
+            write_backs(),
+            before,
+            "{label} wrote a schema back to read its declaration"
+        );
+        assert!(
+            !stored.from_definitions.has_written_back_schema(),
+            "{label}"
+        );
+        let from_schemas = readings(&stored.from_schemas, conditions);
+        assert_eq!(from_definitions.len(), from_schemas.len(), "{label}");
+        for (from_definitions, from_schemas) in from_definitions.iter().zip(&from_schemas) {
+            assert_eq!(from_definitions, from_schemas, "{label}");
+            compared += 1;
+            refusals += usize::from(from_definitions.contains("Ok(Some("));
+            sums_past_the_limit += usize::from(from_definitions.contains(" sums Ok(Some("));
+            rule_reads += usize::from(from_definitions.contains(" through "));
+        }
+    }
+    println!(
+        "{compared} readings: {refusals} refusals, {sums_past_the_limit} summed properties past \
+         the contested limit, {rule_reads} of a rule's reads"
+    );
+    assert!(refusals > 1_000, "{refusals}");
+    assert!(sums_past_the_limit >= 4, "{sums_past_the_limit}");
+    assert!(rule_reads >= 100, "{rule_reads}");
+}
+
+// ---- the format itself ----
+
+/// A system contract is built from its JSON schemas, and is stored as the definitions they
+/// read as: read back it holds them, declares the same document types, and is stored again
+/// as the same bytes.
+#[test]
+fn should_store_a_contract_built_from_schemas_as_the_definitions_they_read_as() {
+    let platform_version = PlatformVersion::latest();
+    for (label, contract) in system_contracts() {
+        assert!(contract.held_definitions().is_none() || contract.document_types().is_empty());
+        let bytes = contract
+            .serialize_to_storage_bytes(platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not stored: {error}"));
+        assert_eq!(bytes[0], 4, "{label}");
+        let read_back = loaded_from_storage(&bytes, platform_version)
+            .unwrap_or_else(|error| panic!("{label} is not read back: {error}"));
+        assert!(read_back.held_definitions().is_some(), "{label}");
+        assert!(read_back
+            .document_types()
+            .keys()
+            .eq(contract.document_types().keys()));
+        for (name, document_type) in contract.document_types() {
+            let stored_type = &read_back.document_types()[name];
+            assert!(
+                document_type.declares_the_same_as(stored_type, platform_version)
+                    && stored_type.declares_the_same_as(document_type, platform_version),
+                "{label} {name}"
+            );
+            // The two hold their declaration in different forms, and are not equal as held
+            assert_ne!(document_type, stored_type, "{label} {name}");
+        }
+        assert_eq!(
+            read_back
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected the contract to store again"),
+            bytes,
+            "{label}"
+        );
+        assert!(!read_back.has_written_back_schema(), "{label}");
+    }
+}
+
+/// A schema that does not read as a definition is an error of the store: the contract is not
+/// stored in another format.
+#[test]
+fn should_refuse_to_store_a_contract_whose_schema_reads_as_no_definition() {
+    let platform_version = PlatformVersion::latest();
+    let contract = written_contract(
+        50,
+        vec![(
+            "note",
+            json!({
+                "type": "object",
+                "properties": {
+                    "a": { "type": "string", "maxLength": 10, "position": 0, "notAKeyword": 1 }
+                },
+                "additionalProperties": false,
+            }),
+        )],
+        None,
+    );
+    let refused = contract.serialize_to_storage_bytes(platform_version);
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::ProtocolError::DataContractError(
+                crate::data_contract::errors::DataContractError::InvalidContractStructure(message)
+            )) if message.starts_with("document type note:")
+        ),
+        "{refused:?}"
+    );
+    // Protocol version 15 stores it with its schema, as before
+    let stored = contract
+        .serialize_to_storage_bytes(PlatformVersion::get(15).expect("expected protocol version 15"))
+        .expect("expected protocol version 15 to store the contract");
+    assert_eq!(stored[0], 2);
+}
+
+/// Format version 4 is a stored format: a contract transition refuses it at its tag, and it
+/// is carried by a transition at no protocol version.
+#[test]
+fn should_refuse_format_version_4_in_a_contract_transition() {
+    let (label, contract) = system_contracts().remove(0);
+    let (_, stored) = stored(&label, &contract);
+    assert_eq!(stored.bytes[0], 4);
+    let decoded = bincode::decode_from_slice::<TransitionContractFormat, _>(
+        &stored.bytes,
+        PLATFORM_BINCODE_CONFIG,
+    );
+    assert!(
+        matches!(
+            &decoded,
+            Err(bincode::error::DecodeError::UnexpectedVariant { found: 4, .. })
+        ),
+        "format version 4 decodes as a transition's contract"
+    );
+    let untrusted = bincode::decode_from_slice_untrusted::<TransitionContractFormat, _>(
+        &stored.bytes,
+        PLATFORM_BINCODE_CONFIG,
+    );
+    assert!(untrusted.is_err());
+    let (format, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+        &stored.bytes,
+        PLATFORM_BINCODE_CONFIG,
+    )
+    .expect("expected the stored contract to decode");
+    for version in platform_version::version::PLATFORM_VERSIONS {
+        assert!(!format.is_carried_by_a_transition_at(version.protocol_version));
+    }
+    // Its serde form names its format, which a transition refuses on reaching it
+    let json = serde_json::to_value(&format).expect("expected the stored form as JSON");
+    assert_eq!(json["$formatVersion"], "4");
+    assert!(serde_json::from_value::<TransitionContractFormat>(json).is_err());
+}
+
+/// A contract held as definitions equals another when what the two declare is the same,
+/// whether or not either was asked for its schemas, and differs from one whose definitions
+/// differ.
+#[test]
+fn should_compare_contracts_held_as_definitions_by_what_they_declare() {
+    let (label, contract) = written_contracts().remove(0);
+    let (_, stored) = stored(&label, &contract);
+    let asked = stored.from_definitions.clone();
+    assert!(!asked.document_schemas().is_empty() && asked.schema_defs().is_some());
+    assert!(asked.has_written_back_schema());
+    assert!(!stored.from_definitions.has_written_back_schema());
+    assert_eq!(asked, stored.from_definitions);
+    assert_eq!(asked.clone(), stored.from_definitions);
+
+    // The same contract with one keyword of one property changed
+    let mut schemas: BTreeMap<String, Value> = asked
+        .document_schemas()
+        .into_iter()
+        .map(|(name, schema)| (name, schema.clone()))
+        .collect();
+    let mut poll: JsonValue = schemas["poll"]
+        .clone()
+        .try_into()
+        .expect("expected a JSON schema");
+    poll["properties"]["question"]["maxLength"] = json!(511);
+    schemas.insert("poll".to_string(), Value::from(poll));
+    let mut changed = stored.from_schemas.clone();
+    changed
+        .set_document_schemas(
+            schemas,
+            stored.from_schemas.schema_defs().cloned(),
+            false,
+            &mut vec![],
+            PlatformVersion::latest(),
+        )
+        .expect("expected the changed schemas to load");
+    let (_, changed) = self::stored("changed", &changed);
+    assert_ne!(changed.from_definitions, stored.from_definitions);
+    assert_ne!(
+        changed.from_definitions.document_types()["poll"],
+        stored.from_definitions.document_types()["poll"]
+    );
+    assert_eq!(
+        changed.from_definitions.document_types()["vote"],
+        stored.from_definitions.document_types()["vote"]
+    );
+}

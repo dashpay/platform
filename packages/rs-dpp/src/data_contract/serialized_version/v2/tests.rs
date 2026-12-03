@@ -12,15 +12,21 @@ use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
 use platform_version::TryIntoPlatformVersioned;
 
+/// Protocol version 15, the one that stores a contract in format version 2: the format is
+/// frozen, and its tests pinned to the version that writes it. Later versions store typed
+/// definitions (format version 4) and still read this one.
+fn storing_version() -> &'static PlatformVersion {
+    PlatformVersion::get(15).expect("expected protocol version 15")
+}
+
 fn fixture_contract() -> DataContract {
-    get_data_contract_fixture(None, 0, PlatformVersion::latest().protocol_version)
-        .data_contract_owned()
+    get_data_contract_fixture(None, 0, storing_version().protocol_version).data_contract_owned()
 }
 
 fn stored(contract: &DataContract) -> DataContractInSerializationFormatV2 {
     match DataContractInSerializationFormat::try_from_data_contract_for_storage(
         contract,
-        PlatformVersion::latest(),
+        storing_version(),
     )
     .expect("expected the contract to compile")
     {
@@ -32,7 +38,7 @@ fn stored(contract: &DataContract) -> DataContractInSerializationFormatV2 {
 #[test]
 fn should_give_back_the_contract_format_version_1_from_its_stored_form() {
     let contract = fixture_contract();
-    let platform_version = PlatformVersion::latest();
+    let platform_version = storing_version();
     let format_v1: DataContractInSerializationFormat = contract
         .clone()
         .try_into_platform_versioned(platform_version)
@@ -53,9 +59,9 @@ fn should_give_back_the_contract_format_version_1_from_its_stored_form() {
 fn should_read_the_stored_form_back_at_every_protocol_version_of_its_structure() {
     let contract = fixture_contract();
     let bytes = contract
-        .serialize_to_storage_bytes(PlatformVersion::latest())
+        .serialize_to_storage_bytes(storing_version())
         .expect("expected the contract to compile");
-    let structure = PlatformVersion::latest()
+    let structure = storing_version()
         .dpp
         .contract_versions
         .contract_structure_version;
@@ -119,7 +125,7 @@ fn should_refuse_a_stored_form_whose_compiled_types_are_not_those_of_its_schemas
         DataContractInSerializationFormat::V2(format.clone()),
         false,
         &mut vec![],
-        PlatformVersion::latest(),
+        storing_version(),
     )
     .expect_err("expected the stored form to be refused");
     assert!(
@@ -148,7 +154,7 @@ fn stored_with_swapped_types(contract: &DataContract) -> DataContractInSerializa
 fn should_refuse_a_fully_validated_stored_form_whose_compiled_types_its_schemas_do_not_compile_to()
 {
     let contract = fixture_contract();
-    let latest = PlatformVersion::latest();
+    let latest = storing_version();
     let read = DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::V2(stored(&contract)),
         true,
@@ -191,7 +197,7 @@ fn should_read_an_untrusted_stored_form_from_its_schemas_alone() {
     let config = PLATFORM_BINCODE_CONFIG;
     let bytes =
         bincode::encode_to_vec(&format, config).expect("expected the stored form to encode");
-    let latest = PlatformVersion::latest();
+    let latest = storing_version();
 
     let untrusted = DataContract::versioned_deserialize_untrusted(&bytes, false, latest)
         .expect("expected the stored form to read from its schemas");
@@ -285,7 +291,7 @@ fn should_read_a_stored_form_from_json_as_the_untrusted_decoders_do() {
     use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 
     let contract = fixture_contract();
-    let latest = PlatformVersion::latest();
+    let latest = storing_version();
     let json = serde_json::to_value(DataContractInSerializationFormat::V2(stored(&contract)))
         .expect("expected the stored form to convert to JSON");
     for full_validation in [false, true] {

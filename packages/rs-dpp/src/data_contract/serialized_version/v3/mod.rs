@@ -29,36 +29,28 @@ mod reader_tests;
 
 use super::v1::{deserialize_u16_group_map, deserialize_u16_token_configuration_map};
 use crate::block::epoch::EpochIndex;
-#[cfg(feature = "json-conversion")]
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::v1::DataContractConfigV1;
 use crate::data_contract::config::DataContractConfig;
-#[cfg(feature = "json-conversion")]
-use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
-#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::{ContractSchemaDefinitions, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::group::Group;
-#[cfg(feature = "json-conversion")]
-use crate::data_contract::schema::DataContractSchemaMethodsV0;
-#[cfg(feature = "json-conversion")]
 use crate::data_contract::v0::DataContractV0;
-#[cfg(feature = "json-conversion")]
 use crate::data_contract::v1::DataContractV1;
-#[cfg(feature = "json-conversion")]
 use crate::data_contract::DataContract;
-use crate::data_contract::{DocumentName, GroupContractPosition, TokenContractPosition};
+use crate::data_contract::{
+    DefinitionName, DocumentName, GroupContractPosition, TokenContractPosition,
+};
 use crate::identity::TimestampMillis;
 use crate::prelude::BlockHeight;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::json_safe_fields;
-#[cfg(feature = "json-conversion")]
 use crate::version::PlatformVersion;
-#[cfg(feature = "json-conversion")]
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
-use platform_value::Identifier;
+use platform_value::{Identifier, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -117,15 +109,16 @@ pub struct DataContractInSerializationFormatV3 {
     pub description: Option<String>,
 }
 
-#[cfg(feature = "json-conversion")]
 impl DataContractInSerializationFormatV3 {
     /// `contract` in format version 3: the fields format version 1 takes from it, its config
-    /// lowered to what `platform_version` admits, and each document type's schema and the
-    /// contract's `$defs` read as typed definitions
-    /// ([`DocumentTypeDefinition::try_from_schema`],
-    /// [`SchemaDefinitions::try_from_schema_defs`]). Refuses a config `platform_version` does not
-    /// admit, and a schema that does not read as a definition, with the error of the reading,
-    /// the document type named.
+    /// lowered to what `platform_version` admits, and its document types and `$defs` as typed
+    /// definitions: the ones a contract built from definitions holds, as they are, with no
+    /// schema written; otherwise each document type's schema and the contract's `$defs` read
+    /// as definitions ([`DocumentTypeDefinition::try_from_schema`],
+    /// [`SchemaDefinitions::try_from_schema_defs`]). Refuses a config `platform_version` does
+    /// not admit, and a schema that does not read as a definition, with the error of the
+    /// reading, the document type named. A schema is read with the `json-conversion` feature
+    /// only: without it a contract held as schemas is refused.
     pub(in crate::data_contract) fn try_from_data_contract(
         contract: &DataContract,
         platform_version: &PlatformVersion,
@@ -137,18 +130,19 @@ impl DataContractInSerializationFormatV3 {
             .document_types()
             .iter()
             .map(|(name, document_type)| {
-                DocumentTypeDefinition::try_from_schema(document_type.schema(), platform_version)
+                definition_of(document_type.as_ref(), platform_version)
                     .map(|definition| (name.clone(), definition))
                     .map_err(|error| named(&format!("document type {name}"), error))
             })
             .collect::<Result<BTreeMap<_, _>, ProtocolError>>()?;
-        let definitions = contract
-            .schema_defs()
-            .map(|schema_defs| {
-                SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
-            })
-            .transpose()
-            .map_err(|error| named("`$defs`", error))?;
+        let definitions = match contract.contract_definitions() {
+            ContractSchemaDefinitions::None => None,
+            ContractSchemaDefinitions::Definitions(held) => Some(held.definitions().clone()),
+            ContractSchemaDefinitions::Schemas(schema_defs) => Some(
+                definitions_read_from(schema_defs, platform_version)
+                    .map_err(|error| named("`$defs`", error))?,
+            ),
+        };
         let config = contract
             .config()
             .clone()
@@ -214,8 +208,63 @@ impl DataContractInSerializationFormatV3 {
     }
 }
 
-/// `error`, of reading the schema of `what`, saying which schema it was.
+/// The definition of `document_type`: the one it holds, or the one its schema reads as.
+fn definition_of(
+    document_type: DocumentTypeRef,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentTypeDefinition, ProtocolError> {
+    match document_type.definition() {
+        Some(definition) => Ok(definition.clone()),
+        None => definition_read_from(document_type.schema_lent(), platform_version),
+    }
+}
+
+/// `schema`, a document type's, read as a definition.
 #[cfg(feature = "json-conversion")]
+fn definition_read_from(
+    schema: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentTypeDefinition, ProtocolError> {
+    DocumentTypeDefinition::try_from_schema(schema, platform_version)
+}
+
+/// A schema is read as a definition with the `json-conversion` feature only.
+#[cfg(not(feature = "json-conversion"))]
+fn definition_read_from(
+    _schema: &Value,
+    _platform_version: &PlatformVersion,
+) -> Result<DocumentTypeDefinition, ProtocolError> {
+    Err(read_without_json_conversion())
+}
+
+/// `schema_defs`, a contract's `$defs`, read as definitions.
+#[cfg(feature = "json-conversion")]
+fn definitions_read_from(
+    schema_defs: &BTreeMap<DefinitionName, Value>,
+    platform_version: &PlatformVersion,
+) -> Result<SchemaDefinitions, ProtocolError> {
+    SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
+}
+
+/// `$defs` are read as definitions with the `json-conversion` feature only.
+#[cfg(not(feature = "json-conversion"))]
+fn definitions_read_from(
+    _schema_defs: &BTreeMap<DefinitionName, Value>,
+    _platform_version: &PlatformVersion,
+) -> Result<SchemaDefinitions, ProtocolError> {
+    Err(read_without_json_conversion())
+}
+
+/// The refusal of a schema this build cannot read as a definition.
+#[cfg(not(feature = "json-conversion"))]
+fn read_without_json_conversion() -> ProtocolError {
+    ProtocolError::NotSupported(
+        "a JSON schema is read as a typed definition with the json-conversion feature only"
+            .to_string(),
+    )
+}
+
+/// `error`, of reading the schema of `what`, saying which schema it was.
 fn named(what: &str, error: ProtocolError) -> ProtocolError {
     match error {
         ProtocolError::DataContractError(DataContractError::InvalidContractStructure(message)) => {

@@ -44,17 +44,62 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy)]
 pub struct DataContractDefinitions<'a> {
     /// The definition of each document type, by name.
-    pub document_definitions: &'a BTreeMap<DocumentName, DocumentTypeDefinition>,
+    document_definitions: DocumentDefinitions<'a>,
     /// The definitions the document types refer to (`$defs`).
     pub definitions: Option<&'a SchemaDefinitions>,
 }
 
+/// Where the definition of each document type is found.
+#[derive(Debug, Clone, Copy)]
+enum DocumentDefinitions<'a> {
+    /// In a map of them, as a contract in format version 3 holds them.
+    Given(&'a BTreeMap<DocumentName, DocumentTypeDefinition>),
+    /// In the document types of a contract held as definitions, each holding its own.
+    Held(&'a BTreeMap<DocumentName, DocumentType>),
+}
+
 impl<'a> DataContractDefinitions<'a> {
+    /// The definitions of a contract as a map holds them: `document_definitions`, those of its
+    /// document types by name, and `definitions`, its `$defs`.
+    pub fn new(
+        document_definitions: &'a BTreeMap<DocumentName, DocumentTypeDefinition>,
+        definitions: Option<&'a SchemaDefinitions>,
+    ) -> Self {
+        Self {
+            document_definitions: DocumentDefinitions::Given(document_definitions),
+            definitions,
+        }
+    }
+
+    /// The definitions of a contract held as definitions: those `document_types`, its document
+    /// types, hold, and `definitions`, its `$defs`
+    /// ([`DataContract::held_definitions`]).
+    pub(in crate::data_contract) fn held_by(
+        document_types: &'a BTreeMap<DocumentName, DocumentType>,
+        definitions: Option<&'a SchemaDefinitions>,
+    ) -> Self {
+        Self {
+            document_definitions: DocumentDefinitions::Held(document_types),
+            definitions,
+        }
+    }
+
+    /// The definition of the document type `name`, `None` for a name the contract has no
+    /// document type of.
+    pub fn document_definition(&self, name: &str) -> Option<&'a DocumentTypeDefinition> {
+        match self.document_definitions {
+            DocumentDefinitions::Given(document_definitions) => document_definitions.get(name),
+            DocumentDefinitions::Held(document_types) => document_types
+                .get(name)
+                .and_then(|document_type| document_type.as_ref().definition()),
+        }
+    }
+
     /// The definition the document type `name` was built from. Every document type of a
     /// contract built from definitions has one, so a name without one is the caller's error,
     /// not the contract's.
     fn of_document_type(&self, name: &str) -> Result<&'a DocumentTypeDefinition, ProtocolError> {
-        self.document_definitions.get(name).ok_or_else(|| {
+        self.document_definition(name).ok_or_else(|| {
             ProtocolError::CorruptedCodeExecution(format!(
                 "document type \"{name}\" was built from no definition of the contract"
             ))
@@ -78,9 +123,6 @@ impl DataContract {
     ///
     /// The first step's refusal, or a valid result; an error for a document type that has no
     /// definition among those given, and for a value of a definition that does not write.
-    // Wired by the change of the format a contract is stored in: until a stored contract is
-    // held as definitions, nothing but the tests has the old contract's to hand over.
-    #[allow(dead_code)]
     pub(crate) fn validate_update_from_definitions(
         &self,
         definitions: DataContractDefinitions,
@@ -153,8 +195,8 @@ impl DataContract {
         }
 
         // The steps generation 2 adds
-        let result =
-            new_data_contract.validate_gained_requirements_of_definitions(new_definitions, self)?;
+        let result = new_data_contract
+            .validate_gained_requirements_of_definitions(new_definitions, Some(self))?;
         if !result.is_valid() {
             return Ok(result);
         }
@@ -247,18 +289,20 @@ impl DataContract {
         Ok(SimpleConsensusValidationResult::new_with_errors(errors))
     }
 
-    /// [`Self::validate_gained_requirements`] of this contract, the one an update writes, held
-    /// as `definitions`, against `stored`, the contract before the update.
-    fn validate_gained_requirements_of_definitions(
+    /// [`Self::validate_gained_requirements`] of this contract, held as `definitions`, against
+    /// `stored`, the contract before the update, or `None` for a contract being registered.
+    pub(in crate::data_contract) fn validate_gained_requirements_of_definitions(
         &self,
         definitions: DataContractDefinitions,
-        stored: &DataContract,
+        stored: Option<&DataContract>,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let contract_definitions = definitions
             .definitions
             .map(|SchemaDefinitions::V0(definitions)| definitions);
         for (name, document_type) in self.document_types() {
-            let stored_type = stored.document_types().get(name).map(DocumentType::as_ref);
+            let stored_type = stored
+                .and_then(|stored| stored.document_types().get(name))
+                .map(DocumentType::as_ref);
             let DocumentTypeDefinition::V0(definition) = definitions.of_document_type(name)?;
             if let Some(details) = document_type
                 .as_ref()
@@ -291,7 +335,7 @@ impl DataContract {
             platform_version,
         );
         for name in new_data_contract.document_types().keys() {
-            let old_definition = definitions.document_definitions.get(name);
+            let old_definition = definitions.document_definition(name);
             if let Some(error) = judge.first_error_of_updated_document_type(
                 old_definition,
                 new_definitions.of_document_type(name)?,

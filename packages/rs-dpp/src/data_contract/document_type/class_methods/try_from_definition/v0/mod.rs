@@ -82,17 +82,17 @@
 //!   (`ContractDefinitions`, `validate_property_constraint_aggregates`,
 //!   `validate_property_constraint_referenced_reads`).
 //!
-//! The schema the definition writes back to is still kept: the generation-4 parse of a
-//! definition (`try_from_definition_through_generation_4`) puts it in the document type's
-//! `schema` field once the parse is done, the one place it is held. The contract's `$defs` are
-//! written back where the contract is assembled from the document types
-//! (`DataContractV1` from format version 3). Here the definition and the contract's definitions
-//! are written back only for their refusal of a definition that does not write back.
+//! The document type keeps the definition and no schema: the generation-4 parse of a
+//! definition (`try_from_definition_through_generation_4`) puts the definition in the document
+//! type once the parse is done, and the contract keeps its definitions (`DataContractV1` from
+//! format version 3). A reader of the schema is given the one the definition writes back to,
+//! written when first asked for (`HeldDefinition`); nothing a node runs on such a contract asks
+//! for it. Here the definition and the contract's definitions are written back only for their
+//! refusal of a definition that does not write back, and what they write is dropped.
 //!
-//! The validator of documents is built from the definition at registration
-//! (`ValidationSchema::try_from_definition`). The document type keeps the schema, as one built
-//! from a schema does, and a document type loaded without full validation builds its validator
-//! from that schema when a document first needs it.
+//! The validator of documents is built from the definition: at registration
+//! (`ValidationSchema::try_from_definition`), and, for a document type built without full
+//! validation, when a document first needs it (`native_validator_of`).
 //!
 //! Registration checks a definition as a definition (`try_from_schema/typed_schema_check`),
 //! with the rules the schema check makes of the schema it writes back to and an error of its
@@ -139,10 +139,10 @@ impl DocumentType {
                 .transpose()?;
             Ok((schema, schema_defs))
         });
-        // The contract's definitions are written back for the refusal of those that do not
-        // write: nothing reads what they write
-        let (schema, _schema_defs) = match written {
-            Ok(written) => written,
+        // The definition and the contract's definitions are written back for the refusal of
+        // those that do not write: nothing reads what they write, and nothing keeps it
+        match written {
+            Ok(_written) => {}
             Err(error) => {
                 if full_validation {
                     // A definition too deep to encode has no size to record
@@ -154,7 +154,7 @@ impl DocumentType {
                 }
                 return Err(refusal_of_the_contract(error));
             }
-        };
+        }
         // Only registration records the size it read
         let size = if full_validation {
             registered_size(definition, schema_definitions)?
@@ -172,7 +172,6 @@ impl DocumentType {
             name,
             definition_v0,
             schema_definitions.map(|SchemaDefinitions::V0(definitions)| definitions),
-            schema,
             token_configurations,
             data_contact_config,
             full_validation,

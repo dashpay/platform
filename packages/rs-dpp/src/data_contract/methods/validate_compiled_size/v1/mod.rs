@@ -10,9 +10,12 @@ use crate::ProtocolError;
 impl DataContract {
     /// Generation 1 of [`DataContract::validate_compiled_size`], protocol version 16: the two
     /// caps Drive holds a stored contract to, measured on the bytes Drive measures and in the
-    /// order Drive checks them (`max_serialized_size` on the contract in schema form, then
-    /// `max_compiled_contract_size` on the bytes stored), so validation and storage cannot
-    /// disagree. One serialization serves both and is charged as the compile.
+    /// order Drive checks them (`max_serialized_size` on the contract without its compiled
+    /// document types, then `max_compiled_contract_size` on the bytes stored), so validation
+    /// and storage cannot disagree. A contract is stored as typed definitions with its
+    /// compiled document types (format version 4), so the first cap holds the definitions, the
+    /// contract in format version 3. One serialization serves both and is charged as the
+    /// compile.
     pub(super) fn validate_compiled_size_v1(
         &self,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,

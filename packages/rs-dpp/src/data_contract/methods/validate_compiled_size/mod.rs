@@ -23,9 +23,9 @@ impl DataContract {
     /// stored compiled. Generation 1 (protocol version 16) also refuses a contract over the
     /// size Drive stores a contract at, as Drive measures it
     /// ([`DataContract::serialize_to_storage_bytes_with_carried_size`]), with a
-    /// `DataContractMaxSerializedSizeExceededError`: Drive measures the contract in schema
-    /// form, where a definition's keywords are bits of a mask on the wire and full strings in a
-    /// schema, so a transition within its own size can carry a contract over that cap.
+    /// `DataContractMaxSerializedSizeExceededError`: the contract without its compiled document
+    /// types, which from protocol version 16 is the contract as typed definitions (format
+    /// version 3), the base of the format it is stored in.
     ///
     /// # Parameters
     ///

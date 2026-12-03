@@ -138,7 +138,7 @@ fn compiled(contract: &DataContract) -> BTreeMap<String, DocumentTypeInSerializa
         .map(|(name, document_type)| {
             let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
                 document_type.as_ref(),
-                contract.schema_defs(),
+                contract.contract_definitions(),
                 PlatformVersion::latest(),
             )
             .unwrap_or_else(|error| panic!("{name} does not compile: {error}"));
@@ -535,9 +535,9 @@ fn should_read_back_every_contract_in_format_version_3_from_its_bytes_and_its_js
     );
 }
 
-/// A contract built from format version 3 is stored as any contract is, its document types
-/// compiled from the schemas their definitions write back to, and reads back from its stored
-/// form as the same contract.
+/// A contract built from format version 3 is stored as its definitions with its document
+/// types compiled (format version 4), and reads back from its stored form as the same
+/// contract.
 #[test]
 fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
     let platform_version = PlatformVersion::latest();
@@ -552,8 +552,8 @@ fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
         )
         .unwrap_or_else(|error| panic!("{origin} does not compile: {error}"));
         assert!(
-            matches!(storage_format, DataContractInSerializationFormat::V2(_)),
-            "{origin} is not stored compiled"
+            matches!(storage_format, DataContractInSerializationFormat::V4(_)),
+            "{origin} is not stored as definitions, compiled"
         );
         let (read_back, _) = built(storage_format, false);
         assert_eq!(

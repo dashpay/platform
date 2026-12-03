@@ -152,7 +152,10 @@ fn should_reload_every_corpus_contract_reserialized_at_the_latest_protocol_versi
 
 #[test]
 fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
-    let platform_version = PlatformVersion::latest();
+    // Format version 2, the schemas with the compiled document types, is what protocol
+    // version 15 stores: later versions store typed definitions (format version 4), which
+    // `serialized_version/v4/tests.rs` holds to this form over the same corpus
+    let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
     let mut document_types = 0;
     for contract in contracts() {
         let origin = format!("{:?} contract {}", contract.network, contract.id);
@@ -513,7 +516,9 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
         match &mut format {
             DataContractInSerializationFormat::V0(v0) => v0.schema_defs = written_defs,
             DataContractInSerializationFormat::V1(v1) => v1.schema_defs = written_defs,
-            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+            DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_) => {
+                panic!("{origin} is in a stored format")
+            }
             DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
         }
         let rewritten =
@@ -527,7 +532,7 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
             let compiled = |contract: &DataContract, document_type: &DocumentType| {
                 DocumentTypeInSerializationFormat::try_from_document_type(
                     document_type.as_ref(),
-                    contract.schema_defs(),
+                    contract.contract_definitions(),
                     platform_version,
                 )
                 .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
@@ -575,7 +580,9 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
         let system_version = match &format {
             DataContractInSerializationFormat::V0(_) => 0,
             DataContractInSerializationFormat::V1(_) => 1,
-            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+            DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_) => {
+                panic!("{origin} is in a stored format")
+            }
             DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
         };
         let definitions = format.schema_defs().map(|schema_defs| {
@@ -616,7 +623,7 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
                 let compiled = |document_type: &DocumentType| {
                     DocumentTypeInSerializationFormat::try_from_document_type(
                         document_type.as_ref(),
-                        loaded.schema_defs(),
+                        loaded.contract_definitions(),
                         platform_version,
                     )
                     .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))

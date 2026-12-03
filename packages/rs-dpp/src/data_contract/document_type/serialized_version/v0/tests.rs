@@ -4,6 +4,8 @@ use super::rules::StoredRule;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
+use crate::data_contract::document_type::DocumentTypeDeclaration;
 use crate::data_contract::document_type::{ContestedIndexFieldMatch, Index, LazyRegex};
 use crate::tests::fixtures::get_dpns_data_contract_fixture;
 use bincode::error::DecodeError;
@@ -156,11 +158,11 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
 
     let read_back = DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        None,
+        ContractSchemaDefinitions::None,
         platform_version,
     )
     .expect("expected the type to compile")
-    .into_document_type("post", contract_id, schema)
+    .into_document_type("post", contract_id, DocumentTypeDeclaration::Schema(schema))
     .expect("expected the type to read back");
 
     assert_eq!(read_back.index_structure(), document_type.index_structure());
@@ -184,7 +186,6 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
 #[test]
 fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-    use crate::data_contract::schema::DataContractSchemaMethodsV0;
     use platform_version::version::PLATFORM_VERSIONS;
 
     for platform_version in PLATFORM_VERSIONS {
@@ -213,7 +214,7 @@ fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     let compile = |platform_version: &PlatformVersion| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            contract.schema_defs(),
+            contract.contract_definitions(),
             platform_version,
         )
     };
