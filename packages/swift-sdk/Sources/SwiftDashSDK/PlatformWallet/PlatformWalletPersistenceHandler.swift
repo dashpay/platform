@@ -7765,8 +7765,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Wire-order funding txids of every persisted asset lock whose
-    /// status is `InstantSendLocked` or beyond — the locks whose
-    /// funding TXOs are provably gone.
+    /// status is `InstantSendLocked` through `DrainCompleted` — the locks
+    /// whose funding TXOs are provably gone.
     ///
     /// Not scoped to a wallet: InstantSend / chain finality is a
     /// property of the spending transaction, and that transaction can
@@ -7796,7 +7796,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Whether the wire-order `txid` funds a persisted asset lock whose
-    /// status is `InstantSendLocked` or beyond. The single-txid form of
+    /// status is `InstantSendLocked` through `DrainCompleted` (a conflicted
+    /// lock is not final). The single-txid form of
     /// `finalizedAssetLockFundingTxids()`: same status threshold, same
     /// wallet-agnostic scope, and the match is confirmed through the same
     /// `assetLockFundingTxid` decoder. The prefix only narrows the fetch;
@@ -7809,7 +7810,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let prefix = txid.reversed().map { String(format: "%02x", $0) }.joined() + ":"
         let descriptor = FetchDescriptor<PersistentAssetLock>(
             predicate: #Predicate {
-                $0.statusRaw >= finalized && $0.outPointHex.starts(with: prefix)
+                $0.statusRaw >= finalized && $0.statusRaw <= 6
+                    && $0.outPointHex.starts(with: prefix)
             }
         )
         return try modelFetcher.fetch(descriptor, in: backgroundContext).contains {

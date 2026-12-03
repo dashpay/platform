@@ -171,6 +171,28 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertTrue(error.message.contains("resume it from the wallet screen"))
     }
 
+    func testShouldNotTellTheUserToResumeAConflictedOutcome() throws {
+        let outcome = WalletDrainOutcome(state: .conflicted, outpoint: outpoint)
+        let error = try XCTUnwrap(WalletDrainCoordinator.attemptError(for: outcome))
+        XCTAssertTrue(error.message.contains("conflicted"))
+        XCTAssertFalse(error.message.contains("resume"))
+    }
+
+    func testShouldShowAConflictedTransferAndOfferOnlyCheckAgain() {
+        let candidate = entry(reportedState: .conflicted, outpoint: outpoint)
+        let conflicted = status(candidate)
+        XCTAssertEqual(conflicted, .conflicted)
+        XCTAssertFalse(conflicted.text.contains("resume"))
+        XCTAssertEqual(
+            WalletDrainCoordinator.rowAction(
+                controllerPhase: nil,
+                reportedState: candidate.reportedState,
+                outpoint: candidate.outpoint
+            ),
+            .checkAgain
+        )
+    }
+
     // MARK: - Row action
 
     private let outpoint = WalletDrainOutpoint(txidWire: Data(repeating: 0x11, count: 32), vout: 1)

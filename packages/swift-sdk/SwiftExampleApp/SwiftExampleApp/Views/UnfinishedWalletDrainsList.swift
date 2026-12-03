@@ -287,7 +287,7 @@ private struct DrainRowContent: View {
         switch status {
         case .readFailed, .finishedNotCleared, .notSentNotCleared:
             return .red
-        case .unfinished, .unfinishedLockUnknown:
+        case .unfinished, .unfinishedLockUnknown, .conflicted:
             return .orange
         case .inProgress, .checking, .notSentWhileAttemptStarted:
             return .secondary

@@ -123,7 +123,7 @@ final class AssetLockOperationPersistenceTests: XCTestCase {
             XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [conflict], removed: [], revisionAware: true))
             XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
         }
-        XCTAssertEqual(try DashLegacySchemaBridge.identity(at: url).versions, ["5.0.0"])
+        XCTAssertEqual(try DashLegacySchemaBridge.identity(at: url).versions, ["6.0.0"])
         let reopened = try DashModelContainer.create(url: url)
         let handler = PlatformWalletPersistenceHandler(modelContainer: reopened, network: .testnet)
         let row = try XCTUnwrap(handler.loadCachedAssetLocks(walletId: walletId).first)

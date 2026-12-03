@@ -521,6 +521,18 @@ final class SweptTransactionPersistTests: XCTestCase {
         XCTAssertFalse(freed.isSpent, "a broadcast-only asset lock does not hold the coin")
     }
 
+    /// A conflicted lock is not final: its funding may never execute, so a
+    /// re-delivery frees the coin it would have consumed.
+    func testWalletReDeliveringACoinAConflictedAssetLockSpentFreesIt() throws {
+        let (handler, container) = try makeHandler()
+        try seedCoinBSpentByAssetLock(in: container, lockStatusRaw: 7)
+
+        redeliverCoinB(handler)
+
+        let freed = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 1))
+        XCTAssertFalse(freed.isSpent, "a conflicted asset lock does not hold the coin")
+    }
+
     /// Asymmetric so a byte-order slip between the wire-order row txid and
     /// the display-order lock outpoint cannot match by accident.
     private let assetLockTxid = Data((0..<32).map { UInt8($0) })

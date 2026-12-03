@@ -71,6 +71,8 @@ final class WalletDrainCoordinator: ObservableObject {
         case unfinished
         /// Rust reported `pending` without naming a lock.
         case unfinishedLockUnknown
+        /// Rust reported `conflicted`: resume is refused until it resolves.
+        case conflicted
         /// No status read has finished yet.
         case checking
         /// The last status read failed.
@@ -94,6 +96,9 @@ final class WalletDrainCoordinator: ObservableObject {
                 return "Unfinished: resume to finish it. A new Max cannot start until it does."
             case .unfinishedLockUnknown:
                 return "Unfinished, but the status named no asset lock yet: check again."
+            case .conflicted:
+                return "Funding conflicted with another Core transaction: check again. "
+                    + "A new Max cannot start until it resolves."
             case .checking:
                 return "Checking status…"
             case .readFailed(let error):
@@ -266,6 +271,8 @@ final class WalletDrainCoordinator: ObservableObject {
             return entry.outpoint == nil ? .unfinishedLockUnknown : .unfinished
         case .completed?:
             return .finishedNotCleared(entry.removalError)
+        case .conflicted?:
+            return .conflicted
         case .notSent?:
             if let removalError = entry.removalError {
                 return .notSentNotCleared(removalError)
@@ -310,6 +317,10 @@ final class WalletDrainCoordinator: ObservableObject {
         switch outcome.state {
         case .notSent:
             return WalletDrainAttemptError(message: rustText ?? "Nothing was sent.")
+        case .conflicted:
+            let notice = "Its funding conflicted: check its status again from the wallet screen "
+                + "and do not start a new Max."
+            return WalletDrainAttemptError(message: rustText.map { "\($0) \(notice)" } ?? notice)
         case .pending, .completed:
             // `completed` lands here only if the rule call itself failed:
             // shown as unfinished, the fail-closed reading.
