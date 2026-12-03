@@ -45,6 +45,8 @@ impl WalletInfoInterface for PlatformWalletInfo {
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         }
     }
 
@@ -62,6 +64,8 @@ impl WalletInfoInterface for PlatformWalletInfo {
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         }
     }
 
@@ -178,25 +182,6 @@ impl WalletInfoInterface for PlatformWalletInfo {
         self.core_wallet.synced_height()
     }
 
-    /// Forwarded for the Core funding accounts, plus the DIP-17
-    /// platform-payment receive pools the trait default never visits.
-    /// `PlatformAddressWallet::next_unused_receive_address` reserves every
-    /// address it hands out; this sweep (run periodically by dash-spv with
-    /// the app's `reservation_sweep_ttl_secs`) is what expires a hand-out
-    /// that is never funded and never released, so callers don't have to
-    /// track and release the addresses they gave up on.
-    fn sweep_expired_reservations(&mut self, now: u64, ttl: u64) -> usize {
-        let core = self.core_wallet.sweep_expired_reservations(now, ttl);
-        let platform: usize = self
-            .core_wallet
-            .accounts_mut()
-            .platform_payment_accounts
-            .values_mut()
-            .map(|account| account.addresses.sweep_expired_reservations(now, ttl))
-            .sum();
-        core.saturating_add(platform)
-    }
-
     fn update_last_processed_height(&mut self, current_height: u32) {
         self.core_wallet
             .update_last_processed_height(current_height);
@@ -271,10 +256,6 @@ impl WalletInfoInterface for PlatformWalletInfo {
             }
         }
         changed
-    }
-
-    fn monitor_revision(&self) -> u64 {
-        self.core_wallet.monitor_revision()
     }
 
     // Delegate the chain-lock methods to the inner `ManagedWalletInfo`.
@@ -378,10 +359,16 @@ impl WalletTransactionChecker for PlatformWalletInfo {
         update_balance: bool,
     ) -> TransactionCheckResult {
         // TODO: some logic must here - restore
-        let result = self
+        let mut result = self
             .core_wallet
             .check_core_transaction(tx, context, wallet, update_state, update_balance)
             .await;
+        // A tracked masternode's collateral that this transaction pays the
+        // wallet arrives locked. The lock is reported like one the check
+        // itself made, so the wallet event carries it to the persister.
+        if update_state {
+            self.lock_arrived_tracked_collaterals(tx, &mut result);
+        }
         // A transaction first seen, or confirmed, in a ChainLocked block is
         // dropped on the spot: keep what it spent, as `apply_chain_lock`
         // does for the records it promotes. Gate on each record's own
@@ -691,7 +678,7 @@ mod tests {
             .managed_wallet
             .first_bip32_managed_account_mut()
             .expect("BIP32 account")
-            .next_receive_address(Some(&bip32_xpub), true)
+            .next_receive_address(Some(&bip32_xpub))
             .expect("address");
         let to_bip44 = funding(ctx.receive_address.script_pubkey(), 0x52, 6_000);
         let to_bip32 = funding(bip32_address.script_pubkey(), 0x53, 7_000);

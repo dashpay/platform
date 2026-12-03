@@ -58,11 +58,14 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::definition::v0::property::Property;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property::EncryptedFor;
 use crate::data_contract::document_type::property_names::{
     ITEMS, POSITION, PROPERTIES, REF, REQUIRED,
 };
-use crate::data_contract::document_type::schema::last_value;
+use crate::data_contract::document_type::schema::{follow_json_pointer, json_pointer_of};
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::validator::{
     LoadedValidationSchema, StatelessJsonSchemaLazyValidator,
@@ -76,7 +79,6 @@ use crate::ProtocolError;
 use once_cell::sync::Lazy;
 use platform_value::Value;
 use platform_version::version::{FeatureVersion, PlatformVersion};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use url::Url;
@@ -92,11 +94,11 @@ pub use keyword::{
     ObjectKeyword, RelationshipKeyword, ResolutionKeyword, SchemaKeyword, StorageKeyword,
     StringKeyword,
 };
-pub use validate::DocumentSchemaValidator;
 /// Registration's native schema checks compare values and read list uniqueness as the
 /// document validator does.
 #[cfg(feature = "validation")]
 pub(crate) use validate::{equal_json, is_unique};
+pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
 /// A JSON Schema simple type.
 #[derive(
@@ -373,6 +375,42 @@ impl ValidationSchema {
             }),
         }
     }
+
+    /// Builds the validation schema of a document type from its typed definition, with the
+    /// contract's typed `definitions`: the one [`Self::try_from_root`] builds from the schema
+    /// the definition writes back to, with the contract's `$defs` and the base schema of
+    /// `platform_version` added, or the same refusal. It reads the typed fields and writes no
+    /// schema. A refusal is a [`ProtocolError::DataContractError`].
+    ///
+    /// This is generation 0 of the builder ([`Self::try_from_definition_v0`]), with no version
+    /// check: consensus builds through [`Self::build_from_definition`]. `platform_version`
+    /// selects only the base schema, which drops the system times and heights from
+    /// `required`.
+    pub(crate) fn try_from_definition(
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::try_from_definition_v0(definition, definitions, platform_version)
+    }
+
+    /// The validation schema of a typed definition, built by the generation of the builder
+    /// `platform_version` selects (`validation_schema`), as [`Self::build`] builds one of a
+    /// schema.
+    pub(crate) fn build_from_definition(
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match builder_generation(platform_version)? {
+            0 => Self::try_from_definition_v0(definition, definitions, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "ValidationSchema::build_from_definition".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
 }
 
 impl DataContract {
@@ -504,6 +542,21 @@ impl DocumentSchemaValidator {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let schema = ValidationSchema::build(root, platform_version)?;
+        Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
+    }
+
+    /// The native validator of a document type's typed definition, with the contract's typed
+    /// `definitions`: the one [`Self::try_from_root`] builds of the schema the definition
+    /// writes back to, built by the builder `platform_version` selects
+    /// ([`ValidationSchema::build_from_definition`]). Refuses a protocol version that selects
+    /// none.
+    pub(crate) fn try_from_definition(
+        definition: &DocumentTypeDefinitionV0,
+        definitions: Option<&SortedMap<Property>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let schema =
+            ValidationSchema::build_from_definition(definition, definitions, platform_version)?;
         Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
     }
 }
@@ -764,14 +817,24 @@ pub(crate) fn validator_regex_within(
 /// few values the compiler does not, such as an unknown Unicode property name (`\p{Foobar}`):
 /// a well-formed pattern the engine holds no character class for.
 pub(crate) fn validator_regex_parses(value: &str) -> bool {
+    validator_regex_syntax(value).is_some()
+}
+
+/// The syntax tree of `pattern` as the JSON Schema validator's regex dialect reads it, read as
+/// [`validator_regex_parses`] reads it; `None` when it does not parse.
+pub(crate) fn validator_regex_syntax(pattern: &str) -> Option<regex_syntax::ast::Ast> {
+    regex_syntax_parser().parse(&converted_regex(pattern)).ok()
+}
+
+/// The `regex-syntax` parser configured as the `regex` crate configures it by default: a nest
+/// limit of 250, no octal escapes, whitespace read as written, and no empty `{,n}` minimum.
+pub(crate) fn regex_syntax_parser() -> regex_syntax::ast::parse::Parser {
     regex_syntax::ast::parse::ParserBuilder::new()
         .nest_limit(250)
         .octal(false)
         .ignore_whitespace(false)
         .empty_min_range(false)
         .build()
-        .parse(&converted_regex(value))
-        .is_ok()
 }
 
 /// `pattern` with the JSON Schema validator's `convert_regex` rewrites applied, ready for

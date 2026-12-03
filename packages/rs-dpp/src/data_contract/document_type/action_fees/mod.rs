@@ -14,6 +14,7 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_value_error,
 };
+use crate::data_contract::document_type::definition::v0::abilities as definition;
 use crate::data_contract::document_type::property_names::ACTION_FEES;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
@@ -318,31 +319,13 @@ impl DocumentActionFees {
                     .get_optional_integer::<Credits>(key)
                     .map_err(consensus_or_protocol_value_error)?
                     .unwrap_or_default();
-                if amount > MAX_CREDITS {
-                    return Err(structure_error(format!(
-                        "document type \"{name}\": `{ACTION_FEES}.{action}.{key}` of {amount} \
-                         credits is over the maximum of {MAX_CREDITS}"
-                    )));
-                }
-                Ok(amount)
+                Self::part_within_the_maximum(amount, name, action, key)
             };
             let fee = DocumentActionFee {
                 owner: part("owner")?,
                 moderators: part("moderators")?,
             };
-            if fee.non_zero().is_none() {
-                return Err(structure_error(format!(
-                    "document type \"{name}\": `{ACTION_FEES}.{action}` charges nothing; leave the \
-                     action out instead"
-                )));
-            }
-            if fee.total().is_err() {
-                return Err(structure_error(format!(
-                    "document type \"{name}\": the two parts of `{ACTION_FEES}.{action}` add up to \
-                     more than the maximum of {MAX_CREDITS} credits"
-                )));
-            }
-            Ok(Some(fee))
+            Self::fee_charging_something(fee, name, action).map(Some)
         };
 
         let fees = DocumentActionFeesV0 {
@@ -354,13 +337,101 @@ impl DocumentActionFees {
             update_price: extract_fee("update_price")?,
             purchase: extract_fee("purchase")?,
         };
-        let fees: DocumentActionFees = fees.into();
-        if fees.all().next().is_none() {
+        Self::pricing_some_action(fees.into(), name).map(Some)
+    }
+
+    /// The `actionFees` a typed definition declares, held to the rules
+    /// [`Self::try_from_document_schema`] holds a schema's to, in the order it meets them: each
+    /// part of an action's fee within the maximum, the action charging something and its parts
+    /// adding up within the maximum, and some action priced.
+    pub(in crate::data_contract::document_type) fn try_from_definition(
+        action_fees: &definition::ActionFees,
+        name: &str,
+    ) -> Result<Self, ProtocolError> {
+        let pricing = match action_fees.pricing {
+            None => ActionFeePricing::default(),
+            Some(definition::ActionFeePricing::FeeMultiplier) => ActionFeePricing::FeeMultiplier,
+            Some(definition::ActionFeePricing::Fixed) => ActionFeePricing::Fixed,
+        };
+        let fee = |declared: &Option<definition::ActionFee>, action: &str| match declared {
+            None => Ok(None),
+            Some(declared) => {
+                let part = |amount: Option<Credits>, key: &str| {
+                    Self::part_within_the_maximum(amount.unwrap_or_default(), name, action, key)
+                };
+                let fee = DocumentActionFee {
+                    owner: part(declared.owner, "owner")?,
+                    moderators: part(declared.moderators, "moderators")?,
+                };
+                Self::fee_charging_something(fee, name, action).map(Some)
+            }
+        };
+        let fees = DocumentActionFeesV0 {
+            pricing,
+            create: fee(&action_fees.create, "create")?,
+            replace: fee(&action_fees.replace, "replace")?,
+            delete: fee(&action_fees.delete, "delete")?,
+            transfer: fee(&action_fees.transfer, "transfer")?,
+            update_price: fee(&action_fees.update_price, "update_price")?,
+            purchase: fee(&action_fees.purchase, "purchase")?,
+        };
+        Self::pricing_some_action(fees.into(), name)
+    }
+
+    /// One part of an action's fee, refused over the maximum number of credits.
+    fn part_within_the_maximum(
+        amount: Credits,
+        name: &str,
+        action: &str,
+        key: &str,
+    ) -> Result<Credits, ProtocolError> {
+        if amount > MAX_CREDITS {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{name}\": `{ACTION_FEES}.{action}.{key}` of {amount} \
+                         credits is over the maximum of {MAX_CREDITS}"
+                )),
+            ));
+        }
+        Ok(amount)
+    }
+
+    /// An action's fee, refused when it charges nothing or its parts add up past the maximum.
+    fn fee_charging_something(
+        fee: DocumentActionFee,
+        name: &str,
+        action: &str,
+    ) -> Result<DocumentActionFee, ProtocolError> {
+        let structure_error = |message: String| {
+            consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+                message,
+            ))
+        };
+        if fee.non_zero().is_none() {
             return Err(structure_error(format!(
-                "document type \"{name}\": `{ACTION_FEES}` prices no action"
+                "document type \"{name}\": `{ACTION_FEES}.{action}` charges nothing; leave the \
+                     action out instead"
             )));
         }
-        Ok(Some(fees))
+        if fee.total().is_err() {
+            return Err(structure_error(format!(
+                "document type \"{name}\": the two parts of `{ACTION_FEES}.{action}` add up to \
+                     more than the maximum of {MAX_CREDITS} credits"
+            )));
+        }
+        Ok(fee)
+    }
+
+    /// The fees of a document type, refused when they price no action.
+    fn pricing_some_action(fees: Self, name: &str) -> Result<Self, ProtocolError> {
+        if fees.all().next().is_none() {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{name}\": `{ACTION_FEES}` prices no action"
+                )),
+            ));
+        }
+        Ok(fees)
     }
 
     /// The name of the first document type, in name order, whose schema charges a moderators

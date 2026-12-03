@@ -190,11 +190,26 @@ internal object TokensNative {
     )
 
     /**
-     * Update token configuration. [changeItemTag] selects the variant
-     * (0 = MaxSupply, the only tag wired in this release);
-     * [changeItemPayloadJson] is the per-tag JSON payload. Group-gatable.
+     * Update token configuration. [changeItemTag] selects the variant and
+     * [changeItemPayloadJson] is its JSON payload: 0 = MaxSupply
+     * (`{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}`), 1 =
+     * MarketplaceTradeMode (`{"tradeMode":"Tradeable"}` or
+     * `{"tradeMode":"NotTradeable"}`), 2 = NewTokensDestinationIdentity
+     * (`{"identityId":"<base58>"}` or `{"identityId":null}`), 3 =
+     * MintingAllowChoosingDestination (`{"allow":true}` or
+     * `{"allow":false}`), 4 = MainControlGroup (`{"groupPosition":<u16>}` or
+     * `{"groupPosition":null}`), 5 = MinimumPoolNotesForOutgoing
+     * (`{"minimumPoolNotes":"<u64>"}`), 6 to 31 = the 26 items that name
+     * who may do something, in the order of `ACTION_TAKERS_ITEMS` in
+     * `rs-platform-wallet-ffi/src/tokens/update_config.rs`
+     * (`{"actionTakers":<takers>}`, where `<takers>` is one of
+     * `{"$type":"noOne"}`, `{"$type":"contractOwner"}`,
+     * `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
+     * or `{"$type":"group","position":<u16>}`). The typed `TokenConfigChange` offers
+     * only MaxSupply so far. Group-gatable.
+     * Returns the outcome JSON (see `TokenConfigUpdateOutcome.fromJson`).
      */
-    external fun tokenUpdateConfig(
+    external fun tokenUpdateConfigAndRefresh(
         walletHandle: Long,
         identityId: ByteArray,
         tokenContractId: ByteArray,
@@ -208,7 +223,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+    ): String?
 
     // ── Group-action queries ─────────────────────────────────────────
 

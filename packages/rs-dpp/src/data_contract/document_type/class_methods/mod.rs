@@ -11,10 +11,17 @@ mod create_document_types_from_document_schemas;
 mod parse_typed_array;
 mod should_use_creator_id;
 mod system_properties;
+// Reads the schema a definition writes back, until every section is read from the definition
+#[cfg(feature = "json-conversion")]
+mod try_from_definition;
 mod try_from_schema;
 
 #[cfg(all(test, feature = "validation"))]
 pub(in crate::data_contract) use try_from_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
+#[cfg(feature = "validation")]
+pub(in crate::data_contract) use try_from_schema::{
+    first_repeated_key_of_definitions, first_repeated_key_of_schema,
+};
 pub use try_from_schema::{
     referenced_peer_kind_error, referenced_peer_kind_mismatch, referenced_reads_error,
     where_condition_literal_error,

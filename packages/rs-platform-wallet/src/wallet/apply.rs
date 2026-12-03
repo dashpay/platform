@@ -384,8 +384,7 @@ impl PlatformWalletInfo {
                     if !entry.preserve_recovery_metadata(
                         existing.operation_id,
                         existing.shielded_recipient,
-                    ) || !entry.follows_operation(existing.operation_revision, &existing.status)
-                    {
+                    ) {
                         continue;
                     }
                     if existing.status == AssetLockStatus::DrainCompleted
@@ -400,7 +399,6 @@ impl PlatformWalletInfo {
                     out_point,
                     TrackedAssetLock {
                         operation_id: entry.operation_id,
-                        operation_revision: entry.operation_revision,
                         out_point: entry.out_point,
                         transaction: entry.transaction,
                         account_index: entry.account_index,
@@ -419,11 +417,7 @@ impl PlatformWalletInfo {
                 if self
                     .tracked_asset_locks
                     .get(&out_point)
-                    .is_some_and(|entry| {
-                        !entry
-                            .status
-                            .permits_removal(entry.operation_id, entry.operation_revision)
-                    })
+                    .is_some_and(|entry| entry.status.is_consumed())
                 {
                     continue;
                 }
@@ -504,6 +498,8 @@ mod tests {
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
         }
     }
 
@@ -782,8 +778,6 @@ mod tests {
             out_point,
             AssetLockEntry {
                 operation_id: None,
-                operation_revision: 0,
-                expected_operation_revision: None,
                 shielded_recipient: None,
                 out_point,
                 transaction: dashcore::Transaction {
@@ -848,8 +842,6 @@ mod tests {
     ) -> AssetLockEntry {
         AssetLockEntry {
             operation_id,
-            operation_revision: 0,
-            expected_operation_revision: None,
             out_point: OutPoint::default(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -1713,6 +1705,9 @@ mod tests {
             avatar_hash: Some([0xaa; 32]),
             avatar_fingerprint: Some([0xbb; 8]),
             public_message: Some("hello world".into()),
+            core_payment_address: Some(vec![0x00; 21]),
+            platform_payment_address: Some(vec![0x01; 21]),
+            shielded_address: Some(vec![0x02; 43]),
         };
 
         // Mutate A (persists internally via noop persister).

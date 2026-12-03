@@ -2,11 +2,17 @@ use platform_value::Value;
 
 pub mod allowed_top_level_properties;
 
-mod enrich_with_base_schema;
+pub(in crate::data_contract::document_type) mod enrich_with_base_schema;
 
 mod expand_property_type_shorthands;
 
 mod find_identifier_and_binary_paths;
+
+mod definitions_root;
+pub(crate) use definitions_root::*;
+
+mod member_position_order;
+pub use member_position_order::*;
 
 #[cfg(feature = "validation-schema")]
 pub mod validation_schema;

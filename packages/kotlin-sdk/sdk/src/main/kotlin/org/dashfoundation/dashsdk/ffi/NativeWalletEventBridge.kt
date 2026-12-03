@@ -98,7 +98,7 @@ abstract class NativeWalletEventBridge {
 
     /**
      * `on_shielded_sync_completed_fn`, once per wallet result — descriptor
-     * `([BZZZIJIJLjava/lang/String;I)V`.
+     * `([BZZZIJIJLjava/lang/String;)V`.
      *
      * @param walletId 32-byte wallet id.
      * @param success sync succeeded; numeric fields are meaningful.
@@ -111,8 +111,6 @@ abstract class NativeWalletEventBridge {
      * @param newlySpent notes newly detected as spent this pass.
      * @param balance current unspent shielded balance after the pass.
      * @param errorMessage failure message, or null on success / skipped.
-     * @param errorCode de-offset `PlatformWalletFFIResultCode` classifying the
-     *   failure; 0 on success / skipped.
      */
     open fun onShieldedSyncCompleted(
         walletId: ByteArray,
@@ -124,7 +122,6 @@ abstract class NativeWalletEventBridge {
         newlySpent: Int,
         balance: Long,
         errorMessage: String?,
-        errorCode: Int,
     ) {
     }
 
@@ -141,6 +138,35 @@ abstract class NativeWalletEventBridge {
      * count and the latest observed block height.
      */
     open fun onShieldedSyncProgress(cumulativeScanned: Long, blockHeight: Long) {
+    }
+
+    /**
+     * `on_shielded_balance_changed_fn`, one wallet's shielded balance state
+     * after it changed. Descriptor `([BJIJZ[J)V`.
+     *
+     * @param walletId 32-byte wallet id.
+     * @param revision counts this wallet's updates, starting at 1.
+     * @param status 0 unbound, 1 restore incomplete, 2 ready. The remaining
+     *   arguments carry numbers only when ready.
+     * @param ordinarySpendableCredits spendable credits of the wallet's
+     *   ordinary accounts (identity accounts left out), a `u64` bit pattern.
+     * @param ordinaryBalanceEstablished whether every ordinary account has
+     *   evidence behind its amount; when false the credits are not the
+     *   wallet's balance.
+     * @param accounts every bound account as rows of six values: account
+     *   index, spendable credits, established (0 or 1: whether Rust takes
+     *   the credits for a known amount), has last scanned index (0 or 1),
+     *   last scanned index, source (0 no history, 1 restored, 2 scanned
+     *   this session). Empty unless ready.
+     */
+    open fun onShieldedBalanceChanged(
+        walletId: ByteArray,
+        revision: Long,
+        status: Int,
+        ordinarySpendableCredits: Long,
+        ordinaryBalanceEstablished: Boolean,
+        accounts: LongArray,
+    ) {
     }
 
     /**

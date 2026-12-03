@@ -3,19 +3,27 @@
 pub mod accessors;
 pub mod dashpay_sync;
 pub mod dpns_sync;
+mod identity_removal;
 pub mod identity_sync;
 mod load;
 #[cfg(test)]
 pub(crate) use load::pool_validations_on_this_thread;
+pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
 mod persistence_load;
 pub mod platform_address_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_sync;
+#[cfg(feature = "shielded")]
+pub mod shielded_tip;
+#[cfg(feature = "shielded")]
+pub mod shielded_token_purchase;
 #[cfg(feature = "spv-context")]
 mod spv_quorums;
 #[cfg(feature = "spv-context")]
 pub use spv_quorums::claim_spv_quorum_lease;
 pub mod startup;
+pub mod state_transition_watch;
+mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
@@ -47,14 +55,18 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
 use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler};
 use crate::wallet::identity::network::DashPayPaymentHandler;
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::NetworkShieldedCoordinator;
+use crate::wallet::shielded::balance_emitter::spawn_balance_emitter;
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedBalanceUpdate};
 use crate::wallet::PlatformWallet;
 
 /// Registry key identifying each background worker the manager joins at
@@ -77,6 +89,9 @@ pub enum WalletWorker {
     DpnsSync,
     /// Shielded (Orchard) note sync coordinator.
     ShieldedSync,
+    /// The state transition stream that wakes the platform address and
+    /// DashPay coordinators, started with the first of them.
+    StateTransitionWatch,
     /// SPV runtime — the network event source feeding every persister-
     /// visible wallet event. Not a registry worker: `SpvRuntime::stop`
     /// owns its teardown task and bounds only the wait for it, and
@@ -96,6 +111,17 @@ pub enum WalletWorker {
     /// budget, with the live handle re-parked on timeout so a destroy
     /// retry can re-join it.
     EventAdapter,
+    /// The shielded balance emitter task, which pushes each wallet's local
+    /// shielded balance state to the event handlers whenever it changes. Not
+    /// a registry worker: a tokio task spawned by `configure_shielded`,
+    /// cancelled and joined by [`shutdown`](PlatformWalletManager::shutdown)
+    /// under a bounded budget. Its handle stays owned until a join completes,
+    /// so a later `shutdown` on the same manager re-joins a straggler (an FFI
+    /// `destroy` removes the handle before it shuts down, so a repeated
+    /// destroy cannot; there the host context lives until `release_fn` runs,
+    /// after the straggler ends). It fires host callbacks, so a straggler is
+    /// reported non-clean.
+    ShieldedBalanceEmitter,
 }
 
 // `dash_async::RegistryKey` is a blanket impl over
@@ -137,6 +163,18 @@ pub(crate) const PAYMENT_ABORT_GRACE: Duration = Duration::from_secs(1);
 /// handle is re-parked so a destroy retry re-joins it, and the report
 /// carries [`WorkerStatus::Timeout`](dash_async::WorkerStatus::Timeout).
 const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
+
+/// Deadline for joining the shielded balance emitter at shutdown. The emitter
+/// observes its cancellation at every await, including the wait for a store a
+/// writer holds, so only a host callback it is inside can hold it up; the bound
+/// keeps such a callback from hanging `destroy`. The handle stays in its slot
+/// until a join completes, so a timeout or a dropped `shutdown` future leaves
+/// it for a later `shutdown` on the same manager to re-join, and the report
+/// carries [`WorkerStatus::Timeout`](dash_async::WorkerStatus::Timeout). The
+/// FFI context of a straggler stays alive until `release_fn` runs, which is
+/// after the straggler ends.
+#[cfg(feature = "shielded")]
+const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 
 /// RAII holder for a coordinator's `is_syncing` slot: clears the flag on
 /// drop, **including panic unwind out of a pass body**. Every pass must
@@ -246,13 +284,6 @@ impl QuiesceGate {
         QuiesceGuard(self)
     }
 
-    /// Whether the gate is closed with no holder whose drop could reopen it:
-    /// a loop started now would report running while every pass bails.
-    pub(crate) fn is_stuck_closed(&self) -> bool {
-        let bookkeeping = self.bookkeeping();
-        bookkeeping.latched || bookkeeping.sealed
-    }
-
     /// A drain observed the pass fully drained while holding the gate:
     /// clear any latch left by a previously timed-out drain. The caller
     /// still holds its guard, so the gate stays closed until that drops.
@@ -354,40 +385,14 @@ pub(crate) async fn drain_pass<'a>(
     stop: impl FnOnce(),
     budget: Duration,
 ) -> Option<QuiesceGuard<'a>> {
-    drain_pass_with(gate, is_syncing, stop, budget, DrainTimeout::Latch).await
-}
-
-/// What a [`drain_pass_with`] that times out leaves on the gate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DrainTimeout {
-    /// Latch the gate closed (see [`drain_pass`]).
-    Latch,
-    /// Drop only the drain's own hold. For a caller that, on timeout,
-    /// changes nothing and resumes sync: a latch would leave its restarted
-    /// loop reporting running while every pass bails. The wedged pass
-    /// still holds `is_syncing`, so no pass overlaps it; the next one runs
-    /// once it ends. A latch set by an earlier drain stays.
-    Release,
-}
-
-/// [`drain_pass`] with an explicit timeout policy.
-pub(crate) async fn drain_pass_with<'a>(
-    gate: &'a QuiesceGate,
-    is_syncing: &std::sync::atomic::AtomicBool,
-    stop: impl FnOnce(),
-    budget: Duration,
-    on_timeout: DrainTimeout,
-) -> Option<QuiesceGuard<'a>> {
     let guard = gate.hold();
     stop();
     let deadline = tokio::time::Instant::now() + budget;
     while is_syncing.load(std::sync::atomic::Ordering::Acquire) {
         if tokio::time::Instant::now() >= deadline {
-            // Latch BEFORE the guard drops so a latching drain leaves no
-            // instant in which the gate is open on the timeout path.
-            if on_timeout == DrainTimeout::Latch {
-                gate.latch_closed();
-            }
+            // Latch BEFORE the guard drops so there is no instant in
+            // which the gate is open on the timeout path.
+            gate.latch_closed();
             drop(guard);
             return None;
         }
@@ -459,6 +464,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// auto-started — call `start` after wallets are registered. See
     /// [`DashPaySyncManager`].
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
+    /// Keeps a state transition subscription on what the platform address
+    /// and DashPay coordinators sync, and wakes them on a match.
+    pub(super) state_transition_watch: Arc<StateTransitionWatch>,
     /// Periodic DPNS username-marketplace sync coordinator. Drives
     /// `sync_dpns_marketplace()` (owned-name sale state + departure
     /// detection) on **every** registered wallet each sweep; shares the
@@ -488,12 +496,20 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(feature = "shielded")]
     pub(super) shielded_coordinator:
         Arc<RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>>,
-    /// Serializes tree rebuilds. Without it, a second rebuild reads the loop
-    /// as stopped because the first quiesced it, and its clearing latch then
-    /// refuses the first's restart. Outermost lock of a rebuild: stop, Clear
-    /// and shutdown never take it, so they cannot wait on a rebuild here.
+    /// Cancellation token + join handle of the shielded balance emitter
+    /// `configure_shielded` spawns for the coordinator. The token is never
+    /// replaced: [`shutdown`](Self::shutdown) cancels it for good, and
+    /// `configure_shielded` spawns nothing once it is cancelled. A spawn
+    /// stores its handle under the same mutex `shutdown` takes it from after
+    /// cancelling, so no emitter can start behind a shutdown.
     #[cfg(feature = "shielded")]
-    shielded_rebuild_lock: tokio::sync::Mutex<()>,
+    pub(super) shielded_balance_emitter_cancel: CancellationToken,
+    #[cfg(feature = "shielded")]
+    pub(super) shielded_balance_emitter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    /// Notified when `shutdown` starts waiting for the emitter's join, so a
+    /// test can drop a `shutdown` future at exactly that point.
+    #[cfg(all(test, feature = "shielded"))]
+    pub(crate) shielded_balance_emitter_join_reached: Notify,
     /// Shared `PlatformEventManager` — held on the manager so
     /// `configure_shielded` can install a per-chunk progress handler
     /// onto the freshly-created `NetworkShieldedCoordinator` that
@@ -611,24 +627,23 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// `app_handler` receives all SPV and platform events by reference.
     /// Internally, a `LockNotifyHandler` is also registered to wake
     /// `AssetLockManager` async waiters on lock events.
+    ///
+    /// The count of `persister`'s flushes per wallet id belongs to the
+    /// backend instance, not to this manager, and lives as long as the
+    /// instance does: every handle made over it counts there, so a flush
+    /// through a handle an earlier manager gave out that drops the backend's
+    /// buffer is seen by this manager and its wallets
+    /// (`WalletPersister::new`).
+    ///
+    /// The order of durable cursor writes ([`DurableCursors`]) is still kept
+    /// per manager, so two managers that both sync wallets over one backend
+    /// instance are not supported. A host that replaces its manager gives
+    /// the new one its own backend instance, as the FFI does, or stops the
+    /// earlier manager first.
     pub fn new(
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
         app_handler: Arc<dyn PlatformEventHandler>,
-    ) -> Self {
-        Self::with_handlers(sdk, persister, vec![app_handler])
-    }
-
-    /// Create a new PlatformWalletManager that dispatches to several
-    /// application handlers.
-    ///
-    /// `app_handlers` all receive every SPV and platform event by
-    /// reference, in order. The internal handlers [`new`](Self::new)
-    /// registers are appended after them.
-    pub fn with_handlers(
-        sdk: Arc<dash_sdk::Sdk>,
-        persister: Arc<P>,
-        app_handlers: Vec<Arc<dyn PlatformEventHandler>>,
     ) -> Self {
         // Take the manager's lossless, unbounded persistence receiver BEFORE
         // the manager is wrapped in the shared `Arc<RwLock>` and handed to any
@@ -668,7 +683,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             event_adapter_cancel.clone(),
         );
 
-        // Build handler list: caller handlers + internal handlers.
+        // Build handler list: app handler + internal handlers.
         // BalanceUpdateHandler holds a clone of the wallets map (a
         // wait-free `ArcSwap`, separate from the wallet_manager lock)
         // so it can look up PlatformWallets and write to their
@@ -694,14 +709,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallet_manager),
             Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
         ));
-        let mut handlers = app_handlers;
-        handlers.push(lock_handler as Arc<dyn PlatformEventHandler>);
-        handlers.push(balance_handler as Arc<dyn PlatformEventHandler>);
-        handlers.push(spend_observation_handler as Arc<dyn PlatformEventHandler>);
-        // Clone (not move) — `dashpay_payment_handler` is also stored on
-        // `Self` below so `shutdown()` can quiesce it directly.
-        handlers.push(Arc::clone(&dashpay_payment_handler) as Arc<dyn PlatformEventHandler>);
-        let event_manager = Arc::new(PlatformEventManager::new(handlers));
+        let event_manager = Arc::new(PlatformEventManager::new(vec![
+            app_handler,
+            lock_handler,
+            balance_handler,
+            spend_observation_handler,
+            Arc::clone(&dashpay_payment_handler) as Arc<dyn PlatformEventHandler>,
+        ]));
 
         let spv = Arc::new(SpvRuntime::new(
             Arc::clone(&wallet_manager),
@@ -723,6 +737,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
+        let state_transition_watch = StateTransitionWatch::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallets),
+            Arc::clone(&platform_address_sync),
+            Arc::clone(&dashpay_sync),
+            Arc::clone(&registry),
+        );
         // DPNS marketplace sync also sweeps the `wallets` map; it takes
         // the event manager to dispatch its pass-completion event.
         let dpns_sync = Arc::new(DpnsSyncManager::new(
@@ -749,6 +770,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             platform_address_sync_manager: platform_address_sync,
             identity_sync_manager: identity_sync,
             dashpay_sync_manager: dashpay_sync,
+            state_transition_watch,
             dpns_sync_manager: dpns_sync,
             dashpay_payment_handler,
             #[cfg(feature = "shielded")]
@@ -756,7 +778,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(feature = "shielded")]
             shielded_coordinator,
             #[cfg(feature = "shielded")]
-            shielded_rebuild_lock: tokio::sync::Mutex::new(()),
+            shielded_balance_emitter_cancel: CancellationToken::new(),
+            #[cfg(feature = "shielded")]
+            shielded_balance_emitter_join: tokio::sync::Mutex::new(None),
+            #[cfg(all(test, feature = "shielded"))]
+            shielded_balance_emitter_join_reached: Notify::new(),
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
@@ -828,7 +854,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// not inline, or not atomic) gets no record at all, the same as the
     /// rescan sweep gives it: only an empty one is written — committed with a
     /// `flush` where `store` only buffers — before the wallet is published,
-    /// so a record an earlier run left cannot outlive this one.
+    /// so a record an earlier run left cannot outlive this one. That flush is
+    /// trusted as a wallet's handle trusts its own
+    /// ([`WalletPersister::store_durably`]): not when another flush of the
+    /// wallet id's records may have taken the empty record and failed, in
+    /// which case the wallet is not published.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn settle_published_backfill(
         &self,
@@ -839,7 +869,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         own_cursor: u32,
         snapshot_cursor: u32,
     ) -> Result<DashPayBackfillRecord, PlatformWalletError> {
-        let inline = self.persister.store_commits_inline();
         let durable = persists_backfill_coverage(&*self.persister);
         let predecessor = durable_cursors.contains_key(&wallet_id);
         let held_on_host = !record.is_empty() || dropped;
@@ -883,26 +912,27 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_backfill: Some(record.clone()),
             ..PlatformWalletChangeSet::default()
         };
-        self.persister.store(wallet_id, changeset).map_err(|e| {
+        // Stored as a handle of the wallet stores a record it then acts on
+        // (`WalletPersister::store_durably`), in the wallet id's flush ledger,
+        // where every flush of its records is counted. A flush that fails for
+        // good here drops what a handle of an earlier wallet under the id
+        // still had buffered, and that handle learns of it from the ledger.
+        // And a flush that succeeds here is not trusted by itself: a flush
+        // by such a handle may have taken the replacement first and failed,
+        // which the ledger shows, and the wallet is then not published.
+        let persister = WalletPersister::new(
+            wallet_id,
+            Arc::clone(&self.persister) as Arc<dyn PlatformWalletPersistence>,
+        );
+        persister.store_durably(changeset).map_err(|not_durable| {
             tracing::error!(
                 wallet_id = %hex::encode(wallet_id),
-                error = %e,
-                "failed to replace the host's DashPay backfill record; \
+                error = %not_durable,
+                "the replaced DashPay backfill record is not known to be on the host; \
                  the wallet was not published"
             );
-            PlatformWalletError::from_store_failure(&*self.persister, e)
+            persister.classify_not_durable(not_durable)
         })?;
-        if !inline {
-            self.persister.flush(wallet_id).map_err(|e| {
-                tracing::error!(
-                    wallet_id = %hex::encode(wallet_id),
-                    error = %e,
-                    "failed to commit the replaced DashPay backfill record; \
-                     the wallet was not published"
-                );
-                PlatformWalletError::from_flush_failure(e)
-            })?;
-        }
         if let Some(cursor) = cursor {
             durable_cursors.insert(wallet_id, DurableCursor::at(cursor));
         }
@@ -1059,6 +1089,27 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .on_shielded_tree_progress(leaves_committed, total_target);
             },
         )));
+        // Push every wallet's local balance state to the event handlers
+        // whenever it changes (`on_shielded_balance_changed`). Spawned under
+        // the join mutex and only while shutdown has not cancelled the
+        // token, so `shutdown` always finds the handle it has to join.
+        {
+            let mut join = self.shielded_balance_emitter_join.lock().await;
+            if self.shielded_balance_emitter_cancel.is_cancelled() {
+                tracing::warn!(
+                    "shielded configured after shutdown; no balance updates are emitted"
+                );
+            } else {
+                let event_manager_for_balance = Arc::clone(&self.event_manager);
+                *join = Some(spawn_balance_emitter(
+                    Arc::clone(&coordinator),
+                    Arc::new(move |update: &ShieldedBalanceUpdate| {
+                        event_manager_for_balance.on_shielded_balance_changed(update);
+                    }),
+                    self.shielded_balance_emitter_cancel.clone(),
+                ));
+            }
+        }
         *slot = Some(Arc::clone(&coordinator));
         drop(slot);
         self.restore_private_contact_payment_holds(&coordinator)
@@ -1149,7 +1200,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 wallet.restore_private_payments_or_defer(&coordinator).await;
             }
             None if wallet.persister().persists_private_contact_scan_state() => {
-                wallet.persister().hold_until_private_payments_restored();
+                wallet
+                    .persister()
+                    .hold_until_private_payments_restored()
+                    .await;
             }
             None => {}
         }
@@ -1217,8 +1271,36 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Returns an error if the coordinator is absent, or if the coordinator's
     /// store reset (which resets the on-disk tree to 0 leaves and verifies it)
     /// fails; the host must not commit its own persistence wipe in that case.
+    ///
+    /// # A shielded operation in flight refuses the Clear
+    ///
+    /// Clear does not wait for a shielded operation (a bind, an added
+    /// account, a token pool transfer or unshield, a profile write, a tip
+    /// address preparation, a shielded tip being sent). While one is admitted this returns
+    /// [`PlatformWalletError::ShieldedOperationInProgress`] before anything
+    /// else: the sync loop is not stopped and nothing is reset, so the host
+    /// keeps its rows and offers the Clear again once the operation has
+    /// finished. A sync pass is not such an operation: Clear still cancels a
+    /// running pass and waits for it to drain, as described above.
+    ///
+    /// The admission is held while that pass drains, so an operation that
+    /// arrives meanwhile waits for the Clear. A sync completion handler must
+    /// therefore not wait for a shielded operation of its own: the pass would
+    /// wait for the handler, the handler for the Clear, and the Clear for
+    /// the pass, until the drain budget ends it with `ShutdownIncomplete`.
+    ///
+    /// [`PlatformWalletError::ShieldedOperationInProgress`]:
+    ///     crate::error::PlatformWalletError::ShieldedOperationInProgress
     #[cfg(feature = "shielded")]
     pub async fn clear_shielded(&self) -> Result<(), crate::error::PlatformWalletError> {
+        // Asked before the quiesce, so a refused Clear leaves the sync loop
+        // running, and held through the wipe: an operation that arrives while
+        // the pass drains waits for this Clear instead of overtaking it.
+        let coordinator = self.shielded_coordinator().await;
+        let admission = coordinator
+            .as_deref()
+            .map(NetworkShieldedCoordinator::try_admit_clear)
+            .transpose()?;
         // Hold the registry's per-key clearing latch across the WHOLE
         // quiesce -> wipe. While it is up, `ShieldedSyncManager::start`
         // (and any registry (re)start) is a no-op, so no fresh pass can
@@ -1226,8 +1308,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // the store `coord.clear()` is about to reset. The guard's Drop
         // releases the latch on every exit path (including `?` and panic).
         let _clearing = self.registry.hold_clearing(WalletWorker::ShieldedSync);
-        // Clear stops the loop for good: an in-flight rebuild must not restart it.
-        self.shielded_sync_manager.record_stop_intent();
         // Hold sync admission shut for the WHOLE quiesce -> wipe as well.
         // The clearing latch only bars registry (re)starts; a direct
         // `sync_now` / `sync_wallet` on a host thread does not consult it,
@@ -1245,111 +1325,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .to_string(),
             ));
         };
-        match self.shielded_coordinator().await {
-            Some(coord) => coord.clear().await,
-            None => {
-                tracing::error!(
-                    "clear_shielded: no shielded coordinator installed on this manager — the \
-                     on-disk commitment tree cannot be reset. configure_shielded never ran on \
-                     THIS manager instance (or ran on a different one)."
-                );
-                Err(crate::error::PlatformWalletError::ShieldedStoreError(
-                    "shielded clear requested but no coordinator is configured on this manager — \
-                     on-disk tree not reset"
-                        .to_string(),
-                ))
-            }
-        }
-    }
-
-    /// Rebuild the network's shielded commitment tree on the next sync.
-    /// Preserves notes, nullifiers, spent status, and wallet registrations while
-    /// clearing the tree and rewinding scan cursors. The full rescan from zero
-    /// costs bandwidth and trial decryption proportional to the entire pool.
-    /// Background shielded sync is paused for the reset and, if it was
-    /// running, restarted afterwards on every outcome unless a stop or Clear
-    /// was requested meanwhile; its first pass begins the rescan at once.
-    /// Restarting after a failure is safe: a reset that rolled back leaves a
-    /// non-empty tree and its cursors untouched, so the next pass reports the
-    /// same inconsistency; a reset whose durability checkpoint failed or was
-    /// busy has taken effect, so the next pass rescans; and a quiesce timeout
-    /// leaves sync admission open for the passes after the wedged one.
-    /// Concurrent rebuilds run one at a time.
-    ///
-    /// The rebuild does not restart the loop if an earlier stop's timed-out
-    /// drain still latches the gate, because no pass could run. The call then
-    /// returns [`PlatformWalletError::ShutdownIncomplete`]; once a retry
-    /// drains, the latch is clear and the host starts the loop again. This
-    /// covers the rebuild's own restart only: a host
-    /// [`start`](ShieldedSyncManager::start) from that state still reports
-    /// running while every pass bails, until a later drain clears the latch.
-    ///
-    /// The restart runs on the blocking pool, so awaiting this call does not
-    /// occupy an async worker. If it dies there, a reset that succeeded
-    /// returns [`PlatformWalletError::ShieldedSyncRestartFailed`]; a failed
-    /// reset keeps its own error. Never invoked automatically.
-    #[cfg(feature = "shielded")]
-    pub async fn rebuild_shielded_tree(&self) -> Result<(), PlatformWalletError> {
-        self.rebuild_shielded_tree_within(COORDINATOR_DRAIN_BUDGET)
-            .await
-    }
-
-    /// [`Self::rebuild_shielded_tree`] with an explicit quiesce budget.
-    #[cfg(feature = "shielded")]
-    async fn rebuild_shielded_tree_within(
-        &self,
-        budget: Duration,
-    ) -> Result<(), PlatformWalletError> {
-        let _serialized = self.shielded_rebuild_lock.lock().await;
-        // Read before `is_running`, so a stop racing this entry still wins.
-        let stop_intents = self.shielded_sync_manager.stop_intents();
-        let was_running = self.shielded_sync_manager.is_running();
-        let result = self.rebuild_shielded_tree_quiesced(budget).await;
-        // The clearing latch and quiesce guard dropped with the call above;
-        // while either is held, `start` is a no-op.
-        if was_running {
-            let restart = self
-                .shielded_sync_manager
-                .restart_off_worker_unless_stopped_since(stop_intents)
-                .await;
-            if let Err(restart) = restart {
-                if result.is_ok() {
-                    return Err(restart);
-                }
-                // The reset's own error tells the host whether to retry.
-                tracing::error!(error = %restart, "shielded sync did not restart after a failed rebuild");
-            }
-        }
-        result
-    }
-
-    /// Reset half of [`Self::rebuild_shielded_tree`], with background sync
-    /// held stopped and admission closed for its whole duration.
-    #[cfg(feature = "shielded")]
-    async fn rebuild_shielded_tree_quiesced(
-        &self,
-        budget: Duration,
-    ) -> Result<(), PlatformWalletError> {
-        let _clearing = self.registry.hold_clearing(WalletWorker::ShieldedSync);
-        // A timeout here resets nothing, so it must not latch the gate: the
-        // loop restarted afterwards would report running while every pass
-        // bails.
-        let Some(_quiesced) = self
-            .shielded_sync_manager
-            .quiesce_held_releasing_within(budget)
-            .await
-        else {
-            return Err(PlatformWalletError::ShutdownIncomplete(
-                "shielded sync pass did not drain within the quiesce budget; rebuild aborted"
+        let Some(admission) = admission else {
+            tracing::error!(
+                "clear_shielded: no shielded coordinator installed on this manager — the \
+                 on-disk commitment tree cannot be reset. configure_shielded never ran on \
+                 THIS manager instance (or ran on a different one)."
+            );
+            return Err(crate::error::PlatformWalletError::ShieldedStoreError(
+                "shielded clear requested but no coordinator is configured on this manager — \
+                 on-disk tree not reset"
                     .to_string(),
             ));
         };
-        let coordinator = self.shielded_coordinator().await.ok_or_else(|| {
-            PlatformWalletError::ShieldedStoreError(
-                "shielded rebuild requested but no coordinator is configured".to_string(),
-            )
-        })?;
-        coordinator.rebuild_shielded_tree().await
+        admission.clear().await
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync
@@ -1565,6 +1553,52 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
 
         report.per_worker.insert(WalletWorker::Spv, spv_status);
+
+        // The shielded balance emitter fires host callbacks, so it is
+        // cancelled and joined here: once it has joined, no balance update
+        // is delivered again. Cancelling first also stops a
+        // `configure_shielded` racing this shutdown from spawning a new one.
+        #[cfg(feature = "shielded")]
+        {
+            self.shielded_balance_emitter_cancel.cancel();
+            let emitter_status = {
+                let mut slot = self.shielded_balance_emitter_join.lock().await;
+                // Joined in place: the handle leaves the slot only once the
+                // join completed. A timed-out join, or a caller that drops
+                // this future mid-join while a host callback is still
+                // running, leaves it there for the next shutdown to join.
+                match slot.as_mut() {
+                    None => WorkerStatus::NotRunning,
+                    Some(handle) => {
+                        #[cfg(test)]
+                        self.shielded_balance_emitter_join_reached.notify_one();
+                        match tokio::time::timeout(SHIELDED_BALANCE_EMITTER_JOIN_BUDGET, handle)
+                            .await
+                        {
+                            Ok(joined) => {
+                                *slot = None;
+                                match joined {
+                                    Ok(()) => WorkerStatus::Ok,
+                                    Err(e) if e.is_panic() => WorkerStatus::Panicked(e.to_string()),
+                                    Err(e) => WorkerStatus::Stopped(Some(e.to_string())),
+                                }
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    "shielded balance emitter did not join within {:?}; kept for a \
+                                     later shutdown",
+                                    SHIELDED_BALANCE_EMITTER_JOIN_BUDGET
+                                );
+                                WorkerStatus::Timeout
+                            }
+                        }
+                    }
+                }
+            };
+            report
+                .per_worker
+                .insert(WalletWorker::ShieldedBalanceEmitter, emitter_status);
+        }
         report.per_worker.insert(
             WalletWorker::DashPayPayments,
             if payments_drained {
@@ -1640,6 +1674,12 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         // persister for. Aborting stops it at whatever await it is parked on,
         // dropping a claimed batch mid-commit.
         self.event_adapter_cancel.cancel();
+        // The balance emitter exits at its next await once cancelled.
+        #[cfg(feature = "shielded")]
+        self.shielded_balance_emitter_cancel.cancel();
+        // The stream watch outlives the coordinators that started it, which a host may have
+        // stopped: it exits at its next await once cancelled, persisting nothing.
+        self.registry.cancel(WalletWorker::StateTransitionWatch);
     }
 }
 
@@ -1647,12 +1687,18 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
 mod tests {
     use super::*;
 
+    use std::sync::OnceLock;
+
     use dash_async::WorkerStatus;
 
+    use crate::changeset::flush_ledger::FlushLedgers;
     use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+        ClientStartState, FlushLedger, PersistenceError, PersistenceErrorKind,
+        PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::events::{EventHandler, PlatformEventHandler};
+    #[cfg(feature = "shielded")]
+    use crate::wallet::shielded::store::ShieldedStore;
 
     struct NoopPersister;
     impl PlatformWalletPersistence for NoopPersister {
@@ -1701,6 +1747,186 @@ mod tests {
     struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
     impl PlatformEventHandler for NoopEventHandler {}
+
+    /// A buffering backend whose flush fails for good, dropping its buffer.
+    struct FatalFlushPersister;
+
+    impl PlatformWalletPersistence for FatalFlushPersister {
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Err(PersistenceError::backend("the database is corrupt"))
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    /// The flush the manager makes itself, of the backfill record it replaces
+    /// before a wallet is published, is counted where the handles of that
+    /// wallet id count theirs. One that fails for good dropped what a handle
+    /// of an earlier wallet under the id still had buffered, and that handle
+    /// then vouches for nothing it stored: a flush of its own would succeed
+    /// over an empty buffer.
+    #[cfg(feature = "shielded")]
+    #[tokio::test]
+    async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
+        use crate::wallet::persister::{NotDurable, WalletPersister};
+
+        let persister = Arc::new(FatalFlushPersister);
+        let mgr = PlatformWalletManager::new(
+            Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+            Arc::clone(&persister),
+            Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+        );
+        let wallet_id: WalletId = [7; 32];
+        // As `PlatformWallet::new` makes the handle of a wallet under the id.
+        let earlier = WalletPersister::new(
+            wallet_id,
+            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+        );
+        assert!(!earlier.buffered_writes_lost());
+
+        // Coverage the wallet about to be published does not hold was
+        // dropped, so the host's record is replaced and flushed.
+        let mut cursors = mgr.durable_cursors.lock().await;
+        let settled = mgr.settle_published_backfill(
+            &mut cursors,
+            wallet_id,
+            DashPayBackfillRecord::default(),
+            true,
+            5,
+            5,
+        );
+        assert!(settled.is_err(), "the flush failed for good");
+
+        assert!(
+            earlier.buffered_writes_lost(),
+            "the earlier wallet's handle learns of the flush that dropped the buffer"
+        );
+        assert!(matches!(earlier.flush_durably(), Err(NotDurable::Lost)));
+        // A handle made after it starts from what is on disk.
+        let later = WalletPersister::new(
+            wallet_id,
+            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+        );
+        assert!(!later.buffered_writes_lost());
+    }
+
+    /// A buffering backend whose every store is taken at once by a flush of
+    /// another handle of the wallet id, as one from another thread would
+    /// take it before the storer's own flush. That flush fails, for good or
+    /// keeping what it took, and the storer's own then succeeds over a buffer
+    /// that does not hold the record.
+    struct OvertakenPersister {
+        /// The ledger the other handle's flush is counted in, once known.
+        ledger: OnceLock<Arc<FlushLedger>>,
+        /// Whether the other flush fails for good.
+        for_good: bool,
+    }
+
+    /// A buffering backend whose flush fails keeping what it took.
+    struct TransientFlushPersister;
+
+    impl PlatformWalletPersistence for TransientFlushPersister {
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Err(PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Transient,
+                "the database is locked",
+            ))
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    impl PlatformWalletPersistence for OvertakenPersister {
+        fn store(
+            &self,
+            wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            if let Some(ledger) = self.ledger.get() {
+                let overtaking = if self.for_good {
+                    ledger.flush(&FatalFlushPersister, wallet_id)
+                } else {
+                    ledger.flush(&TransientFlushPersister, wallet_id)
+                };
+                assert!(overtaking.is_err(), "the other handle's flush fails");
+            }
+            Ok(())
+        }
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    /// The manager's own flush of the backfill record it replaces succeeding
+    /// is not proof the record is on the host: a flush by a handle of an
+    /// earlier wallet under the id may have taken it first and failed. The
+    /// wallet is then not published, and the error says whether the record
+    /// is gone (the other flush failed for good) or still buffered for a
+    /// later flush (it kept what it took).
+    #[tokio::test]
+    async fn should_not_publish_over_a_backfill_record_another_flush_took() {
+        for for_good in [true, false] {
+            let persister = Arc::new(OvertakenPersister {
+                ledger: OnceLock::new(),
+                for_good,
+            });
+            let mgr = PlatformWalletManager::new(
+                Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+                Arc::clone(&persister),
+                Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+            );
+            let wallet_id: WalletId = [7; 32];
+            persister
+                .ledger
+                .set(
+                    FlushLedgers::of_backend(
+                        &(Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>),
+                    )
+                    .of(wallet_id),
+                )
+                .expect("set once");
+
+            // Coverage the wallet about to be published does not hold was
+            // dropped, so the host's record is replaced and flushed.
+            let mut cursors = mgr.durable_cursors.lock().await;
+            let settled = mgr.settle_published_backfill(
+                &mut cursors,
+                wallet_id,
+                DashPayBackfillRecord::default(),
+                true,
+                5,
+                5,
+            );
+
+            match settled {
+                Err(PlatformWalletError::PersisterFlush(error)) => assert_eq!(
+                    error.is_transient(),
+                    !for_good,
+                    "to be tried again only when the record is still buffered"
+                ),
+                other => panic!("the wallet is not published, got {other:?}"),
+            }
+        }
+    }
 
     fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
@@ -1800,6 +2026,9 @@ mod tests {
         Arc::clone(&mgr.identity_sync_manager).start();
         Arc::clone(&mgr.platform_address_sync_manager).start();
         Arc::clone(&mgr.dashpay_sync_manager).start();
+        Arc::clone(&mgr.dpns_sync_manager).start();
+        #[cfg(feature = "shielded")]
+        Arc::clone(&mgr.shielded_sync_manager).start();
 
         let report = mgr.shutdown().await;
         assert!(report.all_clean(), "clean shutdown: {report:?}");
@@ -1807,6 +2036,10 @@ mod tests {
             WalletWorker::IdentitySync,
             WalletWorker::PlatformAddressSync,
             WalletWorker::DashPaySync,
+            WalletWorker::DpnsSync,
+            #[cfg(feature = "shielded")]
+            WalletWorker::ShieldedSync,
+            WalletWorker::StateTransitionWatch,
         ] {
             assert_eq!(
                 report.per_worker.get(&worker),
@@ -2190,6 +2423,7 @@ mod tests {
             balance: corrected,
             account_balances: BTreeMap::new(),
             addresses_derived: vec![],
+            locked_outpoints: vec![],
         });
 
         // Observable immediately — before the lifecycle writer commits.
@@ -2202,6 +2436,75 @@ mod tests {
 
         release_tx.send(()).expect("writer still parked");
         writer.join().expect("writer thread completes");
+    }
+
+    /// How long a test gives a Clear to be refused. A refusal takes no wait
+    /// at all; the bound only turns a Clear that waits into a failure.
+    #[cfg(feature = "shielded")]
+    const REFUSAL_WAIT: Duration = Duration::from_secs(10);
+
+    /// A Clear requested while a shielded operation is admitted is refused
+    /// before the manager does anything: the sync loop it would have stopped
+    /// keeps running and the commitment tree keeps its leaves. Once the
+    /// operation has returned the Clear goes through, stopping the loop and
+    /// emptying the tree as before.
+    #[cfg(feature = "shielded")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted()
+    {
+        let manager = make_manager();
+        let dir = tempfile::tempdir().expect("a directory");
+        manager
+            .configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .expect("configured");
+        let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+        coordinator
+            .store()
+            .write()
+            .await
+            .append_commitment(&[7u8; 32], true)
+            .expect("a leaf");
+        // No wallet is registered, so the loop's passes have nothing to scan.
+        manager.shielded_sync_arc().start();
+        assert!(manager.shielded_sync().is_running());
+
+        let operation = coordinator.operation_guard().await;
+        // Bounded: a Clear that went back to waiting for the operation would
+        // otherwise hang here instead of failing.
+        let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
+            .await
+            .expect("a refused Clear returns without waiting for the operation");
+        assert!(
+            matches!(
+                refused,
+                Err(PlatformWalletError::ShieldedOperationInProgress)
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            manager.shielded_sync().is_running(),
+            "a refused Clear does not stop the sync loop"
+        );
+        assert_eq!(
+            coordinator.store().read().await.tree_size().expect("size"),
+            1,
+            "a refused Clear resets nothing"
+        );
+
+        drop(operation);
+        manager
+            .clear_shielded()
+            .await
+            .expect("clear succeeds once the operation has returned");
+        assert!(
+            !manager.shielded_sync().is_running(),
+            "the Clear that went through stopped the sync loop"
+        );
+        assert_eq!(
+            coordinator.store().read().await.tree_size().expect("size"),
+            0
+        );
     }
 
     /// A dirty drop CANCELS the wallet-event adapter; it must never `abort` it.
@@ -2233,388 +2536,5 @@ mod tests {
             .await
             .expect("the parked adapter task never resumed after the manager was dropped")
             .expect("the adapter task was aborted on drop: it never finished");
-    }
-
-    /// The rebuild quiesces background shielded sync, but the host must not
-    /// have to restart it: a loop that was running before keeps running after.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_restart_background_shielded_sync_after_rebuild_when_it_was_running() {
-        let mgr = make_manager();
-        let dir = tempfile::tempdir().expect("temp dir");
-        mgr.configure_shielded(dir.path().join("tree.sqlite"))
-            .await
-            .expect("configure shielded");
-        Arc::clone(&mgr.shielded_sync_manager).start();
-        assert!(mgr.shielded_sync_manager.is_running());
-
-        mgr.rebuild_shielded_tree().await.expect("rebuild");
-
-        assert!(
-            mgr.shielded_sync_manager.is_running(),
-            "rebuild must restart the background loop it stopped"
-        );
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// A host that drives shielded sync manually keeps doing so: the rebuild
-    /// does not start a background loop that was not running.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_leave_background_shielded_sync_stopped_after_rebuild_when_it_was_not_running() {
-        let mgr = make_manager();
-        let dir = tempfile::tempdir().expect("temp dir");
-        mgr.configure_shielded(dir.path().join("tree.sqlite"))
-            .await
-            .expect("configure shielded");
-
-        mgr.rebuild_shielded_tree().await.expect("rebuild");
-
-        assert!(!mgr.shielded_sync_manager.is_running());
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// A host stop issued while a rebuild is in flight wins: the rebuild must
-    /// not revive the loop the host just stopped.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_not_restart_background_shielded_sync_stopped_during_rebuild() {
-        let mgr = make_manager();
-        let dir = tempfile::tempdir().expect("temp dir");
-        mgr.configure_shielded(dir.path().join("tree.sqlite"))
-            .await
-            .expect("configure shielded");
-        let coordinator = mgr.shielded_coordinator().await.expect("coordinator");
-        Arc::clone(&mgr.shielded_sync_manager).start();
-
-        // Park the rebuild on the store lock, after it has quiesced the loop.
-        let store_guard = coordinator.store().write().await;
-        let rebuild = tokio::spawn({
-            let mgr = Arc::clone(&mgr);
-            async move { mgr.rebuild_shielded_tree().await }
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while mgr.shielded_sync_manager.is_running() {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("rebuild never quiesced the background loop");
-
-        mgr.shielded_sync_manager.stop();
-        drop(store_guard);
-        rebuild.await.expect("rebuild task").expect("rebuild");
-
-        assert!(
-            !mgr.shielded_sync_manager.is_running(),
-            "a stop issued during the rebuild must keep background sync stopped"
-        );
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// Fails if the gate keeps barring passes. The loop's own first pass may
-    /// hold the slot, making `sync_now` skip, so this waits for either to stamp.
-    #[cfg(feature = "shielded")]
-    async fn assert_a_shielded_pass_completes(sync: &ShieldedSyncManager) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while sync.last_sync_unix_seconds().is_none() {
-                sync.sync_now(true).await;
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("no shielded pass completed: the gate still bars them");
-    }
-
-    /// A rebuild whose quiesce times out restarts the loop with admission
-    /// open: once the wedged pass ends, passes run again, so `is_running()`
-    /// reporting true is not a loop whose every pass bails.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_admit_passes_after_restart_when_rebuild_quiesce_times_out() {
-        let mgr = make_manager();
-        let dir = tempfile::tempdir().expect("temp dir");
-        mgr.configure_shielded(dir.path().join("tree.sqlite"))
-            .await
-            .expect("configure shielded");
-        let wedged = mgr.shielded_sync_manager.hold_sync_slot();
-        Arc::clone(&mgr.shielded_sync_manager).start();
-
-        let result = mgr
-            .rebuild_shielded_tree_within(Duration::from_millis(50))
-            .await;
-
-        assert!(
-            matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_))),
-            "the wedged pass must time the quiesce out: {result:?}"
-        );
-        assert!(mgr.shielded_sync_manager.is_running());
-        drop(wedged);
-        assert_a_shielded_pass_completes(&mgr.shielded_sync_manager).await;
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// A failed rebuild restores the loop too, so a retrying host still finds
-    /// background sync in the state it left it.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_restart_background_shielded_sync_when_rebuild_fails() {
-        let mgr = make_manager();
-        Arc::clone(&mgr.shielded_sync_manager).start();
-
-        let result = mgr.rebuild_shielded_tree().await;
-
-        assert!(
-            matches!(result, Err(PlatformWalletError::ShieldedStoreError(_))),
-            "no coordinator is configured: {result:?}"
-        );
-        assert!(
-            mgr.shielded_sync_manager.is_running(),
-            "a failed rebuild must not leave background sync stopped"
-        );
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// An earlier stop's timed-out drain latched the gate and the host then
-    /// started the loop again. A rebuild that also times out cannot clear the
-    /// latch, so it must not restart a loop whose every pass would bail. The
-    /// retry that drains clears the latch, and only then does `start` run passes.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_not_restart_background_shielded_sync_into_a_latched_gate() {
-        let mgr = make_manager();
-        let sync = &mgr.shielded_sync_manager;
-        let wedged = sync.hold_sync_slot();
-        assert!(!sync.quiesce_within(Duration::from_millis(50)).await);
-        Arc::clone(sync).start();
-        assert!(sync.is_running(), "the latch does not stop a host start");
-
-        let result = mgr
-            .rebuild_shielded_tree_within(Duration::from_millis(50))
-            .await;
-
-        assert!(
-            matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_))),
-            "the wedged pass must time the quiesce out: {result:?}"
-        );
-        assert!(
-            !sync.is_running(),
-            "the latched gate bars every pass, so the loop must not report running"
-        );
-
-        drop(wedged);
-        let retry = mgr
-            .rebuild_shielded_tree_within(Duration::from_millis(50))
-            .await;
-        assert!(
-            matches!(retry, Err(PlatformWalletError::ShieldedStoreError(_))),
-            "the retry drains and then finds no coordinator: {retry:?}"
-        );
-        assert!(!sync.is_running(), "only the host restarts a skipped loop");
-        Arc::clone(sync).start();
-        assert_a_shielded_pass_completes(sync).await;
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// The reset took effect but the restart panicked on the blocking pool:
-    /// the host gets the typed error, not a phantom success, and the loop
-    /// reports stopped. `start_thread` panics on a current-thread runtime,
-    /// which makes the panic real rather than injected.
-    #[cfg(feature = "shielded")]
-    #[test]
-    fn should_report_a_typed_error_when_the_restart_panics_after_a_reset() {
-        let multi_thread = tokio::runtime::Runtime::new().expect("multi-thread runtime");
-        let (mgr, _dir) = multi_thread.block_on(async {
-            let mgr = make_manager();
-            let dir = tempfile::tempdir().expect("temp dir");
-            mgr.configure_shielded(dir.path().join("tree.sqlite"))
-                .await
-                .expect("configure shielded");
-            Arc::clone(&mgr.shielded_sync_manager).start();
-            (mgr, dir)
-        });
-        let current_thread = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("current-thread runtime");
-
-        let result = current_thread.block_on(mgr.rebuild_shielded_tree());
-
-        assert!(
-            matches!(
-                result,
-                Err(PlatformWalletError::ShieldedSyncRestartFailed(_))
-            ),
-            "the restart panicked: {result:?}"
-        );
-        assert!(!mgr.shielded_sync_manager.is_running());
-        assert!(multi_thread.block_on(mgr.shutdown()).all_clean());
-    }
-
-    /// A sealed gate never reopens, so a rebuild outcome racing shutdown must
-    /// not restart the loop.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_not_restart_background_shielded_sync_into_a_sealed_gate() {
-        let mgr = make_manager();
-        let sync = &mgr.shielded_sync_manager;
-        let stop_intents = sync.stop_intents();
-        assert!(sync.quiesce_sealed_within(Duration::from_secs(1)).await);
-
-        Arc::clone(sync).restart_unless_stopped_since(stop_intents);
-
-        assert!(!sync.is_running());
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// Without serialization, a second rebuild reads the loop as stopped
-    /// because the first has quiesced it, and then its clearing latch refuses
-    /// the first's restart: both return `Ok` with background sync stopped.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn should_keep_background_shielded_sync_running_across_concurrent_rebuilds() {
-        let mgr = make_manager();
-        let dir = tempfile::tempdir().expect("temp dir");
-        mgr.configure_shielded(dir.path().join("tree.sqlite"))
-            .await
-            .expect("configure shielded");
-        let coordinator = mgr.shielded_coordinator().await.expect("coordinator");
-        Arc::clone(&mgr.shielded_sync_manager).start();
-
-        // Park the first rebuild on the store lock, after it has quiesced the loop.
-        let store_guard = coordinator.store().write().await;
-        let first = tokio::spawn({
-            let mgr = Arc::clone(&mgr);
-            async move { mgr.rebuild_shielded_tree().await }
-        });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while mgr.shielded_sync_manager.is_running() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the first rebuild never quiesced the background loop");
-        let second = tokio::spawn({
-            let mgr = Arc::clone(&mgr);
-            async move { mgr.rebuild_shielded_tree().await }
-        });
-        // Lets the second rebuild enter; a serialized one parks at its entry.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        drop(store_guard);
-        first.await.expect("first task").expect("first rebuild");
-        second.await.expect("second task").expect("second rebuild");
-
-        assert!(
-            mgr.shielded_sync_manager.is_running(),
-            "both rebuilds returned Ok, so the loop that was running must still run"
-        );
-        assert!(mgr.shutdown().await.all_clean());
-    }
-
-    /// Parks the first shielded pass in its completion callback, on the loop
-    /// thread, so that thread cannot exit until [`Self::release`] is called.
-    #[cfg(feature = "shielded")]
-    #[derive(Default)]
-    struct WedgedCompletion {
-        entered: std::sync::atomic::AtomicBool,
-        released: std::sync::atomic::AtomicBool,
-    }
-
-    #[cfg(feature = "shielded")]
-    impl WedgedCompletion {
-        fn release(&self) {
-            self.released
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    #[cfg(feature = "shielded")]
-    impl EventHandler for WedgedCompletion {}
-
-    #[cfg(feature = "shielded")]
-    impl PlatformEventHandler for WedgedCompletion {
-        fn on_shielded_sync_completed(
-            &self,
-            _summary: &crate::manager::shielded_sync::ShieldedSyncPassSummary,
-        ) {
-            self.entered
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            while !self.released.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    }
-
-    /// The restart reaps the prior loop thread, spinning for up to the registry
-    /// backstop while that thread is still finishing. That must not occupy an
-    /// async worker. With one worker, a task can observe the restarted loop
-    /// before the rebuild completes only if the reap left the worker free: a
-    /// reap on the worker runs through to the rebuild's completion in one poll.
-    #[cfg(feature = "shielded")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn should_not_block_an_async_worker_while_the_restart_reaps_the_prior_loop() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let wedge = Arc::new(WedgedCompletion::default());
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let mgr = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::new(NoopPersister),
-            Arc::clone(&wedge) as Arc<dyn PlatformEventHandler>,
-        ));
-        Arc::clone(&mgr.shielded_sync_manager).start();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !wedge.entered.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("the loop's first pass never reached its completion callback");
-
-        let rebuild_done = Arc::new(AtomicBool::new(false));
-        let observer = tokio::spawn({
-            let mgr = Arc::clone(&mgr);
-            let wedge = Arc::clone(&wedge);
-            let rebuild_done = Arc::clone(&rebuild_done);
-            async move {
-                let mut saw_stopped = false;
-                loop {
-                    let done = rebuild_done.load(Ordering::SeqCst);
-                    let running = mgr.shielded_sync_manager.is_running();
-                    saw_stopped |= !running;
-                    if done || (saw_stopped && running) {
-                        wedge.release();
-                        return done;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            }
-        });
-        let rebuild = tokio::spawn({
-            let mgr = Arc::clone(&mgr);
-            let rebuild_done = Arc::clone(&rebuild_done);
-            async move {
-                let result = mgr
-                    .rebuild_shielded_tree_within(Duration::from_millis(50))
-                    .await;
-                rebuild_done.store(true, Ordering::SeqCst);
-                result
-            }
-        });
-
-        let done_before_observed = observer.await.expect("observer task");
-        let result = rebuild.await.expect("rebuild task");
-
-        assert!(
-            !done_before_observed,
-            "the restart's reap occupied the only async worker for its whole backstop"
-        );
-        assert!(
-            matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_))),
-            "the wedged pass must time the quiesce out: {result:?}"
-        );
-        assert!(mgr.shielded_sync_manager.is_running());
-        assert!(mgr.shutdown().await.all_clean());
     }
 }

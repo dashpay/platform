@@ -46,7 +46,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring, JNI_TRUE};
 use jni::JNIEnv;
@@ -132,23 +132,22 @@ fn read_opt_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opti
 }
 
 /// Read an optional Java `String` into `Option<CString>`. JVM null →
-/// `Ok(None)`. Returns `Err(())` (after throwing) on an interior NUL; a JNI
-/// read error is treated as null.
-fn read_cstring_opt(env: &mut JNIEnv, s: &JString) -> Result<Option<CString>, ()> {
+/// `Ok(None)`. Returns `Err(())` (after throwing) on an unreadable or
+/// malformed string or an interior NUL, so a note is never dropped or
+/// rewritten silently.
+fn read_cstring_opt(env: &mut JNIEnv, s: &JString, field: &str) -> Result<Option<CString>, ()> {
     if s.is_null() {
         return Ok(None);
     }
-    let owned: String = match env.get_string(s) {
-        Ok(v) => v.into(),
-        Err(_) => {
-            let _ = env.exception_clear();
-            return Ok(None);
-        }
-    };
-    match CString::new(owned) {
+    match read_jcstring(env, s) {
         Ok(c) => Ok(Some(c)),
-        Err(_) => {
-            throw_sdk_exception(env, 1, "string argument contained an interior NUL");
+        Err(JCStringError::InteriorNul) => {
+            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            Err(())
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             Err(())
         }
     }
@@ -210,6 +209,20 @@ fn checked_group_info_kind(env: &mut JNIEnv, value: jint) -> Option<u8> {
         return None;
     }
     Some(value as u8)
+}
+
+/// Range-check a `jint` change-item tag into the `u8` the FFI takes; throws +
+/// returns `None` outside `0..=255`. A raw `as u8` would wrap 257 to 1 and
+/// send a different change than the caller named. Which in-range tags are
+/// supported is the FFI decoder's decision.
+fn checked_change_item_tag(env: &mut JNIEnv, value: jint) -> Option<u8> {
+    match u8::try_from(value) {
+        Ok(tag) => Some(tag),
+        Err(_) => {
+            throw_sdk_exception(env, 1, "changeItemTag must be in 0..=255");
+            None
+        }
+    }
 }
 
 /// Consume a Rust-owned C string out-param produced by a platform-wallet
@@ -291,7 +304,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenMin
             Ok(v) => v,
             Err(()) => return ptr::null_mut(),
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -370,7 +383,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenBur
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
             return ptr::null_mut();
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -448,7 +461,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenTra
         let Some(recipient) = read_id32(env, &recipient_id, "recipientId") else {
             return ptr::null_mut();
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return ptr::null_mut();
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
@@ -508,7 +521,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenFre
         let Some(frozen) = read_id32(env, &frozen_identity_id, "frozenIdentityId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -578,7 +591,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUnf
         let Some(frozen) = read_id32(env, &frozen_identity_id, "frozenIdentityId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -648,7 +661,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenDes
         let Some(frozen) = read_id32(env, &frozen_identity_id, "frozenIdentityId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -714,7 +727,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenPau
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -779,7 +792,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenRes
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -849,7 +862,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenSet
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
@@ -965,7 +978,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
             return;
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
             return;
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
@@ -991,12 +1004,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenCla
 }
 
 /// Update the token configuration. `changeItemTag` selects the change
-/// variant (0 = MaxSupply — the only tag wired by the FFI in this release);
-/// `changeItemPayloadJson` is the per-tag JSON payload (e.g. for MaxSupply
-/// `{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}` to remove the cap).
+/// variant and `changeItemPayloadJson` carries its payload:
+/// - `0` (MaxSupply): `{"newMaxSupply":"<u64>"}` or `{"newMaxSupply":null}` to remove the cap.
+/// - `1` (MarketplaceTradeMode): `{"tradeMode":"Tradeable"}` or `{"tradeMode":"NotTradeable"}`.
+/// - `2` (NewTokensDestinationIdentity): `{"identityId":"<base58>"}` or `{"identityId":null}` to remove it.
+/// - `3` (MintingAllowChoosingDestination): `{"allow":true}` or `{"allow":false}`.
+/// - `4` (MainControlGroup): `{"groupPosition":<u16>}` or `{"groupPosition":null}` to remove it.
+/// - `5` (MinimumPoolNotesForOutgoing): `{"minimumPoolNotes":"<u64>"}`.
+/// - `6` to `31` (the 26 items that name who may do something, in the order of
+///   `ACTION_TAKERS_ITEMS` in `rs-platform-wallet-ffi/src/tokens/update_config.rs`):
+///   `{"actionTakers":<takers>}`, where `<takers>` is one of `{"$type":"noOne"}`,
+///   `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
+///   `{"$type":"identity","identity":"<base58>"}` or `{"$type":"group","position":<u16>}`.
+///
+/// Returns the outcome JSON of `platform_wallet_token_update_config_and_refresh`
+/// (pending, applied with the refreshed contract, or applied but not
+/// refreshed), or null after throwing. Named apart from the void
+/// `tokenUpdateConfig` export it replaces, so an older native library fails to
+/// link here instead of sending the update and returning no outcome.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpdateConfig(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpdateConfigAndRefresh(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -1012,58 +1040,67 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
     group_info_action_is_proposer: jboolean,
     signing_key_id: jint,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         // Payload is required by the FFI for the supported tags; a JVM-null
         // payload becomes a null C pointer the FFI rejects with a clear error.
-        let Ok(payload) = read_cstring_opt(env, &change_item_payload_json) else {
-            return;
+        let Ok(payload) = read_cstring_opt(env, &change_item_payload_json, "changeItemPayloadJson")
+        else {
+            return ptr::null_mut();
         };
-        let Ok(note) = read_cstring_opt(env, &public_note) else {
-            return;
+        let Ok(note) = read_cstring_opt(env, &public_note, "publicNote") else {
+            return ptr::null_mut();
         };
         let action = match read_opt_id32(env, &group_info_action_id, "groupInfoActionId") {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let Some(token_position) = checked_position(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) =
             checked_position(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
-        let Some(signing_key_id) = checked_signing_key_id(env, signing_key_id) else {
-            return;
-        };
+        // Validated like every token action's key id; Rust selects the key.
+        if checked_signing_key_id(env, signing_key_id).is_none() {
+            return ptr::null_mut();
+        }
         let Some(group_info_kind) = checked_group_info_kind(env, group_info_kind) else {
-            return;
+            return ptr::null_mut();
         };
+        let Some(change_item_tag) = checked_change_item_tag(env, change_item_tag) else {
+            return ptr::null_mut();
+        };
+        let mut out_json: *mut c_char = ptr::null_mut();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_token_update_config(
+            platform_wallet_ffi::platform_wallet_token_update_config_and_refresh(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 contract.as_ptr(),
                 token_position,
-                change_item_tag as u8,
+                change_item_tag,
                 opt_c_ptr(&payload),
                 opt_c_ptr(&note),
                 group_info_kind,
                 group_info_position,
                 action.as_ref().map_or(ptr::null(), |a| a.as_ptr()),
                 group_info_action_is_proposer == JNI_TRUE,
-                signing_key_id,
                 signer_handle as *mut SignerHandle,
+                &mut out_json as *mut *mut c_char,
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        unsafe { consume_pw_free_string(env, out_json) }
     })
 }
 
@@ -1193,7 +1230,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
         let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
             return 0;
         };
-        let Ok(label) = read_cstring_opt(env, &account_label) else {
+        let Ok(label) = read_cstring_opt(env, &account_label, "accountLabel") else {
             return 0;
         };
         // Optional proof bytes (any length). JVM null → (null, 0).
@@ -1401,7 +1438,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendDash
         let Some(to_id) = read_id32(env, &to_contact_identity_id, "toContactIdentityId") else {
             return ptr::null_mut();
         };
-        let Ok(memo_c) = read_cstring_opt(env, &memo) else {
+        let Ok(memo_c) = read_cstring_opt(env, &memo, "memo") else {
             return ptr::null_mut();
         };
         let mut txid = [0u8; 32];
@@ -1582,6 +1619,31 @@ pub(crate) fn profile_to_json(profile: &DashPayProfileFFI) -> String {
             .map(|b| format!("{:02x}", b))
             .collect();
         fields.push(format!("\"avatarFingerprint\":{}", json_string(&hex)));
+    }
+    // The published payment addresses, in their stored form as lower hex;
+    // `DashpayNative.paymentAddressToString` renders them for display.
+    let addresses: [(&str, bool, &[u8]); 3] = [
+        (
+            "corePaymentAddress",
+            profile.core_payment_address_is_some,
+            &profile.core_payment_address,
+        ),
+        (
+            "platformPaymentAddress",
+            profile.platform_payment_address_is_some,
+            &profile.platform_payment_address,
+        ),
+        (
+            "shieldedAddress",
+            profile.shielded_address_is_some,
+            &profile.shielded_address,
+        ),
+    ];
+    for (name, present, bytes) in addresses {
+        if present {
+            let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+            fields.push(format!("\"{name}\":{}", json_string(&hex)));
+        }
     }
     format!("{{{}}}", fields.join(","))
 }
@@ -2091,5 +2153,25 @@ mod tests {
             json.contains("\"avatarFingerprint\":\"10200000000000ff\""),
             "got {json}"
         );
+    }
+
+    #[test]
+    fn should_hex_encode_only_the_published_payment_addresses() {
+        let mut profile = DashPayProfileFFI::empty();
+        profile.core_payment_address_is_some = true;
+        profile.core_payment_address = [0x11; 21];
+        profile.platform_payment_address = [0x22; 21];
+        profile.shielded_address_is_some = true;
+        profile.shielded_address = [0x33; 43];
+        let json = profile_to_json(&profile);
+        assert!(
+            json.contains(&format!("\"corePaymentAddress\":\"{}\"", "11".repeat(21))),
+            "got {json}"
+        );
+        assert!(
+            json.contains(&format!("\"shieldedAddress\":\"{}\"", "33".repeat(43))),
+            "got {json}"
+        );
+        assert!(!json.contains("platformPaymentAddress"), "got {json}");
     }
 }

@@ -18,7 +18,6 @@ on:
       - 'packages/*-contract/**'
       - 'packages/simple-signer/**'
       - 'docs/sdk/sdk-parity-manifest.json'
-      - 'packages/kotlin-sdk/PARITY_SUMMARY.md'
       - 'scripts/check_sdk_parity_manifest.py'
       - 'scripts/tests/**'
       - '.github/workflows/kotlin-sdk-build.yml'
@@ -95,7 +94,7 @@ jobs:
           for tool in cmake curl jq python3 rustup unzip zip; do
             command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
           done
-          for pkg in build-essential libgmp-dev libpulse0 libssl-dev libx11-xcb1 pkg-config; do
+          for pkg in build-essential libpulse0 libssl-dev libx11-xcb1 pkg-config; do
             dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
           done
           if [ ${#missing[@]} -gt 0 ]; then
@@ -104,9 +103,11 @@ jobs:
             exit 1
           fi
 
+      # The rendered parity summary is not committed; it is published in this
+      # job's summary instead. An invalid manifest still fails the step.
       - name: Validate executable SDK parity manifest
         run: |
-          python3 scripts/check_sdk_parity_manifest.py
+          python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
       - name: Verify repository-pinned JDK
@@ -162,9 +163,11 @@ jobs:
           test -w /dev/kvm
           ls -l /dev/kvm
 
-      - name: Build native library (x86_64, dev profile)
+      # Includes the test-only JNI hooks the instrumented suite needs. This
+      # library is never published: release-kotlin-sdk.yml builds its own.
+      - name: Build native library (x86_64, dev profile, test hooks)
         working-directory: packages/kotlin-sdk
-        run: ./build_android.sh --abi x86_64 --profile dev --verify
+        run: ./build_android.sh --abi x86_64 --profile dev --verify --test-hooks
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -183,7 +186,9 @@ jobs:
 
       - name: Run instrumented FFI smoke test (prebaked emulator)
         working-directory: packages/kotlin-sdk
-        run: ci-android-emulator bash ../../.github/scripts/kotlin-instrumented-tests.sh
+        # -PrequireTestHooks=true fails (not skips) the hook tests if the
+        # library above was built without --test-hooks.
+        run: ci-android-emulator bash ../../.github/scripts/kotlin-instrumented-tests.sh -PrequireTestHooks=true
 
       - name: Upload test reports on failure
         if: failure()

@@ -406,8 +406,6 @@ fn tc010_asset_lock_roundtrip() {
         funding_type: AssetLockFundingType::IdentityTopUp,
         identity_index: 9,
         operation_id: None,
-        operation_revision: 0,
-        expected_operation_revision: None,
         shielded_recipient: None,
         amount_duffs: 12_345,
         status: AssetLockStatus::Built,
@@ -475,8 +473,6 @@ async fn tc010b_recovered_from_chain_lock_roundtrip() {
         funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
         identity_index: 0,
         operation_id: None,
-        operation_revision: 0,
-        expected_operation_revision: None,
         shielded_recipient: None,
         amount_duffs: 500_000,
         status: AssetLockStatus::RecoveredFromChain,
@@ -583,8 +579,6 @@ fn tc010c_stale_recovery_snapshot_cannot_regress_consumed_row() {
         funding_type: AssetLockFundingType::IdentityRegistration,
         identity_index: 0,
         operation_id: None,
-        operation_revision: 0,
-        expected_operation_revision: None,
         shielded_recipient: None,
         amount_duffs: 1_000_000,
         status: status.clone(),
@@ -717,6 +711,7 @@ fn tc012_dashpay_overlay_roundtrip() {
         avatar_hash: None,
         avatar_fingerprint: None,
         public_message: Some("public".into()),
+        ..Default::default()
     };
     let payment = PaymentEntry::new_sent(Identifier::from([0x66; 32]), 7_500, Some("lunch".into()));
 

@@ -21,7 +21,7 @@ use key_wallet::managed_account::address_pool::{
 };
 
 use crate::sqlite::error::WalletStorageError;
-use crate::sqlite::load_ctx::{LoadCtx, LoadSite, SiteCoords};
+use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::rehydrate::MAX_REHYDRATION_DERIVATION_INDEX;
 use crate::sqlite::schema::accounts;
 use crate::sqlite::schema::blob;
@@ -131,7 +131,8 @@ pub fn apply_pools(
             accounts::account_dashpay_ids(&entry.account_type);
         let pool_type = pool_type_to_i64(entry.pool_type);
         for info in &entry.addresses {
-            if info.script_pubkey.as_bytes().is_empty() {
+            let script_pubkey = info.address.script_pubkey();
+            if script_pubkey.as_bytes().is_empty() {
                 return Err(WalletStorageError::EmptyPoolAddressScript {
                     account_type,
                     address_index: info.index,
@@ -194,7 +195,7 @@ pub fn apply_pools(
                 friend_identity_id.as_slice(),
                 pool_type,
                 i64::from(info.index),
-                info.script_pubkey.as_bytes(),
+                script_pubkey.as_bytes(),
                 info.is_used(),
                 public_key,
                 key_type,
@@ -215,6 +216,8 @@ pub type TypedPoolEntry = (u32, Vec<u8>, PublicKeyType, bool);
 ///
 /// These rows carry pre-derived hardened-only batches, such as platform-node
 /// EdDSA keys, that cannot be regenerated from a watch-only account xpub.
+/// Only rows under all of `account_type`'s coordinates are read, the same
+/// ones `restore_pools` reads to restore their reservations.
 /// Invalid key discriminants, missing keys, and wrong key widths are errors.
 pub fn load_typed_pool_entries(
     conn: &Connection,
@@ -222,13 +225,26 @@ pub fn load_typed_pool_entries(
     account_type: &key_wallet::account::AccountType,
     pool_type: AddressPoolType,
 ) -> Result<Vec<TypedPoolEntry>, WalletStorageError> {
-    let account_type = accounts::account_type_db_label(account_type);
+    let label = accounts::account_type_db_label(account_type);
+    let account_index = i64::from(accounts::account_index(account_type));
+    let key_class = i64::from(accounts::account_key_class(account_type));
+    let (user, friend) = accounts::account_dashpay_ids(account_type);
     let pool_type = pool_type_to_i64(pool_type);
+    let pool_rows = params![
+        wallet_id.as_slice(),
+        label,
+        account_index,
+        key_class,
+        user.as_slice(),
+        friend.as_slice(),
+        pool_type,
+    ];
     let (max_script_len, max_public_key_len): (Option<i64>, Option<i64>) = conn.query_row(
         "SELECT MAX(length(script)), MAX(length(public_key)) FROM core_address_pool \
-         WHERE wallet_id = ?1 AND account_type = ?2 AND pool_type = ?3 \
-           AND (public_key IS NOT NULL OR key_type IS NOT NULL)",
-        params![wallet_id.as_slice(), account_type, pool_type],
+         WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+           AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
+           AND pool_type = ?7 AND (public_key IS NOT NULL OR key_type IS NOT NULL)",
+        pool_rows,
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if let Some(len) = max_script_len {
@@ -241,11 +257,12 @@ pub fn load_typed_pool_entries(
     let mut stmt = conn.prepare(
         "SELECT address_index, length(script), script, length(public_key), public_key, \
                 key_type, used FROM core_address_pool \
-         WHERE wallet_id = ?1 AND account_type = ?2 AND pool_type = ?3 \
-           AND (public_key IS NOT NULL OR key_type IS NOT NULL) \
+         WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+           AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
+           AND pool_type = ?7 AND (public_key IS NOT NULL OR key_type IS NOT NULL) \
          ORDER BY address_index",
     )?;
-    let mut rows = stmt.query(params![wallet_id.as_slice(), account_type, pool_type,])?;
+    let mut rows = stmt.query(pool_rows)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let address_index = crate::sqlite::util::safe_cast::i64_to_u32(
@@ -488,21 +505,6 @@ pub fn load_used_addresses_with_ctx(
     Ok(out)
 }
 
-/// Public key material that re-derives `account_type`'s pool entries, if the
-/// watch-only `wallet` holds any.
-fn public_key_source(
-    wallet: &key_wallet::wallet::Wallet,
-    account_type: key_wallet::account::AccountType,
-) -> Option<KeySource> {
-    if let Some(account) = wallet.accounts.account_of_type(account_type) {
-        return Some(KeySource::Public(account.account_xpub));
-    }
-    wallet
-        .accounts
-        .bls_account_of_type(account_type)
-        .map(|account| KeySource::BLSPublic(account.bls_public_key.clone()))
-}
-
 /// How many indices a stored pool may be missing below its highest row and
 /// still be derived all the way through.
 ///
@@ -523,7 +525,7 @@ const UNSTORED_INDEX_ALLOWANCE: u32 = MAX_REHYDRATION_DERIVATION_INDEX;
 /// the stored rows meet entries this wallet derived itself.
 ///
 /// At most `stored_rows` + [`UNSTORED_INDEX_ALLOWANCE`] indices are derived.
-/// A row left above that has no derived entry, and the overlay skips it.
+/// A row left above that is not restored: an `AddressPool` holds no gaps.
 ///
 /// Hardened pools are left as they are; see [`restore_pools`].
 fn derive_towards(
@@ -532,11 +534,11 @@ fn derive_towards(
     highest_stored: u32,
     stored_rows: u32,
 ) -> Result<(), WalletStorageError> {
-    if pool.pool_type == AddressPoolType::AbsentHardened {
+    if pool.pool_type() == AddressPoolType::AbsentHardened {
         return Ok(());
     }
     let derived = pool
-        .highest_generated
+        .highest_generated()
         .map_or(0, |highest| highest.saturating_add(1));
     if highest_stored < derived {
         return Ok(());
@@ -546,9 +548,9 @@ fn derive_towards(
     let Some(key_source) = key_source else {
         return Ok(());
     };
-    let missing = highest_stored - derived + 1;
+    let missing = (highest_stored - derived).saturating_add(1);
     let budget = stored_rows.saturating_add(UNSTORED_INDEX_ALLOWANCE);
-    pool.generate_addresses(missing.min(budget), key_source, true)
+    pool.generate_addresses(missing.min(budget), key_source)
         .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
     Ok(())
 }
@@ -581,14 +583,16 @@ const ONE_TIME_ROW_NOT_RESTORED: &str = "one-time funding key row could not be r
 /// here. Neither its address nor its key is logged.
 fn refuse_pool_row(
     wallet_id: &WalletId,
-    account_type: &dyn std::fmt::Debug,
+    account_type: &dyn std::fmt::Display,
+    contact: Option<&str>,
     pool_type: &dyn std::fmt::Debug,
     address_index: Option<u32>,
     reason: &'static str,
 ) -> WalletStorageError {
     tracing::error!(
         wallet_id = %hex::encode(wallet_id),
-        account_type = ?account_type,
+        account_type = %account_type,
+        contact = contact.map(tracing::field::display),
         pool_type = ?pool_type,
         address_index = ?address_index,
         reason,
@@ -608,10 +612,11 @@ fn refuse_pool_row(
 /// That derivation is budgeted by the pool's own row count (see
 /// [`UNSTORED_INDEX_ALLOWANCE`]), so a deep pool the wallet really grew
 /// restores in full, while an index with almost nothing stored below it
-/// cannot force unbounded work. A row above the budget is not restored: it
-/// is counted as [`LoadSite::PoolRowBeyondDerivationBudget`] under either
-/// policy and the wallet loads without it, the way the discovery walk defers
-/// an address it cannot reach.
+/// cannot force unbounded work. A row above the budget is not restored, as
+/// an `AddressPool` cannot hold an entry above a gap: it is counted as
+/// [`LoadSite::PoolRowBeyondDerivationBudget`] under either policy and the
+/// wallet loads without it, the way the discovery walk defers an address it
+/// cannot reach.
 ///
 /// One-time funding keys ([`ONE_TIME_FUNDING_LABELS`]) get no such leniency.
 /// A row of theirs that is used or reserved and that no pool restored here
@@ -667,7 +672,9 @@ pub(crate) fn restore_pools(
         let label = accounts::account_type_db_label(&account_type);
         let one_time = ONE_TIME_FUNDING_LABELS.contains(&label);
         let (user, friend) = accounts::account_dashpay_ids(&account_type);
-        let key_source = public_key_source(wallet, account_type);
+        let key_source = wallet.key_source_for_account(account_type);
+        let key_source = key_source.can_derive().then_some(&key_source);
+        let contact = contact_log_id(wallet_id, &account_type);
         let account_index = i64::from(accounts::account_index(&account_type));
         let key_class = i64::from(accounts::account_key_class(&account_type));
         // A row filed under a pool this account does not have is read by no
@@ -677,7 +684,7 @@ pub(crate) fn restore_pools(
             .managed_account_type()
             .address_pools()
             .iter()
-            .map(|pool| pool_type_to_i64(pool.pool_type))
+            .map(|pool| pool_type_to_i64(pool.pool_type()))
             .collect();
         let mut stored = stored_pool_types.query(params![
             wallet_id.as_slice(),
@@ -693,6 +700,7 @@ pub(crate) fn restore_pools(
                 return Err(refuse_pool_row(
                     wallet_id,
                     &account_type,
+                    contact.as_deref(),
                     &stored_pool_type,
                     None,
                     "core pool row names a pool its account does not have",
@@ -700,6 +708,7 @@ pub(crate) fn restore_pools(
             }
         }
         for pool in account.managed_account_type_mut().address_pools_mut() {
+            let pool_type = pool.pool_type();
             let pool_rows = params![
                 wallet_id.as_slice(),
                 label,
@@ -707,7 +716,7 @@ pub(crate) fn restore_pools(
                 key_class,
                 user.as_slice(),
                 friend.as_slice(),
-                pool_type_to_i64(pool.pool_type)
+                pool_type_to_i64(pool_type)
             ];
             if one_time {
                 one_time_pools.insert((
@@ -716,7 +725,7 @@ pub(crate) fn restore_pools(
                     key_class,
                     user.to_vec(),
                     friend.to_vec(),
-                    pool_type_to_i64(pool.pool_type),
+                    pool_type_to_i64(pool_type),
                 ));
             }
             let (highest_stored, stored): (Option<i64>, i64) =
@@ -724,7 +733,7 @@ pub(crate) fn restore_pools(
             if let Some(highest_stored) = highest_stored {
                 derive_towards(
                     pool,
-                    key_source.as_ref(),
+                    key_source,
                     i64_to_u32("core_address_pool.address_index", highest_stored)?,
                     // Saturating: a larger count only widens the budget.
                     u32::try_from(stored).unwrap_or(u32::MAX),
@@ -736,7 +745,7 @@ pub(crate) fn restore_pools(
                 let index = i64_to_u32("core_address_pool.address_index", row.get(0)?)?;
                 blob::check_size(row.get(1)?)?;
                 let script = dashcore::ScriptBuf::from_bytes(row.get(2)?);
-                let address = match dashcore::Address::from_script(&script, pool.network) {
+                let address = match dashcore::Address::from_script(&script, pool.network()) {
                     Ok(address) => address,
                     Err(source) => {
                         // No earlier reader accounts for a one-time funding key.
@@ -746,7 +755,8 @@ pub(crate) fn restore_pools(
                             return Err(refuse_pool_row(
                                 wallet_id,
                                 &account_type,
-                                &pool.pool_type,
+                                contact.as_deref(),
+                                &pool_type,
                                 Some(index),
                                 ONE_TIME_ROW_NOT_RESTORED,
                             ));
@@ -765,8 +775,9 @@ pub(crate) fn restore_pools(
                             SiteCoords {
                                 wallet_id: Some(*wallet_id),
                                 account_type: &account_type,
+                                contact: contact_log_id(wallet_id, &account_type),
                                 affected: 1,
-                                detail: Some(&pool.pool_type),
+                                detail: Some(&pool_type),
                             },
                             WalletStorageError::from(source),
                         )?;
@@ -789,7 +800,8 @@ pub(crate) fn restore_pools(
                             return Err(refuse_pool_row(
                                 wallet_id,
                                 &account_type,
-                                &pool.pool_type,
+                                contact.as_deref(),
+                                &pool_type,
                                 Some(index),
                                 "core pool key type does not match its account",
                             ));
@@ -802,7 +814,8 @@ pub(crate) fn restore_pools(
                                 return Err(refuse_pool_row(
                                     wallet_id,
                                     &account_type,
-                                    &pool.pool_type,
+                                    contact.as_deref(),
+                                    &pool_type,
                                     Some(index),
                                     "core_address_pool.key_type is outside 0..=2",
                                 ))
@@ -824,7 +837,8 @@ pub(crate) fn restore_pools(
                         return Err(refuse_pool_row(
                             wallet_id,
                             &account_type,
-                            &pool.pool_type,
+                            contact.as_deref(),
+                            &pool_type,
                             Some(index),
                             "core_address_pool.public_key and key_type nullability differ",
                         ))
@@ -835,7 +849,7 @@ pub(crate) fn restore_pools(
                 let reserved = reserved
                     .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
                     .transpose()?;
-                let child = if pool.pool_type == AddressPoolType::AbsentHardened {
+                let child = if pool_type == AddressPoolType::AbsentHardened {
                     key_wallet::bip32::ChildNumber::from_hardened_idx(index)
                 } else {
                     key_wallet::bip32::ChildNumber::from_normal_idx(index)
@@ -843,19 +857,22 @@ pub(crate) fn restore_pools(
                 .map_err(|source| WalletStorageError::AccountRecordInvalid {
                     e: key_wallet::error::Error::Bip32(source),
                 })?;
-                let mut path = pool.base_path.clone();
+                let mut path = pool.base_path().clone();
                 path.push(child);
-                let previous = pool.addresses.get(&index);
-                if previous.is_none() && pool.pool_type != AddressPoolType::AbsentHardened {
+                if !pool.addresses().contains_key(&index)
+                    && pool_type != AddressPoolType::AbsentHardened
+                {
                     // The pool was derived as far as its budget reaches, so a
                     // row above its end is one the budget left out.
-                    if key_source.is_some() && pool.highest_generated.is_some_and(|end| index > end)
+                    if key_source.is_some()
+                        && pool.highest_generated().is_some_and(|end| index > end)
                     {
                         if one_time && (used || reserved.is_some()) {
                             return Err(refuse_pool_row(
                                 wallet_id,
                                 &account_type,
-                                &pool.pool_type,
+                                contact.as_deref(),
+                                &pool_type,
                                 Some(index),
                                 ONE_TIME_ROW_NOT_RESTORED,
                             ));
@@ -866,11 +883,13 @@ pub(crate) fn restore_pools(
                     return Err(refuse_pool_row(
                         wallet_id,
                         &account_type,
-                        &pool.pool_type,
+                        contact.as_deref(),
+                        &pool_type,
                         Some(index),
                         "core pool row has no derived entry to be checked against",
                     ));
                 }
+                let previous = pool.addresses().get(&index);
                 if previous.is_some_and(|info| {
                     info.address != address
                         || public_key
@@ -881,20 +900,21 @@ pub(crate) fn restore_pools(
                     return Err(refuse_pool_row(
                         wallet_id,
                         &account_type,
-                        &pool.pool_type,
+                        contact.as_deref(),
+                        &pool_type,
                         Some(index),
                         "core pool row conflicts with its derived address or key",
                     ));
                 }
                 if pool
-                    .address_index
-                    .get(&address)
-                    .is_some_and(|other| *other != index)
+                    .address_index(&address)
+                    .is_some_and(|other| other != index)
                 {
                     return Err(refuse_pool_row(
                         wallet_id,
                         &account_type,
-                        &pool.pool_type,
+                        contact.as_deref(),
+                        &pool_type,
                         Some(index),
                         "core pool address has multiple derivation indices",
                     ));
@@ -911,37 +931,15 @@ pub(crate) fn restore_pools(
                 };
                 let info = key_wallet::AddressInfo {
                     address,
-                    script_pubkey: script,
                     public_key: public_key
                         .or_else(|| previous.and_then(|info| info.public_key.clone())),
                     index,
                     path,
                     state,
-                    tx_count: previous.map_or(0, |info| info.tx_count),
-                    total_received: previous.map_or(0, |info| info.total_received),
-                    total_sent: previous.map_or(0, |info| info.total_sent),
-                    balance: previous.map_or(0, |info| info.balance),
-                    label: previous.and_then(|info| info.label.clone()),
-                    metadata: previous.map_or_else(Default::default, |info| info.metadata.clone()),
                 };
-                if let Some(previous) = pool.addresses.remove(&index) {
-                    pool.address_index.remove(&previous.address);
-                    pool.script_pubkey_index.remove(&previous.script_pubkey);
-                }
-                pool.address_index.insert(info.address.clone(), index);
-                pool.script_pubkey_index
-                    .insert(info.script_pubkey.clone(), index);
-                pool.addresses.insert(index, info);
+                pool.insert(info)
+                    .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
                 restored_reservations += i64::from(stored_reservation);
-                pool.highest_generated =
-                    Some(pool.highest_generated.map_or(index, |old| old.max(index)));
-                if used {
-                    pool.used_indices.insert(index);
-                    pool.highest_used = Some(
-                        pool.highest_used
-                            .map_or(index, |highest| highest.max(index)),
-                    );
-                }
             }
             if beyond_budget > 0 {
                 ctx.note_degraded(
@@ -949,11 +947,12 @@ pub(crate) fn restore_pools(
                     SiteCoords {
                         wallet_id: Some(*wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(wallet_id, &account_type),
                         affected: beyond_budget,
-                        detail: Some(&pool.pool_type),
+                        detail: Some(&pool_type),
                     },
-                    "stored pool rows sit further above the rest of their pool than the \
-                     derivation budget reaches, so they cannot be checked and are not restored",
+                    "stored pool rows sit above the derivation budget of their pool, so they are \
+                     not restored",
                 );
             }
         }
@@ -983,6 +982,7 @@ pub(crate) fn restore_pools(
             return Err(refuse_pool_row(
                 wallet_id,
                 &format_args!("{}[{}], key class {}", pool.0, pool.1, pool.2),
+                None,
                 &pool.5,
                 u32::try_from(row.get::<_, i64>(6)?).ok(),
                 ONE_TIME_ROW_UNMATCHED,
@@ -1007,6 +1007,7 @@ pub(crate) fn restore_pools(
             SiteCoords {
                 wallet_id: Some(*wallet_id),
                 account_type: &"wallet",
+                contact: None,
                 affected: usize::try_from(unrestored).unwrap_or(usize::MAX),
                 detail: None,
             },
@@ -1158,74 +1159,6 @@ mod tests {
         );
     }
 
-    /// An empty `script` must be refused by the WRITER, not discovered by
-    /// the reader: `load()` turns every stored pool script back into an
-    /// address, so such a row degrades the load of the owning wallet and
-    /// fails it under a strict policy. `apply_pools` is the only writer of
-    /// `core_address_pool.script`, so guarding it closes the producer.
-    #[test]
-    fn apply_pools_refuses_an_empty_script() {
-        use dashcore::address::Payload;
-        use key_wallet::account::{AccountType, StandardAccountType};
-        use key_wallet::bip32::DerivationPath;
-        use key_wallet::managed_account::address_pool::AddressState;
-        use key_wallet::AddressInfo;
-        use platform_wallet::changeset::AccountAddressPoolEntry;
-
-        let mut conn = migrated_conn();
-        let w = [0x99u8; 32];
-        conn.execute(
-            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
-            params![&w[..]],
-        )
-        .unwrap();
-        let address = dashcore::Address::new(
-            dashcore::Network::Testnet,
-            Payload::PubkeyHash(dashcore::PubkeyHash::from_byte_array([0xCD; 20])),
-        );
-        let entry = AccountAddressPoolEntry {
-            account_type: AccountType::Standard {
-                index: 0,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
-            pool_type: AddressPoolType::External,
-            addresses: vec![AddressInfo {
-                address,
-                script_pubkey: dashcore::ScriptBuf::from_bytes(Vec::new()),
-                public_key: None,
-                index: 7,
-                path: DerivationPath::master(),
-                state: AddressState::Available,
-                tx_count: 0,
-                total_received: 0,
-                total_sent: 0,
-                balance: 0,
-                label: None,
-                metadata: Default::default(),
-            }],
-        };
-
-        let tx = conn.transaction().unwrap();
-        let err = apply_pools(&tx, &w, std::slice::from_ref(&entry))
-            .expect_err("an empty script must be refused");
-        match err {
-            WalletStorageError::EmptyPoolAddressScript {
-                account_type,
-                address_index,
-            } => {
-                assert_eq!(account_type, "standard_bip44");
-                assert_eq!(address_index, 7, "the error must name the offending row");
-            }
-            other => panic!("expected EmptyPoolAddressScript, got {other:?}"),
-        }
-        let rows: i64 = tx
-            .query_row("SELECT COUNT(*) FROM core_address_pool", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(rows, 0, "the guard must refuse before binding the row");
-    }
-
     fn with_pool_of<R>(
         info: &mut key_wallet::wallet::ManagedWalletInfo,
         address: &dashcore::Address,
@@ -1233,7 +1166,7 @@ mod tests {
     ) -> R {
         for mut account in info.accounts.all_accounts_mut() {
             for pool in account.managed_account_type_mut().address_pools_mut() {
-                if let Some(index) = pool.address_index.get(address).copied() {
+                if let Some(index) = pool.address_index(address) {
                     return read(pool, index);
                 }
             }
@@ -1271,15 +1204,15 @@ mod tests {
             .standard_bip44_accounts
             .get_mut(&0)
             .unwrap()
-            .next_receive_address(Some(&xpub), true)
+            .next_receive_address(Some(&xpub))
             .unwrap();
         let stored = with_pool_of(&mut info, &address, |pool, _| AccountAddressPoolEntry {
             account_type: AccountType::Standard {
                 index: 0,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
-            pool_type: pool.pool_type,
-            addresses: pool.addresses.values().cloned().collect(),
+            pool_type: pool.pool_type(),
+            addresses: pool.addresses().values().cloned().collect(),
         });
         let tx = conn.transaction().unwrap();
         apply_pools(&tx, &wallet.wallet_id, std::slice::from_ref(&stored)).unwrap();
@@ -1289,44 +1222,35 @@ mod tests {
 
     /// `restore_pools` overlays a persisted row on the entry the load
     /// projection already built, and a repaired wallet is rebuilt twice in
-    /// one load. The accounting that entry carries must come through
-    /// unchanged: neither reset by the overlay nor counted a second time.
+    /// one load. Usage the chain already showed on that entry must survive an
+    /// older row that still reads unused, in every round.
     #[test]
-    fn restore_pools_keeps_existing_address_accounting_exactly_once() {
+    fn restore_pools_keeps_chain_derived_usage_across_repeated_restores() {
         let mut conn = migrated_conn();
         let (wallet, mut info, address) = wallet_with_stored_external_pool(&mut conn);
-        with_pool_of(&mut info, &address, |pool, index| {
-            let entry = pool.addresses.get_mut(&index).unwrap();
-            entry.update_stats(700, 200);
-            entry.balance = 500;
+        with_pool_of(&mut info, &address, |pool, _| {
+            assert!(pool.mark_used(&address), "the stored row reads unused");
         });
 
         let ctx = LoadCtx::strict();
         for round in 1..=2 {
             restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx).unwrap();
-            let accounting = with_pool_of(&mut info, &address, |pool, index| {
-                let entry = &pool.addresses[&index];
-                (
-                    entry.tx_count,
-                    entry.total_received,
-                    entry.total_sent,
-                    entry.balance,
-                )
+            with_pool_of(&mut info, &address, |pool, index| {
+                assert!(pool.addresses()[&index].is_used(), "restore round {round}");
+                assert_eq!(pool.highest_used(), Some(index), "restore round {round}");
             });
-            assert_eq!(accounting, (1, 700, 200, 500), "restore round {round}");
         }
     }
 
-    /// Checking a stored row means deriving every index below it. An index
-    /// with almost nothing stored below it is left out instead: the pool is
-    /// derived as far as its budget reaches and no further, the row is
-    /// counted, and the rest of the pool is restored. The index used here
-    /// would take billions of derivations if the budget did not hold.
+    /// The pool is derived through a stored row only as far as its budget
+    /// reaches. A row above that is left out: the row is counted, and the
+    /// rest of the pool is restored. The index used here would take billions of
+    /// derivations if the budget did not hold.
     #[test]
     fn restore_pools_skips_a_row_the_derivation_budget_cannot_reach() {
         let mut conn = migrated_conn();
         let (wallet, mut info, address) = wallet_with_stored_external_pool(&mut conn);
-        let derived_end = with_pool_of(&mut info, &address, |pool, _| pool.highest_generated)
+        let derived_end = with_pool_of(&mut info, &address, |pool, _| pool.highest_generated())
             .expect("the stored pool is derived");
         let stored_rows: u32 = conn
             .query_row("SELECT COUNT(*) FROM core_address_pool", [], |row| {
@@ -1355,16 +1279,40 @@ mod tests {
         );
         with_pool_of(&mut info, &address, |pool, index| {
             assert!(
-                !pool.addresses.contains_key(&unreachable),
+                !pool.addresses().contains_key(&unreachable),
                 "a row that could not be checked must not be restored"
             );
-            assert_eq!(pool.addresses[&index].address, address);
+            assert_eq!(pool.addresses()[&index].address, address);
             assert_eq!(
-                pool.highest_generated,
+                pool.highest_generated(),
                 Some(derived_end + stored_rows + UNSTORED_INDEX_ALLOWANCE),
                 "nothing may be derived beyond the budget"
             );
         });
+    }
+
+    #[test]
+    fn should_bound_derivation_from_an_empty_pool_at_the_maximum_stored_index() {
+        use key_wallet::bip32::DerivationPath;
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+        use key_wallet::wallet::Wallet;
+
+        let wallet = Wallet::new_random(
+            dashcore::Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        let source = KeySource::Public(wallet.accounts.all_accounts()[0].account_xpub);
+        let mut pool = AddressPool::new_without_generation(
+            DerivationPath::master(),
+            AddressPoolType::External,
+            20,
+            dashcore::Network::Testnet,
+        );
+        assert_eq!(pool.highest_generated(), None);
+        derive_towards(&mut pool, Some(&source), u32::MAX, 1).unwrap();
+        assert_eq!(pool.highest_generated(), Some(UNSTORED_INDEX_ALLOWANCE));
+        assert!(pool.address_at_index(u32::MAX).is_none());
     }
 
     /// The typed error names what is wrong; the log has to name where, without
@@ -1376,7 +1324,7 @@ mod tests {
         let mut conn = migrated_conn();
         let (wallet, mut info, address) = wallet_with_stored_external_pool(&mut conn);
         let derived = with_pool_of(&mut info, &address, |pool, _| {
-            pool.addresses[&INDEX].address.clone()
+            pool.addresses()[&INDEX].address.clone()
         });
         let foreign = format!("76a914{}88ac", "42".repeat(20));
         let rewritten = conn
@@ -1407,7 +1355,7 @@ mod tests {
         );
         for coordinate in [
             hex::encode(wallet.wallet_id),
-            "BIP44Account".to_string(),
+            "account_type=Standard{idx:0,BIP44}".to_string(),
             "pool_type=External".to_string(),
             format!("address_index=Some({INDEX})"),
             "core pool row conflicts with its derived address or key".to_string(),
@@ -1419,6 +1367,90 @@ mod tests {
         }
         for withheld in [derived.to_string(), foreign, "42".repeat(20)] {
             assert!(!logs_contain(&withheld), "must not be logged: {withheld}");
+        }
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_log_dashpay_contact_without_identity_ids_when_refusing_pool_rows() {
+        use dashcore::hashes::sha256;
+        use key_wallet::account::AccountType;
+        use key_wallet::wallet::{
+            initialization::WalletAccountCreationOptions, ManagedWalletInfo, Wallet,
+        };
+
+        let user_identity_id = [0x21; 32];
+        let friend_identity_id = [0x43; 32];
+        let account_type = AccountType::DashpayReceivingFunds {
+            index: 7,
+            user_identity_id,
+            friend_identity_id,
+        };
+        let mut wallet = Wallet::new_random(
+            dashcore::Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        wallet.add_account(account_type, None).unwrap();
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let mut conn = migrated_conn();
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.wallet_id.as_slice()],
+        )
+        .unwrap();
+        let mut accounts = info.accounts.all_accounts_mut();
+        let account = accounts
+            .iter_mut()
+            .find(|a| a.managed_account_type().to_account_type() == account_type)
+            .unwrap();
+        let mut pools = account.managed_account_type_mut().address_pools_mut();
+        let pool = &mut pools[0];
+        pool.generate_addresses(4, &wallet.key_source_for_account(account_type))
+            .unwrap();
+        let stored = AccountAddressPoolEntry {
+            account_type,
+            pool_type: pool.pool_type(),
+            addresses: pool.addresses().values().cloned().collect(),
+        };
+        let tx = conn.transaction().unwrap();
+        apply_pools(&tx, &wallet.wallet_id, &[stored]).unwrap();
+        tx.commit().unwrap();
+        conn.execute(
+            "UPDATE core_address_pool SET script = ?1 WHERE address_index = 3",
+            params![hex::decode(format!("76a914{}88ac", "42".repeat(20))).unwrap()],
+        )
+        .unwrap();
+        assert!(restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &LoadCtx::strict()
+        )
+        .is_err());
+
+        for identity in [user_identity_id, friend_identity_id] {
+            for raw in [
+                hex::encode(identity),
+                format!("{identity:?}"),
+                format!("{identity:x?}"),
+            ] {
+                assert!(!logs_contain(&raw), "identity must not be logged: {raw}");
+            }
+        }
+        let preimage = [wallet.wallet_id, user_identity_id, friend_identity_id].concat();
+        let expected_contact = hex::encode(&sha256::Hash::hash(&preimage).to_byte_array()[..4]);
+        for coordinate in [
+            "account_type=DashpayReceiving{idx:7}".to_string(),
+            format!("contact={expected_contact}"),
+            "pool_type=Absent".to_string(),
+            "address_index=Some(3)".to_string(),
+        ] {
+            assert!(
+                logs_contain(&coordinate),
+                "missing from the log: {coordinate}"
+            );
         }
     }
 

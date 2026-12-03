@@ -296,7 +296,7 @@ impl PlatformPaymentAddressProvider {
                     };
 
                     let mut account_state = PerAccountPlatformAddressState::new(account_xpub);
-                    for (&index, addr_info) in &managed.addresses.addresses {
+                    for (&index, addr_info) in managed.addresses.addresses() {
                         let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&addr_info.address)
                         else {
                             continue;
@@ -377,7 +377,7 @@ impl PlatformPaymentAddressProvider {
                     for (&index, &p2pkh) in account_state.addresses.iter() {
                         pending.insert((wallet_id, account_index, index), p2pkh);
                     }
-                    for (&index, addr_info) in &managed.addresses.addresses {
+                    for (&index, addr_info) in managed.addresses.addresses() {
                         let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&addr_info.address)
                         else {
                             continue;
@@ -465,7 +465,7 @@ impl PlatformPaymentAddressProvider {
                     let Some(account_state) = state.get_mut(&account_index) else {
                         continue;
                     };
-                    for (&index, addr_info) in &managed.addresses.addresses {
+                    for (&index, addr_info) in managed.addresses.addresses() {
                         let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&addr_info.address)
                         else {
                             continue;
@@ -504,8 +504,7 @@ impl PlatformPaymentAddressProvider {
     /// Crate-visible mirror of the field used by the `AddressProvider`
     /// trait implementation, so wallet-level helpers (notably
     /// [`super::wallet::PlatformAddressWallet::sync_watermark`]) can
-    /// read the value without going through the trait. Monotonic
-    /// non-decreasing across `sync_finished` calls.
+    /// read the value without going through the trait.
     pub(crate) fn last_known_recent_block(&self) -> u64 {
         self.last_known_recent_block
     }
@@ -698,7 +697,7 @@ impl AddressProvider for PlatformPaymentAddressProvider {
 
             account
                 .addresses
-                .addresses
+                .addresses()
                 .iter()
                 .filter_map(|(&index, addr_info)| {
                     let key = (wallet_id, account_index, index);

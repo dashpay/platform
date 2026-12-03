@@ -369,6 +369,7 @@ fn tc043_non_wired_up_persisted_but_not_returned() {
                 auto_accept_proof: None,
                 core_height_created_at: 0,
                 created_at: 0,
+                encrypted_shielded_address: None,
             },
         },
     );
@@ -487,6 +488,7 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
             auto_accept_proof: None,
             core_height_created_at: 100,
             created_at: 0,
+            encrypted_shielded_address: None,
         },
     }
 }
@@ -683,6 +685,7 @@ fn established_contact(owner: u8, contact: u8) -> EstablishedContact {
         // the read path always reconstructs it as `None`; keep the fixture
         // `None` to match through the round-trip.
         external_account_reference: None,
+        contact_shielded_address: None,
     }
 }
 
@@ -1087,8 +1090,6 @@ fn tc_p4_005_load_asset_locks_bucketed() {
         funding_type: AssetLockFundingType::IdentityTopUp,
         identity_index: 0,
         operation_id: None,
-        operation_revision: 0,
-        expected_operation_revision: None,
         shielded_recipient: None,
         amount_duffs: 1000,
         status: AssetLockStatus::Built,
@@ -1252,8 +1253,8 @@ fn tc_p4_008_corruption_is_hard_error() {
     assert_eq!(b_state.wallet_identities.get(&b).map(|m| m.len()), Some(1));
 }
 
-/// `contacts::load_state` is fail-hard. A garbage `outgoing_request`
-/// blob yields a typed `BincodeDecode`; a non-32-byte id column yields a
+/// `contacts::load_state` is fail-hard. An outgoing request with only some
+/// of its columns set yields a typed `BlobDecode`; a non-32-byte id column yields a
 /// typed `InvalidWalletIdLength`. Neither is silently skipped, and an intact
 /// wallet still decodes cleanly.
 #[test]
@@ -1268,16 +1269,18 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
     ensure_wallet_meta(&persister, &good);
     {
         let conn = persister.lock_conn_for_test();
-        // bad_blob: well-formed 32-byte ids, undecodable request blob.
+        // bad_blob: well-formed 32-byte ids, a request missing required columns.
         conn.execute(
-            "INSERT INTO contacts (wallet_id, owner_id, contact_id, state, outgoing_request) \
+            "INSERT INTO contacts \
+                 (wallet_id, owner_id, contact_id, state, outgoing_encrypted_public_key) \
              VALUES (?1, ?2, ?3, 'sent', X'00')",
             rusqlite::params![bad_blob.as_slice(), &[0x11u8; 32][..], &[0x12u8; 32][..]],
         )
         .unwrap();
         // bad_id: owner_id is only 10 bytes — fails the 32-byte check.
         conn.execute(
-            "INSERT INTO contacts (wallet_id, owner_id, contact_id, state, outgoing_request) \
+            "INSERT INTO contacts \
+                 (wallet_id, owner_id, contact_id, state, outgoing_encrypted_public_key) \
              VALUES (?1, ?2, ?3, 'sent', X'00')",
             rusqlite::params![bad_id.as_slice(), &[0xAAu8; 10][..], &[0x12u8; 32][..]],
         )
@@ -1320,8 +1323,8 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
     drop(conn);
 
     assert!(
-        matches!(blob_result, Err(WalletStorageError::BincodeDecode { .. })),
-        "garbage contacts entry_blob must be a typed BincodeDecode; got {blob_result:?}"
+        matches!(blob_result, Err(WalletStorageError::BlobDecode { .. })),
+        "a malformed contacts request must be a typed BlobDecode; got {blob_result:?}"
     );
     assert!(
         matches!(
@@ -1395,8 +1398,6 @@ fn tc_p4_008c_asset_locks_corruption_is_hard_error() {
             funding_type: AssetLockFundingType::IdentityTopUp,
             identity_index: 0,
             operation_id: None,
-            operation_revision: 0,
-            expected_operation_revision: None,
             shielded_recipient: None,
             amount_duffs: 1000,
             status: AssetLockStatus::Built,

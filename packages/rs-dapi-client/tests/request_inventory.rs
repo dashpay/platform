@@ -52,6 +52,9 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     // Added in 5.1: a 5.0 node does not know the methods.
     ("rpc getYesNoVotePollState GetYesNoVotePollStateRequest", Verdict::Gate(15)),
     ("rpc getMasternodeYesNoVote GetMasternodeYesNoVoteRequest", Verdict::Gate(15)),
+    // Added in 5.2: a 5.1 node does not know the methods.
+    ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
+    ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
     (
         "rpc getRecentStateTransitionStatus GetRecentStateTransitionStatusRequest",
@@ -115,6 +118,15 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     (
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.request_user_balance = 3 bool",
         Verdict::NoGate("a node that drops it answers without the balance, which the result allows"),
+    ),
+    // Added in 5.2: a 5.1 node does not know the method.
+    (
+        "rpc subscribeToStateTransitions SubscribeToStateTransitionsRequest",
+        Verdict::Gate(16),
+    ),
+    (
+        "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
+        Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),
     ),
 ];
 
@@ -182,6 +194,8 @@ requests!(
     GetVotePollsByEndDateRequest,
     GetYesNoVotePollStateRequest,
     GetMasternodeYesNoVoteRequest,
+    GetEmergencySwitchesRequest,
+    GetEmergencySwitchFlipsRequest,
     GetPrivateDocumentEntriesRequest,
     GetOwnerTransactionsInBlockRequest,
     GetBlocksRequest,
@@ -216,6 +230,7 @@ requests!(
     GetShieldedPoolStateRequest,
     GetShieldedNotesCountRequest,
     GetShieldedNullifiersRequest,
+    SubscribeToStateTransitionsRequest,
 );
 
 // ---------------------------------------------------------------------------------------

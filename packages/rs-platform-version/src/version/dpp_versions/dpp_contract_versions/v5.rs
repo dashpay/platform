@@ -33,6 +33,9 @@ pub const CONTRACT_VERSIONS_V5: DPPContractVersions = DPPContractVersions {
         validate_moderation_config: 0,
         equal_ignoring_time_fields: 0,
         registration_cost: 1,
+        validate_schema_patterns: None,
+        validate_no_transient_summed_property: None,
+        validate_gained_requirements: None,
     },
     document_type_versions: DocumentTypeVersions {
         index_versions: DocumentTypeIndexVersions {
@@ -41,6 +44,7 @@ pub const CONTRACT_VERSIONS_V5: DPPContractVersions = DPPContractVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
             try_from_schema: 2,
             create_document_types_from_document_schemas: 1,
+            try_from_definition: None,
         },
         structure_version: 0,
         schema: DocumentTypeSchemaVersions {

@@ -11,16 +11,18 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
 use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
+use platform_wallet::registered_collaterals;
+use platform_wallet::wallet::address_pool_restore::derive_through;
 
 use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, PlatformNodePoolError};
 
-use crate::sqlite::load_ctx::{LoadCtx, LoadSite, SiteCoords};
+use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
 use crate::sqlite::schema::core_pool::{self, OwningAccount};
 use crate::WalletStorageError;
@@ -144,6 +146,7 @@ pub(crate) fn restore_provider_platform_node_pool(
                     SiteCoords {
                         wallet_id: Some(*wallet_id),
                         account_type: &AccountType::ProviderPlatformKeys,
+                        contact: None,
                         affected: 1,
                         detail: Some(&AddressPoolType::AbsentHardened),
                     },
@@ -152,29 +155,29 @@ pub(crate) fn restore_provider_platform_node_pool(
                 continue;
             }
         };
-        insert_platform_node_pool_entry(
-            wallet_info,
-            network,
-            index,
-            address,
-            script_pubkey,
-            public_key,
-            used,
-        )
-        .map_err(|error| match error {
-            PlatformNodePoolError::NoManagedAccount => {
-                WalletStorageError::blob_decode("provider platform account is not managed")
-            }
-            PlatformNodePoolError::InvalidAccountPath { source } => {
-                WalletStorageError::AccountRecordInvalid { e: source }
-            }
-            PlatformNodePoolError::MissingHardenedPool => WalletStorageError::blob_decode(
-                "provider platform account has no AbsentHardened pool",
-            ),
-            PlatformNodePoolError::InvalidChildIndex { source, .. } => {
-                WalletStorageError::AccountRecordInvalid { e: source }
-            }
-        })?;
+        insert_platform_node_pool_entry(wallet_info, network, index, address, public_key, used)
+            .map_err(|error| match error {
+                PlatformNodePoolError::NoManagedAccount => {
+                    WalletStorageError::blob_decode("provider platform account is not managed")
+                }
+                PlatformNodePoolError::InvalidAccountPath { source } => {
+                    WalletStorageError::AccountRecordInvalid { e: source }
+                }
+                PlatformNodePoolError::MissingHardenedPool => WalletStorageError::blob_decode(
+                    "provider platform account has no AbsentHardened pool",
+                ),
+                PlatformNodePoolError::InvalidChildIndex { index, source }
+                | PlatformNodePoolError::PoolRefused { index, source } => {
+                    tracing::error!(
+                        wallet_id = %hex::encode(wallet_id),
+                        account_type = %AccountType::ProviderPlatformKeys,
+                        pool_type = ?AddressPoolType::AbsentHardened,
+                        address_index = index,
+                        "provider platform pool row refused; its wallet does not load"
+                    );
+                    WalletStorageError::AccountRecordInvalid { e: source }
+                }
+            })?;
     }
     Ok(())
 }
@@ -232,15 +235,20 @@ pub(crate) fn restore_provider_platform_node_pool(
 /// - **Address-pool used-state**: every `used_pool_addresses` entry is
 ///   re-marked used (in union with the unspent-UTXO addresses), so an
 ///   address whose funds were since spent is not re-handed-out as fresh.
-///   An entry owned by a keys-only account of `wallet_info` (identity,
-///   asset-lock, provider) is skipped: no funds account can derive it, and
-///   the SQLite loader has already restored it on its own pool through
-///   `core_pool::restore_pools`. A caller that has not leaves that pool as
-///   it was; routing the entry to a funds account never marked it there.
+///   Every entry is offered to funding pools, including reciprocal DashPay
+///   receiving pools. A used address restored in a non-funding pool skips
+///   discovery unless a reciprocal receiving account exists, and suppresses
+///   `UnresolvedUtxoAddress`; it suppresses `OrphanedUtxoOwner` only when that
+///   pool belongs to the entry's named owner.
 /// - **InstantSend locks**: every `instant_locks_for_non_final_records`
 ///   entry is replayed through `mark_instant_send_utxos` after the UTXO
 ///   restore, so instant-locked funds come back instant-locked instead of
 ///   waiting for the next sync to re-learn them.
+/// - **Locked outpoints** (masternode collateral and outpoints locked by
+///   hand): every `outpoint_locks` entry is handed to
+///   `ManagedWalletInfo::lock_outpoint` (an unlock to `unlock_outpoint`), so
+///   a locked coin comes back in the locked balance and out of coin
+///   selection, including one whose coin arrives only after the load.
 /// - **Sync watermarks**: `synced_height` / `last_processed_height`.
 ///
 /// # Reconstructed when the persister supplies it
@@ -324,11 +332,28 @@ pub fn apply_persisted_core_state(
         wallet_info.metadata.last_applied_chain_lock = Some(cl.clone());
     }
 
+    // Locked outpoints first: a lock needs no coin behind it, and the
+    // `update_balance()` below sets every restored coin's flag from the lock
+    // set, whatever flag the coin was restored with.
+    for (outpoint, locked) in &core.outpoint_locks {
+        if *locked {
+            wallet_info.lock_outpoint(*outpoint);
+        } else {
+            wallet_info.unlock_outpoint(outpoint);
+        }
+    }
+
+    // A masternode registration among the stored records locks its
+    // collateral too. A database from before locks were stored has no lock
+    // rows, and the history is not replayed below, so nothing later in the
+    // load could make these locks from it.
+    for collateral in registered_collaterals(&core.records) {
+        wallet_info.lock_outpoint(collateral);
+    }
+
     // INTENTIONAL(tx-record-rehydration-gap): `core` also carries transaction
-    // records, but they cannot be replayed here — injecting one needs the raw
-    // `dashcore::Transaction`, and this crate persists only the abstracted
-    // `TransactionRecord` blob. History re-warms on the next scan and is not a
-    // balance input.
+    // records, but they are not replayed into the accounts here. History
+    // re-warms on the next scan and is not a balance input.
 
     // Restore the UTXO set into the funds accounts that derive each unspent
     // outpoint's address (`restore_utxos`, below). The `utxo_accounts` side
@@ -347,23 +372,68 @@ pub fn apply_persisted_core_state(
         .filter(|u| !spent_outpoints.contains(&u.outpoint))
         .collect();
 
-    // Owners of the keys-only accounts this wallet rebuilt. A used address of
-    // theirs is already back on its own pool, and no funds account can derive
-    // it. An owner missing from the wallet is not here, so it still takes the
-    // orphan path below.
-    let keys_owners: Vec<OwningAccount> = wallet_info
+    let account_keys: Vec<OwningAccount> = wallet_info
         .accounts
-        .all_accounts()
+        .all_funding_accounts()
         .into_iter()
-        .filter_map(|account| account.as_keys())
-        .map(|account| owning_account_for(&account.managed_account_type().to_account_type()))
+        .map(owning_account_of)
         .collect();
+    // Suppress diagnostics only for addresses actually restored as used.
+    // Contact addresses can also belong to a reciprocal receiving pool.
+    let mut non_funding_used: HashMap<_, Vec<OwningAccount>> = HashMap::new();
+    let mut non_funding_only_used = HashSet::new();
+    for account in wallet_info.accounts.all_accounts() {
+        let account_type = account.managed_account_type();
+        let kind = account_type.to_account_type();
+        let owner = owning_account_for(&kind);
+        if account_keys.contains(&owner) {
+            continue;
+        }
+        // Contact labels do not identify keys: supplied xpubs can overlap.
+        let has_shared_receiver = match kind {
+            AccountType::DashpayExternalAccount { .. } => {
+                let source = manifest.iter().find(|entry| entry.account_type == kind);
+                wallet_info
+                    .accounts
+                    .dashpay_receival_accounts
+                    .keys()
+                    .any(|key| {
+                        let receiver = AccountType::DashpayReceivingFunds {
+                            index: key.index,
+                            user_identity_id: key.user_identity_id,
+                            friend_identity_id: key.friend_identity_id,
+                        };
+                        let target = manifest.iter().find(|entry| entry.account_type == receiver);
+                        match (source, target) {
+                            (Some(source), Some(target)) => {
+                                source.account_xpub.public_key == target.account_xpub.public_key
+                                    && source.account_xpub.chain_code
+                                        == target.account_xpub.chain_code
+                            }
+                            // Missing key material cannot prove disjoint derivations.
+                            _ => true,
+                        }
+                    })
+            }
+            _ => false,
+        };
+        for pool in account_type.address_pools() {
+            for info in pool.addresses().values().filter(|info| info.is_used()) {
+                non_funding_used
+                    .entry(info.address.clone())
+                    .or_default()
+                    .push(owner.clone());
+                if !has_shared_receiver {
+                    non_funding_only_used.insert(info.address.clone());
+                }
+            }
+        }
+    }
 
     let mut funding = wallet_info.accounts.all_funding_accounts_mut();
     if !unspent.is_empty() && funding.is_empty() {
         return Err(WalletStorageError::MissingAccount { wallet_id });
     }
-    let account_keys: Vec<OwningAccount> = funding.iter().map(|a| owning_account_of(a)).collect();
     // Every stored used address, whatever owner its row names: marked
     // wherever the pools, once extended, derive it. None without a funds
     // account, which has no pool to mark one in.
@@ -376,14 +446,7 @@ pub fn apply_persisted_core_state(
         // its own attributed addresses, so `extend_pools_for_restored_addresses`
         // never scans another account's keys as "unresolved".
         let mut per_account_addrs: Vec<Vec<key_wallet::Address>> = vec![Vec::new(); funding.len()];
-        // Used addresses of the keys-only accounts this wallet rebuilt are
-        // already back on their own pools, and no funds account derives them.
-        let funds_used: Vec<(&key_wallet::Address, Option<&OwningAccount>)> = used_pool_addresses
-            .iter()
-            .map(|(addr, owner)| (addr, owner.as_ref()))
-            .filter(|(_, owner)| !owner.is_some_and(|owner| keys_owners.contains(owner)))
-            .collect();
-        used.extend(funds_used.iter().map(|(addr, _)| (*addr).clone()));
+        used.extend(used_pool_addresses.keys().cloned());
 
         // Owners that resolve to no funds account (store drift, above), plus
         // used addresses with an owner absent from this wallet — collected
@@ -405,27 +468,30 @@ pub fn apply_persisted_core_state(
         // first marked used on ITS OWN pool; every one is matched by
         // derivation below. An empty map marks only the unspent-UTXO
         // addresses.
-        for (addr, owner) in funds_used {
+        for (addr, owner) in used_pool_addresses {
             let Some(owner) = owner else {
                 continue;
             };
             match account_keys.iter().position(|k| k == owner) {
                 Some(target) => per_account_addrs[target].push(addr.clone()),
-                None => orphaned_owners.push(owner_label(owner)),
+                None if !non_funding_used
+                    .get(addr)
+                    .is_some_and(|owners| owners.contains(owner)) =>
+                {
+                    orphaned_owners.push(owner_label(owner))
+                }
+                None => {}
             }
         }
 
-        // Degraded in BOTH policies, never fatal. Used addresses of the
-        // keys-only accounts this wallet rebuilt were skipped above, so an
-        // owner left here is one the wallet did not rebuild, or a UTXO whose
-        // pool row names a keys-only account. Neither costs funds: the wallet
-        // total is exact, and the per-account view re-warms on the next sync.
+        // A non-funding owner is harmless only when its used address was restored.
         if !orphaned_owners.is_empty() {
             ctx.note_degraded(
                 LoadSite::OrphanedUtxoOwner,
                 SiteCoords {
                     wallet_id: Some(wallet_id),
-                    account_type: &orphaned_owners,
+                    account_type: &format_args!("{orphaned_owners:?}"),
+                    contact: None,
                     affected: orphaned_owners.len(),
                     detail: None,
                 },
@@ -486,7 +552,10 @@ pub fn apply_persisted_core_state(
         if restorable {
             let mut outside = outside_funds_pools(
                 wallet_info,
-                (unspent.iter().map(|u| &u.address)).chain(&used),
+                (unspent.iter().map(|u| &u.address)).chain(
+                    used.iter()
+                        .filter(|addr| !non_funding_only_used.contains(*addr)),
+                ),
             );
             if !outside.is_empty()
                 && discover_in_funds_accounts(wallet_info, manifest, &mut outside, wallet_id, ctx)?
@@ -512,11 +581,14 @@ pub fn apply_persisted_core_state(
                  were placed by their stored owner, or in the first funds account"
             );
         }
-        // Every stored address no funds pool holds now, counted once: the
-        // fallback coins' and the used ones', whatever owner their rows name.
+        // Count fallback coins and used addresses still outside funds pools,
+        // except used addresses already restored in a non-funding pool.
         let unresolved = outside_funds_pools(
             wallet_info,
-            (unmatched.iter().map(|u| &u.address)).chain(&used),
+            (unmatched.iter().map(|u| &u.address)).chain(
+                used.iter()
+                    .filter(|addr| !non_funding_used.contains_key(*addr)),
+            ),
         )
         .len();
         let mut funding = wallet_info.accounts.all_funding_accounts_mut();
@@ -540,6 +612,7 @@ pub fn apply_persisted_core_state(
                 SiteCoords {
                     wallet_id: Some(wallet_id),
                     account_type: &"any funds account",
+                    contact: None,
                     affected: unresolved,
                     detail: None,
                 },
@@ -653,16 +726,16 @@ fn restore_owned_utxos(
             let seen = &mut looked_up[slot];
             slot += 1;
             let from = seen.map_or(0, |seen| seen.saturating_add(1));
-            *seen = pool.highest_generated;
-            let Some(to) = pool.highest_generated.filter(|to| from <= *to) else {
+            *seen = pool.highest_generated();
+            let Some(to) = pool.highest_generated().filter(|to| from <= *to) else {
                 return false;
             };
-            let hits: Vec<u32> = (pool.addresses.range(from..=to))
+            let hits: Vec<key_wallet::Address> = (pool.addresses().range(from..=to))
                 .filter(|(_, info)| wanted.contains(&info.address))
-                .map(|(index, _)| *index)
+                .map(|(_, info)| info.address.clone())
                 .collect();
             hits.into_iter()
-                .fold(false, |marked, index| pool.mark_index_used(index) | marked)
+                .fold(false, |marked, address| pool.mark_used(&address) | marked)
         };
         for funds in wallet_info.accounts.all_funding_accounts_mut() {
             for pool in funds.managed_account_type_mut().address_pools_mut() {
@@ -732,7 +805,7 @@ fn derived_past(wallet_info: &ManagedWalletInfo, looked_up: &[Option<u32>]) -> b
         .flat_map(|account| account.managed_account_type().address_pools());
     pools
         .zip(looked_up)
-        .any(|(pool, seen)| pool.highest_generated > *seen)
+        .any(|(pool, seen)| pool.highest_generated() > *seen)
 }
 
 /// Pools, by account and pool type, whose gap refill was refused and
@@ -759,23 +832,24 @@ fn gap_refills_bounded(
         let account_type = account.managed_account_type().to_account_type();
         for pool in account.managed_account_type().address_pools() {
             let (site, error) = match ImpliedRefill::of(
-                pool.highest_used,
-                pool.highest_generated,
-                pool.gap_limit,
+                pool.highest_used(),
+                pool.highest_generated(),
+                pool.gap_limit(),
             ) {
                 Ok(refill) if refill.implied <= MAX_REHYDRATION_GAP_REFILL => continue,
                 Ok(refill) => (LoadSite::RehydrationGapLimit, refill.too_large()),
                 Err(error) => (LoadSite::RehydrationMaintainGapLimit, error),
             };
             bounded = false;
-            if refused.insert((account_type, pool.pool_type)) {
+            if refused.insert((account_type, pool.pool_type())) {
                 ctx.tolerate_at(
                     site,
                     SiteCoords {
                         wallet_id: Some(wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(&wallet_id, &account_type),
                         affected: 1,
-                        detail: Some(&pool.pool_type),
+                        detail: Some(&pool.pool_type()),
                     },
                     error,
                 )?;
@@ -824,6 +898,9 @@ fn discover_in_funds_accounts(
 ) -> Result<usize, WalletStorageError> {
     use key_wallet::managed_account::address_pool::KeySource;
 
+    #[cfg(test)]
+    tests::DISCOVERY_RUNS.with(|runs| runs.set(runs.get() + 1));
+
     let mut derived = 0;
     for account in wallet_info.accounts.all_funding_accounts_mut() {
         if wanted.is_empty() {
@@ -840,11 +917,11 @@ fn discover_in_funds_accounts(
             if wanted.is_empty() {
                 break;
             }
-            if pool.pool_type == AddressPoolType::AbsentHardened {
+            if pool.pool_type() == AddressPoolType::AbsentHardened {
                 continue;
             }
-            let gap = pool.gap_limit;
-            let start = pool.highest_generated.map_or(0, |h| h.saturating_add(1));
+            let gap = pool.gap_limit();
+            let start = pool.highest_generated().map_or(0, |h| h.saturating_add(1));
             let mut horizon = start.max(gap);
             let mut index = start;
             let mut probe = pool.clone();
@@ -867,8 +944,9 @@ fn discover_in_funds_accounts(
             if index.saturating_sub(start) > REHYDRATION_DEEP_SCAN_WARN_INDEX {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
-                    account_type = ?account_type,
-                    pool_type = ?pool.pool_type,
+                    account_type = %account_type,
+                    contact = contact_log_id(&wallet_id, &account_type).as_deref().map(tracing::field::display),
+                    pool_type = ?pool.pool_type(),
                     scanned_to = index.saturating_sub(1),
                     "rehydration: discovery past the pool scanned abnormally deep — \
                      likely a foreign-heavy or sparse UTXO set"
@@ -883,8 +961,9 @@ fn discover_in_funds_accounts(
                     SiteCoords {
                         wallet_id: Some(wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(&wallet_id, &account_type),
                         affected: 1,
-                        detail: Some(&pool.pool_type),
+                        detail: Some(&pool.pool_type()),
                     },
                     WalletStorageError::RehydrationEnsureDerivedFailed { index: deepest },
                 )?;
@@ -909,6 +988,7 @@ fn restore_failed(
         SiteCoords {
             wallet_id: Some(wallet_id),
             account_type: &"restore_utxos",
+            contact: None,
             affected: 1,
             detail: None,
         },
@@ -970,9 +1050,10 @@ const REHYDRATION_DEEP_SCAN_WARN_INDEX: u32 = 1_000;
 #[cfg(not(test))]
 const MAX_REHYDRATION_GAP_REFILL: u32 = 250_000;
 /// The same bound, smaller in unit tests, so a test that crosses it derives
-/// little on the way.
+/// little on the way, and below key-wallet's `MAX_GAP_LIMIT` so a pool's own
+/// gap limit can cross it.
 #[cfg(test)]
-const MAX_REHYDRATION_GAP_REFILL: u32 = 2_000;
+const MAX_REHYDRATION_GAP_REFILL: u32 = 500;
 
 /// Highest BIP-32 non-hardened child index. A derivation target at or past
 /// `2^31` names a hardened child, which no address pool can derive from a
@@ -1046,10 +1127,10 @@ fn extend_pools_for_restored_addresses(
         .map(|p| {
             (
                 AddressPool::new_without_generation(
-                    p.base_path.clone(),
-                    p.pool_type,
-                    p.gap_limit,
-                    p.network,
+                    p.base_path().clone(),
+                    p.pool_type(),
+                    p.gap_limit(),
+                    p.network(),
                 ),
                 None,
             )
@@ -1076,7 +1157,7 @@ fn extend_pools_for_restored_addresses(
             if unresolved.is_empty() {
                 break;
             }
-            let chain_gap = probe.gap_limit;
+            let chain_gap = probe.gap_limit();
             let mut index: u32 = 0;
 
             loop {
@@ -1110,8 +1191,9 @@ fn extend_pools_for_restored_addresses(
             if index > REHYDRATION_DEEP_SCAN_WARN_INDEX {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
-                    account_type = ?account_type,
-                    pool_type = ?probe.pool_type,
+                    account_type = %account_type,
+                    contact = contact_log_id(&wallet_id, &account_type).as_deref().map(tracing::field::display),
+                    pool_type = ?probe.pool_type(),
                     deepest_resolved = ?deepest_resolved,
                     scanned_to = index.saturating_sub(1),
                     "rehydration: chain discovery scanned abnormally deep — \
@@ -1153,11 +1235,11 @@ fn extend_pools_for_restored_addresses(
         // Runtime fail-closed guard (a release build compiles out a
         // `debug_assert!`): applying a probe's depth to a pool of a different
         // chain would misattribute derivation to the wrong pool by position.
-        if pool.pool_type != probe.pool_type {
+        if pool.pool_type() != probe.pool_type() {
             return Err(WalletStorageError::RehydrationPoolTypeMismatch {
                 position,
-                expected: probe.pool_type,
-                found: pool.pool_type,
+                expected: probe.pool_type(),
+                found: pool.pool_type(),
             });
         }
 
@@ -1175,8 +1257,9 @@ fn extend_pools_for_restored_addresses(
                         SiteCoords {
                             wallet_id: Some(wallet_id),
                             account_type: &account_type,
+                            contact: contact_log_id(&wallet_id, &account_type),
                             affected: 1,
-                            detail: Some(&pool.pool_type),
+                            detail: Some(&pool.pool_type()),
                         },
                         WalletStorageError::RehydrationEnsureDerivedFailed { index: deepest },
                     )?;
@@ -1206,7 +1289,7 @@ fn extend_pools_for_restored_addresses(
         // already used, so no flip announces them. Its window is refilled
         // once regardless, or the addresses past the stored rows would stay
         // underived: unobserved, and a funded one among them never marked.
-        let mut restored_used = pool.highest_used.is_some();
+        let mut restored_used = pool.highest_used().is_some();
         loop {
             let mut marked_any = false;
             for addr in restored_addresses {
@@ -1229,23 +1312,24 @@ fn extend_pools_for_restored_addresses(
             // meaningful cost to weigh against the cap, and upstream panics
             // computing it (debug) or wraps it into a bogus one (release).
             let refusal = match ImpliedRefill::of(
-                pool.highest_used,
-                pool.highest_generated,
-                pool.gap_limit,
+                pool.highest_used(),
+                pool.highest_generated(),
+                pool.gap_limit(),
             ) {
                 Ok(refill) if refill.implied <= MAX_REHYDRATION_GAP_REFILL => None,
                 Ok(refill) => Some((LoadSite::RehydrationGapLimit, refill.too_large())),
                 Err(error) => Some((LoadSite::RehydrationMaintainGapLimit, error)),
             };
             if let Some((site, error)) = refusal {
-                if refused.insert((account_type, pool.pool_type)) {
+                if refused.insert((account_type, pool.pool_type())) {
                     ctx.tolerate_at(
                         site,
                         SiteCoords {
                             wallet_id: Some(wallet_id),
                             account_type: &account_type,
+                            contact: contact_log_id(&wallet_id, &account_type),
                             affected: 1,
-                            detail: Some(&pool.pool_type),
+                            detail: Some(&pool.pool_type()),
                         },
                         error,
                     )?;
@@ -1265,8 +1349,9 @@ fn extend_pools_for_restored_addresses(
                     SiteCoords {
                         wallet_id: Some(wallet_id),
                         account_type: &account_type,
+                        contact: contact_log_id(&wallet_id, &account_type),
                         affected: 1,
-                        detail: Some(&pool.pool_type),
+                        detail: Some(&pool.pool_type()),
                     },
                     WalletStorageError::RehydrationGapLimitFailed { source: e },
                 )?;
@@ -1347,22 +1432,19 @@ fn ensure_derived(
     key_source: &key_wallet::managed_account::address_pool::KeySource,
     index: u32,
 ) -> Option<key_wallet::Address> {
-    let needs_more = match pool.highest_generated {
-        Some(highest) => highest < index,
-        None => true,
-    };
-    if needs_more {
-        let start = pool.highest_generated.map(|h| h + 1).unwrap_or(0);
-        pool.generate_addresses(index - start + 1, key_source, true)
-            .ok()?;
-    }
+    derive_through(pool, key_source, index).ok()?;
     pool.address_at_index(index)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::managed_account::address_pool::MAX_GAP_LIMIT;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    thread_local! {
+        pub(super) static DISCOVERY_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn manifest_for(w: &Wallet) -> Vec<AccountRegistrationEntry> {
         w.accounts
@@ -1526,7 +1608,7 @@ mod tests {
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -1568,7 +1650,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(index + 1, &KeySource::Public(xpub), true)
+            p.generate_addresses(index + 1, &KeySource::Public(xpub))
                 .unwrap();
             p.address_at_index(index).unwrap()
         };
@@ -1641,7 +1723,7 @@ mod tests {
             .managed_account_type()
             .address_pools()
             .iter()
-            .flat_map(|p| p.addresses.values().map(|i| i.address.clone()))
+            .flat_map(|p| p.addresses().values().map(|i| i.address.clone()))
             .collect();
         let visible: u64 = funds
             .utxos
@@ -1667,10 +1749,10 @@ mod tests {
         // Deepest external resolved = idx 50; gap window must reach >= 50+30=80.
         let expected_min_gen = 50 + DEFAULT_EXTERNAL_GAP_LIMIT;
         assert!(
-            external.highest_generated >= Some(expected_min_gen),
+            external.highest_generated() >= Some(expected_min_gen),
             "maintain_gap_limit must extend external pool to >= {} (got {:?})",
             expected_min_gen,
-            external.highest_generated,
+            external.highest_generated(),
         );
     }
 
@@ -1685,7 +1767,7 @@ mod tests {
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -1732,8 +1814,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(1, &KeySource::Public(xpub), true)
-                .unwrap();
+            p.generate_addresses(1, &KeySource::Public(xpub)).unwrap();
             p.address_at_index(0).unwrap()
         };
 
@@ -1843,7 +1924,7 @@ mod tests {
     #[test]
     fn rehydration_routes_used_address_to_owning_account() {
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -1881,8 +1962,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(1, &KeySource::Public(xpub), true)
-                .unwrap();
+            p.generate_addresses(1, &KeySource::Public(xpub)).unwrap();
             p.address_at_index(0).unwrap()
         };
 
@@ -1916,7 +1996,7 @@ mod tests {
             .managed_account_type()
             .address_pools()
             .into_iter()
-            .find(|p| p.pool_type == AddressPoolType::External)
+            .find(|p| p.pool_type() == AddressPoolType::External)
             .expect("CoinJoin External pool");
         assert!(
             cj_external
@@ -1996,14 +2076,33 @@ mod tests {
         );
     }
 
-    /// A used address of a keys-only account the wallet did rebuild — a
-    /// masternode operator's provider platform key — is back on its own pool
-    /// already and no funds account can derive it, so it is neither routed
-    /// to one nor reported.
     #[test]
-    fn rehydration_used_address_of_a_rebuilt_keys_account_is_not_reported() {
+    fn should_keep_funds_reuse_guard_for_a_mislabeled_provider_address() {
+        assert_provider_used_address_restored(false, None);
+    }
+
+    #[test]
+    fn should_not_report_a_used_address_restored_in_a_provider_pool() {
+        assert_provider_used_address_restored(true, None);
+    }
+
+    #[test]
+    fn should_report_a_missing_owner_even_when_a_provider_pool_holds_the_used_address() {
+        assert_provider_used_address_restored(
+            true,
+            Some(owning_account_for(&AccountType::CoinJoin { index: 9 })),
+        );
+    }
+
+    fn assert_provider_used_address_restored(
+        real_provider: bool,
+        stored_owner: Option<OwningAccount>,
+    ) {
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
         use key_wallet::Address;
+        use platform_wallet::wallet::provider_key_at_index::{
+            derive_platform_node_public_keys, populate_platform_node_pool,
+        };
         use std::collections::HashMap;
 
         let wallet = Wallet::from_seed_bytes(
@@ -2018,17 +2117,32 @@ mod tests {
             wallet_info.accounts.provider_platform_keys.is_some(),
             "precondition: the wallet rebuilds a provider platform key account"
         );
-        let address = first_external_address(&wallet_info, &manifest);
+        let address = if real_provider {
+            let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 1).unwrap();
+            populate_platform_node_pool(&mut wallet_info, &keys, Network::Testnet).unwrap();
+            let account = wallet_info
+                .accounts
+                .provider_platform_keys
+                .as_mut()
+                .unwrap();
+            let mut pools = account.managed_account_type_mut().address_pools_mut();
+            let address = pools[0].address_at_index(0).unwrap();
+            assert!(pools[0].mark_used(&address));
+            address
+        } else {
+            first_external_address(&wallet_info, &manifest)
+        };
 
+        let expect_orphan = !real_provider || stored_owner.is_some();
         let mut used: HashMap<Address, Option<OwningAccount>> = HashMap::new();
         used.insert(
             address.clone(),
-            Some(OwningAccount {
+            Some(stored_owner.unwrap_or(OwningAccount {
                 account_type: "provider_platform".to_string(),
                 account_index: 0,
                 user_identity_id: [0u8; 32],
                 friend_identity_id: [0u8; 32],
-            }),
+            })),
         );
 
         let core = platform_wallet::changeset::CoreChangeSet {
@@ -2047,24 +2161,24 @@ mod tests {
         )
         .unwrap();
 
-        assert!(
-            !ctx.degradation().degraded,
-            "a rebuilt owner is not an orphan: {:?}",
-            ctx.degradation().by_site
-        );
         let funds = wallet_info.accounts.all_funding_accounts();
-        assert!(
-            funds.iter().all(
+        assert_eq!(
+            funds.iter().any(
                 |account| account
                     .managed_account_type()
                     .address_pools()
                     .iter()
-                    .all(|pool| !pool
-                        .address_index
-                        .get(&address)
-                        .is_some_and(|index| pool.used_indices.contains(index)))
+                    .any(|pool| pool
+                        .address_info(&address)
+                        .is_some_and(|info| info.is_used()))
             ),
-            "the keys account's address must not be marked used on a funds account"
+            !real_provider,
+            "a mislabeled funds address must retain its reuse guard"
+        );
+        assert_eq!(ctx.degradation().degraded, expect_orphan);
+        assert_eq!(
+            ctx.degradation().by_site.get(&LoadSite::OrphanedUtxoOwner),
+            if expect_orphan { Some(&1) } else { None }
         );
     }
 
@@ -2139,7 +2253,7 @@ mod tests {
         index: u32,
     ) -> key_wallet::Address {
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
@@ -2162,7 +2276,7 @@ mod tests {
             DEFAULT_EXTERNAL_GAP_LIMIT,
             Network::Testnet,
         );
-        pool.generate_addresses(index + 1, &KeySource::Public(xpub), true)
+        pool.generate_addresses(index + 1, &KeySource::Public(xpub))
             .unwrap();
         pool.address_at_index(index).unwrap()
     }
@@ -2177,7 +2291,7 @@ mod tests {
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -2215,8 +2329,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(4, &KeySource::Public(xpub), true)
-                .unwrap();
+            p.generate_addresses(4, &KeySource::Public(xpub)).unwrap();
             p.address_at_index(3).unwrap()
         };
 
@@ -2309,7 +2422,7 @@ mod tests {
             .managed_account_type()
             .address_pools()
             .iter()
-            .flat_map(|p| p.addresses.values().map(|i| i.address.clone()))
+            .flat_map(|p| p.addresses().values().map(|i| i.address.clone()))
             .collect();
         let visible: u64 = funds
             .utxos
@@ -2378,9 +2491,9 @@ mod tests {
             // test targets the External side specifically.
             let p = pools
                 .iter()
-                .find(|p| p.pool_type == AddressPoolType::External)
+                .find(|p| p.pool_type() == AddressPoolType::External)
                 .expect("CoinJoin topology: must have an External pool");
-            (ft, p.base_path.clone(), p.pool_type, p.gap_limit)
+            (ft, p.base_path().clone(), p.pool_type(), p.gap_limit())
         };
 
         let xpub = manifest
@@ -2398,7 +2511,7 @@ mod tests {
             Network::Testnet,
         );
         probe
-            .generate_addresses(31, &KeySource::Public(xpub), true)
+            .generate_addresses(31, &KeySource::Public(xpub))
             .unwrap();
         let deep_cj_addr = probe.address_at_index(30).unwrap();
 
@@ -2456,7 +2569,7 @@ mod tests {
             .managed_account_type()
             .address_pools()
             .into_iter()
-            .find(|p| p.pool_type == AddressPoolType::External)
+            .find(|p| p.pool_type() == AddressPoolType::External)
             .expect("CoinJoin topology: must have an External pool");
         assert_eq!(
             cj_pool.address_at_index(30).as_ref(),
@@ -2475,7 +2588,7 @@ mod tests {
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -2511,8 +2624,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(4, &KeySource::Public(xpub), true)
-                .unwrap();
+            p.generate_addresses(4, &KeySource::Public(xpub)).unwrap();
             p.address_at_index(3).unwrap()
         };
 
@@ -2565,11 +2677,11 @@ mod tests {
             "in-window restored UTXO address must be marked used"
         );
         assert!(
-            external.used_indices.contains(&3),
+            external.addresses()[&3].is_used(),
             "used_indices must record the in-window slot"
         );
         assert_eq!(
-            external.highest_used,
+            external.highest_used(),
             Some(3),
             "highest_used must reflect the in-window slot"
         );
@@ -2589,7 +2701,7 @@ mod tests {
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -2624,7 +2736,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(index + 1, &KeySource::Public(xpub), true)
+            p.generate_addresses(index + 1, &KeySource::Public(xpub))
                 .unwrap();
             p.address_at_index(index).unwrap()
         };
@@ -2734,7 +2846,7 @@ mod tests {
                 .is_used(),
             "in-window spent-out address must be restored as used"
         );
-        assert!(external.used_indices.contains(&5), "idx 5 recorded used");
+        assert!(external.addresses()[&5].is_used(), "idx 5 recorded used");
         assert!(
             external
                 .address_info(&deep_used)
@@ -2742,9 +2854,9 @@ mod tests {
                 .is_used(),
             "deep spent-out address must be derived + restored as used"
         );
-        assert!(external.used_indices.contains(&30), "idx 30 recorded used");
+        assert!(external.addresses()[&30].is_used(), "idx 30 recorded used");
         assert_eq!(
-            external.highest_used,
+            external.highest_used(),
             Some(30),
             "highest_used must reflect the deepest restored used slot"
         );
@@ -2765,7 +2877,7 @@ mod tests {
     #[test]
     fn rehydration_wedge_zone_used_address_marked_after_refill() {
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -2800,7 +2912,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(index + 1, &KeySource::Public(xpub), true)
+            p.generate_addresses(index + 1, &KeySource::Public(xpub))
                 .unwrap();
             p.address_at_index(index).unwrap()
         };
@@ -2854,17 +2966,17 @@ mod tests {
             "wedge-zone previously-used address must be re-marked used, \
              not left pool-visible as fresh"
         );
-        assert!(external.used_indices.contains(&45), "idx 45 recorded used");
+        assert!(external.addresses()[&45].is_used(), "idx 45 recorded used");
         assert_eq!(
-            external.highest_used,
+            external.highest_used(),
             Some(45),
             "highest_used must reflect the wedge-zone slot"
         );
         // And the window is refilled past the re-marked slot.
         assert!(
-            external.highest_generated >= Some(45 + DEFAULT_EXTERNAL_GAP_LIMIT),
+            external.highest_generated() >= Some(45 + DEFAULT_EXTERNAL_GAP_LIMIT),
             "gap window must extend past the re-marked wedge slot (got {:?})",
-            external.highest_generated,
+            external.highest_generated(),
         );
     }
 
@@ -2879,7 +2991,7 @@ mod tests {
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -2917,8 +3029,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            p.generate_addresses(46, &KeySource::Public(xpub), true)
-                .unwrap();
+            p.generate_addresses(46, &KeySource::Public(xpub)).unwrap();
             p.address_at_index(45).unwrap()
         };
 
@@ -2986,7 +3097,7 @@ mod tests {
         // Per-address view: the deep-sparse UTXO is not pool-visible yet.
         let pool_addresses: HashSet<Address> = pools
             .iter()
-            .flat_map(|p| p.addresses.values().map(|i| i.address.clone()))
+            .flat_map(|p| p.addresses().values().map(|i| i.address.clone()))
             .collect();
         let visible: u64 = funds
             .utxos
@@ -3169,9 +3280,9 @@ mod tests {
         );
     }
 
-    /// A `Default` watch-only wallet with its first funds account's external
-    /// pool high-water marks overwritten (both fields are `pub` upstream), as
-    /// a pool whose persisted state implies an oversized refill would look.
+    /// A `Default` watch-only wallet whose first funds account's external
+    /// pool is rebuilt with `gap_limit` (its own when `None`) and, given
+    /// `used_through`, derived through that index with its address used.
     struct GapRefillFixture {
         wallet_info: key_wallet::wallet::managed_wallet_info::ManagedWalletInfo,
         manifest: Vec<AccountRegistrationEntry>,
@@ -3183,12 +3294,30 @@ mod tests {
         gap_limit: u32,
     }
 
+    /// `pool`'s rows in a pool of the same derivation with `gap_limit`.
+    fn with_gap_limit(
+        pool: &key_wallet::managed_account::address_pool::AddressPool,
+        gap_limit: u32,
+    ) -> key_wallet::managed_account::address_pool::AddressPool {
+        let mut rebuilt =
+            key_wallet::managed_account::address_pool::AddressPool::new_without_generation(
+                pool.base_path().clone(),
+                pool.pool_type(),
+                gap_limit,
+                pool.network(),
+            );
+        for info in pool.addresses().values() {
+            rebuilt.insert(info.clone()).expect("contiguous pool rows");
+        }
+        rebuilt
+    }
+
     fn gap_refill_fixture(
         seed: u8,
-        highest_used: u32,
-        highest_generated: Option<u32>,
+        gap_limit: Option<u32>,
+        used_through: Option<u32>,
     ) -> GapRefillFixture {
-        use key_wallet::managed_account::address_pool::AddressPool;
+        use key_wallet::managed_account::address_pool::{AddressPool, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
@@ -3205,44 +3334,6 @@ mod tests {
         let (generated_before, gap_limit) = {
             let mut funding = wallet_info.accounts.all_funding_accounts_mut();
             let account = funding.first_mut().expect("a funds account");
-            let mut pools = account.managed_account_type_mut().address_pools_mut();
-            let pool: &mut AddressPool = pools
-                .iter_mut()
-                .find(|p| p.is_external())
-                .expect("an external pool");
-            pool.highest_used = Some(highest_used);
-            if let Some(generated) = highest_generated {
-                pool.highest_generated = Some(generated);
-            }
-            (pool.highest_generated, pool.gap_limit)
-        };
-
-        GapRefillFixture {
-            wallet_info,
-            manifest,
-            marked,
-            generated_before,
-            gap_limit,
-        }
-    }
-
-    fn ensure_derived_failure_fixture(seed: u8) -> GapRefillFixture {
-        use key_wallet::managed_account::address_pool::{AddressPool, KeySource};
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-
-        let wallet = Wallet::from_seed_bytes(
-            [seed; 64],
-            Network::Testnet,
-            WalletAccountCreationOptions::Default,
-        )
-        .unwrap();
-        let manifest = manifest_for(&wallet);
-        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
-
-        let (marked, generated_before, gap_limit) = {
-            let mut funding = wallet_info.accounts.all_funding_accounts_mut();
-            let account = funding.first_mut().expect("a funds account");
             let account_type = account.managed_account_type().to_account_type();
             let key_source = KeySource::Public(
                 manifest
@@ -3254,17 +3345,19 @@ mod tests {
             let mut pools = account.managed_account_type_mut().address_pools_mut();
             let pool: &mut AddressPool = pools
                 .iter_mut()
-                .find(|pool| pool.is_external())
+                .find(|p| p.is_external())
                 .expect("an external pool");
-            let mut probe = pool.clone();
-            let marked = probe
-                .generate_addresses(1, &key_source, true)
-                .expect("derive the next address")
-                .pop()
-                .expect("one derived address");
-            let missing_index = probe.highest_generated.expect("derived index");
-            pool.highest_generated = Some(missing_index);
-            (marked, pool.highest_generated, pool.gap_limit)
+            if let Some(gap_limit) = gap_limit {
+                *pool = with_gap_limit(pool, gap_limit);
+            }
+            if let Some(used) = used_through {
+                let held = pool.highest_generated().map_or(0, |h| h + 1);
+                pool.generate_addresses((used + 1).saturating_sub(held), &key_source)
+                    .expect("derive through the used index");
+                let address = pool.address_at_index(used).expect("derived address");
+                pool.mark_used(&address);
+            }
+            (pool.highest_generated(), pool.gap_limit())
         };
 
         GapRefillFixture {
@@ -3274,18 +3367,6 @@ mod tests {
             generated_before,
             gap_limit,
         }
-    }
-
-    /// A pool poised at the non-hardened child-index boundary (`2^31`): the
-    /// implied cost stays tiny (a handful of addresses), so the size cap
-    /// would wave it through, but the target it implies is deeper than any
-    /// index derivable from a public xpub.
-    fn gap_limit_boundary_fixture(seed: u8) -> GapRefillFixture {
-        gap_refill_fixture(
-            seed,
-            MAX_NORMAL_CHILD_INDEX - 5,
-            Some(MAX_NORMAL_CHILD_INDEX - 10),
-        )
     }
 
     /// The first funds account's external pool.
@@ -3304,7 +3385,7 @@ mod tests {
             .into_iter()
             .find(|p| p.is_external())
             .expect("an external pool")
-            .highest_generated
+            .highest_generated()
     }
 
     fn rehydrate_fixture(
@@ -3325,12 +3406,12 @@ mod tests {
         )
     }
 
-    /// A pool whose `highest_used` sits far past `highest_generated` implies a
-    /// refill of that whole span. Rehydration must reject it on arithmetic
-    /// alone rather than let `maintain_gap_limit` allocate its way to an OOM.
+    /// A pool whose gap limit implies a refill past the cap must be rejected
+    /// on arithmetic alone rather than let `maintain_gap_limit` allocate its
+    /// way to an OOM.
     #[test]
     fn gap_refill_over_cap_is_fatal_under_strict() {
-        let mut fixture = gap_refill_fixture(21, MAX_REHYDRATION_GAP_REFILL + 1_000, None);
+        let mut fixture = gap_refill_fixture(21, Some(MAX_GAP_LIMIT), None);
         let err = rehydrate_fixture(&mut fixture, &LoadCtx::strict())
             .expect_err("an over-cap refill must fail a strict load");
 
@@ -3351,7 +3432,7 @@ mod tests {
     /// the pre-flight placement, generates nothing at all on the way out.
     #[test]
     fn gap_refill_over_cap_is_deferred_under_recovery() {
-        let mut fixture = gap_refill_fixture(22, MAX_REHYDRATION_GAP_REFILL + 1_000, None);
+        let mut fixture = gap_refill_fixture(22, Some(MAX_GAP_LIMIT), None);
         let generated_before = fixture.generated_before;
         let ctx = LoadCtx::recovery();
         rehydrate_fixture(&mut fixture, &ctx).expect("recovery must defer, not fail");
@@ -3368,132 +3449,6 @@ mod tests {
             external_pool_state(&fixture.wallet_info),
             generated_before,
             "a rejected refill must derive nothing"
-        );
-    }
-
-    #[test]
-    fn ensure_derived_failure_is_strictly_fatal_and_recovery_is_deferred() {
-        let mut strict_fixture = ensure_derived_failure_fixture(24);
-        let missing_index = strict_fixture.generated_before.expect("missing index");
-        let err = rehydrate_fixture(&mut strict_fixture, &LoadCtx::strict())
-            .expect_err("strict must reject the inconsistent pool high-water mark");
-        assert!(matches!(
-            err,
-            WalletStorageError::RehydrationEnsureDerivedFailed { index }
-                if index == missing_index
-        ));
-
-        let mut recovery_fixture = ensure_derived_failure_fixture(25);
-        let generated_before = recovery_fixture.generated_before;
-        let ctx = LoadCtx::recovery();
-        rehydrate_fixture(&mut recovery_fixture, &ctx)
-            .expect("recovery must defer the inconsistent pool");
-        let degradation = ctx.degradation();
-        assert_eq!(
-            degradation.by_site.get(&LoadSite::RehydrationEnsureDerived),
-            Some(&1)
-        );
-        assert_eq!(degradation.by_site.len(), 1);
-        assert_eq!(
-            external_pool_state(&recovery_fixture.wallet_info),
-            generated_before
-        );
-    }
-
-    /// A pool whose refill target crosses the `2^31` non-hardened
-    /// child-index boundary clears the size cap — the implied span is a
-    /// handful of addresses — so only the validity pre-flight refuses it.
-    #[test]
-    fn gap_refill_target_past_normal_child_boundary_is_fatal_under_strict() {
-        let mut fixture = gap_limit_boundary_fixture(26);
-        let err = rehydrate_fixture(&mut fixture, &LoadCtx::strict())
-            .expect_err("an out-of-range refill target must fail a strict load");
-
-        assert!(
-            matches!(
-                err,
-                WalletStorageError::RehydrationGapLimitTargetOutOfRange {
-                    highest_used: Some(highest),
-                    ..
-                } if highest == MAX_NORMAL_CHILD_INDEX - 5
-            ),
-            "the guard must name the pool state it refused: {err:?}"
-        );
-    }
-
-    /// Recovery defers the same pool instead of failing, and — the point of
-    /// refusing before the call rather than after it — derives nothing on
-    /// the way out instead of walking up to the boundary first.
-    #[test]
-    fn gap_refill_target_past_normal_child_boundary_is_deferred_under_recovery() {
-        let mut fixture = gap_limit_boundary_fixture(27);
-        let generated_before = fixture.generated_before;
-        let ctx = LoadCtx::recovery();
-        rehydrate_fixture(&mut fixture, &ctx).expect("recovery must defer, not fail");
-
-        let degradation = ctx.degradation();
-        assert!(degradation.degraded);
-        assert_eq!(
-            degradation
-                .by_site
-                .get(&LoadSite::RehydrationMaintainGapLimit),
-            Some(&1),
-            "the deferred refill failure must be counted at its own site: {:?}",
-            degradation.by_site
-        );
-        assert_eq!(
-            external_pool_state(&fixture.wallet_info),
-            generated_before,
-            "a refused refill must derive nothing"
-        );
-    }
-
-    /// A pool whose `highest_used` sits within one gap window of `u32::MAX`
-    /// drives upstream's raw `highest + gap_limit` over the end of the type.
-    /// The implied span is a handful of addresses, so the size cap passes it
-    /// through; only a checked pre-flight stops it, and it must stop it as an
-    /// error rather than the panic no load policy can catch.
-    #[test]
-    fn gap_refill_target_overflow_is_fatal_under_strict() {
-        let mut fixture = gap_refill_fixture(28, u32::MAX - 5, Some(u32::MAX - 10));
-        let err = rehydrate_fixture(&mut fixture, &LoadCtx::strict())
-            .expect_err("an unrepresentable refill target must fail a strict load");
-
-        assert!(
-            matches!(
-                err,
-                WalletStorageError::RehydrationGapLimitTargetOutOfRange {
-                    highest_used: Some(highest),
-                    ..
-                } if highest == u32::MAX - 5
-            ),
-            "the guard must name the pool state it refused: {err:?}"
-        );
-    }
-
-    /// Recovery defers the same pool instead of failing — the contract that
-    /// an upstream panic would have broken outright — and derives nothing.
-    #[test]
-    fn gap_refill_target_overflow_is_deferred_under_recovery() {
-        let mut fixture = gap_refill_fixture(29, u32::MAX - 5, Some(u32::MAX - 10));
-        let generated_before = fixture.generated_before;
-        let ctx = LoadCtx::recovery();
-        rehydrate_fixture(&mut fixture, &ctx).expect("recovery must defer, not fail");
-
-        let degradation = ctx.degradation();
-        assert!(degradation.degraded);
-        assert_eq!(
-            degradation
-                .by_site
-                .get(&LoadSite::RehydrationMaintainGapLimit),
-            Some(&1),
-            "the refused refill must be counted at the gap-maintenance site: {:?}",
-            degradation.by_site
-        );
-        assert_eq!(
-            external_pool_state(&fixture.wallet_info),
-            generated_before,
-            "a refused refill must derive nothing"
         );
     }
 
@@ -3575,8 +3530,9 @@ mod tests {
     /// implies one gap window of work and must refill normally.
     #[test]
     fn deep_but_shallow_span_gap_refill_is_not_capped() {
-        let mut fixture = gap_refill_fixture(23, 50_000, Some(49_990));
-        let expected = 50_000 + fixture.gap_limit;
+        let used = MAX_REHYDRATION_GAP_REFILL + 100;
+        let mut fixture = gap_refill_fixture(23, None, Some(used));
+        let expected = used + fixture.gap_limit;
         let ctx = LoadCtx::strict();
         rehydrate_fixture(&mut fixture, &ctx).expect("a one-window refill must not be capped");
 
@@ -3601,7 +3557,7 @@ mod tests {
         use dashcore::ephemerealdata::instant_lock::InstantLock;
         use dashcore::{OutPoint, Txid};
         use key_wallet::bip32::DerivationPath;
-        use key_wallet::gap_limit::DEFAULT_EXTERNAL_GAP_LIMIT;
+        use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
         use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -3636,7 +3592,7 @@ mod tests {
                 DEFAULT_EXTERNAL_GAP_LIMIT,
                 Network::Testnet,
             );
-            pool.generate_addresses(1, &KeySource::Public(xpub), true)
+            pool.generate_addresses(1, &KeySource::Public(xpub))
                 .unwrap();
             pool.address_at_index(0).unwrap()
         };
@@ -3760,13 +3716,13 @@ mod tests {
             let info = ManagedWalletInfo::from_wallet(wallet, 1);
             let pool = external_pool(&info, account);
             let mut probe = AddressPool::new_without_generation(
-                pool.base_path.clone(),
-                pool.pool_type,
-                pool.gap_limit,
+                pool.base_path().clone(),
+                pool.pool_type(),
+                pool.gap_limit(),
                 Network::Testnet,
             );
             probe
-                .generate_addresses(index + 1, &wallet.key_source_for_account(*account), true)
+                .generate_addresses(index + 1, &wallet.key_source_for_account(*account))
                 .unwrap();
             probe.address_at_index(index).unwrap()
         }
@@ -3778,7 +3734,7 @@ mod tests {
                 .managed_account_type()
                 .address_pools()
                 .into_iter()
-                .find(|p| p.pool_type == AddressPoolType::External)
+                .find(|p| p.pool_type() == AddressPoolType::External)
                 .unwrap()
                 .clone()
         }
@@ -3903,13 +3859,13 @@ mod tests {
                 let info = ManagedWalletInfo::from_wallet(&wallet, 1);
                 let pool = external_pool(&info, &cj());
                 let mut probe = AddressPool::new_without_generation(
-                    pool.base_path.clone(),
-                    pool.pool_type,
-                    pool.gap_limit,
+                    pool.base_path().clone(),
+                    pool.pool_type(),
+                    pool.gap_limit(),
                     Network::Testnet,
                 );
                 probe
-                    .generate_addresses(deepest + 1, &wallet.key_source_for_account(cj()), true)
+                    .generate_addresses(deepest + 1, &wallet.key_source_for_account(cj()))
                     .unwrap();
                 probe
             };
@@ -3928,8 +3884,8 @@ mod tests {
                 assert_eq!(holders(&info, &coin.outpoint), vec![cj()]);
             }
             let pool = external_pool(&info, &cj());
-            assert_eq!(pool.highest_used, Some(deepest));
-            assert!(pool.highest_generated >= Some(deepest + pool.gap_limit));
+            assert_eq!(pool.highest_used(), Some(deepest));
+            assert!(pool.highest_generated() >= Some(deepest + pool.gap_limit()));
             assert_eq!(info.balance.total(), VALUE * coins.len() as u64);
         }
 
@@ -4006,7 +3962,7 @@ mod tests {
                             .managed_account_type()
                             .address_pools()
                             .iter()
-                            .map(|p| (p.highest_generated, p.highest_used))
+                            .map(|p| (p.highest_generated(), p.highest_used()))
                             .collect();
                         (a.utxos.keys().copied().collect::<Vec<_>>(), pools)
                     })
@@ -4283,7 +4239,8 @@ mod tests {
         fn a_lone_coinjoin_coin_one_past_its_pool_restores_into_coinjoin() {
             let (wallet, manifest) = fixture(34);
             assert_eq!(
-                external_pool(&ManagedWalletInfo::from_wallet(&wallet, 1), &cj()).highest_generated,
+                external_pool(&ManagedWalletInfo::from_wallet(&wallet, 1), &cj())
+                    .highest_generated(),
                 Some(99)
             );
             let coin = utxo(1, &coinjoin_address(&wallet, 100));
@@ -4303,8 +4260,8 @@ mod tests {
             assert_restored(&wallet, &manifest, &coin, &HashMap::new(), &used, cj());
         }
 
-        /// A wallet whose DashPay contact pool has a gap limit of 0, a pool
-        /// no gap refill can be computed for, with one shallow BIP44 coin.
+        /// A wallet whose DashPay contact pool has a gap limit whose refill
+        /// exceeds the budget, with one shallow BIP44 coin.
         fn unrefillable_contact_fixture() -> (Wallet, Vec<AccountRegistrationEntry>, Utxo) {
             let (mut wallet, _) = fixture(36);
             let contact = AccountType::DashpayExternalAccount {
@@ -4326,7 +4283,7 @@ mod tests {
                 .managed_account_type_mut()
                 .address_pools_mut()
             {
-                pool.gap_limit = 0;
+                *pool = with_gap_limit(pool, MAX_GAP_LIMIT);
             }
             info
         }
@@ -4349,7 +4306,7 @@ mod tests {
             assert!(
                 matches!(
                     err,
-                    WalletStorageError::RehydrationGapLimitTargetOutOfRange { gap_limit: 0, .. }
+                    WalletStorageError::RehydrationGapLimitRefillTooLarge { .. }
                 ),
                 "{err:?}"
             );
@@ -4373,9 +4330,7 @@ mod tests {
             .expect("recovery tolerates the refusal");
             let degradation = ctx.degradation();
             assert_eq!(
-                degradation
-                    .by_site
-                    .get(&LoadSite::RehydrationMaintainGapLimit),
+                degradation.by_site.get(&LoadSite::RehydrationGapLimit),
                 Some(&1),
                 "{:?}",
                 degradation.by_site
@@ -4425,7 +4380,7 @@ mod tests {
             assert_eq!(
                 ctx.degradation()
                     .by_site
-                    .get(&LoadSite::RehydrationMaintainGapLimit),
+                    .get(&LoadSite::RehydrationGapLimit),
                 Some(&1)
             );
             (info, ctx)
@@ -4566,15 +4521,11 @@ mod tests {
                         .managed_account_type_mut()
                         .address_pools_mut();
                     let pool = &mut pools[0];
-                    let index = pool.highest_generated.map_or(0, |h| h + 1);
+                    let index = pool.highest_generated().map_or(0, |h| h + 1);
                     held.index = index;
-                    pool.address_index.insert(held.address.clone(), index);
-                    pool.script_pubkey_index
-                        .insert(held.script_pubkey.clone(), index);
-                    pool.addresses.insert(index, held);
-                    pool.highest_generated = Some(index);
-                    // Unrefillable whether or not the coin marks it.
-                    pool.gap_limit = u32::MAX;
+                    // Its gap limit keeps it unrefillable whether or not the
+                    // coin marks it.
+                    pool.insert(held).expect("append the held address");
                 },
             );
             assert_held_by_coinjoin(&info, &coin);
@@ -4607,7 +4558,7 @@ mod tests {
             (info.accounts.all_funding_accounts().into_iter())
                 .chain(info.accounts.dashpay_external_accounts.values())
                 .flat_map(|a| a.managed_account_type().address_pools())
-                .map(|p| p.highest_generated)
+                .map(|p| p.highest_generated())
                 .collect()
         }
 
@@ -4676,10 +4627,144 @@ mod tests {
                 wallet.add_account(account, None).unwrap();
             }
             let manifest = manifest_for(&wallet);
-            let past = key_wallet::gap_limit::DEFAULT_DASHPAY_GAP_LIMIT;
+            let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
             let shared = first_pool_address(&wallet, &receiving, past);
             assert_eq!(first_pool_address(&wallet, &reverse, past), shared);
             (wallet, manifest, receiving, reverse, shared)
+        }
+
+        #[test]
+        fn should_skip_discovery_for_a_used_contact_with_an_unrelated_receiving_account() {
+            let (mut wallet, _) = fixture(59);
+            let receiving = AccountType::DashpayReceivingFunds {
+                index: 0,
+                user_identity_id: [0xaa; 32],
+                friend_identity_id: [0xcc; 32],
+            };
+            for account in [receiving, contact()] {
+                wallet.add_account(account, None).unwrap();
+            }
+            let manifest = manifest_for(&wallet);
+            let address = first_pool_address(&wallet, &contact(), 0);
+            for ctx in [LoadCtx::strict(), LoadCtx::recovery()] {
+                let mut info = ManagedWalletInfo::from_wallet(&wallet, 1);
+                let external = info
+                    .accounts
+                    .dashpay_external_accounts
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                assert!(
+                    external.managed_account_type_mut().address_pools_mut()[0].mark_used(&address)
+                );
+                DISCOVERY_RUNS.with(|runs| runs.set(0));
+                load_into(
+                    &mut info,
+                    &manifest,
+                    Vec::new(),
+                    &HashMap::new(),
+                    &HashMap::from([(address.clone(), Some(owning_account_for(&contact())))]),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+                DISCOVERY_RUNS.with(|runs| {
+                    assert_eq!(
+                        runs.get(),
+                        0,
+                        "unrelated contact must not trigger discovery"
+                    )
+                });
+            }
+        }
+
+        #[test]
+        fn should_restore_a_deeper_reciprocal_coin_after_a_spent_contact_payout() {
+            let (wallet, manifest, receiving, reverse, shared) = befriended_both_ways(58);
+            let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
+            let coin = utxo(1, &first_pool_address(&wallet, &receiving, 2 * past));
+            let mut info = with_deeper_contact_pool(&wallet, &receiving, &reverse);
+            let contact = info
+                .accounts
+                .dashpay_external_accounts
+                .values_mut()
+                .next()
+                .unwrap();
+            let mut pools = contact.managed_account_type_mut().address_pools_mut();
+            assert!(pools[0].mark_used(&shared));
+            ensure_derived(pools[0], &wallet.key_source_for_account(reverse), 2 * past).unwrap();
+            let ctx = LoadCtx::strict();
+            load_into(
+                &mut info,
+                &manifest,
+                vec![coin.clone()],
+                &HashMap::new(),
+                &HashMap::from([(shared, Some(owning_account_for(&reverse)))]),
+                &ctx,
+            )
+            .unwrap();
+            assert_eq!(info.balance.total(), VALUE);
+            assert_eq!(every_holder(&info, &coin.outpoint), vec![receiving]);
+            assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+        }
+
+        #[test]
+        fn should_restore_a_deeper_coin_with_shared_keys_and_unrelated_contact_ids() {
+            let (mut wallet, manifest, receiving, _, shared) = befriended_both_ways(58);
+            let reverse = AccountType::DashpayExternalAccount {
+                index: 0,
+                user_identity_id: [0xcc; 32],
+                friend_identity_id: [0xdd; 32],
+            };
+            let xpub = manifest
+                .iter()
+                .find(|e| e.account_type == receiving)
+                .unwrap()
+                .account_xpub;
+            wallet.accounts.dashpay_external_accounts.clear();
+            wallet
+                .accounts
+                .insert(
+                    Account::from_xpub(Some(wallet.wallet_id), reverse, xpub, Network::Testnet)
+                        .unwrap(),
+                )
+                .unwrap();
+            let manifest = manifest_for(&wallet);
+            for ctx in [LoadCtx::strict(), LoadCtx::recovery()] {
+                let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
+                let coin = utxo(1, &first_pool_address(&wallet, &receiving, 2 * past));
+                let mut info = with_deeper_contact_pool(&wallet, &receiving, &reverse);
+                let contact = info
+                    .accounts
+                    .dashpay_external_accounts
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                let mut pools = contact.managed_account_type_mut().address_pools_mut();
+                assert!(pools[0].mark_used(&shared));
+                ensure_derived(pools[0], &wallet.key_source_for_account(reverse), 2 * past)
+                    .unwrap();
+
+                load_into(
+                    &mut info,
+                    &manifest,
+                    vec![coin.clone()],
+                    &HashMap::new(),
+                    &HashMap::from([(shared.clone(), Some(owning_account_for(&reverse)))]),
+                    &ctx,
+                )
+                .unwrap();
+                assert_eq!(info.balance.total(), VALUE);
+                assert_eq!(every_holder(&info, &coin.outpoint), vec![receiving]);
+                assert!(!ctx.degradation().degraded, "{:?}", ctx.degradation());
+                let funds = info.accounts.funds_account(&receiving).unwrap();
+                assert!(funds.managed_account_type().address_pools()[0]
+                    .addresses()
+                    .values()
+                    .find(|a| a.address == shared)
+                    .unwrap()
+                    .is_used());
+            }
         }
 
         /// `wallet`'s managed state with the reverse contact pool derived one
@@ -4690,9 +4775,9 @@ mod tests {
             reverse: &AccountType,
         ) -> ManagedWalletInfo {
             let mut info = ManagedWalletInfo::from_wallet(wallet, 1);
-            let past = key_wallet::gap_limit::DEFAULT_DASHPAY_GAP_LIMIT;
+            let past = key_wallet::managed_account::address_pool::DEFAULT_DASHPAY_GAP_LIMIT;
             let funds = info.accounts.funds_account(receiving).unwrap();
-            let window = funds.managed_account_type().address_pools()[0].highest_generated;
+            let window = funds.managed_account_type().address_pools()[0].highest_generated();
             assert_eq!(window, Some(past - 1));
             let contact = info.accounts.dashpay_external_accounts.values_mut().next();
             let mut pools = contact
@@ -4777,6 +4862,9 @@ mod tests {
             let deep = utxo(2, &coinjoin_address(&wallet, 100));
             for used in [HashMap::new(), ownerless(&[&placed.address, &deep.address])] {
                 let mut info = ManagedWalletInfo::from_wallet(&wallet, 1);
+                // A coin's lock flag follows the wallet's lock set, so the
+                // lock goes there and not only on the coin.
+                info.lock_outpoint(placed.outpoint);
                 load_into(
                     &mut info,
                     &manifest,
@@ -4820,7 +4908,7 @@ mod tests {
                 .managed_account_type_mut()
                 .address_pools_mut();
             let pool = &mut *pools[0];
-            pool.gap_limit = MAX_REHYDRATION_GAP_REFILL + 1;
+            *pool = with_gap_limit(pool, MAX_REHYDRATION_GAP_REFILL + 1);
             if let Some(index) = through {
                 let key_source = wallet.key_source_for_account(contact());
                 ensure_derived(pool, &key_source, index).unwrap();
@@ -4854,7 +4942,7 @@ mod tests {
                 ),
                 "{err:?}"
             );
-            assert_eq!(contact_pool(&info).highest_generated, Some(budget));
+            assert_eq!(contact_pool(&info).highest_generated(), Some(budget));
         }
 
         /// Under recovery the same refusal is counted once, the contact pool
@@ -4882,7 +4970,7 @@ mod tests {
                     .get(&LoadSite::RehydrationGapLimit),
                 Some(&1)
             );
-            assert_eq!(contact_pool(&info).highest_generated, Some(budget));
+            assert_eq!(contact_pool(&info).highest_generated(), Some(budget));
             assert_eq!(every_holder(&info, &own.outpoint), vec![bip44()]);
             assert_eq!(every_holder(&info, &theirs.outpoint), vec![contact()]);
             assert_eq!(info.balance.total(), VALUE);
@@ -4898,7 +4986,7 @@ mod tests {
             let (wallet, manifest, _) = unrefillable_contact_fixture();
             let budget = MAX_REHYDRATION_GAP_REFILL;
             let mut info = with_wide_contact_pool(&wallet, None);
-            assert_eq!(contact_pool(&info).highest_generated, Some(9));
+            assert_eq!(contact_pool(&info).highest_generated(), Some(9));
             let theirs = utxo(2, &first_pool_address(&wallet, &contact(), budget));
             let err = load_into(
                 &mut info,
@@ -4916,7 +5004,7 @@ mod tests {
                 ),
                 "{err:?}"
             );
-            assert_eq!(contact_pool(&info).highest_generated, Some(budget));
+            assert_eq!(contact_pool(&info).highest_generated(), Some(budget));
         }
 
         /// A coin whose stored address (BIP44's at 5) differs from the one
@@ -4931,9 +5019,9 @@ mod tests {
             let funds = info.accounts.funds_account_mut(&cj()).unwrap();
             let mut pools = funds.managed_account_type_mut().address_pools_mut();
             let pool = (pools.iter_mut())
-                .find(|p| p.pool_type == AddressPoolType::External)
+                .find(|p| p.pool_type() == AddressPoolType::External)
                 .unwrap();
-            pool.gap_limit = budget + 1;
+            **pool = with_gap_limit(pool, budget + 1);
             let key_source = wallet.key_source_for_account(cj());
             let paid = ensure_derived(pool, &key_source, budget).unwrap();
             let mut coin = utxo(1, &paid);
@@ -4954,7 +5042,10 @@ mod tests {
                 ),
                 "{err:?}"
             );
-            assert_eq!(external_pool(&info, &cj()).highest_generated, Some(budget));
+            assert_eq!(
+                external_pool(&info, &cj()).highest_generated(),
+                Some(budget)
+            );
         }
 
         /// A coin on a contact address within the pool (9, its last) still
@@ -4974,7 +5065,7 @@ mod tests {
             )
             .unwrap();
             let pool = contact_pool(&info);
-            assert_eq!(pool.highest_generated, Some(9 + pool.gap_limit));
+            assert_eq!(pool.highest_generated(), Some(9 + pool.gap_limit()));
             assert!(pool.address_info(&theirs.address).unwrap().is_used());
             assert_eq!(every_holder(&info, &theirs.outpoint), vec![contact()]);
         }
@@ -4991,8 +5082,8 @@ mod tests {
             let mut info = ManagedWalletInfo::from_wallet(&wallet, 1);
             let funds = info.accounts.funds_account_mut(&bip44()).unwrap();
             for pool in funds.managed_account_type_mut().address_pools_mut() {
-                if pool.pool_type == AddressPoolType::External {
-                    pool.gap_limit = MAX_REHYDRATION_GAP_REFILL + 1_000;
+                if pool.pool_type() == AddressPoolType::External {
+                    *pool = with_gap_limit(pool, MAX_GAP_LIMIT);
                 }
             }
             let ctx = LoadCtx::recovery();
@@ -5203,16 +5294,16 @@ mod tests {
             let pools = funds.managed_account_type().address_pools();
             let pool = pools
                 .into_iter()
-                .find(|p| p.pool_type == pool_type)
+                .find(|p| p.pool_type() == pool_type)
                 .unwrap();
             let mut probe = AddressPool::new_without_generation(
-                pool.base_path.clone(),
-                pool.pool_type,
-                pool.gap_limit,
+                pool.base_path().clone(),
+                pool.pool_type(),
+                pool.gap_limit(),
                 Network::Testnet,
             );
             probe
-                .generate_addresses(through + 1, &wallet.key_source_for_account(account), true)
+                .generate_addresses(through + 1, &wallet.key_source_for_account(account))
                 .unwrap();
             probe
         }
@@ -5231,7 +5322,7 @@ mod tests {
             last: u32,
         ) {
             let (wallet, manifest) = fixture(seed);
-            let gap = pool_through(&wallet, account, pool_type, 0).gap_limit;
+            let gap = pool_through(&wallet, account, pool_type, 0).gap_limit();
             let probe = pool_through(&wallet, account, pool_type, last + 2 * gap);
             let at = |i: u32| probe.address_at_index(i).unwrap();
             let mut spent: Vec<Address> = (gap..=last).step_by(gap as usize).map(at).collect();

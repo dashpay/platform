@@ -7,6 +7,8 @@ license = "MIT"
 description = "Platform wallet with identity management support"
 
 [dependencies]
+# platform-encryption exposes raw ECDH keys; Core has no typed ECDH API yet.
+secp256k1 = { workspace = true }
 # Dash Platform packages
 dpp = { path = "../rs-dpp" }
 dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "wallet"] }
@@ -26,21 +28,16 @@ dashcore = { workspace = true, features = ["base64"] }
 dash-context-provider = { path = "../rs-context-provider", optional = true }
 
 # Standard dependencies
-thiserror = "1.0"
+thiserror = "2.0"
 async-trait = "0.1"
 arc-swap = "1"
 
 # Collections
 bimap = "0.6"
-# `IndexMap` powers the insertion-ordered public outputs map on
-# `PlatformAddressWallet::transfer` / `transfer_with_change_address`.
-# Same crate that dpp and rs-sdk already vendor; pin a workspace-aligned
-# minor that satisfies all in-tree requirements.
-indexmap = "2.7"
 
 # Async runtime
-tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
-tokio-util = { version = "0.7.12" }
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+tokio-util = { version = "0.7.12", features = ["rt"] }
 dash-async = { path = "../rs-dash-async" }
 
 # Logging
@@ -50,7 +47,9 @@ tracing = "0.1"
 hex = "0.4"
 bs58 = "0.5"
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
-serde_json = "1.0"
+# `preserve_order`: a document type's schema keeps its members in source
+# order through a contract update (protocol version 15 refuses a reorder).
+serde_json = { version = "1.0", features = ["preserve_order"] }
 
 # Image processing (DIP-15 avatar hash + fingerprint)
 sha2 = "0.10"
@@ -62,6 +61,11 @@ zeroize = "1"
 # `log` facade: the JNI layer routes `log` to Android logcat, while `tracing`
 # output is discarded there.
 log = "0.4"
+
+# Checks a profile's `shieldedAddress` bytes, which a wallet reads from other
+# identities' profiles whether or not it has the `shielded` feature. The same
+# tag `grovedb-commitment-tree` builds against, so one copy is compiled.
+orchard = { git = "https://github.com/dashpay/orchard.git", tag = "dashified-0.14.1", default-features = false }
 
 # Shielded pool (optional, behind `shielded` feature)
 grovedb-commitment-tree = { workspace = true, optional = true }
@@ -96,6 +100,9 @@ name = "shielded_chunk_timing_bench"
 required-features = ["shielded"]
 
 [dev-dependencies]
+# Builds address strings with a legacy Bech32 checksum, which the profile
+# payment address parser must refuse.
+bech32 = "0.11"
 tempfile = "3.27.0"
 # `tests::fixtures` for the state transition summary tests.
 dpp = { path = "../rs-dpp", features = ["fixtures-and-mocks"] }
@@ -109,6 +116,7 @@ simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
 # `test-utils` exposes key-wallet's `TestWalletContext` + `Address::dummy`
 # (via `dashcore/test-utils`) for building funded, signable test wallets.
+# Dev-only, so the production build stays on the leaner default features.
 key-wallet = { workspace = true, features = ["test-utils"] }
 # SQLite persister behind the e2e harness persister and CR-005. The
 # dev-dependency cycle is fine for integration tests, which link the same
@@ -134,45 +142,34 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # so time-driven manager, startup and SPV runtime logic can be tested
 # deterministically without sleeping wall-clock seconds. `net` gives the
 # broadcast tests a loopback port they hold bound and unlistened.
-tokio = { version = "1", features = ["sync", "rt", "time", "macros", "test-util", "net"] }
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "test-util", "net"] }
 # Re-enable the SDK with mocks feature for test-only mock builders;
 # the non-test build keeps the leaner default-feature SDK above.
 dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "wallet", "mocks"] }
-
+# Used by `examples/shielded_sync_paloma.rs` to build the SDK against
+# a remote devnet that doesn't have Core RPC reachable — supplies
+# proof verification via a separate HTTP quorum-list service. Also backs
+# the e2e harness's SDK (`dpns-contract` for its contract cache).
+rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider", features = ["dpns-contract"] }
 # E2E test framework — see `tests/e2e/` for the integration harness
 # that exercises the wallet → SDK → broadcast pipeline against a
-# live testnet bank wallet. Pinned to the canonical published crate
-# names; cargo normalizes dash/underscore in keys but the published
-# name is the source of truth (e.g. `tokio-shared-rt`).
+# live testnet bank wallet.
 tokio-shared-rt = "0.1"
 # `stack_size` attribute macro: runs a test body on a std::thread with an
 # explicit stack, sidestepping the ~2MB libtest thread stack that deep SDK
-# GroveDB proof-verification recursion overflows (tk_001). Path dep to the
-# workspace member, mirroring rs-drive-abci's dev-dep on the same crate.
+# GroveDB proof-verification recursion overflows (tk_001).
 dash-platform-macros = { path = "../rs-dash-platform-macros" }
 dotenvy = "0.15"
 bip39 = "2"
 fs2 = "0.4"
 serde = { version = "1", features = ["derive"] }
 parking_lot = "0.12"
-# `dash-async::block_on` is the runtime-flavor-agnostic bridge used by
-# `framework/context_provider.rs` to call `SpvRuntime`'s async API
-# from the synchronous `ContextProvider` trait. Handles all three
-# tokio runtime scenarios (no runtime, current-thread, multi-thread)
-# without the `block_in_place` panic that `tokio::task::block_in_place`
-# triggers on a current-thread runtime.
+# Runtime-flavor-agnostic sync->async bridge for the harness's
+# SPV-backed `ContextProvider` (`framework/context_provider.rs`).
 dash-async = { path = "../rs-dash-async" }
-# `rt` feature gives us `CancellationToken` for the e2e harness's
-# graceful shutdown of its background tasks.
+# `rt` gives `CancellationToken` for the harness's background-task shutdown.
 tokio-util = { version = "0.7", features = ["rt"] }
-# `TrustedHttpContextProvider` backs the e2e harness's SDK. In `http`
-# context-provider mode (auto-selected on mainnet / testnet) it is the
-# live proof-verification backend (operator-trusted Quorum HTTP endpoint);
-# in `spv` mode it is only the contract cache and the harness swaps in the
-# SPV-backed `CompositeContextProvider` (`framework/context_provider.rs`)
-# once the mn-list syncs. Also used by `examples/shielded_sync_paloma.rs`
-# to run against a remote devnet without a reachable Core RPC.
-rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider", features = ["dpns-contract"] }
+
 
 [features]
 default = ["bls", "eddsa"]
@@ -181,30 +178,10 @@ default = ["bls", "eddsa"]
 # context-provider trait crate plus `rt-multi-thread` (the sync->async bridge
 # in `spv_context_provider` uses `tokio::task::block_in_place`).
 spv-context = ["dep:dash-context-provider", "tokio/rt-multi-thread"]
+test-utils = ["key-wallet/test-utils"]
 bls = ["key-wallet/bls", "key-wallet-manager/bls"]
 eddsa = ["key-wallet/eddsa", "key-wallet-manager/eddsa"]
 shielded = ["dep:grovedb-commitment-tree", "dep:rusqlite", "dep:zip32", "dash-sdk/shielded", "dpp/shielded-client"]
-# Opt-in gate for the live integration suite under `tests/e2e/`. Off by
-# default so a stock `cargo test` (and workspace CI) never compiles or
-# runs the network-dependent harness. Pulls in `shielded` so an e2e run
-# exercises the shielded-pool cases too. Run with:
-# `RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e`
-# (the harness refuses to start below an 8 MiB thread stack).
-# `keep-finalized-transactions`: the harness runs on NoPlatformPersistence,
-# so finalized tx records must stay in RAM for its history assertions.
-e2e = ["shielded", "test-utils", "e2e-seams", "keep-finalized-transactions"]
-# Test fixtures and test-only accessors (dummy wallets, the e2e harness's
-# signer-window and balance-seeding seams). Forwards to key-wallet's own
-# `test-utils` (`TestWalletContext` + `Address::dummy`) so downstream crates
-# that only need dummy-wallet fixtures can pull them in via this single flag.
-test-utils = ["key-wallet/test-utils"]
-# Test-only seams that expose internal shielded spend-assembly
-# (extract-spends, note reservation, build-against-a-chosen-note, and an
-# asset-lock one-time-key derivation helper) for the adversarial e2e
-# cases. Kept apart from `test-utils` so a crate enabling fixtures does not
-# also get these: they bypass the wallet's spend guards by design. NOT in
-# `default`; pulled in by `e2e`. Never enable in production builds.
-e2e-seams = ["shielded"]
 # Opt-in serde derives on the changeset types in `src/changeset/` plus
 # the per-identity / DashPay scalar types those changesets carry.
 # Activates `key-wallet/serde` (which transitively activates
@@ -233,10 +210,15 @@ keep-finalized-transactions = [
     "key-wallet/keep-finalized-transactions",
     "key-wallet-manager/keep-finalized-transactions",
 ]
+# Opt-in gate for the live integration suite under `tests/e2e/`. Off by
+# default so a stock `cargo test` (and workspace CI) never compiles or
+# runs the network-dependent harness. Run with:
+# `RUST_MIN_STACK=8388608 cargo test -p platform-wallet --test e2e --features e2e`
+# (the harness refuses to start below an 8 MiB thread stack).
+# `keep-finalized-transactions`: the harness asserts on finalized tx history.
+e2e = ["shielded", "test-utils", "keep-finalized-transactions"]
 
-# Live integration suite. `required-features` keeps the harness out of a
-# stock `cargo test` build entirely — it compiles and runs only under
-# `--features e2e`. This replaces the former per-test `#[ignore]` gating.
+# Live integration suite; compiles and runs only under `--features e2e`.
 [[test]]
 name = "e2e"
 path = "tests/e2e.rs"

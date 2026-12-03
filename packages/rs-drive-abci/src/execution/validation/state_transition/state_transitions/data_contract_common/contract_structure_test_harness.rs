@@ -61,6 +61,25 @@ pub(in crate::execution) fn summed_u64_schema() -> Value {
     })
 }
 
+/// What registration refuses a private type declaring entries larger than
+/// `max_private_document_entry_size` with.
+pub(in crate::execution) const PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE: &str =
+    "above the largest entry a private document type may declare";
+
+/// A private document type (protocol version 15) whose entries take `entry_size` bytes.
+pub(in crate::execution) fn private_schema(entry_size: u64) -> Value {
+    platform_value!({
+        "type": "object",
+        "private": { "entrySize": entry_size },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "note": { "type": "string", "maxLength": 63, "position": 0 },
+        },
+        "additionalProperties": false,
+    })
+}
+
 /// The fragment of the parser's message for a contested type summing a property whose values
 /// are not bounded within ±2^27.
 pub(in crate::execution) const CONTESTED_UNBOUNDED_SUM_MESSAGE: &str =
@@ -117,6 +136,43 @@ pub(in crate::execution) fn expiring_summed_schema(amount: Value) -> Value {
         "documentsSummable": "amount",
         "properties": { "amount": amount },
         "required": ["$createdAt", "amount"],
+        "additionalProperties": false,
+    })
+}
+
+/// The fragment of the parser's message for a summed property the type lists as transient.
+pub(in crate::execution) const TRANSIENT_SUMMED_MESSAGE: &str = "which it lists as transient";
+
+/// A document type that sums `amount`, an integer between 0 and 1000 it lists as transient.
+/// Protocol version 15 refuses it at registration: a transient value is never stored, and the
+/// type's sums read the value of every document.
+pub(in crate::execution) fn transient_summed_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsSummable": "amount",
+        "properties": {
+            "amount": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 0 },
+        },
+        "required": ["amount"],
+        "transient": ["amount"],
+        "additionalProperties": false,
+    })
+}
+
+/// A document type whose object requires a name the object does not have, so no document of
+/// the type could be stored. Protocol version 15 refuses it at registration.
+pub(in crate::execution) fn unmeetable_required_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "meta": {
+                "type": "object",
+                "position": 0,
+                "properties": { "y": { "type": "boolean", "position": 0 } },
+                "required": ["w"],
+                "additionalProperties": false,
+            },
+        },
         "additionalProperties": false,
     })
 }
@@ -191,6 +247,100 @@ pub(in crate::execution) fn add_ref_dag_document_type(
     );
     // Sorts after `item`, so the block's parse meets the graph first.
     schemas.insert("item_summed_u64".to_string(), summed_u64_schema());
+}
+
+/// The fragment of the pattern bound's message for a contract holding too many patterns.
+pub(in crate::execution) const TOO_MANY_PATTERNS_MESSAGE: &str = "patterns (`pattern` and";
+
+/// The fragment of the pattern bound's message for a pattern that compiles to too much.
+pub(in crate::execution) const PATTERN_TOO_LARGE_MESSAGE: &str =
+    "is not a regular expression that compiles within";
+
+/// The fragment of the pattern bound's message for a pattern longer than a pattern may be.
+pub(in crate::execution) const PATTERN_TOO_LONG_MESSAGE: &str = "bytes long";
+
+/// The fragment of the pattern bound's message for a pattern folding more code points than a
+/// pattern may.
+pub(in crate::execution) const PATTERN_FOLDS_TOO_MUCH_MESSAGE: &str = "may fold more than";
+
+/// A bracketed class of `count` `\P{Any}` under `(?i)`: each item folds every code point
+/// before it is negated to nothing, so the class compiles to almost nothing however long
+/// translating it takes.
+pub(in crate::execution) fn folding_every_code_point(count: usize) -> String {
+    format!("(?i)[{}]", r"\P{Any}".repeat(count))
+}
+
+/// A pattern any limit admits.
+pub(in crate::execution) const SMALL_PATTERN: &str = "^[a-z]{1,20}$";
+
+/// One pattern more than a contract may hold.
+pub(in crate::execution) fn one_pattern_too_many() -> usize {
+    usize::from(
+        PlatformVersion::latest()
+            .system_limits
+            .max_contract_schema_patterns,
+    ) + 1
+}
+
+/// A document type of `count` string properties, each with `pattern`.
+pub(in crate::execution) fn patterned_schema(count: usize, pattern: &str) -> Value {
+    let properties: Vec<(Value, Value)> = (0..count)
+        .map(|position| {
+            (
+                Value::Text(format!("p{position}")),
+                platform_value!({
+                    "type": "string",
+                    "pattern": pattern,
+                    "maxLength": 63,
+                    "position": position as u64,
+                }),
+            )
+        })
+        .collect();
+    platform_value!({
+        "type": "object",
+        "properties": Value::Map(properties),
+        "additionalProperties": false,
+    })
+}
+
+/// A document type whose one index lists `count` contested field matches of `pattern`, then a
+/// key no index has: the non-validating parse compiles every one of them before it refuses the
+/// key, with an error of its own.
+pub(in crate::execution) fn field_matches_before_an_unknown_index_key_schema(
+    count: usize,
+    pattern: &str,
+) -> Value {
+    let field_matches: Vec<Value> = (0..count)
+        .map(|_| platform_value!({ "field": "label", "regexPattern": pattern }))
+        .collect();
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string", "maxLength": 63, "position": 0 },
+        },
+        "indices": [{
+            "contested": { "fieldMatches": field_matches },
+            "notAnIndexKey": 1,
+        }],
+        "additionalProperties": false,
+    })
+}
+
+/// A document type with one `format: regex` string property.
+pub(in crate::execution) fn regex_format_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "expression": {
+                "type": "string",
+                "format": "regex",
+                "maxLength": 63,
+                "position": 0,
+            },
+        },
+        "additionalProperties": false,
+    })
 }
 
 /// What `check_tx` and one block made of a transition.
@@ -384,6 +534,29 @@ pub(in crate::execution) fn assert_paid_contract_structure_error_in_block(
         "the rejection is charged: {:?} -> {:?}",
         outcome.balance_before,
         outcome.balance_after
+    );
+}
+
+/// A contract mempool policy keeps out and consensus still admits: `check_tx` refuses the
+/// transition with the pattern bound's `InvalidContractStructure`, and a block that holds it
+/// all the same executes it.
+pub(in crate::execution) fn assert_kept_out_of_the_mempool_and_executed_in_block(
+    outcome: &Outcome,
+    needle: &str,
+) {
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([ConsensusError::BasicError(BasicError::ContractError(
+            DataContractError::InvalidContractStructure(message)
+        ))]) if message.contains(needle),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        outcome.block
     );
 }
 

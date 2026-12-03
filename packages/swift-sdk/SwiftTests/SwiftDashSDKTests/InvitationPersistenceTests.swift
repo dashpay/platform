@@ -75,6 +75,9 @@ final class InvitationPersistenceTests: XCTestCase {
             // persist/load/free trio onto `PersistentPrivateContactRequestsPosition`
             // and `PersistentPrivateShieldedAddress`.
             | PlatformWalletPersistenceCapabilities.privateContactRequestScanState
+            // Locked outpoints: the handler wires the persist/load/free trio
+            // onto `PersistentLockedOutpoint`, so locks survive a restart.
+            | PlatformWalletPersistenceCapabilities.outpointLocks
 
         XCTAssertEqual(
             capabilities.version,
@@ -192,7 +195,6 @@ final class InvitationPersistenceTests: XCTestCase {
             poolTypeTag: 0,
             addressIndex: 0,
             isUsed: false,
-            balance: 0,
             derivationPath: "m/9'/1'/5'/3'/0'"
         )
     }
