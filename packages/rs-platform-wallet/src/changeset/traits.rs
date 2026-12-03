@@ -626,6 +626,10 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// (`SqliteWalletPersister`, the SwiftData iOS persister) should
     /// override.
     ///
+    /// Asset-lock finality waits run this fallback on a blocking worker. If the
+    /// wait is cancelled, a callback already running keeps its persistence handle
+    /// until it returns.
+    ///
     /// **Field contract.** Implementations must populate `txid`,
     /// `context` (with the `BlockInfo` inside `InChainLockedBlock` /
     /// `InBlock` carrying real height + block hash + timestamp) and

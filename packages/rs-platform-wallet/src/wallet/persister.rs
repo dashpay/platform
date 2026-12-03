@@ -32,6 +32,25 @@ pub(crate) struct TransientMissTally {
 }
 
 impl TransientMissTally {
+    pub(crate) fn record_or_miss(
+        &mut self,
+        txid: &Txid,
+        record: Result<Option<TransactionRecord>, PersistenceError>,
+    ) -> Result<Option<TransactionRecord>, PersistenceError> {
+        match record {
+            Err(e) if e.is_transient() => {
+                self.misses += 1;
+                tracing::trace!(
+                    %txid,
+                    error = %e,
+                    "Core tx-record read hit a transient backend failure; reading as a miss"
+                );
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn misses(&self) -> usize {
         self.misses
@@ -1232,18 +1251,7 @@ impl WalletPersister {
         txid: &Txid,
         tally: &mut TransientMissTally,
     ) -> Result<Option<TransactionRecord>, PersistenceError> {
-        match self.get_core_tx_record(txid) {
-            Err(e) if e.is_transient() => {
-                tally.misses += 1;
-                tracing::trace!(
-                    %txid,
-                    error = %e,
-                    "Core tx-record read hit a transient backend failure; reading as a miss"
-                );
-                Ok(None)
-            }
-            other => other,
-        }
+        tally.record_or_miss(txid, self.get_core_tx_record(txid))
     }
 
     /// Enumerate the persisted Core transaction ids scoped to this

@@ -38,6 +38,7 @@ use std::time::Duration;
 use crate::changeset::ShieldedRecipientRaw;
 use dashcore::OutPoint;
 use dpp::prelude::AssetLockProof;
+use futures::FutureExt;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -455,6 +456,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenError(..)
         | E::TokenOperationFailed { .. }
         | E::FinalityTimeout(..)
+        | E::FinalityCancelled(..)
         | E::AssetLockExpired(..)
         | E::AssetLockNotChainLocked { .. }
         | E::ShieldedNoUnspentNotes
@@ -532,6 +534,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         error: PlatformWalletError,
         out_point: Option<OutPoint>,
     ) -> PlatformWalletError {
+        // The cancelled wait already classified its outpoint. Re-reading the
+        // wallet here could block shutdown behind the same writer.
+        if matches!(
+            *error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled(Some(cancelled)) if Some(cancelled) == out_point
+        ) {
+            return error;
+        }
         let resumable = match out_point {
             Some(out_point) => self.resumable_lock(&out_point).await,
             None => None,
@@ -599,7 +609,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// propagates: the lock keeps its current status and the typed
     /// [`PlatformWalletError::AssetLockAlreadyConsumed`] is still returned,
     /// so the host's code-24 branch is reached either way and the caller
-    /// may retry to pick the proof up later.
+    /// may retry to pick the proof up later. Cancellation returns its own
+    /// diagnostic with delivery class `MaybeSent` and no held lock.
     pub(crate) async fn reconcile_asset_lock_submit_result<T>(
         &self,
         result: Result<T, dash_sdk::Error>,
@@ -626,7 +637,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // no ChainLock yet). Record nothing, keep the code-24
                     // signal, let the caller retry.
                     //
-                    // Deliberately a catch-all, not `FinalityTimeout`-only.
+                    // Lookup failures are best-effort; cancellation propagates.
                     // The code-24 classification above came from Platform's
                     // outpoint-matched consensus error, not from this local
                     // lookup, so a `WalletNotFound` / `AssetLockProofWait`
@@ -641,6 +652,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // evidence. Failures on the RECORDING path below do
                     // propagate (`mark_asset_lock_consumption_unknown` keeps
                     // its `?`).
+                    Err(cancelled @ PlatformWalletError::FinalityCancelled(_)) => {
+                        return Err(cancelled.without_held_lock());
+                    }
                     Err(e) => {
                         tracing::warn!(
                             outpoint = %out_point,
@@ -749,7 +763,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             };
         if let Err(e) = &result {
             self.invalidate_rejected_chain_proof(&out_point, &effective_proof, e)
-                .await;
+                .await?;
         }
         let result = result.map_err(|e| {
             if maybe_dispatched.load(Ordering::Relaxed)
@@ -784,12 +798,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         cl_wait: Option<Duration>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        // The lock timed out after its broadcast (or resume): every failure
-        // from here on leaves it held, never `NotSent`.
+        // The lock timed out after broadcast or resume, so failures are post-dispatch.
         self.with_funded_lock(Some(*out_point), async {
             let chain_proof = self
                 .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    PlatformWalletError::FinalityCancelled(_) => {
+                        // Confirm resumability only if the wallet read is ready now.
+                        let resumable = self.resumable_lock(out_point).now_or_never().flatten();
+                        hold_resumable_lock(error, resumable)
+                    }
+                    other => other,
+                })?;
 
             // The row now carries the proof, so this resume takes the
             // already-final arm rather than waiting for one.
@@ -1448,6 +1469,36 @@ mod tests {
             );
             assert_eq!(seam.held_asset_lock(), None, "{rendered}");
         }
+    }
+
+    #[tokio::test]
+    async fn should_cancel_reconciliation_without_offering_the_reported_spent_lock() {
+        let ctx = instant_reconciliation_context().await;
+        let guard = ctx.wallet_manager.write().await;
+        let reconcile = ctx.manager.reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.instant_proof,
+            None,
+        );
+        let wait = ctx.manager.with_funded_lock(Some(ctx.out_point), reconcile);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        ctx.manager.finality_cancel.cancel();
+        let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut wait) else {
+            panic!("cancelled reconciliation must return while the wallet is locked");
+        };
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_eq!(error.held_asset_lock(), None);
+        assert!(matches!(error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled(Some(op)) if *op == ctx.out_point));
+        assert!(!error.is_retryable());
+        let row = &guard
+            .get_wallet_info(&ctx.wallet_id)
+            .unwrap()
+            .tracked_asset_locks[&ctx.out_point];
+        assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(row.proof.as_ref(), Some(&ctx.instant_proof));
     }
 
     /// The downgrade outcome both promotion-failure shapes must share:

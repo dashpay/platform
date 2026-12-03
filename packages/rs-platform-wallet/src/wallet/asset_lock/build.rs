@@ -3143,6 +3143,74 @@ mod tests {
         (manager, signer)
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn should_cancel_wallet_balance_finality_without_releasing_inputs() {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, _) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+        let wait = manager.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 1_000_000,
+                account_index: 0,
+            },
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            None,
+            &signer,
+            None,
+        );
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(broadcaster.calls(), 1);
+        let (out_point, transaction) = {
+            let wm = manager.wallet_manager.read().await;
+            let row = wm
+                .get_wallet_info(&manager.wallet_id)
+                .unwrap()
+                .tracked_asset_locks
+                .values()
+                .next()
+                .unwrap();
+            (row.out_point, row.transaction.clone())
+        };
+        manager.finality_cancel.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("cancel wakes funding")
+            .err()
+            .expect("no fallback after cancel");
+        assert!(
+            matches!(error, PlatformWalletError::FinalityCancelled(Some(op)) if op == out_point)
+        );
+        {
+            let wm = manager.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&manager.wallet_id).unwrap();
+            let row = info
+                .tracked_asset_locks
+                .get(&out_point)
+                .expect("still tracked");
+            assert_eq!(row.status, AssetLockStatus::Broadcast);
+            assert!(row.proof.is_none());
+            assert!(info
+                .generation
+                .in_broadcast_conflict(&transaction)
+                .is_some());
+        }
+        assert!(matches!(
+            manager
+                .build_asset_lock_transaction(
+                    1_000_000,
+                    0,
+                    AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                    0,
+                    &signer
+                )
+                .await,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+                | Err(PlatformWalletError::InputMidBroadcast { .. })
+        ));
+        assert_eq!(broadcaster.calls(), 1);
+    }
+
     /// Regression: a build must persist the funding account's address-pool
     /// snapshot with the newly-used index. The asset-lock funding accounts fund
     /// OP_RETURN-payload credit outputs that never appear as on-chain UTXOs, so
@@ -4981,12 +5049,8 @@ mod tests {
         );
     }
 
-    /// A resume that proves its own attempt never left the device must
-    /// release its cleanup exclusion. If the initial build's rejection is
-    /// still waiting, that cleanup can then remove the dead row and release
-    /// its inputs under the ordinary definite-rejection contract.
     #[tokio::test]
-    async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection() {
+    async fn should_keep_cleanup_exclusion_after_a_rejected_rebroadcast() {
         let (wallet_manager, wallet_id, _generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
         let broadcaster = Arc::new(RejectTheBuildAndParkTheResume {
@@ -5057,42 +5121,29 @@ mod tests {
         };
 
         let (build_result, out_point) = tokio::join!(build, coordinator);
-        assert!(
-            matches!(
-                build_result,
-                Err(PlatformWalletError::TransactionBroadcast(_))
-            ),
-            "once the proven-predispatch resume releases its claim, the initial rejection can \
-             restore the definite-rejection contract: {build_result:?}"
+        let error = build_result.expect_err("the build broadcast was rejected");
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+        assert!(matches!(
+            error.dispatched_source(),
+            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+        ));
+        assert!(persistence.removed_outpoints().is_empty());
+        assert_eq!(
+            the_only_tracked_outpoint(&wallet_manager, wallet_id).await,
+            out_point
         );
-        assert!(
-            persistence.removed_outpoints().contains(&out_point),
-            "the rejected Built row must be queued for deletion"
-        );
-        assert!(
-            !wallet_manager
-                .read()
-                .await
-                .get_wallet_and_info(&wallet_id)
-                .expect("wallet present")
-                .1
-                .tracked_asset_locks
-                .contains_key(&out_point),
-            "the rejected Built row must be removed in memory"
-        );
-        assert!(
+        assert!(matches!(
             manager
                 .build_asset_lock_transaction(
                     1_000_000,
                     0,
                     AssetLockFundingType::IdentityRegistration,
                     0,
-                    &signer,
+                    &signer
                 )
-                .await
-                .is_ok(),
-            "cleanup must make the definitely rejected transaction's inputs reusable"
-        );
+                .await,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+        ));
         assert_eq!(
             broadcaster
                 .dispatched()
@@ -5100,7 +5151,7 @@ mod tests {
                 .map(|(_, sent)| *sent)
                 .collect::<Vec<_>>(),
             vec![false, false],
-            "both attempts must be proven pre-dispatch for cleanup to be safe"
+            "both broadcasters rejected their own attempt"
         );
     }
 

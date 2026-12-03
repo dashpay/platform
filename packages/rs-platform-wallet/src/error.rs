@@ -1220,6 +1220,11 @@ pub enum PlatformWalletError {
     /// unproven locks share that key.
     FinalityTimeout(dashcore::OutPoint),
 
+    /// Cancelled finality wait, with the outpoint when known. Use
+    /// [`Self::held_asset_lock`] on the returned error to decide whether to offer resume.
+    #[error("asset-lock finality wait cancelled {}", match .0 { Some(op) => format!("for {op}"), None => "with no pending asset lock to resume".to_string() })]
+    FinalityCancelled(Option<dashcore::OutPoint>),
+
     #[error("Asset lock proof expired (IS proof too old, CL not yet available): {0}")]
     AssetLockExpired(String),
 
@@ -1985,6 +1990,10 @@ impl PlatformWalletError {
             Self::FinalityTimeout(out_point)
             | Self::AssetLockInputContested { out_point, .. }
             | Self::AssetLockRecipientMismatch { out_point, .. } => LockHeld(*out_point),
+            // A cancelled finality wait leaves its named lock tracked for
+            // resume; with no lock named, it was cancelled before one was built.
+            Self::FinalityCancelled(Some(out_point)) => LockHeld(*out_point),
+            Self::FinalityCancelled(None) => NotSent,
             // A fresh build over the input cap was refused before it was
             // tracked or sent.
             Self::AssetLockTooManyInputs { resumed: false, .. } => NotSent,
@@ -2221,6 +2230,9 @@ impl PlatformWalletError {
                 | Self::ShieldedRecoveryKeysRequired { .. }
                 | Self::ShieldedTipPending
                 | Self::TokenShieldedPoolSpendPending { .. } => false,
+                // The host cancelled the wait; running the call again is its
+                // decision, never an automatic retry.
+                Self::FinalityCancelled(_) => false,
                 // Refusals running the same call again does not get past:
                 // the request, the wallet's state or the network has to
                 // change first.
@@ -3382,7 +3394,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3523,6 +3535,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::FinalityCancelled(_) => 132,
         }
     }
 
@@ -3876,6 +3889,11 @@ mod payment_delivery_tests {
                 NotSent,
             ),
             (E::FinalityTimeout(out_point()), LockHeld(out_point())),
+            (
+                E::FinalityCancelled(Some(out_point())),
+                LockHeld(out_point()),
+            ),
+            (E::FinalityCancelled(None), NotSent),
             (E::AssetLockExpired(s()), MaybeSent),
             // Before the claim was sent: the funding transaction not found, a
             // ChainLock invitation not chain-locked, an islock proof too large.
@@ -4171,8 +4189,9 @@ mod payment_delivery_tests {
             .collect();
         assert_eq!(
             held.len(),
-            4,
-            "FinalityTimeout, contested, recipient mismatch, a refusal after dispatch"
+            5,
+            "FinalityTimeout, a cancelled wait, contested, recipient mismatch, a refusal after \
+             dispatch"
         );
         for (error, _) in held {
             assert!(!error.is_retryable(), "{error:?}");
