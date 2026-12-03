@@ -889,9 +889,9 @@ struct EraseDocumentView: View {
     /// sheet: no further erase until it is reopened, whose opening read
     /// observes the lifecycle again.
     @State private var eraseOutcomeUnconfirmed = false
-    /// The latest lifecycle read failed: Erase stays hidden and a read-only
-    /// retry is offered instead.
-    @State private var lifecycleReadFailed = false
+    /// Why the latest lifecycle read failed, shown next to the read-only
+    /// retry that replaces Erase; nil once a read succeeds.
+    @State private var lifecycleReadError: String?
     @State private var isReadingLifecycle = false
 
     // This hides a button for presentation; Rust re-decides eligibility on every call.
@@ -975,7 +975,11 @@ struct EraseDocumentView: View {
                         .accessibilityIdentifier("documentErase.submitButton")
                         .disabled(isSubmitting || eraseOutcomeUnconfirmed)
                     }
-                    if lifecycle == nil && lifecycleReadFailed {
+                    if lifecycle == nil, let readError = lifecycleReadError {
+                        Text(readError)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("documentErase.readLifecycleError")
                         // Read-only: nothing is signed or broadcast.
                         Button("Read Lifecycle Again") {
                             Task { await readLifecycle(opening: false) }
@@ -1017,11 +1021,21 @@ struct EraseDocumentView: View {
         defer { isReadingLifecycle = false }
         // The network the read goes to, captured before awaiting it.
         let readNetworkRaw = (appState.sdk?.network ?? appState.currentNetwork).rawValue
-        let observed = try? await appState.sdk?.documentGetLifecycle(
-            dataContractId: contractIdBase58,
-            documentType: documentTypeName,
-            documentId: documentIdText
-        )
+        var observed: DocumentHistoryLifecycle?
+        var readError: String?
+        if let sdk = appState.sdk {
+            do {
+                observed = try await sdk.documentGetLifecycle(
+                    dataContractId: contractIdBase58,
+                    documentType: documentTypeName,
+                    documentId: documentIdText
+                )
+            } catch {
+                readError = "The lifecycle could not be read: \(error.localizedDescription)"
+            }
+        } else {
+            readError = "The SDK is not initialized, so the lifecycle cannot be read."
+        }
         if opening {
             // A skipped submission also has a newer lifecycle observation.
             guard !isSubmitting, submissions == 0, progress == nil else { return }
@@ -1029,7 +1043,7 @@ struct EraseDocumentView: View {
             guard !isSubmitting, lifecycle == nil else { return }
         }
         lifecycle = observed
-        lifecycleReadFailed = observed == nil
+        lifecycleReadError = readError
         // Already ABSENT (an earlier erase whose closing read failed):
         // the submit button is hidden, so offer the local cleanup.
         if observed?.state == .absent {
@@ -1092,7 +1106,7 @@ struct EraseDocumentView: View {
                     switch outcome {
                     case .notSubmitted(_, let before):
                         lifecycle = before
-                        lifecycleReadFailed = before == nil
+                        lifecycleReadError = before == nil ? "The lifecycle could not be read before the erase; nothing was submitted." : nil
                         // Nothing was submitted: offer the removal on a tap,
                         // as for the opening read (the row may belong to
                         // another devnet with the same network code).
@@ -1102,7 +1116,7 @@ struct EraseDocumentView: View {
                     case .submitted(_, let after):
                         submissions += 1
                         lifecycle = after
-                        lifecycleReadFailed = after == nil
+                        lifecycleReadError = after == nil ? "The lifecycle could not be read after this erase." : nil
                         // The latest observation comes from a submission.
                         openingAbsentNetworkRaw = nil
                         // ABSENT after this submission: nothing is left to
