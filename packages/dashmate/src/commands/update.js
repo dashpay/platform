@@ -1,8 +1,16 @@
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Flags } from '@oclif/core';
 import chalk from 'chalk';
+import dotenv from 'dotenv';
 import { Listr } from 'listr2';
+import semver from 'semver';
 
-import { NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS } from '../constants.js';
+import {
+  DASHMATE_VERSION, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS,
+} from '../constants.js';
 import ConfigBaseCommand from '../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../oclif/errors/MuteOneLineError.js';
 import printArrayOfObjects from '../printers/printArrayOfObjects.js';
@@ -14,6 +22,7 @@ import {
 } from '../ssl/certificateReporting.js';
 import isEnvironmentFlagSet from '../util/isEnvironmentFlagSet.js';
 import isInteractiveSession from '../util/isInteractiveSession.js';
+import restartUpdatedNode from '../update/restartUpdatedNode.js';
 
 /**
  * Networks whose certificate has to be publicly trusted. Local and devnet nodes
@@ -23,13 +32,17 @@ const GATED_NETWORKS = [NETWORK_MAINNET, NETWORK_TESTNET];
 
 export default class UpdateCommand extends ConfigBaseCommand {
   // The certificate check can obtain a certificate and record the provider that
-  // issued it, so it holds the configuration lock for its whole run.
+  // issued it. Apply releases the configuration lock before a restart wait.
   static mutatesConfig = true;
 
   static description = 'Update node software';
 
   static flags = {
     ...ConfigBaseCommand.flags,
+    apply: Flags.boolean({
+      description: 'apply the installed dashmate version with a DKG-safe restart if needed',
+      default: false,
+    }),
     format: Flags.string({
       description: 'display output format',
       default: OUTPUT_FORMATS.PLAIN,
@@ -46,6 +59,117 @@ export default class UpdateCommand extends ConfigBaseCommand {
       default: false,
     }),
   };
+
+  async init() {
+    // Keep the ordinary update on the base command's initialization path.
+    if (this.argv?.some((arg) => arg === '--apply' || arg.startsWith('--apply='))) {
+      const { flags } = await this.parse(this.constructor);
+      this.parsedFlags = flags;
+
+      if (flags.apply && process.geteuid?.() === 0) {
+        // BaseCommand also loads .env before resolving the home directory.
+        dotenv.config();
+        const home = process.env.DASHMATE_HOME_DIR ?? path.resolve(os.homedir(), '.dashmate');
+        const owner = fs.statSync(home, { throwIfNoEntry: false });
+
+        if (owner && owner.uid !== 0) {
+          let user = `UID ${owner.uid}`;
+          try {
+            user = childProcess.execFileSync('/usr/bin/id', ['-nu', String(owner.uid)], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'ignore'],
+            }).trim() || user;
+          } catch {
+            // A deleted or unavailable account can still own the directory.
+          }
+          throw new Error(`Dashmate home ${home} belongs to ${user}. Please run as ${user}; dashmate asks for sudo itself.`);
+        }
+      }
+    }
+
+    await super.init();
+  }
+
+  async catch(error) {
+    if (!this.parsedFlags?.apply) {
+      await super.catch(error);
+    }
+  }
+
+  async finally(error) {
+    if (!this.parsedFlags?.apply) {
+      return super.finally(error);
+    }
+
+    let failure = error;
+    try {
+      await super.finally(error);
+    } catch (cleanupError) {
+      failure ??= cleanupError;
+      if (error) {
+        process.stderr.write(`${cleanupError.message}\n`);
+      }
+    }
+
+    const node = {
+      config: this.applyConfigName ?? this.parsedFlags.config ?? null,
+      ...(failure
+        ? { state: 'failed', message: failure.message }
+        : this.appliedNode),
+    };
+    const ok = !failure && process.exitCode === 0;
+    process.exitCode = ok ? 0 : 1;
+
+    if (failure) {
+      process.stderr.write(`${failure.message}\n`);
+    }
+    if (this.parsedFlags.format === OUTPUT_FORMATS.JSON) {
+      const previousVersion = semver.valid(process.env.DASHMATE_UPDATED_FROM);
+      this.log(JSON.stringify({
+        ok,
+        dashmate: {
+          version: DASHMATE_VERSION,
+          previousVersion,
+          package: previousVersion ? 'upgraded' : 'not-requested',
+        },
+        images: this.appliedImages ?? [],
+        node,
+      }));
+    } else if (!failure) {
+      this.log(node.message ?? `Restarted ${node.config} with dashmate ${DASHMATE_VERSION}.`);
+    }
+
+    return undefined;
+  }
+
+  async applyUpdate(config, {
+    docker, dockerCompose, assertPlatformCanStart, flags,
+  }) {
+    const repository = this.container.resolve('configFileRepository');
+    // Save the authoritative config before rendering. On a lost lock, write
+    // preserves a rescue copy and throws before any service file is touched.
+    repository.write(this.container.resolve('configFile'));
+    this.container.resolve('writeConfigTemplates')(config);
+    repository.release();
+    this.holdsConfigLock = false;
+
+    if (this.pullError) {
+      throw this.pullError;
+    }
+    if (this.pullResult.failed > 0) {
+      throw new Error('The node was not restarted because some images failed to pull.');
+    }
+
+    return restartUpdatedNode(config, {
+      docker,
+      dockerCompose,
+      assertPlatformCanStart,
+      getServiceList: this.container.resolve('getServiceList'),
+      homeDir: this.container.resolve('homeDir'),
+      restartNodeTask: this.container.resolve('restartNodeTask'),
+      flags,
+    });
+  }
 
   /**
    * @param {Object} args
@@ -73,9 +197,14 @@ export default class UpdateCommand extends ConfigBaseCommand {
     assertPlatformCanStart,
   ) {
     const {
+      apply,
       format,
       verbose: isVerbose,
     } = flags;
+
+    if (apply) {
+      this.applyConfigName = config.getName();
+    }
 
     const skipCertificateCheck = flags['skip-certificate-check'] === true
       || isEnvironmentFlagSet(process.env.DASHMATE_SKIP_CERTIFICATE_CHECK);
@@ -161,13 +290,18 @@ export default class UpdateCommand extends ConfigBaseCommand {
         error: chalk.red,
       };
 
-      printArrayOfObjects(result.info.map(({
+      const rows = result.info.map(({
         name, title, updated, image, error,
       }) => (format === OUTPUT_FORMATS.PLAIN
         ? { Service: title, Image: image, Updated: colors[updated](updated) }
         : {
           name, title, updated, image, error,
-        })), format);
+        }));
+      if (apply && format === OUTPUT_FORMATS.JSON) {
+        this.appliedImages = rows;
+      } else {
+        printArrayOfObjects(rows, format);
+      }
 
       const failedServices = result.info.filter(({ updated }) => updated === 'error');
 
@@ -233,8 +367,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     const unresolved = errors.find((error) => error instanceof CertificateUnresolvedError);
     const unexpected = errors.find((error) => !(error instanceof CertificateUnresolvedError));
 
-    // Under JSON output stdout is exactly one parseable array, so everything a
-    // machine might want about the certificate goes to stderr as one line.
+    // Keep the certificate diagnostics separate from the JSON report.
     if (format === OUTPUT_FORMATS.JSON && context.certificate) {
       writeDiagnostics(context.certificate, config, {
         // Not `skipped`: that name belongs to the verdict's list of checks that
@@ -280,6 +413,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
         unresolved.getVerdict(),
         Boolean(context.certificateObtainError),
       );
+    }
+
+    if (apply) {
+      this.appliedNode = await this.applyUpdate(config, {
+        docker, dockerCompose, assertPlatformCanStart, flags,
+      });
+      process.exitCode = unresolved ? 1 : 0;
+
+      return;
     }
 
     // A pull that fetched nothing is what this command exists to do, so it
