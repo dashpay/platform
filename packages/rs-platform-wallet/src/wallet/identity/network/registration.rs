@@ -63,10 +63,9 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
-use dpp::identity::Purpose;
-use dpp::identity::SecurityLevel;
+use dpp::identity::{IdentityPublicKey, KeyID, SecurityLevel};
 use dpp::prelude::Identifier;
+use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use dash_sdk::platform::transition::put_identity::PutIdentity;
@@ -81,6 +80,7 @@ use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
+use super::creation_keys::validate_asset_lock_create_size;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -88,14 +88,42 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 impl IdentityWallet {
+    /// Register caller-built keys with explicit CRITICAL or HIGH omissions.
+    /// The allowance stays with the keys through operation-time validation.
+    /// `core` signs the asset lock.
+    #[expect(clippy::too_many_arguments, reason = "explicit key allowance")]
+    pub async fn register_identity_with_funding_and_custom_keys(
+        &self,
+        funding: AssetLockFunding,
+        identity_index: u32,
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        allow_missing_levels: &[SecurityLevel],
+        signer: &impl Signer<IdentityPublicKey>,
+        core: &(impl ExtendedPubKeySigner + Send + Sync),
+        settings: Option<PutSettings>,
+    ) -> Result<Identity, PlatformWalletError> {
+        let keys = self
+            .prepare_creation_keys(keys, allow_missing_levels)
+            .await?;
+        self.register_identity_with_funding(funding, identity_index, keys, signer, core, settings)
+            .await
+    }
+
     /// Register a new asset-lock-funded identity on Platform.
     ///
-    /// Single entry point for every register-with-asset-lock case:
-    ///
-    /// 1. Pre-flight — validate `keys_map[0]` is a MASTER +
-    ///    AUTHENTICATION key (the IdentityCreate transition itself
-    ///    must be signed by a MASTER-level identity key, and we pin
-    ///    that role on id=0 by convention).
+    /// 1. Pre-flight — `keys` passed [`Self::identity_creation_keys`]
+    ///    (an AUTHENTICATION key at each of MASTER, CRITICAL and HIGH, with
+    ///    key id 0 the MASTER key,
+    ///    and Platform's structure validation).
+    ///    Build `keys` from [`IdentityCreationKeyLayout`] unless the caller
+    ///    owns its layout. The lock must pay for `keys`
+    ///    ([`Self::identity_creation_min_funding_duffs`]): a
+    ///    `FromWalletBalance` amount, or a tracked `FromExistingAssetLock`
+    ///    amount, below that is refused with
+    ///    [`PlatformWalletError::AssetLockInsufficientFunds`] before
+    ///    anything is built, waited on or signed, and a drain floor is
+    ///    raised to it.
+    ///    The asset-lock key signs the transition, which must fit with a ChainLock proof.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Submit via
@@ -133,7 +161,7 @@ impl IdentityWallet {
         &self,
         funding: AssetLockFunding,
         identity_index: u32,
-        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        keys: IdentityCreationKeys,
         identity_signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
@@ -142,32 +170,15 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        // Step 1: pre-flight on the caller-supplied keys map.
-        if keys_map.is_empty() {
-            return Err(PlatformWalletError::InvalidIdentityData(
-                "keys_map must contain at least one identity public key".to_string(),
-            ));
-        }
-        {
-            use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-            match keys_map.get(&0) {
-                Some(k)
-                    if k.security_level() == SecurityLevel::MASTER
-                        && k.purpose() == Purpose::AUTHENTICATION => {}
-                Some(_) => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map[0] must be a MASTER-level AUTHENTICATION key \
-                         (required to sign the IdentityCreate transition)"
-                            .to_string(),
-                    ));
-                }
-                None => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map must include key id=0 with MASTER security level".to_string(),
-                    ));
-                }
-            }
-        }
+        // Step 1: validate at one operation version before funding can spend.
+        let (sdk, keys) = keys.validate_for_operation(&self.sdk)?;
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        validate_asset_lock_create_size(&keys, user_fee_increase, sdk.version())?;
+        let funding = self
+            .enforce_identity_create_floor(funding, &keys, sdk.version())
+            .await?;
 
         // Step 2: resolve funding to a proof + derivation path. The
         // resolver catches IS-lock timeouts and surfaces them as a
@@ -210,10 +221,10 @@ impl IdentityWallet {
 
         // Build the placeholder identity ONCE so both the primary
         // attempt and the IS→CL retry submit the same key set
-        // without a `keys_map` deep clone on the retry path.
+        // without a `keys` deep clone on the retry path.
         let placeholder = Identity::V0(IdentityV0 {
             id: Identifier::default(),
-            public_keys: keys_map,
+            public_keys: keys.into_keys(),
             balance: 0,
             revision: 0,
         });
@@ -249,7 +260,7 @@ impl IdentityWallet {
                         "identity registration",
                         |proof, s| {
                             placeholder.put_to_platform_and_wait_for_response_with_signer(
-                                &self.sdk,
+                                &sdk,
                                 proof,
                                 &path,
                                 asset_lock_signer,
@@ -550,6 +561,7 @@ mod tests {
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::platform_wallet::WalletId;
     use dashcore::{Transaction, Txid};
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     /// Refuses every changeset that carries an identity and records the rest.

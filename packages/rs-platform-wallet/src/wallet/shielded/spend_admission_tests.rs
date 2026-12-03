@@ -20,7 +20,7 @@ use super::{NetworkShieldedCoordinator, OrchardKeySet};
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::wallet::platform_wallet::PlatformWallet;
-use crate::PlatformWalletManager;
+use crate::{IdentityCreationKeyLayout, IdentityCreationKeys, PlatformWalletManager};
 
 const SEED: [u8; 64] = [0x42; 64];
 
@@ -173,7 +173,18 @@ async fn spend_from_credit_pool(
                 &SEED,
                 0,
                 0,
-                Vec::new(),
+                IdentityCreationKeys::new_identity(
+                    IdentityCreationKeyLayout::NewIdentity
+                        .slots()
+                        .into_iter()
+                        .map(|slot| {
+                            let data = vec![slot.key_id as u8; 33].into();
+                            (slot.key_id, slot.public_key(data))
+                        })
+                        .collect(),
+                    wallet.sdk.version(),
+                )
+                .expect("valid creation keys"),
                 1_000,
                 platform_address,
                 &signer,

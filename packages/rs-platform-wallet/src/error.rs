@@ -1,3 +1,4 @@
+use crate::wallet::identity::network::IdentityCreationKeysError;
 use dash_sdk::error::ContextProviderError;
 use dash_sdk::platform::dashpay::InvitationError;
 use dash_sdk::platform::private_document_seal::PrivateDocumentSealError;
@@ -114,6 +115,13 @@ pub enum PlatformWalletError {
 
     #[error("Invalid identity data: {0}")]
     InvalidIdentityData(String),
+
+    /// The key set cannot create an identity. Refused before anything is
+    /// signed or broadcast; see [`IdentityCreationKeys`].
+    ///
+    /// [`IdentityCreationKeys`]: crate::IdentityCreationKeys
+    #[error("identity creation keys rejected: {0}")]
+    IdentityCreationKeys(#[from] IdentityCreationKeysError),
 
     /// A DashPay invitation link's voucher key is for the other network (a
     /// testnet link opened in a mainnet wallet, or the reverse). Definitive:
@@ -1846,6 +1854,7 @@ impl PlatformWalletError {
             | Self::IdentityBalanceUnavailable(_)
             | Self::IdentityLookupFailed { .. }
             | Self::NoPrimaryIdentity
+            | Self::IdentityCreationKeys(_)
             | Self::InvitationNetworkMismatch { .. }
             | Self::ContactRequestNotFound(_)
             | Self::IdentityIndexNotSet(_)
@@ -2235,6 +2244,7 @@ impl PlatformWalletError {
                 | Self::IdentityAlreadyExists(_)
                 | Self::IdentityNotFound(_)
                 | Self::NoPrimaryIdentity
+                | Self::IdentityCreationKeys(_)
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
                 | Self::ContactRequestNotFound(_)
@@ -3382,7 +3392,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3523,6 +3533,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::IdentityCreationKeys(_) => 132,
         }
     }
 
@@ -3564,6 +3575,10 @@ mod payment_delivery_tests {
             ),
             (E::NoPrimaryIdentity, NotSent),
             (E::InvalidIdentityData(s()), MaybeSent),
+            (
+                E::IdentityCreationKeys(IdentityCreationKeysError::Empty),
+                NotSent,
+            ),
             (
                 E::InvitationNetworkMismatch {
                     invitation: Network::Testnet,

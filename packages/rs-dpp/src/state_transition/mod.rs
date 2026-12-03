@@ -1118,7 +1118,7 @@ pub struct StateTransitionSigningOptions {
 /// Binaries from before protocol version 16 cannot decode the ML_DSA_65 key type, so an earlier
 /// version must reject the transition without charging as they do. This is also what keeps the
 /// key type out of every identity before 16: a transition is the only way a key gets there.
-fn active_version_range_for_keys_in_creation(
+pub fn active_version_range_for_keys_in_creation(
     keys: &[IdentityPublicKeyInCreation],
     otherwise: RangeInclusive<ProtocolVersion>,
 ) -> RangeInclusive<ProtocolVersion> {

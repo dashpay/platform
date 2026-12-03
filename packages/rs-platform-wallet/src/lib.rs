@@ -91,10 +91,11 @@ pub use wallet::identity::network::{
     ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
     ContractDocumentRestore, ContractFeeClaimEligibility, ContractModerationOffer,
     ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
-    FetchedIdentityPublicKeys, IdentityKeyLimitsUpdatePreview, IdentityModerationOffer,
-    ModeratorsPotTeam, OpenedPrivateDocument, PaymentStarted, PreparedDashPayPayment,
-    PrivateContactReadiness, PrivateContactSyncReport, PrivateDocumentCursor,
-    PrivateDocumentDirection, PrivateDocumentKeyPaths, PrivateDocumentRead,
+    FetchedIdentityPublicKeys, IdentityCreationKeyLayout, IdentityCreationKeySlot,
+    IdentityCreationKeys, IdentityCreationKeysError, IdentityKeyLimitsUpdatePreview,
+    IdentityModerationOffer, ModeratorsPotTeam, OpenedPrivateDocument, PaymentStarted,
+    PreparedDashPayPayment, PrivateContactReadiness, PrivateContactSyncReport,
+    PrivateDocumentCursor, PrivateDocumentDirection, PrivateDocumentKeyPaths, PrivateDocumentRead,
     SeedBindingVerification, IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX,
 };
 pub use wallet::identity::network::{

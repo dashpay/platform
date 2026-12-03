@@ -20,6 +20,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AssetLockProof, Identifier};
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -31,7 +32,7 @@ use crate::test_support::{
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::PlatformWallet;
-use crate::PaymentDelivery;
+use crate::{IdentityCreationKeyLayout, IdentityCreationKeys, PaymentDelivery};
 
 /// A signer that has no key for anything it is asked to sign: the SDK's
 /// "key unavailable" refusal, which on its own is `NotSent`.
@@ -174,6 +175,19 @@ fn master_key() -> IdentityPublicKey {
     })
 }
 
+/// A key set that passes the identity creation pre-flight.
+fn creation_keys() -> IdentityCreationKeys {
+    let keys = IdentityCreationKeyLayout::NewIdentity
+        .slots()
+        .into_iter()
+        .map(|slot| {
+            let data = BinaryData::new(vec![slot.key_id as u8; 33]);
+            (slot.key_id, slot.public_key(data))
+        })
+        .collect();
+    IdentityCreationKeys::new_identity(keys, PlatformVersion::latest()).expect("creation keys")
+}
+
 /// The class every funded flow must end with here: the resumed lock, held.
 fn assert_holds(error: &PlatformWalletError, out_point: OutPoint) {
     assert_eq!(
@@ -212,7 +226,7 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
         .register_identity_with_funding(
             resume(out_point),
             0,
-            BTreeMap::from([(0, master_key())]),
+            creation_keys(),
             &KeylessSigner,
             &signer,
             None,

@@ -382,6 +382,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::IdentityNotFound(..)
         | E::IdentityBalanceUnavailable(..)
         | E::NoPrimaryIdentity
+        | E::IdentityCreationKeys(..)
         | E::InvalidIdentityData(..)
         | E::InvitationNetworkMismatch { .. }
         | E::InvitationClaimedByThisWallet { .. }
