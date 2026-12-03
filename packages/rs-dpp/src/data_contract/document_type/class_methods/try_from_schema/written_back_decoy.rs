@@ -1,9 +1,10 @@
 //! A decoy for the schema a definition writes back to, for tests: what the stages that read the
 //! definition are handed in place of the schema and `$defs` they do not read.
 //!
-//! What a test with a decoy shows is this much and no more: the result of a build does not
-//! change when what `schema_not_read` hands over changes, so no stage reads the schema or the
-//! `$defs` it is handed through it. It does not show that the build reads no schema at all. A
+//! What a test with a decoy shows is this much and no more: for the cases it runs, what a build
+//! gives and the operations it records do not change when what `schema_not_read` hands over
+//! changes. It observes results, not reads, so it cannot tell a read that leaves them as they
+//! were, and it does not show that the build reads no schema at all. A
 //! document type built from a definition is given the schema its definition writes back to
 //! once its parse is done (`try_from_definition_through_generation_4`), and the checks across a
 //! contract's types run on types that hold it: a check reading it there gives the same result
