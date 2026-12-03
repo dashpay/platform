@@ -36,6 +36,7 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
+import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -206,6 +207,12 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                         modifier = Modifier.fillMaxWidth().testTag("topUpIdentityFromCore.amount"),
                     )
                 }
+            }
+
+            // A failure that may have left the wallet with no lock held stays
+            // until the user checked the original payment in the history.
+            failure?.let { f ->
+                ReleasePaymentHoldButton(f, testTagPrefix = "topUpIdentityFromCore") { failure = null }
             }
 
             SubmitButton(
