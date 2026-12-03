@@ -68,6 +68,7 @@ pub mod manager_diagnostics;
 pub mod masternode_locator;
 pub mod masternode_update_registrar;
 pub mod masternode_update_service;
+pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod memory_explorer;
 pub mod mnemonic_words;

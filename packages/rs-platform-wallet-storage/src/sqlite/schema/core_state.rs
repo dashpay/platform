@@ -1450,7 +1450,7 @@ pub fn list_unspent_utxos(
 mod tests {
     use super::*;
     use crate::sqlite::config::LoadPolicy;
-    use crate::sqlite::migrations::{self, insert_test_wallet, rewind_v022, wallet_db};
+    use crate::sqlite::migrations::{self, insert_test_wallet, rewind_to_v021, wallet_db};
     use dashcore::address::Payload;
     use dashcore::{BlockHash, OutPoint, PubkeyHash, Transaction, TxOut, Txid};
     use key_wallet::account::{AccountType, StandardAccountType};
@@ -1495,7 +1495,7 @@ mod tests {
             conn.execute("INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) VALUES (?1, ?2, 0, ?3)",
                 params![wallet.as_slice(), txid.as_byte_array().as_slice(), bytes]).unwrap();
         }
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
         for (txid, bytes, original) in &rows {
             let loaded = get_tx_record(&conn, &wallet, txid, &LoadCtx::strict())
@@ -1586,7 +1586,7 @@ mod tests {
                 get_tx_record(&conn, &wallet, &key, &LoadCtx::strict()).is_err(),
                 "{mutation}"
             );
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
             assert!(
                 migrations::run_for_open(&mut conn, LoadPolicy::Strict).is_err(),
                 "{mutation}"
@@ -1785,7 +1785,7 @@ mod tests {
                 (coin, sync)
             };
             let before = snapshot(&conn);
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
 
             migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
 
@@ -1838,7 +1838,7 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
 
         migrations::run_for_open(&mut conn, LoadPolicy::Recovery).unwrap();
 
@@ -1882,7 +1882,7 @@ mod tests {
         let tx = conn.transaction().unwrap();
         apply(&tx, &wallet_id, &round(vec![spending.clone()], vec![])).unwrap();
         tx.commit().unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
 
         let tx = conn.transaction().unwrap();
@@ -1987,7 +1987,7 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         conn.execute(
             "UPDATE core_transactions SET record_blob = x'00' WHERE txid = ?1",
             [pending.txid.as_byte_array().to_vec()],

@@ -3,6 +3,7 @@ pub mod action_fees;
 mod property;
 pub use property::*;
 pub mod class_methods;
+pub mod definition;
 mod index;
 mod index_only_delete_values;
 pub mod methods;

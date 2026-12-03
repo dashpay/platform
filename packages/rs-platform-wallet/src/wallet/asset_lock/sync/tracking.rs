@@ -121,6 +121,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map(TrackedResumeMetadata::of)
     }
 
+    /// Whether the wallet generation this manager was created for still
+    /// tracks `out_point`. A wallet re-created under the same id that tracks
+    /// the same outpoint is not this manager's: its row is another's.
+    pub(crate) async fn tracks_own_lock(&self, out_point: &OutPoint) -> bool {
+        let wm = self.wallet_manager.read().await;
+        wm.get_wallet_info(&self.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .is_some_and(|info| info.tracked_asset_locks.contains_key(out_point))
+    }
+
     /// The wallet-drain operation a tracked lock belongs to, if any.
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
@@ -128,19 +138,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         wm.get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .and_then(|lock| lock.operation_id)
-    }
-
-    /// The Orchard recipient a tracked shielded funding was built to pay, if
-    /// the row recorded one (see `TrackedAssetLock::shielded_recipient`).
-    #[cfg(feature = "shielded")]
-    pub(crate) async fn tracked_shielded_recipient(
-        &self,
-        out_point: &OutPoint,
-    ) -> Option<crate::changeset::ShieldedRecipientRaw> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .and_then(|lock| lock.shielded_recipient)
     }
 
     /// The Platform addresses a tracked external Platform-address funding was
@@ -186,11 +183,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// memory, where a resume reads it, and only on a lock that is still
     /// tracked and assignable: a lock swept meanwhile is
     /// [`PlatformWalletError::AssetLockNotTracked`]. A refused backend write
-    /// ([`PlatformWalletError::Persistence`]) left nothing behind, in memory
-    /// or in the backend, so any identity may be assigned afterwards. An error
-    /// after the commit (the lock swept, consumed, or recording another
-    /// recipient by then) leaves the recipient stored: the caller reads the
-    /// tracked lock before offering another identity.
+    /// ([`PlatformWalletError::Persistence`]) stored nothing of this call, in
+    /// memory or in the backend, but the backend may already record another
+    /// recipient (it refuses to overwrite one). An error after the commit (the
+    /// lock swept, consumed, or recording another recipient by then) leaves
+    /// the recipient stored. After any error the caller reads the tracked lock
+    /// before offering another identity.
     ///
     /// `generation` is the caller's handle's wallet generation. A wallet
     /// removed, or re-created under its id, since the handle was taken is
@@ -935,7 +933,11 @@ pub(crate) fn not_an_unbound_top_up(
 
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
-#[derive(Clone, Debug)]
+///
+/// Its `Debug` leaves out both recipients: next to the outpoint a log line
+/// carries, either one would tie the public Core transaction to the identity
+/// or shielded address it pays, which the transaction itself does not show.
+#[derive(Clone)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
@@ -943,6 +945,22 @@ pub(crate) struct TrackedResumeMetadata {
     pub identity_recipient: Option<Identifier>,
     pub platform_address_recipients: Option<PlatformAddressRecipients>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+}
+
+impl std::fmt::Debug for TrackedResumeMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedResumeMetadata")
+            .field("funding_type", &self.funding_type)
+            .field("identity_index", &self.identity_index)
+            .field("status", &self.status)
+            .field("has_identity_recipient", &self.identity_recipient.is_some())
+            .field(
+                "has_platform_address_recipients",
+                &self.platform_address_recipients.is_some(),
+            )
+            .field("has_shielded_recipient", &self.shielded_recipient.is_some())
+            .finish()
+    }
 }
 
 impl TrackedResumeMetadata {
@@ -976,3 +994,38 @@ impl TrackedResumeMetadata {
 /// ([`AssetLockManager::resume_authorized_asset_lock`]).
 pub(crate) type ResumeAuthorization<'a> =
     dyn Fn(&TrackedResumeMetadata) -> Result<(), PlatformWalletError> + Send + Sync + 'a;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+
+    /// A resume snapshot's `Debug`, which the deferred-resume logs can carry
+    /// next to the outpoint, never shows either recipient.
+    #[test]
+    fn should_leave_recipients_out_of_a_resume_snapshot_debug() {
+        let row = TrackedResumeMetadata {
+            funding_type: AssetLockFundingType::IdentityTopUpNotBound,
+            identity_index: 0,
+            status: AssetLockStatus::Built,
+            identity_recipient: Some(Identifier::from([0xab; 32])),
+            platform_address_recipients: Some(
+                PlatformAddressRecipients::new(
+                    [(dpp::address_funds::PlatformAddress::P2pkh([0xef; 20]), None)].into(),
+                )
+                .expect("one remainder recipient"),
+            ),
+            shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
+        };
+        let shown = format!("{row:?}");
+        assert!(shown.contains("has_identity_recipient: true"), "{shown}");
+        assert!(shown.contains("has_shielded_recipient: true"), "{shown}");
+        assert!(
+            shown.contains("has_platform_address_recipients: true"),
+            "{shown}"
+        );
+        for byte in ["171", "205", "239", "ab", "cd", "ef", "AB", "CD", "EF"] {
+            assert!(!shown.contains(byte), "{byte} in {shown}");
+        }
+    }
+}

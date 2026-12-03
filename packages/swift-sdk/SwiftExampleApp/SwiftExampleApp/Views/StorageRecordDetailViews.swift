@@ -621,6 +621,14 @@ struct DashpayContactRequestStorageDetailView: View {
                     value: record.contactAccountLabel ?? "—"
                 )
                 FieldRow(
+                    label: "Encrypted Shielded Address",
+                    value: record.encryptedShieldedAddress.map { "\($0.count) bytes" } ?? "—"
+                )
+                FieldRow(
+                    label: "Shielded Address (decrypted)",
+                    value: record.contactShieldedAddress.map { "\($0.count) bytes" } ?? "—"
+                )
+                FieldRow(
                     label: "Auto-Accept Proof",
                     value: record.autoAcceptProof.map { "\($0.count) bytes" } ?? "—"
                 )
@@ -1811,9 +1819,6 @@ struct AccountStorageDetailView: View {
                                     if addr.isUsed {
                                         Text("• used")
                                     }
-                                    if addr.balance > 0 {
-                                        Text("• \(addr.balance)")
-                                    }
                                 }
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
@@ -1895,8 +1900,7 @@ struct CoreAddressDetailView: View {
                 )
             }
             privateKeySection
-            Section("Balance / Activity") {
-                FieldRow(label: "Balance", value: "\(record.balance)")
+            Section("Activity") {
                 FieldRow(
                     label: "First Seen Height",
                     value: record.firstSeenHeight == 0 ? "—" : "\(record.firstSeenHeight)"

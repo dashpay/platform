@@ -64,10 +64,25 @@ pub enum EmergencySwitch {
     /// Identity keys of type `EDDSA_25519_HASH160`, which sign no state transition: adding one
     /// is refused.
     KeyTypeEddsa25519Hash160 = 6,
+    /// Every shielded pool, the credit pool and the pool of each token: a state transition
+    /// that carries a shielded bundle is refused, whether it moves value into a pool, inside
+    /// one or out of one. That is every shielded state transition, and a batch with a token
+    /// action on a token's pool or a document paid for from one. Reading a pool stays
+    /// allowed, and nothing already in a pool is changed.
+    ShieldedPools = 7,
+    /// Funding from Dash Core: a state transition that carries an asset lock proof is refused,
+    /// so no asset lock creates an identity, tops one up, funds platform addresses or is
+    /// shielded. A refused asset lock is not used: it funds a transition once the switch
+    /// allows one again. Credits already on Platform are not touched, and what Core pays
+    /// Platform in a block is consensus and is not gated.
+    AssetLockFunding = 8,
+    /// Identity keys of type `ML_DSA_65`: a state transition signed with one, or adding one, is
+    /// refused.
+    KeyTypeMlDsa65 = 9,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 10] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -75,6 +90,9 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
     EmergencySwitch::KeyTypeEcdsaHash160,
     EmergencySwitch::KeyTypeBip13ScriptHash,
     EmergencySwitch::KeyTypeEddsa25519Hash160,
+    EmergencySwitch::ShieldedPools,
+    EmergencySwitch::AssetLockFunding,
+    EmergencySwitch::KeyTypeMlDsa65,
 ];
 
 impl EmergencySwitch {
@@ -128,6 +146,7 @@ impl EmergencySwitch {
             KeyType::ECDSA_HASH160 => EmergencySwitch::KeyTypeEcdsaHash160,
             KeyType::BIP13_SCRIPT_HASH => EmergencySwitch::KeyTypeBip13ScriptHash,
             KeyType::EDDSA_25519_HASH160 => EmergencySwitch::KeyTypeEddsa25519Hash160,
+            KeyType::ML_DSA_65 => EmergencySwitch::KeyTypeMlDsa65,
         }
     }
 }
@@ -142,6 +161,9 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeEcdsaHash160 => "KeyTypeEcdsaHash160",
             EmergencySwitch::KeyTypeBip13ScriptHash => "KeyTypeBip13ScriptHash",
             EmergencySwitch::KeyTypeEddsa25519Hash160 => "KeyTypeEddsa25519Hash160",
+            EmergencySwitch::ShieldedPools => "ShieldedPools",
+            EmergencySwitch::AssetLockFunding => "AssetLockFunding",
+            EmergencySwitch::KeyTypeMlDsa65 => "KeyTypeMlDsa65",
         };
         write!(f, "{}", name)
     }

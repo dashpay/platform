@@ -234,34 +234,44 @@ impl IdentityWallet {
         // Both retries share the original `placeholder` Identity; the
         // CL-height retry also iterates inside the IS→CL fallback branch
         // so a freshly-upgraded CL proof gets the same patience.
+        //
+        // The Core lock exists from here on (broadcast by the resolution, or
+        // the resumed one), so every failure until Platform accepts goes
+        // through the funded-lock seam: never `NotSent`, and the lock is
+        // named as held only for a refusal that proves nothing reached
+        // Platform.
         let proof_out_point = out_point_from_proof(&proof);
-        let (submit_result, effective_proof) = self
-            .asset_locks
-            .submit_with_chain_lock_fallback(
-                proof,
-                settings,
-                None,
-                "identity registration",
-                |proof, s| {
-                    placeholder.put_to_platform_and_wait_for_response_with_signer(
-                        &self.sdk,
-                        proof,
-                        &path,
-                        asset_lock_signer,
-                        identity_signer,
-                        s,
-                    )
-                },
-            )
-            .await?;
         let identity = self
             .asset_locks
-            .reconcile_asset_lock_submit_result(
-                submit_result,
-                &proof_out_point,
-                &effective_proof,
-                None,
-            )
+            .with_funded_lock(tracked_out_point, async {
+                let (submit_result, effective_proof) = self
+                    .asset_locks
+                    .submit_with_chain_lock_fallback(
+                        proof,
+                        settings,
+                        None,
+                        "identity registration",
+                        |proof, s| {
+                            placeholder.put_to_platform_and_wait_for_response_with_signer(
+                                &self.sdk,
+                                proof,
+                                &path,
+                                asset_lock_signer,
+                                identity_signer,
+                                s,
+                            )
+                        },
+                    )
+                    .await?;
+                self.asset_locks
+                    .reconcile_asset_lock_submit_result(
+                        submit_result,
+                        &proof_out_point,
+                        &effective_proof,
+                        None,
+                    )
+                    .await
+            })
             .await?;
 
         // Steps 4 and 5: Platform has accepted the registration; what is
@@ -477,7 +487,31 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let funding = apply_top_up_minimum(funding)?;
-        let identity = self.fetch_identity_to_pay(identity_id).await?;
+        // For a tracked existing lock the lookup runs after the lock went
+        // out, so its failure is classed as a funded lock's: the lock is named
+        // as held while a resume can take it on, and otherwise (recovered
+        // from the chain, consumed) the error is `MaybeSent`, never a `NotSent`
+        // that invites funding another lock. A new lock, or an outpoint the
+        // wallet does not track, has sent nothing yet.
+        let identity = match self.fetch_identity_to_pay(identity_id).await {
+            Ok(identity) => identity,
+            Err(error) => {
+                return Err(match &funding {
+                    AssetLockFunding::FromExistingAssetLock { out_point, .. }
+                        if self
+                            .asset_locks
+                            .tracked_resume_metadata(out_point)
+                            .await
+                            .is_some() =>
+                    {
+                        self.asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await
+                    }
+                    _ => error,
+                })
+            }
+        };
 
         let (new_balance, metadata) = self
             .submit_top_up_with_funding(
@@ -524,11 +558,12 @@ impl IdentityWallet {
     ///
     /// The backend records the recipient alone, and only once that is
     /// committed does a resume see it. A refused backend write
-    /// ([`PlatformWalletError::Persistence`]) stores nothing, so any identity
-    /// may be assigned afterwards. Another error does not establish that the
-    /// lock is still unassigned: the backend may have committed before a sweep,
-    /// a consumption or another recipient on the row was found, so read the
-    /// tracked lock before offering another identity. A lock the backend no
+    /// ([`PlatformWalletError::Persistence`]) stores nothing of this call, but
+    /// the backend may already record another recipient (it refuses to
+    /// overwrite one). Another error does not establish that the lock is still
+    /// unassigned either: the backend may have committed before a sweep, a
+    /// consumption or another recipient on the row was found. After any error,
+    /// read the tracked lock before offering another identity. A lock the backend no
     /// longer stores, or one swept meanwhile, is refused. A wallet removed or
     /// re-created under its id while the identity was looked up is
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing
@@ -600,6 +635,16 @@ impl IdentityWallet {
             .tracked_resume_metadata(&out_point)
             .await
             .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
+        // A consumed lock pays no one, whatever identity it is for; say so
+        // first, as the unassigned listing and assignment do.
+        if lock.status.is_consumed()
+            && matches!(
+                lock.funding_type,
+                AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound
+            )
+        {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+        }
         let (identity_id, managed) = {
             let wm = self.wallet_manager.read().await;
             let identities = wm
@@ -611,18 +656,23 @@ impl IdentityWallet {
                         .and_then(|manager| manager.wallet_identities.get(&self.wallet_id))
                         .and_then(|by_index| by_index.get(&lock.identity_index))
                         .map(|managed| managed.identity.id())
-                        .ok_or(PlatformWalletError::AssetLockIdentityNotLoaded {
-                            out_point,
-                            identity_index: lock.identity_index,
+                        .ok_or_else(|| {
+                            let error = PlatformWalletError::AssetLockIdentityNotLoaded {
+                                out_point,
+                                identity_index: lock.identity_index,
+                            };
+                            // Held only while a resume can take the lock on:
+                            // one recovered from the chain may already have
+                            // paid, so it names no lock to resume.
+                            if lock.status.is_resumable() {
+                                error
+                            } else {
+                                error.without_held_lock()
+                            }
                         })?;
                     (identity_id, true)
                 }
                 AssetLockFundingType::IdentityTopUpNotBound => {
-                    // A consumed lock pays no one, assigned or not; say so
-                    // first, as the unassigned listing and assignment do.
-                    if lock.status.is_consumed() {
-                        return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
-                    }
                     let identity_id = lock
                         .identity_recipient
                         .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))?;
@@ -775,33 +825,39 @@ impl IdentityWallet {
         // bump `user_fee_increase` to bypass Tenderdash's invalid-tx
         // cache, and an unusable IS proof triggers an IS→CL upgrade on
         // the same outpoint.
+        // Every failure until Platform accepts goes through the funded-lock
+        // seam, as in `register_identity_with_funding`.
         let proof_out_point = out_point_from_proof(&proof);
-        let (submit_result, effective_proof) = self
-            .asset_locks
-            .submit_with_chain_lock_fallback(
-                proof,
-                settings,
-                None,
-                "identity top-up",
-                |proof, s| {
-                    identity.top_up_identity_with_signer_with_metadata(
-                        &self.sdk,
-                        proof,
-                        &path,
-                        asset_lock_signer,
-                        s,
-                    )
-                },
-            )
-            .await?;
         let (new_balance, metadata) = self
             .asset_locks
-            .reconcile_asset_lock_submit_result(
-                submit_result,
-                &proof_out_point,
-                &effective_proof,
-                None,
-            )
+            .with_funded_lock(tracked_out_point, async {
+                let (submit_result, effective_proof) = self
+                    .asset_locks
+                    .submit_with_chain_lock_fallback(
+                        proof,
+                        settings,
+                        None,
+                        "identity top-up",
+                        |proof, s| {
+                            identity.top_up_identity_with_signer_with_metadata(
+                                &self.sdk,
+                                proof,
+                                &path,
+                                asset_lock_signer,
+                                s,
+                            )
+                        },
+                    )
+                    .await?;
+                self.asset_locks
+                    .reconcile_asset_lock_submit_result(
+                        submit_result,
+                        &proof_out_point,
+                        &effective_proof,
+                        None,
+                    )
+                    .await
+            })
             .await?;
         if let Some(out_point) = tracked_out_point {
             // Cleanup failure here can only mean WalletNotFound (the wallet
@@ -820,9 +876,12 @@ impl IdentityWallet {
 }
 
 /// Hold a new top-up lock to [`min_top_up_duffs`] before anything is looked
-/// up, built or broadcast. An amount below it is refused; a drain gets it as
-/// its floor, which the builder enforces on the built lock before tracking or
-/// broadcasting it. An existing lock's amount is already fixed.
+/// up, built or broadcast. An amount below it is refused; an account drain
+/// (`DrainAccountBalance`) gets it as its floor, which the builder enforces on
+/// the built lock before tracking or broadcasting it. A pooled wallet drain
+/// (`DrainWalletBalance`) gets the floor too, but the funding resolver refuses
+/// that form for every funding type but shielded funding, so a top-up never
+/// builds one. An existing lock's amount is already fixed.
 fn apply_top_up_minimum(
     funding: AssetLockFunding,
 ) -> Result<AssetLockFunding, PlatformWalletError> {
@@ -879,6 +938,7 @@ mod tests {
     use crate::error::is_instant_lock_timeout;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::platform_wallet::WalletId;
+    use crate::PaymentDelivery;
     use dashcore::{Transaction, Txid};
     use std::sync::{Arc, Mutex};
 
@@ -1444,6 +1504,51 @@ mod tests {
             Err(PlatformWalletError::AssetLockIdentityNotLoaded { out_point, identity_index: 0 })
                 if out_point == bound
         ));
+        let error = resume(bound).await.expect_err("no identity at index 0");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::LockHeld(bound));
+        // Recovered from the chain, Platform may already have used it: still
+        // not loaded, but no longer held for a resume.
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .tracked_asset_locks
+            .get_mut(&bound)
+            .unwrap()
+            .status = AssetLockStatus::RecoveredFromChain;
+        let error = resume(bound).await.expect_err("no identity at index 0");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::AssetLockIdentityNotLoaded { out_point, .. } if *out_point == bound
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(!error.is_retryable());
+        // Once consumed it is spent whether or not its identity is loaded
+        // (a removed identity leaves its consumed lock tracked): never
+        // offered as a lock to resume.
+        let bound_consumed =
+            track_lock(&wallet, 6, AssetLockFundingType::IdentityTopUp, None).await;
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .tracked_asset_locks
+            .get_mut(&bound_consumed)
+            .unwrap()
+            .status = AssetLockStatus::Consumed;
+        assert!(matches!(
+            resume(bound_consumed).await,
+            Err(PlatformWalletError::AssetLockAlreadyConsumed(o)) if o == bound_consumed
+        ));
         // With an identity loaded at the lock's index, the lock resolves to
         // it and takes the managed route, which refuses a consumed lock.
         let own = Identifier::from([0x64u8; 32]);
@@ -1508,12 +1613,112 @@ mod tests {
             Some(recorded),
         )
         .await;
-        assert!(matches!(
-            resume(external).await,
-            Err(PlatformWalletError::IdentityNotFound(id)) if id == recorded
-        ));
+        // The lookup runs after the lock went out, so its failure names
+        // the lock as held: the payment goes on by resuming it.
+        let error = resume(external)
+            .await
+            .expect_err("Platform does not know it");
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::IdentityNotFound(id) if *id == recorded),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(external)
+        );
+        // Recovered from the chain, the lock is no longer one a resume takes
+        // on, and Platform may already have used it: the failed lookup is
+        // `MaybeSent` and names no lock, never a retryable `NotSent`.
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .tracked_asset_locks
+            .get_mut(&external)
+            .unwrap()
+            .status = AssetLockStatus::RecoveredFromChain;
+        let error = resume(external)
+            .await
+            .expect_err("Platform does not know it");
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::IdentityNotFound(id) if *id == recorded),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(!error.is_retryable());
 
-        assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 5);
+        assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 6);
+    }
+
+    /// An existing lock recording another identity is refused, and is named
+    /// as held only while a resume can take it on: recovered from the chain,
+    /// Platform may already have used it, so the refusal names no lock.
+    #[tokio::test]
+    async fn should_name_a_mismatched_lock_as_held_only_while_it_is_resumable() {
+        let requested = Identifier::from([0x65u8; 32]);
+        let recorded = Identifier::from([0x66u8; 32]);
+        let known = Identity::V0(IdentityV0 {
+            id: requested,
+            public_keys: BTreeMap::new(),
+            balance: 0,
+            revision: 0,
+        });
+        let (wallet, signer) = wallet_where_platform_answers(requested, Some(known)).await;
+        let lock = track_lock(
+            &wallet,
+            7,
+            AssetLockFundingType::IdentityTopUpNotBound,
+            Some(recorded),
+        )
+        .await;
+        let top_up = || {
+            wallet.identity().top_up_external_identity_with_funding(
+                &requested,
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point: lock,
+                    consume_invitation_voucher: false,
+                },
+                &signer,
+                None,
+                None,
+            )
+        };
+
+        let error = top_up().await.expect_err("the lock pays another identity");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::AssetLockIdentityRecipientMismatch { out_point, .. }
+                    if *out_point == lock
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::LockHeld(lock));
+
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .tracked_asset_locks
+            .get_mut(&lock)
+            .unwrap()
+            .status = AssetLockStatus::RecoveredFromChain;
+        let error = top_up().await.expect_err("the lock pays another identity");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::AssetLockIdentityRecipientMismatch { out_point, .. }
+                    if *out_point == lock
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 
     /// Pins the IS-timeout discriminator: only `FinalityTimeout`
@@ -1541,7 +1746,10 @@ mod tests {
              (the lock is already past the CL grace window)"
         );
 
-        let not_cl = PlatformWalletError::AssetLockNotChainLocked("missing".to_string());
+        let not_cl = PlatformWalletError::AssetLockNotChainLocked {
+            message: "missing".to_string(),
+            after_broadcast: false,
+        };
         assert!(
             !is_instant_lock_timeout(&not_cl),
             "AssetLockNotChainLocked must NOT trigger IS→CL fallback"

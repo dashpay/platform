@@ -195,6 +195,7 @@ pub unsafe extern "C" fn platform_wallet_get_asset_lock_platform_address_recipie
     catch_panic_to_code(
         "asset-lock recipients read",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
         "Nothing was changed.",
         || unsafe {
             read_recipients(
