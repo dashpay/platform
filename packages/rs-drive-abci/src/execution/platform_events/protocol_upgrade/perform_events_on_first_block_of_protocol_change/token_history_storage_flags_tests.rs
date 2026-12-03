@@ -353,10 +353,13 @@ fn insert_claim(platform: &TempPlatform<MockCoreRPCLike>) {
 #[test]
 fn should_preserve_token_history_flag_owners_and_allocation_epochs() {
     // The version 14 activation re-stores TokenHistory in format version 1; a network jumping
-    // from 13 to 15 re-stores it compiled (format version 2), which grows it more
+    // from 13 to 15 re-stores it compiled (format version 2), which grows it more; one jumping
+    // from 13 to 16 re-stores it as its typed definitions with its compiled document types
+    // (format version 4), which grows it less than its schemas with them do
     for (pv, growth, existing_allocation_bytes, new_allocation_bytes) in [
         (PlatformVersion::get(14).expect("PV14"), 105, 156, 108),
-        (PlatformVersion::latest(), 8006, 8058, 8011),
+        (PlatformVersion::get(15).expect("PV15"), 8006, 8058, 8011),
+        (PlatformVersion::latest(), 2254, 2305, 2258),
     ] {
         for (flags, epoch) in [
             (StorageFlags::new_single_epoch(3, Some([0; 32])), 3),

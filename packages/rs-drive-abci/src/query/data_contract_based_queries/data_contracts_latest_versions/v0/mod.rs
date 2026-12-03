@@ -444,7 +444,9 @@ mod tests {
             .expect("expected the serialized contract");
         let returned = DataContract::versioned_deserialize_trusted(bytes, false, version)
             .expect("expected the returned bytes to be a data contract");
-        assert_eq!(returned, contract);
+        // The node stores the contract as its typed definitions and answers with the schemas
+        // they write back to: the contract applied, its schemas written another way
+        assert!(returned.declares_the_same_as(&contract, version));
     }
 
     #[test]

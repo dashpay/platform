@@ -783,7 +783,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            26006020140
+            // and the contract is stored as those definitions with its compiled document types
+            // (format version 4), fewer byte-billed bytes than the schemas they write back to
+            26004947990
         );
 
         let check_result = platform
@@ -1470,7 +1472,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            26012040280
+            // and the contract is stored as those definitions with its compiled document types
+            // (format version 4), fewer byte-billed bytes than the schemas they write back to
+            26009895980
         );
 
         let check_result = platform
@@ -1963,7 +1967,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            26006020140
+            // and the contract is stored as those definitions with its compiled document types
+            // (format version 4), fewer byte-billed bytes than the schemas they write back to
+            26004947990
         );
 
         platform
@@ -2068,7 +2074,9 @@ mod tests {
             // from protocol version 16 the transition carries typed definitions, and a
             // document type's size is billed as the bytes its definition and the contract's
             // definitions encode to, not the values of its schema
-            31006872150
+            // and the contract is stored as those definitions with its compiled document types
+            // (format version 4), fewer byte-billed bytes than the schemas they write back to
+            31005468030
         );
 
         let check_result = platform
