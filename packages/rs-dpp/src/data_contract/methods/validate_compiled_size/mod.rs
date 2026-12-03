@@ -1,0 +1,86 @@
+mod v0;
+mod v1;
+
+#[cfg(test)]
+mod tests;
+
+use crate::prelude::DataContract;
+use crate::validation::operations::ProtocolValidationOperation;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+
+impl DataContract {
+    /// Holds the contract to the sizes a node stores a contract at, versioned on
+    /// `validate_compiled_size`.
+    ///
+    /// Generation 0 refuses a contract a node would store compiled
+    /// (`contract_storage_serialization_version` 2, from protocol version 15) whose compiled
+    /// bytes are over `max_compiled_contract_size`, with a
+    /// `DataContractCompiledMaxSizeExceededError`: compiling turns a contract into more bytes
+    /// than its schemas take, and only the format transitions carry is capped by
+    /// `max_serialized_size`. It refuses, compiles and records nothing where contracts are not
+    /// stored compiled. Generation 1 (protocol version 16) also refuses a contract over the
+    /// size Drive stores a contract at, as Drive measures it
+    /// ([`DataContract::serialize_to_storage_bytes_with_carried_size`]), with a
+    /// `DataContractMaxSerializedSizeExceededError`: Drive measures the contract in schema
+    /// form, where a definition's keywords are bits of a mask on the wire and full strings in a
+    /// schema, so a transition within its own size can carry a contract over that cap.
+    ///
+    /// # Parameters
+    ///
+    /// - `validation_operations`: where the compile and serialization it takes is recorded,
+    ///   charged per compiled byte.
+    /// - `platform_version`: selects the generation and the caps.
+    ///
+    /// # Returns
+    ///
+    /// The validation result, holding the size error where the contract is over a cap.
+    pub fn validate_compiled_size(
+        &self,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .methods
+            .validate_compiled_size
+        {
+            0 => self.validate_compiled_size_v0(validation_operations, platform_version),
+            1 => self.validate_compiled_size_v1(validation_operations, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DataContract::validate_compiled_size".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::validate_compiled_size`] as an error: a contract over a cap refused with its
+    /// size error as a `ProtocolError::ConsensusError`, as a contract parse refuses one, for
+    /// the callers that turn parse errors into the transition's refusal.
+    ///
+    /// # Parameters
+    ///
+    /// As [`Self::validate_compiled_size`].
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` where the contract fits, the size error otherwise.
+    pub fn ensure_compiled_size(
+        &self,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self
+            .validate_compiled_size(validation_operations, platform_version)?
+            .errors
+            .into_iter()
+            .next()
+        {
+            Some(error) => Err(ProtocolError::ConsensusError(Box::new(error))),
+            None => Ok(()),
+        }
+    }
+}

@@ -1296,34 +1296,40 @@ impl StateTransition {
                 ))
             }
         }
-        // A build without `validation` holds a contract create or update to the format of the
-        // contract it carries alone, the part of the active range a client must know before it
-        // sends one: from protocol version 16 a network takes format version 3 and refuses 0 and
-        // 1. It refuses them with the error the validating build gives, the range named being
-        // the contract format's own. This also refuses formats that were inactive before format
-        // version 3 existed (format 1 below protocol version 9, a version 2 config below 14),
-        // which builds without `validation` decoded until then; that is intended. Every other
-        // transition decodes as it did. dpp's own tests always build with `validation` (its
-        // dev-dependency on itself enables it), so this branch was verified from a crate
-        // outside the workspace depending on dpp with its default features: schemas refused at
-        // 8 and 16 and decoded at 15, definitions refused at 15 and decoded at 16, a version 1
-        // batch decoded at 1.
+        // A build without `validation` holds a contract create or update to its active range,
+        // the range the validating build holds every transition to: the format of the contract
+        // it carries (from protocol version 16 a network takes format version 3 and refuses 0
+        // and 1) and the create's own generation (generation 1 from protocol version 14). It
+        // refuses them with the error the validating build gives. This also refuses what was
+        // inactive before format version 3 existed (format 1 below protocol version 9, a
+        // version 2 config or a generation 1 create below 14), which builds without
+        // `validation` decoded until then; that is intended. Every other transition decodes as
+        // it did. dpp's own tests always build with `validation` (its dev-dependency on itself
+        // enables it), so this branch was verified from a crate outside the workspace depending
+        // on dpp with its default features: schemas refused at 8 and 16 and decoded at 15,
+        // definitions refused at 15 and decoded at 16, a generation 1 create carrying format 1
+        // with a version 1 config refused at 13 and decoded at 14 and 15, a version 1 batch
+        // decoded at 1.
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
         match state_transition.carried_contract() {
-            Some(contract)
-                if !contract.is_carried_by_a_transition_at(platform_version.protocol_version)
-                    // As the validating build, for the very high protocol versions of tests
-                    && platform_version.protocol_version <= 268435456 =>
-            {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range: active_version_range_for_contract(contract),
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
+            Some(_) => {
+                let active_version_range = state_transition.active_version_range();
+                // As the validating build, for the very high protocol versions of tests
+                if active_version_range.contains(&platform_version.protocol_version)
+                    || platform_version.protocol_version > 268435456
+                {
+                    Ok(state_transition)
+                } else {
+                    Err(ProtocolError::StateTransitionError(
+                        StateTransitionIsNotActiveError {
+                            state_transition_type: state_transition.name(),
+                            active_version_range,
+                            current_protocol_version: platform_version.protocol_version,
+                        },
+                    ))
+                }
             }
-            _ => Ok(state_transition),
+            None => Ok(state_transition),
         }
     }
 

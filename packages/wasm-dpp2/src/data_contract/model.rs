@@ -185,6 +185,22 @@ export interface CarriedDefinitionsDataContractObject extends CarriedDataContrac
     definitions?: Record<string, object>;
 }
 
+/**
+ * What the `fromObject()` of a contract create or update transition reads as its carried
+ * contract: a `CarriedDataContractObject`, with what the reader defaults or takes as absent
+ * left out or `null`: the config (a default config is taken) and the shared definitions
+ * (`schemaDefs` or `definitions`).
+ */
+export type CarriedDataContractObjectInput =
+    | (Omit<CarriedSchemasDataContractObject, "config" | "schemaDefs"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        schemaDefs?: Record<string, object> | null;
+    })
+    | (Omit<CarriedDefinitionsDataContractObject, "config" | "definitions"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        definitions?: Record<string, object> | null;
+    });
+
 /** CarriedDataContractObject serialized as JSON (with string identifiers). */
 export type CarriedDataContractJSON =
     | CarriedSchemasDataContractJSON

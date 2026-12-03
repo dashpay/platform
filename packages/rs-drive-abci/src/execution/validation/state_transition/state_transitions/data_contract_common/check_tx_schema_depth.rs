@@ -27,7 +27,10 @@ use dpp::ProtocolError;
 ///
 /// A contract carried as typed definitions (format version 3, protocol version 16) has no
 /// typed depth check yet. A block checks the schemas its definitions write back to, and so
-/// does this ([`DataContractInSerializationFormat::schemas_for_depth_check`]).
+/// does this ([`DataContractInSerializationFormat::schemas_for_depth_check`]). A contract of
+/// tokens alone with non-empty `$defs` has no schema there: a block walks its `$defs` in the
+/// schema a first document type would be checked with, and so does this
+/// ([`DataContractInSerializationFormat::definitions_schema_for_depth_check`]).
 pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
     contract: &DataContractInSerializationFormat,
     validation_mode: ValidationMode,
@@ -75,6 +78,15 @@ pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
                 .unwrap_or_else(|| schema.clone());
         let root_schema =
             DocumentType::enrich_with_base_schema(schema, schema_defs.clone(), platform_version)?;
+        let result = validate_max_depth(&root_schema, platform_version)?;
+        if let Some(error) = result.errors.into_iter().next() {
+            return Err(ProtocolError::ConsensusError(Box::new(error)));
+        }
+    }
+    // A contract of tokens alone carried as definitions has no document schema above, and a
+    // block walks its `$defs` in the schema a first document type would be checked with: this
+    // walks the same schema. Billing is the block's
+    if let Some(root_schema) = contract.definitions_schema_for_depth_check(platform_version)? {
         let result = validate_max_depth(&root_schema, platform_version)?;
         if let Some(error) = result.errors.into_iter().next() {
             return Err(ProtocolError::ConsensusError(Box::new(error)));

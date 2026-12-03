@@ -113,6 +113,8 @@
 pub mod v0;
 
 #[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::errors::DataContractError;
@@ -591,6 +593,33 @@ impl SchemaDefinitions {
             })
             .collect::<Result<BTreeMap<_, _>, ProtocolError>>()
             .map(|definitions| SchemaDefinitions::V0(definitions.into()))
+    }
+
+    /// The schema the depth, `$ref` cycle and reference walk of registration reads for a
+    /// contract with these definitions and no document type: a document type's base schema
+    /// holding the `$defs` these write back to, the schema the first document type an update
+    /// adds would be checked with. Registration under full validation walks it
+    /// (`DocumentType::create_document_types_from_definitions`), and `check_tx` walks the same
+    /// schema before its parse, which does not validate. Definitions that do not write back
+    /// are refused with the error registration gives them: a consensus error where the rules of
+    /// registration are compiled.
+    pub fn schema_for_depth_check_without_document_types(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Value, ProtocolError> {
+        let refusal = |error: ProtocolError| match error {
+            ProtocolError::DataContractError(error) => {
+                consensus_or_protocol_data_contract_error(error)
+            }
+            error => error,
+        };
+        let schema_defs = self.to_schema_defs(platform_version).map_err(refusal)?;
+        DocumentType::enrich_with_base_schema(
+            Value::Map(vec![]),
+            Some(Value::from(schema_defs)),
+            platform_version,
+        )
+        .map_err(refusal)
     }
 
     /// The `$defs` the definitions declare, written as

@@ -30,6 +30,14 @@ export interface DataContractUpdateTransitionObject {
 }
 
 /**
+ * What `DataContractUpdateTransition.fromObject()` reads: a `DataContractUpdateTransitionObject` whose carried contract may leave out
+ * what its reader defaults or takes as absent (`CarriedDataContractObjectInput`).
+ */
+export type DataContractUpdateTransitionObjectInput = Omit<DataContractUpdateTransitionObject, "dataContract"> & {
+    dataContract: CarriedDataContractObjectInput;
+};
+
+/**
  * DataContractUpdateTransition serialized as JSON.
  */
 export interface DataContractUpdateTransitionJSON {
@@ -48,6 +56,9 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "DataContractUpdateTransitionJSON")]
     pub type DataContractUpdateTransitionJSONJs;
+
+    #[wasm_bindgen(typescript_type = "DataContractUpdateTransitionObjectInput")]
+    pub type DataContractUpdateTransitionObjectInputJs;
 }
 
 #[wasm_bindgen(js_name = "DataContractUpdateTransition")]
@@ -210,7 +221,8 @@ impl_wasm_conversions_inner!(
     DataContractUpdateTransition,
     DataContractUpdateTransition,
     DataContractUpdateTransitionObjectJs,
-    DataContractUpdateTransitionJSONJs
+    DataContractUpdateTransitionJSONJs,
+    DataContractUpdateTransitionObjectInputJs
 );
 impl_wasm_type_info!(
     DataContractUpdateTransitionWasm,

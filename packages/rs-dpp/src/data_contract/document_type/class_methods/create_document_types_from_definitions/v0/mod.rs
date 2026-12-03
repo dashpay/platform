@@ -23,8 +23,6 @@ use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::Identifier;
-#[cfg(feature = "validation")]
-use platform_value::Value;
 use std::collections::BTreeMap;
 
 impl DocumentType {
@@ -169,19 +167,16 @@ fn check_definitions_without_document_types(
 ) -> Result<(), ProtocolError> {
     let SchemaDefinitions::V0(entries) = definitions;
     let size = encoded_size(definitions)?;
-    let schema_defs = match definitions.to_schema_defs(platform_version) {
-        Ok(schema_defs) => schema_defs,
-        Err(error) => {
-            validation_operations
-                .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
-            return Err(refusal_of_the_contract(error));
-        }
-    };
-    let root_schema = DocumentType::enrich_with_base_schema(
-        Value::Map(vec![]),
-        Some(Value::from(schema_defs)),
-        platform_version,
-    )?;
+    // The schema `check_tx` walks too, before its parse
+    let root_schema =
+        match definitions.schema_for_depth_check_without_document_types(platform_version) {
+            Ok(root_schema) => root_schema,
+            Err(error) => {
+                validation_operations
+                    .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
+                return Err(error);
+            }
+        };
     validate_schema_depth_and_account_for_size(
         &root_schema,
         &mut DefinitionSizeBilling::new(validation_operations, size),

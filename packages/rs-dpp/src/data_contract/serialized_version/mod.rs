@@ -580,6 +580,32 @@ impl DataContractInSerializationFormat {
         })
     }
 
+    /// The schema the depth, `$ref` cycle and reference walk reads for a contract in format
+    /// version 3 that has definitions and no document type
+    /// ([`SchemaDefinitions::schema_for_depth_check_without_document_types`]), which
+    /// [`Self::schemas_for_depth_check`] gives no schema for. `None` for every other contract:
+    /// one in format version 0, 1 or 2, one with a document type, whose own schema carries the
+    /// `$defs`, and one with an empty `$defs`, which registration leaves unchecked.
+    #[cfg(feature = "json-conversion")]
+    pub fn definitions_schema_for_depth_check(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Value>, ProtocolError> {
+        match self {
+            DataContractInSerializationFormat::V3(v3) if v3.document_definitions.is_empty() => {
+                match &v3.definitions {
+                    Some(definitions @ SchemaDefinitions::V0(entries)) if !entries.is_empty() => {
+                        definitions
+                            .schema_for_depth_check_without_document_types(platform_version)
+                            .map(Some)
+                    }
+                    _ => Ok(None),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// The raw document schemas, to change. Refuses a contract in format version 2, the stored
     /// format: its compiled document types would no longer be those of the schemas changed, and
     /// dropping them all would read every type, the unchanged ones included, by whatever parser

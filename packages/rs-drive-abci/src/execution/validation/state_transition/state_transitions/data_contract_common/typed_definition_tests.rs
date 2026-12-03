@@ -25,7 +25,13 @@ use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Set
 use dpp::data_contract::accessors::v1::DataContractV1Setters;
 use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, DocumentTypeDefinitionV0};
+use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions};
+use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+use dpp::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
+use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
+use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
 use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -1259,6 +1265,120 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_carried_defini
                 paid: false,
             } if message.contains("follows it to nothing"),
             "a $ref to a missing definition no document type reaches"
+        );
+    });
+}
+
+/// Makes the carried contract one of a token alone whose `$defs` are `schema_defs`: no document
+/// type, the definitions read from `schema_defs`, and one token, the most restrictive
+/// configuration with an English name.
+fn make_tokens_alone(
+    carried: &mut DataContractInSerializationFormat,
+    schema_defs: Vec<(&str, Value)>,
+) {
+    let DataContractInSerializationFormat::V3(v3) = carried else {
+        panic!("expected typed definitions");
+    };
+    let schema_defs: BTreeMap<String, Value> = schema_defs
+        .into_iter()
+        .map(|(name, schema)| (name.to_string(), schema))
+        .collect();
+    v3.document_definitions = BTreeMap::new();
+    v3.definitions = Some(
+        SchemaDefinitions::try_from_schema_defs(
+            &schema_defs,
+            platform_version(DEFINITIONS_VERSION),
+        )
+        .expect("expected the definitions to read"),
+    );
+    let mut token = TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+    token.conventions_mut().localizations_mut().insert(
+        "en".to_string(),
+        TokenConfigurationLocalization::V0(TokenConfigurationLocalizationV0 {
+            should_capitalize: true,
+            singular_form: "test".to_string(),
+            plural_form: "tests".to_string(),
+        }),
+    );
+    v3.tokens = BTreeMap::from([(0, token)]);
+}
+
+/// A contract of a token alone carried as definitions has no document schema for the depth
+/// check of `check_tx`, and a block walks its `$defs` in the schema a first document type would
+/// be checked with. `check_tx` walks the same schema, so the two give the same verdict and the
+/// same error: an unresolved `$ref` under a `contains`, a `$ref` cycle between definitions and
+/// a definition too deep in that schema are refused in both, and a valid contract is accepted.
+#[test]
+fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_tokens_alone() {
+    on_a_large_stack(|| async {
+        let verdict_of = |schema_defs: Vec<(&'static str, Value)>| async move {
+            let created = create_at(
+                DEFINITIONS_VERSION,
+                |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+                vec![],
+                move |carried| make_tokens_alone(carried, schema_defs),
+            )
+            .await;
+            assert!(carries_definitions(&created.carried));
+            same_verdict(&created.outcome)
+        };
+        let is_ref_error = |error: &ConsensusError, needle: &str| {
+            matches!(
+                error,
+                ConsensusError::BasicError(BasicError::InvalidJsonSchemaRefError(e))
+                    if e.to_string().contains(needle)
+            )
+        };
+
+        // Valid definitions
+        assert_eq!(
+            verdict_of(vec![(
+                "word",
+                platform_value!({ "type": "string", "maxLength": 5 })
+            )])
+            .await,
+            Verdict::Accepted
+        );
+
+        // An unresolved `$ref` under a `contains`
+        assert_matches!(
+            verdict_of(vec![(
+                "w",
+                platform_value!({
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "contains": { "$ref": "#/$defs/missing" },
+                    "maxItems": 5,
+                }),
+            )])
+            .await,
+            Verdict::Refused { error, .. } if is_ref_error(&error, "does not resolve"),
+            "an unresolved reference under a contains"
+        );
+
+        // A `$ref` cycle between definitions
+        assert_matches!(
+            verdict_of(vec![
+                ("a", referring_object("b")),
+                ("b", referring_object("a"))
+            ])
+            .await,
+            Verdict::Refused { .. },
+            "a cycle between definitions"
+        );
+
+        // A definition that reads but nests past the depth of a schema once it sits in one
+        assert_matches!(
+            verdict_of(vec![(
+                "d",
+                nested_objects(127, platform_value!({ "type": "integer", "position": 0 })),
+            )])
+            .await,
+            Verdict::Refused {
+                error: ConsensusError::BasicError(BasicError::DataContractMaxDepthExceedError(_)),
+                ..
+            },
+            "a definition too deep"
         );
     });
 }

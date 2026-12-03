@@ -301,7 +301,7 @@ describe('DataContractUpdateTransition', () => {
 
   describe('toObject() runtime shape', () => {
     // What `toObject()` writes for the carried contract: plain data, as its declaration says
-    function assertPlainCarriedContract(dataContract: Record<string, unknown>) {
+    function assertPlainCarriedContract(dataContract: wasm.CarriedDataContractObjectFields) {
       expect(dataContract.id).to.be.an.instanceof(Uint8Array);
       expect(dataContract.ownerId).to.be.an.instanceof(Uint8Array);
       expect(dataContract.version).to.be.a('number');
@@ -338,6 +338,32 @@ describe('DataContractUpdateTransition', () => {
         expect(token?.$formatVersion).to.be.a('string');
         expect(carried.keywords).to.deep.equal(['music']);
         expect(carried.description).to.equal('A contract');
+      }
+    });
+  });
+
+  describe('fromObject() input', () => {
+    // What `fromObject()` reads may leave out what its reader defaults or takes as absent: the
+    // config of the carried contract, and its shared definitions, given as `null`
+    it('should read a carried contract without a config or with null definitions', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const version of [1, PlatformVersion.latest().version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const written = transition.toObject();
+
+        const { config: omitted, ...withoutConfig } = written.dataContract;
+        expect(omitted).to.be.an('object');
+        const input: wasm.DataContractUpdateTransitionObjectInput = { ...written, dataContract: withoutConfig };
+        const readWithoutConfig = wasm.DataContractUpdateTransition.fromObject(input);
+        expect(readWithoutConfig.toObject().dataContract.config.$formatVersion).to.be.a('string');
+
+        const nullDefinitions: wasm.DataContractUpdateTransitionObjectInput = written.dataContract.$formatVersion === '3'
+          ? { ...written, dataContract: { ...written.dataContract, definitions: null } }
+          : { ...written, dataContract: { ...written.dataContract, schemaDefs: null } };
+        const readWithNullDefinitions = wasm.DataContractUpdateTransition.fromObject(nullDefinitions);
+        // Read as the contract written without definitions is
+        const readAsWritten = wasm.DataContractUpdateTransition.fromObject(written);
+        expect(readWithNullDefinitions.toBytes()).to.deep.equal(readAsWritten.toBytes());
       }
     });
   });

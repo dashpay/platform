@@ -720,6 +720,63 @@ macro_rules! impl_wasm_conversions_inner {
         }
     };
 
+    // Six-argument form: the five-argument form, with `fromObject` reading its own input type,
+    // for a type whose reader takes less than `toObject` writes (fields it defaults or takes as
+    // absent)
+    (
+        $wasm_ty:ty,
+        $inner_ty:ty,
+        $js_class:ident,
+        $object_type:ty,
+        $json_type:ty,
+        $object_input_type:ty
+    ) => {
+        #[wasm_bindgen::prelude::wasm_bindgen(js_class = $js_class)]
+        impl $wasm_ty {
+            #[wasm_bindgen::prelude::wasm_bindgen(js_name = "toObject")]
+            pub fn to_object(&self) -> Result<$object_type, $crate::error::WasmDppError> {
+                #[allow(unused_imports)]
+                use dpp::serialization::ValueConvertible;
+                let pv = self.0.to_object().map_err(|e| {
+                    $crate::error::WasmDppError::serialization(format!("toObject: {}", e))
+                })?;
+                $crate::serialization::conversions::platform_value_to_object(&pv).map(Into::into)
+            }
+
+            #[wasm_bindgen::prelude::wasm_bindgen(js_name = "fromObject")]
+            pub fn from_object(
+                obj: $object_input_type,
+            ) -> Result<$wasm_ty, $crate::error::WasmDppError> {
+                use dpp::serialization::ValueConvertible;
+                let pv =
+                    $crate::serialization::conversions::platform_value_from_object(&obj.into())?;
+                let inner = <$inner_ty>::from_object(pv).map_err(|e| {
+                    $crate::error::WasmDppError::serialization(format!("fromObject: {}", e))
+                })?;
+                Ok(Self(inner))
+            }
+
+            #[wasm_bindgen::prelude::wasm_bindgen(js_name = "toJSON")]
+            pub fn to_json(&self) -> Result<$json_type, $crate::error::WasmDppError> {
+                use dpp::serialization::JsonConvertible;
+                let json = self.0.to_json().map_err(|e| {
+                    $crate::error::WasmDppError::serialization(format!("toJSON: {}", e))
+                })?;
+                $crate::serialization::conversions::json_to_js_value(&json).map(Into::into)
+            }
+
+            #[wasm_bindgen::prelude::wasm_bindgen(js_name = "fromJSON")]
+            pub fn from_json(js: $json_type) -> Result<$wasm_ty, $crate::error::WasmDppError> {
+                use dpp::serialization::JsonConvertible;
+                let json = $crate::serialization::conversions::js_value_to_json(&js.into())?;
+                let inner = <$inner_ty>::from_json(json).map_err(|e| {
+                    $crate::error::WasmDppError::serialization(format!("fromJSON: {}", e))
+                })?;
+                Ok(Self(inner))
+            }
+        }
+    };
+
     // Five-argument form: with typed Object and JSON return types
     ($wasm_ty:ty, $inner_ty:ty, $js_class:ident, $object_type:ty, $json_type:ty) => {
         #[wasm_bindgen::prelude::wasm_bindgen(js_class = $js_class)]
