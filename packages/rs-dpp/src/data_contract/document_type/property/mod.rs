@@ -5071,7 +5071,7 @@ fn integer_type_for_bounds(
 /// An integer keyword of a definition as the integer type `T`, refused as a schema's is: a
 /// value out of `T`'s range as an integer of the wrong size, and a number with a fraction as
 /// no integer.
-fn defined_integer<T>(number: &DefinedNumber) -> Result<T, DataContractError>
+pub(crate) fn defined_integer<T>(number: &DefinedNumber) -> Result<T, DataContractError>
 where
     T: TryFrom<u64> + TryFrom<i64>,
 {

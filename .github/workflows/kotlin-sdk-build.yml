@@ -18,7 +18,6 @@ on:
       - 'packages/*-contract/**'
       - 'packages/simple-signer/**'
       - 'docs/sdk/sdk-parity-manifest.json'
-      - 'packages/kotlin-sdk/PARITY_SUMMARY.md'
       - 'scripts/check_sdk_parity_manifest.py'
       - 'scripts/tests/**'
       - '.github/workflows/kotlin-sdk-build.yml'
@@ -104,9 +103,11 @@ jobs:
             exit 1
           fi
 
+      # The rendered parity summary is not committed; it is published in this
+      # job's summary instead. An invalid manifest still fails the step.
       - name: Validate executable SDK parity manifest
         run: |
-          python3 scripts/check_sdk_parity_manifest.py
+          python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
       - name: Verify repository-pinned JDK

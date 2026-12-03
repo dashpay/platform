@@ -26,6 +26,7 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_va
 use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
 use crate::data_contract::document_type::definition::v0::index::Index as DefinedIndex;
 use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
+use crate::data_contract::document_type::definition::v0::rule::Rule as DefinedRule;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::index::{
@@ -41,7 +42,7 @@ use crate::data_contract::document_type::property::{
     KeyIdReference, KeyReferenceIdentityProperty, PropertyReference, ReferenceHolder,
 };
 use crate::data_contract::document_type::property_constraints::{
-    parse_property_constraint_condition, PropertyConstraint, SystemProperty,
+    parse_property_constraint_condition, typed as typed_rules, PropertyConstraint, SystemProperty,
 };
 use crate::data_contract::document_type::property_names::moderator_abilities::{
     delete_settled, CHANGE_FIELDS, DELETE, DELETE_KEEPS_FIELDS, DELETE_KEEPS_RECORD,
@@ -94,6 +95,8 @@ use super::native_schema;
 use super::typed_keywords;
 use super::typed_properties;
 use super::typed_properties::TypedSource;
+#[cfg(feature = "validation")]
+use super::typed_schema_check;
 use super::{insert_values, insert_values_nested};
 
 #[cfg(feature = "validation")]
@@ -872,6 +875,16 @@ fn check_document_type_schema(
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
+    // A definition is checked as one, with the rules this check makes of the schema it writes
+    // back to
+    if let Some(definition) = ctx.definition {
+        return typed_schema_check::check_document_type_definition(
+            ctx.name,
+            definition,
+            ctx.definitions,
+            ctx.platform_version,
+        );
+    }
     match ctx
         .platform_version
         .dpp
@@ -901,11 +914,13 @@ fn check_document_type_schema(
 /// the contract's expanded `$defs`, must have a typed validation schema, which its documents
 /// are checked against natively. Version 0 requires nothing. Run last, so that a schema the
 /// parser refuses is refused with the parser's error. Returns the native validator version 1
-/// built, for the type to keep.
+/// built, for the type to keep. A type built from its typed definition, `typed`, has its
+/// validator built from the definition; `typed` is `None` for every type built from its schema.
 #[cfg(feature = "validation")]
 pub(super) fn require_validation_schema(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentSchemaValidator>, ProtocolError> {
     match platform_version
@@ -916,9 +931,16 @@ pub(super) fn require_validation_schema(
         .check_document_type_schema
     {
         0 => Ok(None),
-        1 => {
-            native_schema::check_validation_schema(schema, schema_defs, platform_version).map(Some)
-        }
+        1 => match typed {
+            Some(typed) => native_schema::check_definition_validation_schema(
+                typed.definition,
+                typed.definitions,
+                platform_version,
+            )
+            .map(Some),
+            None => native_schema::check_validation_schema(schema, schema_defs, platform_version)
+                .map(Some),
+        },
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
             known_versions: vec![0, 1],
@@ -4302,16 +4324,24 @@ pub(super) fn parse_property_name_list_keyword(
         .collect()
 }
 
+/// A condition as it is declared: the value a schema writes for it, or the rule a typed
+/// definition holds.
+#[derive(Debug)]
+pub(super) enum DeclaredCondition<'a> {
+    Written(Value),
+    Typed(&'a DefinedRule),
+}
+
 /// What the `immutable` keyword lists (protocol version 14), read before the
 /// core parse consumes `schema`.
 #[derive(Debug, Default)]
-pub(super) struct ImmutableKeyword {
+pub(super) struct ImmutableKeyword<'a> {
     /// The properties listed by name, frozen at document creation.
     pub(super) always: BTreeSet<String>,
     /// The properties listed with a condition, each with its `when` as
     /// declared: its paths are judged against the parsed document type, so it
     /// is parsed by [`apply_immutable_fields`].
-    pub(super) conditional: BTreeMap<String, Value>,
+    pub(super) conditional: BTreeMap<String, DeclaredCondition<'a>>,
 }
 
 /// Reads the doctype-level `immutable` keyword: an array whose entries are a
@@ -4329,7 +4359,7 @@ pub(super) struct ImmutableKeyword {
 pub(super) fn parse_immutable_keyword(
     schema: &Value,
     name: &str,
-) -> Result<ImmutableKeyword, ProtocolError> {
+) -> Result<ImmutableKeyword<'static>, ProtocolError> {
     let structure_error = |message: String| {
         consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
             message,
@@ -4406,7 +4436,9 @@ pub(super) fn parse_immutable_keyword(
                 listed.always.insert(property);
             }
             Some(when) => {
-                listed.conditional.insert(property, when);
+                listed
+                    .conditional
+                    .insert(property, DeclaredCondition::Written(when));
             }
         }
     }
@@ -4435,7 +4467,7 @@ pub(super) fn parse_immutable_keyword(
 /// contract unreadable.
 pub(super) fn apply_immutable_fields(
     document_type: &mut DocumentTypeV2,
-    listed: ImmutableKeyword,
+    listed: ImmutableKeyword<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
     full_validation: bool,
@@ -4763,7 +4795,7 @@ fn index_only_array_index_error(
 #[allow(clippy::too_many_arguments)]
 fn parse_replace_condition(
     document_type: &DocumentTypeV2,
-    when: &Value,
+    when: &DeclaredCondition<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
     keyword: &str,
@@ -4784,14 +4816,17 @@ fn parse_replace_condition(
     // The parse reads a path through `$old.` as the path after it
     let property_kind =
         |path: &str| super::property_equality_kind(&document_type.flattened_properties, path);
-    let condition =
-        parse_property_constraint_condition(when, name, &property_kind, platform_version).map_err(
-            |message| {
-                consensus_or_protocol_data_contract_error(condition_error(format!(
-                    "{subject} {message}"
-                )))
-            },
-        )?;
+    let condition = match when {
+        DeclaredCondition::Written(when) => {
+            parse_property_constraint_condition(when, name, &property_kind, platform_version)
+        }
+        DeclaredCondition::Typed(when) => {
+            typed_rules::constraint_condition(when, name, &property_kind, platform_version)
+        }
+    }
+    .map_err(|message| {
+        consensus_or_protocol_data_contract_error(condition_error(format!("{subject} {message}")))
+    })?;
     super::validate_property_constraint_reads(
         document_type,
         schema_defs,
@@ -4849,6 +4884,7 @@ fn parse_replace_condition(
 /// on every parse. Runs after the core parse, whose properties it reads.
 pub(super) fn apply_retracted_when(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     data_contract_config: &DataContractConfig,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
@@ -4861,13 +4897,22 @@ pub(super) fn apply_retracted_when(
             message,
         ))
     };
-    let Some(when) = document_type
-        .schema
-        .to_map()
-        .ok()
-        .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
-        .cloned()
-    else {
+    // The condition as it is declared: by the definition the document type is built from, or
+    // by the schema
+    let declared = match definition {
+        Some(definition) => definition
+            .retracted_when
+            .as_ref()
+            .map(DeclaredCondition::Typed),
+        None => document_type
+            .schema
+            .to_map()
+            .ok()
+            .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
+            .cloned()
+            .map(DeclaredCondition::Written),
+    };
+    let Some(when) = declared else {
         return Ok(());
     };
     if !document_type.documents_mutable {
