@@ -209,7 +209,11 @@ mod tests {
         // A contract written under protocol version 14 already carries its item.
         let upgraded = &mut contracts[0];
         upgraded.increment_version();
-        apply(&drive, upgraded, platform_version);
+        apply(
+            &drive,
+            upgraded,
+            PlatformVersion::get(14).expect("expected protocol version 14"),
+        );
         assert_eq!(stored_version(&drive, upgraded), Some(upgraded.version()));
 
         let root_hash_before_backfill = |drive: &Drive| {

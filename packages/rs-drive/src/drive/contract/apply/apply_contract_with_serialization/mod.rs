@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 mod v0;
 mod v1;
+mod v2;
 
 /// Drive contract application methods.
 impl Drive {
@@ -27,7 +28,8 @@ impl Drive {
     /// * `contract` - A reference to the `DataContract` to be applied.
     /// * `contract_serialization` - The bytes Drive stores the contract as at `platform_version`
     ///   ([`DataContract::serialize_to_storage_bytes`]): from protocol version 15 its compiled
-    ///   form (format version 2), not the bytes state transitions carry.
+    ///   form (format version 2, and format version 4 from protocol version 16), not the bytes
+    ///   state transitions carry.
     /// * `block_info` - A `BlockInfo` object containing information about the block where
     ///   the contract is being applied.
     /// * `apply` - A boolean indicating whether the contract should be applied (`true`) or not (`false`).
@@ -87,9 +89,18 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            2 => self.apply_contract_with_serialization_v2(
+                contract,
+                contract_serialization,
+                block_info,
+                apply,
+                storage_flags,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "apply_contract_with_serialization".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -105,7 +116,8 @@ impl Drive {
     /// * `contract` - A reference to the `DataContract` to be applied.
     /// * `contract_serialization` - The bytes Drive stores the contract as at `platform_version`
     ///   ([`DataContract::serialize_to_storage_bytes`]): from protocol version 15 its compiled
-    ///   form (format version 2), not the bytes state transitions carry.
+    ///   form (format version 2, and format version 4 from protocol version 16), not the bytes
+    ///   state transitions carry.
     /// * `block_info` - A `BlockInfo` object containing information about the block where
     ///   the contract is being applied.
     /// * `estimated_costs_only_with_layer_info` - A mutable reference to an `Option` of an `EstimatedLayers`
@@ -161,9 +173,18 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            2 => self.apply_contract_with_serialization_operations_v2(
+                contract,
+                contract_serialization,
+                block_info,
+                estimated_costs_only_with_layer_info,
+                storage_flags,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "apply_contract_with_serialization_operations".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -273,15 +294,52 @@ mod tests {
         assert_eq!(revisions.keys().copied().collect::<Vec<_>>(), vec![1_000]);
     }
 
+    /// An update stores the contract in the format its protocol version stores: with its
+    /// schemas and its compiled document types at protocol version 15 (format version 2), and
+    /// as its typed definitions with them from protocol version 16 (format version 4).
     #[test]
     fn should_store_a_contract_updated_from_protocol_version_15_compiled() {
-        let drive = setup_drive_with_initial_state_structure(None);
-        let mut contract = fixture_contract(protocol_version_14());
-        apply_at(&drive, &contract, 0, protocol_version_14());
-        assert_eq!(stored_bytes(&drive, &contract)[0], 1);
+        for (platform_version, format) in [
+            (
+                PlatformVersion::get(15).expect("expected protocol version 15"),
+                2,
+            ),
+            (PlatformVersion::latest(), 4),
+        ] {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let mut contract = fixture_contract(protocol_version_14());
+            apply_at(&drive, &contract, 0, protocol_version_14());
+            assert_eq!(stored_bytes(&drive, &contract)[0], 1);
 
-        contract.set_version(2);
+            contract.set_version(2);
+            apply_at(&drive, &contract, 0, platform_version);
+            assert_eq!(stored_bytes(&drive, &contract)[0], format);
+        }
+    }
+
+    /// A contract stored with its schemas at protocol version 15 (format version 2) and
+    /// applied again unchanged from protocol version 16 is the contract applied: its typed
+    /// definitions are the ones its stored schemas read as, nothing is written, and it stays
+    /// in the format it was stored in.
+    #[test]
+    fn should_not_rewrite_an_unchanged_contract_stored_with_its_schemas_at_protocol_version_15() {
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = fixture_contract(version_15);
+        apply_at(&drive, &contract, 0, version_15);
+        let stored = stored_bytes(&drive, &contract);
+        assert_eq!(stored[0], 2);
+
         apply_at(&drive, &contract, 0, PlatformVersion::latest());
-        assert_eq!(stored_bytes(&drive, &contract)[0], 2);
+        assert_eq!(stored_bytes(&drive, &contract), stored);
+
+        // Applied again once it is stored as definitions, it is not rewritten either
+        let mut updated = contract.clone();
+        updated.set_version(2);
+        apply_at(&drive, &updated, 0, PlatformVersion::latest());
+        let stored = stored_bytes(&drive, &updated);
+        assert_eq!(stored[0], 4);
+        apply_at(&drive, &updated, 0, PlatformVersion::latest());
+        assert_eq!(stored_bytes(&drive, &updated), stored);
     }
 }

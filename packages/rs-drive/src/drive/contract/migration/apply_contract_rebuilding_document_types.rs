@@ -84,8 +84,11 @@ impl Drive {
                 )));
             };
             // A type already stored as `contract` declares it, as when the upgrade runs
-            // again over its own result, is left as it is: there is nothing to rebuild
-            if stored_type == new_type {
+            // again over its own result, is left as it is: there is nothing to rebuild. A
+            // type stored as its typed definition, as state holds it from protocol version
+            // 16, is told from one built from a schema by that schema's definition; two types
+            // held in the same form are compared as they are, as before
+            if stored_type.declares_the_same_as(new_type, platform_version) {
                 continue;
             }
             if !deleting_its_subtree_deletes_everything(stored_type.as_ref())

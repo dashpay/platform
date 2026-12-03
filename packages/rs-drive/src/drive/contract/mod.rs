@@ -870,9 +870,12 @@ mod tests {
             platform_version,
         )
         .expect("should verify single contract proof");
-        // At the latest protocol version the contract is stored compiled (format version 2),
-        // and the proof gives it back as it was applied
-        assert_eq!(verified_contract, Some(contract));
+        // At the latest protocol version the contract is stored as its typed definitions with
+        // its compiled document types (format version 4), and the proof gives it back holding
+        // them: the contract that was applied, which holds its schemas
+        assert!(verified_contract
+            .expect("expected the proved contract")
+            .declares_the_same_as(&contract, platform_version));
     }
 
     #[test]

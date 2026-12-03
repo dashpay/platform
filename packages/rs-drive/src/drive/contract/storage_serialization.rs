@@ -6,12 +6,17 @@ use dpp::data_contract::DataContract;
 use dpp::version::PlatformVersion;
 
 /// The bytes Drive stores `contract` as at `platform_version`
-/// (`contract_storage_serialization_version`), refusing a contract whose bytes in the format
-/// state transitions carry (`contract_serialization_version`) are over `max_serialized_size`:
-/// the cap applies to that format whatever format the contract is stored in. Through protocol
-/// version 14 the two formats are the same, and the stored bytes are the ones checked. A
-/// contract stored compiled is also refused over `max_compiled_contract_size`, which
-/// registration, update and token configuration update refuse first as a consensus error.
+/// (`contract_storage_serialization_version`), refusing a contract whose bytes without its
+/// compiled document types are over `max_serialized_size`. Through protocol version 14 those
+/// are the stored bytes; at protocol version 15 the contract in format version 1, the base of
+/// format version 2; from protocol version 16 the contract in format version 3, its typed
+/// definitions, the base of format version 4. A contract stored compiled is also refused over
+/// `max_compiled_contract_size`. Registration, update and token configuration update refuse
+/// both first as consensus errors (`DataContract::validate_compiled_size`).
+///
+/// From protocol version 16 a contract held as JSON schemas is stored as the definitions its
+/// schemas read as: a schema that does not read is an error here, and the contract is not
+/// stored in another format.
 pub(crate) fn serialize_contract_for_storage(
     contract: &DataContract,
     platform_version: &PlatformVersion,
@@ -77,8 +82,8 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
-    use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::version::PlatformVersion;
     use grovedb::Element;
@@ -122,11 +127,18 @@ mod tests {
             .expect("expected to apply the contract");
     }
 
+    /// Protocol version 14 stores a contract as its schemas, 15 with its compiled document
+    /// types beside them, and 16 as its typed definitions with them.
     #[test]
     fn should_store_a_contract_compiled_from_protocol_version_15() {
-        for (platform_version, format) in
-            [(PlatformVersion::latest(), 2), (protocol_version_14(), 1)]
-        {
+        for (platform_version, format) in [
+            (PlatformVersion::latest(), 4),
+            (
+                PlatformVersion::get(15).expect("expected protocol version 15"),
+                2,
+            ),
+            (protocol_version_14(), 1),
+        ] {
             let drive = setup_drive_with_initial_state_structure(None);
             let contract = fixture_contract(platform_version);
             apply(&drive, &contract, platform_version);
@@ -147,7 +159,17 @@ mod tests {
                 .value
                 .expect("expected the fetch to succeed")
                 .expect("expected the contract");
-            assert_eq!(fetched.contract, contract);
+            // Read back from typed definitions it holds them, and is the contract applied
+            assert!(fetched
+                .contract
+                .declares_the_same_as(&contract, platform_version));
+            assert_eq!(
+                fetched.contract == contract,
+                format != 4,
+                "protocol version {}",
+                platform_version.protocol_version
+            );
+            assert!(!fetched.contract.has_written_back_schema());
         }
     }
 
@@ -181,10 +203,18 @@ mod tests {
                 .expect("expected to add a document type");
             copies += 1;
         }
-        let carried_size = contract
-            .serialize_to_bytes_with_platform_version(platform_version)
-            .expect("expected to serialize the contract")
-            .len();
+        // The bytes held to `max_serialized_size` are the contract's without its compiled
+        // document types: from protocol version 16 its typed definitions, format version 3
+        let carried_size = dpp::bincode::encode_to_vec(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &contract,
+                platform_version,
+            )
+            .expect("expected the contract as definitions"),
+            dpp::platform_serialization::PLATFORM_BINCODE_CONFIG,
+        )
+        .expect("expected to encode the contract")
+        .len();
         assert!(carried_size <= max_serialized_size);
         assert_eq!(
             contract
@@ -209,7 +239,19 @@ mod tests {
             platform_version,
         )
         .expect("expected the proof to verify");
-        assert_eq!(verified, Some(contract));
+        assert!(verified
+            .expect("expected the proved contract")
+            .declares_the_same_as(&contract, platform_version));
+
+        // With a cap its definitions are over, the contract is refused
+        let mut capped = platform_version.clone();
+        capped.dpp.contract_versions.max_serialized_size = carried_size as u32 - 1;
+        assert!(matches!(
+            super::serialize_contract_for_storage(&contract, &capped),
+            Err(crate::error::Error::DataContract(
+                crate::error::contract::DataContractError::ContractTooBig(_)
+            ))
+        ));
     }
 
     #[test]

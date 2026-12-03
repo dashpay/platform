@@ -688,7 +688,10 @@ mod tests {
                         // TODO: this doesn't work because when we deserialize the contract
                         //  keeps_history is false for some reason!
                         assert_eq!(key, &test_case.contract_created_date_ms);
-                        assert_eq!(contract, &original_data_contract);
+                        // A revision read back from state holds its typed definitions, and
+                        // the contract applied its schemas: the same contract
+                        assert!(contract
+                            .declares_the_same_as(&original_data_contract, platform_version));
                         continue;
                     }
 

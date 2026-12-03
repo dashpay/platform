@@ -192,13 +192,19 @@ fn should_not_prove_the_execution_of_a_create_at_16_with_a_proof_from_15() {
 
     // The other way round: a producer at 16 may hold a contract a create carrying definitions
     // left, which a create carrying schemas can be written to match, so its proof of a create
-    // carrying schemas is of the state alone
+    // carrying schemas is of the state alone. The producer stores the contract as its typed
+    // definitions, and the proved contract holds them: the schemas the create carries are read
+    // as definitions to compare, and the contract is the one registered, held in another form
     let (_, outcome) = verified_across(&registered_at_15, &create_at_15, version_16, version_16)
         .expect("expected the proof to verify");
     assert!(!outcome.is_execution_proved(), "{outcome:?}");
-    assert!(
-        matches!(outcome.result(), VerifiedDataContract(contract) if contract == &registered_at_15)
-    );
+    assert!(matches!(
+        outcome.result(),
+        VerifiedDataContract(contract)
+            if contract.is_held_as_definitions()
+                && !contract.has_written_back_schema()
+                && contract.declares_the_same_as(&registered_at_15, version_16)
+    ));
 }
 
 /// A create carrying typed definitions that executed at protocol version 16 is proved as the

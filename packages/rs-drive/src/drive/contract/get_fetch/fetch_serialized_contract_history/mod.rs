@@ -135,8 +135,8 @@ mod tests {
             .collect();
         assert_eq!(
             stored_formats,
-            vec![2, 1],
-            "newest first: compiled, then schema form"
+            vec![4, 1],
+            "newest first: typed definitions with compiled document types, then schema form"
         );
 
         let serialized = drive

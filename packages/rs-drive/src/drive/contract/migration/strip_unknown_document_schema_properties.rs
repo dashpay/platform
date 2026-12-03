@@ -170,13 +170,14 @@ impl Drive {
                 }
             };
 
-        // A contract in the stored format keeps the document types it was compiled with: the
+        // A contract in a stored format keeps the document types it was compiled with: the
         // later parse this migration guards against never reads its schemas, so it is left as
-        // it is. Only a block that activates this version and the stored format at once, after
-        // storing contracts in it, meets one.
+        // it is. One stored as typed definitions (format version 4, from protocol version 16)
+        // holds no schema to strip either. Only a block that activates this version and a
+        // stored format at once, after storing contracts in it, meets one.
         if matches!(
             serialization_format,
-            DataContractInSerializationFormat::V2(_)
+            DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V4(_)
         ) {
             return Ok(());
         }

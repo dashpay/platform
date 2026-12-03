@@ -1,5 +1,6 @@
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractFeePotMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractFeePotMethodVersions,
+    DriveContractMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityCostEstimationMethodVersions, DriveIdentityMethodVersions,
@@ -32,6 +33,11 @@ use crate::version::drive_versions::{
 ///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
+/// * **Contracts stored as typed definitions**: from protocol v16 a contract is stored in
+///   format version 4, its typed definitions with each document type compiled beside them.
+///   `apply_contract_with_serialization` 2 writes nothing for a contract applied again at its
+///   own version whose typed definitions and other fields are the stored contract's, where
+///   generation 1 compared the two in format version 1, which writes every schema back.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -46,6 +52,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             fee_pots: DriveContractFeePotMethodVersions {
                 add_estimation_costs_for_contract_fee_pot_update: 1, // changed in v11: keeps a deeper layer description
                 ..DRIVE_VERSION_V10.methods.contract.fee_pots
+            },
+            apply: DriveContractApplyMethodVersions {
+                apply_contract_with_serialization: 2, // changed in v11: an unchanged contract is told by its typed definitions
+                ..DRIVE_VERSION_V10.methods.contract.apply
             },
             ..DRIVE_VERSION_V10.methods.contract
         },
