@@ -9,7 +9,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
-use super::helpers::check_token_signing_key;
+use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
@@ -86,6 +86,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             )
             .await?;
 
+        let signer = &KeyCheckWitness::new(signer);
         self.token_freeze_with_signer(
             data_contract,
             token_position,
@@ -100,6 +101,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         .await
         // Keeps the SDK error, so a consensus rejection reaches the FFI
         // boundary with its code instead of as rendered text.
-        .map_err(|e| PlatformWalletError::token_operation_failed("freeze", e))
+        .map_err(|e| signer.failure("freeze", e))
     }
 }

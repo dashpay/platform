@@ -15,15 +15,19 @@ use super::super::key_selection::{
     check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
     WALLET_SIGNING_KEY_TYPES,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::ProtocolError;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -99,6 +103,71 @@ pub(super) fn check_token_signing_key(
             position,
         },
     )
+}
+
+/// The host's signer for a managed token operation, noting when it confirms it can sign the
+/// chosen key: [`check_token_signing_key`] asks it last, so a failure before that is the
+/// check's refusal (a key that expired since selection, say) and nothing was sent.
+pub(super) struct KeyCheckWitness<'a, S> {
+    signer: &'a S,
+    key_checked: AtomicBool,
+}
+
+impl<'a, S> KeyCheckWitness<'a, S> {
+    pub(super) fn new(signer: &'a S) -> Self {
+        Self {
+            signer,
+            key_checked: AtomicBool::new(false),
+        }
+    }
+
+    /// The failure of token `operation` as the host sees it: a refusal before dispatch until
+    /// the key check passed, the SDK's own class after.
+    pub(super) fn failure(
+        &self,
+        operation: &'static str,
+        error: dash_sdk::Error,
+    ) -> PlatformWalletError {
+        let error = PlatformWalletError::token_operation_failed(operation, error);
+        if self.key_checked.load(Ordering::Relaxed) {
+            error
+        } else {
+            error.before_dispatch()
+        }
+    }
+}
+
+impl<S> std::fmt::Debug for KeyCheckWitness<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyCheckWitness")
+    }
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for KeyCheckWitness<'_, S> {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        self.signer.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        self.signer.sign_create_witness(key, data).await
+    }
+
+    fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+        let available = self.signer.can_sign_with(key);
+        if available {
+            self.key_checked.store(true, Ordering::Relaxed);
+        }
+        available
+    }
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
@@ -204,6 +273,7 @@ mod signing_tests {
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
+    use std::sync::atomic::AtomicUsize;
 
     /// A contract to point token operations at; the key check runs before its tokens matter.
     fn some_contract() -> Arc<DataContract> {
@@ -663,5 +733,113 @@ mod signing_tests {
             .err()
             .expect("a burn takes no TRANSFER key");
         assert_no_usable_key(burn, identity_id, SecurityLevel::CRITICAL);
+    }
+
+    fn wall_clock_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    /// Available for every key once the wall clock reaches `expires_at`; counts signatures.
+    #[derive(Debug)]
+    struct AvailableAfterExpiry {
+        expires_at: u64,
+        signatures: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for AvailableAfterExpiry {
+        async fn sign(&self, _: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+            self.signatures.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![0; 65].into())
+        }
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            unreachable!("a token transition takes no address witness")
+        }
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            while wall_clock_ms() < self.expires_at {
+                std::hint::spin_loop();
+            }
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_sent() {
+        use crate::error::PaymentDelivery;
+        use crate::wallet::identity::network::key_selection::tests::identity;
+        use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
+
+        let contract = some_contract();
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.as_ref().clone()))
+            .await
+            .unwrap();
+        let identity = identity(vec![key(1, SecurityLevel::CRITICAL)]);
+        let identity_id = identity.id();
+        let wallet = wallet_with_identity_on(sdk, identity).await;
+        // Set once the wallet is built, so selection still reads the key as unexpired.
+        let expires_at = wall_clock_ms() + 500;
+        wallet
+            .identity()
+            .wallet_manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .identity_manager
+            .identity_mut(&identity_id)
+            .unwrap()
+            .identity
+            .add_public_key(key(1, SecurityLevel::CRITICAL).with_limits(None, Some(expires_at)));
+        // Selection reads the clock, then waits in the signer past the expiry; the explicit
+        // check that follows finds the key expired.
+        let signer = AvailableAfterExpiry {
+            expires_at,
+            signatures: AtomicUsize::new(0),
+        };
+
+        let error = wallet
+            .identity()
+            .token_transfer_with_external_signer(
+                identity_id,
+                contract.id(),
+                0,
+                Identifier::from([2; 32]),
+                1,
+                None,
+                &signer,
+            )
+            .await
+            .err()
+            .expect("the key expired before the transfer was built");
+
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::TokenOperationFailed { source, .. }
+                    if matches!(
+                        signature_refusal_of(source),
+                        Some(SignatureError::PublicKeyExpiredError(_))
+                    )
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert_eq!(signer.signatures.load(Ordering::Relaxed), 0);
     }
 }

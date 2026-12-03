@@ -382,6 +382,7 @@ fn check_signing_key_at(
             )));
         }
     }
+    // Last: the token `KeyCheckWitness` takes the signer's yes as this check passing.
     require_available(key, signer).map(|_| ())
 }
 
