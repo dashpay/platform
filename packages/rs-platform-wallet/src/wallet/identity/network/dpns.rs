@@ -248,7 +248,8 @@ impl IdentityWallet {
             .sdk
             .prepare_dpns_name_registration(name, *identity_id)
             .await
-            .map_err(|e| dpns_registration_failure(e, name, false))?;
+            // Only reads: nothing is signed or sent before the key is chosen.
+            .map_err(|e| dpns_registration_failure(e, name, false).before_dispatch())?;
         let requirement = registration.signing_security_level_requirement();
         let auth_key = dpns_registration_signing_key(
             &identity,
@@ -732,6 +733,46 @@ mod signing_key_tests {
             ),
             "a HIGH key cannot sign a `domain` the stored contract requires CRITICAL for: \
              {error:?}"
+        );
+    }
+
+    /// The DPNS contract read fails before the key is chosen or anything is signed, so the
+    /// registration sent nothing.
+    #[tokio::test]
+    async fn should_class_a_failed_dpns_contract_read_as_not_sent() {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        let wallet = wallet_with_identity_on(
+            sdk,
+            identity(vec![
+                key(0, SecurityLevel::MASTER),
+                key(1, SecurityLevel::HIGH),
+            ]),
+        )
+        .await;
+        let error = wallet
+            .identity()
+            .register_name_with_external_signer(
+                &Identifier::from([1; 32]),
+                "alice",
+                None,
+                &KeyFilter(|_| true),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            crate::PaymentDelivery::NotSent,
+            "{error:?}"
         );
     }
 

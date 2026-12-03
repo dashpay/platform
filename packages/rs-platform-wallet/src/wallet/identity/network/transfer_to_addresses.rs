@@ -19,7 +19,7 @@ use dpp::fee::Credits;
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::credit_signing_key;
+use super::signing_key::wallet_credit_signing_key;
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs` for the pattern.
@@ -105,7 +105,11 @@ impl IdentityWallet {
             .transfer_credits_to_addresses_with_metadata(
                 &self.sdk,
                 recipient_addresses,
-                Some(credit_signing_key(&identity, None, signer, false)?),
+                Some(wallet_credit_signing_key(
+                    &identity,
+                    signer,
+                    "a credit transfer to addresses",
+                )?),
                 &SignerRef(signer),
                 settings,
             )

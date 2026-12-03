@@ -27,7 +27,7 @@ use crate::BlockTime;
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
 };
-use super::signing_key::{credit_signing_key, CREDIT_SIGNING_LEVELS};
+use super::signing_key::{credit_signing_key, wallet_credit_signing_key, CREDIT_SIGNING_LEVELS};
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs`/`transfer.rs` for the same
@@ -110,7 +110,11 @@ impl IdentityWallet {
                 amount,
                 None, // core_fee_per_byte
                 // Platform refuses an OWNER key for a withdrawal to a chosen address.
-                Some(credit_signing_key(&identity, None, signer, false)?),
+                Some(wallet_credit_signing_key(
+                    &identity,
+                    signer,
+                    "a credit withdrawal",
+                )?),
                 SignerRef(signer),
                 settings,
             )

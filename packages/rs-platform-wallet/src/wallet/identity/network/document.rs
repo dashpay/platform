@@ -519,7 +519,8 @@ impl IdentityWallet {
                 contract_id: data_contract.id(),
                 document_type_name,
             },
-        )?;
+        )
+        .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
         Ok(key)
     }
 
@@ -1804,6 +1805,54 @@ mod tests {
         assert_eq!(select(SecurityLevel::HIGH, &[0, 2]).await.unwrap(), 0);
         assert_eq!(select(SecurityLevel::CRITICAL, &[0, 2]).await.unwrap(), 2);
         assert_signer_key_unavailable(select(SecurityLevel::CRITICAL, &[0]).await.unwrap_err());
+    }
+
+    /// The explicit key's check runs before anything is built: its consensus refusal (here a
+    /// disabled key the signer cannot reach either) is `NotSent` and keeps its typed error.
+    #[tokio::test]
+    async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
+        use super::super::signing_key::tests::{identity, wallet_with_identity};
+        use crate::PaymentDelivery;
+        use dpp::consensus::signature::{PublicKeyIsDisabledError, SignatureError};
+        use dpp::consensus::ConsensusError;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        use dpp::identity::KeyType;
+
+        let mut holder = identity(
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+        );
+        holder
+            .public_keys_mut()
+            .get_mut(&1)
+            .unwrap()
+            .set_disabled_at(1);
+        let wallet = wallet_with_identity(holder).await;
+        let error = wallet
+            .identity()
+            .resolve_authentication_signing_key(
+                &owner(),
+                1,
+                &super::super::dashpay_contract().unwrap(),
+                "contactRequest",
+                &available(&[]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        let expected = ConsensusError::from(SignatureError::PublicKeyIsDisabledError(
+            PublicKeyIsDisabledError::new(1),
+        ));
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::Sdk(source)
+                if source.consensus_error() == Some(&expected)),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
