@@ -143,16 +143,19 @@ class IdentityAddressTopUpTest {
         assertTrue("7: got $unknown", unknown is DashSdkError.NotFound)
 
         // ErrorIdentityLookupFailed, with the class Rust sends it with: NotSent, retryable.
-        val lookup = failureFor(TopUpRoute.ANY_IDENTITY, 80, retryable = true)
+        val lookup = failureFor(TopUpRoute.ANY_IDENTITY, 80, PaymentDelivery.NOT_SENT, retryable = true)
         assertTrue("80: got $lookup", lookup is DashSdkError.PlatformWallet.IdentityLookupFailed)
         assertTrue("80 must be retryable", (lookup as DashSdkError).isRetryable)
 
-        val unconfirmed = failureFor(TopUpRoute.ANY_IDENTITY, 20) // ErrorTransactionBroadcastUnconfirmed
+        // ErrorTransactionBroadcastUnconfirmed, with the class Rust sends it with: MaybeSent, not retryable.
+        val unconfirmed = failureFor(TopUpRoute.ANY_IDENTITY, 20, PaymentDelivery.MAYBE_SENT)
         assertTrue(
             "20: got $unconfirmed",
             unconfirmed is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed,
         )
         assertTrue("20 must not be retryable", !(unconfirmed as DashSdkError).isRetryable)
+        // The class reaches the caller through the public method's dispatcher handoff.
+        assertEquals(PaymentDelivery.MAYBE_SENT, unconfirmed.delivery)
 
         val removed = failureFor(TopUpRoute.ANY_IDENTITY, 98) // NotFound: wallet removed before send
         assertTrue("98: got $removed", removed is DashSdkError.PlatformWallet.NotFound)
@@ -165,7 +168,7 @@ class IdentityAddressTopUpTest {
     @Test
     fun `the deprecated managed top-up reports an unavailable balance as retryable`() = runTest {
         // ErrorIdentityBalanceUnavailable, with the class Rust sends it with: NotSent, retryable.
-        val failure = failureFor(TopUpRoute.MANAGED_DEPRECATED, 58, retryable = true)
+        val failure = failureFor(TopUpRoute.MANAGED_DEPRECATED, 58, PaymentDelivery.NOT_SENT, retryable = true)
 
         assertTrue("58: got $failure", failure is DashSdkError.PlatformWallet.IdentityBalanceUnavailable)
         assertTrue("58 must be retryable", (failure as DashSdkError).isRetryable)
@@ -189,13 +192,15 @@ class IdentityAddressTopUpTest {
 
     @Suppress("DEPRECATION")
     /**
-     * The failure `route` reports for a native `platformWalletCode`. With
-     * [retryable] the exception carries the class Rust sends a retryable
-     * refusal with (NotSent, retryable): the retry is Rust's, never the type's.
+     * The failure `route` reports for a native `platformWalletCode`, carrying
+     * the class Rust sends it with: [delivery] and [retryable] are set apart,
+     * as the native route sets them (code 20 comes as MaybeSent and not
+     * retryable). The retry and the delivery are Rust's, never the type's.
      */
     private suspend fun failureFor(
         route: TopUpRoute,
         platformWalletCode: Int,
+        delivery: PaymentDelivery? = null,
         retryable: Boolean = false,
     ): Throwable? {
         val failing = AddressTopUpNativeCall { _, _, _, _ ->
@@ -203,7 +208,7 @@ class IdentityAddressTopUpTest {
                 code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + platformWalletCode,
                 message = "native failure $platformWalletCode",
                 consensusError = null,
-                paymentDelivery = if (retryable) PaymentDelivery.NOT_SENT else null,
+                paymentDelivery = delivery,
                 retryable = retryable,
             )
         }
