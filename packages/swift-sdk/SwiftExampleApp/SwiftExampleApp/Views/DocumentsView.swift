@@ -889,10 +889,16 @@ struct EraseDocumentView: View {
     /// sheet: no further erase until it is reopened, whose opening read
     /// observes the lifecycle again.
     @State private var eraseOutcomeUnconfirmed = false
+    /// The latest lifecycle read failed: Erase stays hidden and a read-only
+    /// retry is offered instead.
+    @State private var lifecycleReadFailed = false
+    @State private var isReadingLifecycle = false
 
     // This hides a button for presentation; Rust re-decides eligibility on every call.
+    // An erase is offered only after a lifecycle read succeeded, so the
+    // operator sees what remains before paying for a chunk.
     private var canSubmitAnother: Bool {
-        guard let lifecycle else { return submissions == 0 }
+        guard let lifecycle else { return false }
         return lifecycle.state == .erasing || lifecycle.state == .deleted
     }
 
@@ -969,6 +975,15 @@ struct EraseDocumentView: View {
                         .accessibilityIdentifier("documentErase.submitButton")
                         .disabled(isSubmitting || eraseOutcomeUnconfirmed)
                     }
+                    if lifecycle == nil && lifecycleReadFailed {
+                        // Read-only: nothing is signed or broadcast.
+                        Button("Read Lifecycle Again") {
+                            Task { await readLifecycle(opening: false) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("documentErase.readLifecycle")
+                        .disabled(isSubmitting || isReadingLifecycle)
+                    }
                     if submissions > 0 {
                         Button("Done") { dismiss() }
                             .frame(maxWidth: .infinity)
@@ -986,25 +1001,39 @@ struct EraseDocumentView: View {
             }
             .interactiveDismissDisabled(isSubmitting)
             .task {
-                // The network the read goes to, captured before awaiting it.
-                let readNetworkRaw = (appState.sdk?.network ?? appState.currentNetwork).rawValue
-                let observed = try? await appState.sdk?.documentGetLifecycle(
-                    dataContractId: contractIdBase58,
-                    documentType: documentTypeName,
-                    documentId: documentIdText
-                )
-                // A skipped submission also has a newer lifecycle observation.
-                guard !isSubmitting, submissions == 0, progress == nil else { return }
-                lifecycle = observed
-                // Already ABSENT (an earlier erase whose closing read failed):
-                // the submit button is hidden, so offer the local cleanup.
-                if observed?.state == .absent {
-                    openingAbsentNetworkRaw = readNetworkRaw
-                }
+                await readLifecycle(opening: true)
             }
             .alert(item: $actionError) { err in
                 Alert(title: Text("Erase status"), message: Text(err.message), dismissButton: .default(Text("OK")))
             }
+        }
+    }
+
+    /// Read the document's lifecycle. The opening read yields to a
+    /// submission that started meanwhile (it has a newer observation); a
+    /// retry runs only while no lifecycle is shown, so it is the newest.
+    private func readLifecycle(opening: Bool) async {
+        isReadingLifecycle = true
+        defer { isReadingLifecycle = false }
+        // The network the read goes to, captured before awaiting it.
+        let readNetworkRaw = (appState.sdk?.network ?? appState.currentNetwork).rawValue
+        let observed = try? await appState.sdk?.documentGetLifecycle(
+            dataContractId: contractIdBase58,
+            documentType: documentTypeName,
+            documentId: documentIdText
+        )
+        if opening {
+            // A skipped submission also has a newer lifecycle observation.
+            guard !isSubmitting, submissions == 0, progress == nil else { return }
+        } else {
+            guard !isSubmitting, lifecycle == nil else { return }
+        }
+        lifecycle = observed
+        lifecycleReadFailed = observed == nil
+        // Already ABSENT (an earlier erase whose closing read failed):
+        // the submit button is hidden, so offer the local cleanup.
+        if observed?.state == .absent {
+            openingAbsentNetworkRaw = readNetworkRaw
         }
     }
 
@@ -1029,7 +1058,7 @@ struct EraseDocumentView: View {
     }
 
     private func submit() {
-        guard !eraseOutcomeUnconfirmed else { return }
+        guard !eraseOutcomeUnconfirmed, canSubmitAnother else { return }
         guard let owner = ownerIdentity() else {
             actionError = .init(message: DocumentActionError.identityNotFound.localizedDescription)
             return
@@ -1063,6 +1092,7 @@ struct EraseDocumentView: View {
                     switch outcome {
                     case .notSubmitted(_, let before):
                         lifecycle = before
+                        lifecycleReadFailed = before == nil
                         // Nothing was submitted: offer the removal on a tap,
                         // as for the opening read (the row may belong to
                         // another devnet with the same network code).
@@ -1072,6 +1102,7 @@ struct EraseDocumentView: View {
                     case .submitted(_, let after):
                         submissions += 1
                         lifecycle = after
+                        lifecycleReadFailed = after == nil
                         // The latest observation comes from a submission.
                         openingAbsentNetworkRaw = nil
                         // ABSENT after this submission: nothing is left to
