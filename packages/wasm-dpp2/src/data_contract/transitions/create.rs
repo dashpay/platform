@@ -68,17 +68,17 @@ export interface ContractGroupMembershipJSON {
 /**
  * DataContractCreateTransition serialized as a plain object. Version 1 (protocol version 14)
  * adds `contractGroup` and `contractGroupMemberships`; both are absent on version 0 and
- * optional on version 1.
+ * optional on version 1. `signature` is always written, empty on a transition not yet signed.
  */
 export interface DataContractCreateTransitionObject {
-    $formatVersion?: string;
+    $formatVersion: "0" | "1";
     dataContract: CarriedDataContractObject;
     identityNonce: bigint;
     contractGroup?: ContractGroupRegistrationObject | null;
     contractGroupMemberships?: ContractGroupMembershipObject[];
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: Uint8Array;
+    signature: Uint8Array;
 }
 
 /**
@@ -90,17 +90,18 @@ export type DataContractCreateTransitionObjectInput = Omit<DataContractCreateTra
 };
 
 /**
- * DataContractCreateTransition serialized as JSON.
+ * DataContractCreateTransition serialized as JSON. The nonce is a number, or a string when it
+ * is past what a JavaScript number holds exactly.
  */
 export interface DataContractCreateTransitionJSON {
-    $formatVersion?: string;
+    $formatVersion: "0" | "1";
     dataContract: CarriedDataContractJSON;
-    identityNonce: string;
+    identityNonce: number | string;
     contractGroup?: ContractGroupRegistrationJSON | null;
     contractGroupMemberships?: ContractGroupMembershipJSON[];
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: string;
+    signature: string;
 }
 "#;
 

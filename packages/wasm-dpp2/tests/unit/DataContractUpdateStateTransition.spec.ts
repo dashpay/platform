@@ -366,5 +366,51 @@ describe('DataContractUpdateTransition', () => {
         expect(readWithNullDefinitions.toBytes()).to.deep.equal(readAsWritten.toBytes());
       }
     });
+
+    // The nonce is written and read under `$identity-contract-nonce`, as the declaration says
+    it('should read the nonce edited under its declared key', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const version of [1, PlatformVersion.latest().version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const written = transition.toObject();
+
+        const edited: wasm.DataContractUpdateTransitionObjectInput = {
+          ...written,
+          '$identity-contract-nonce': BigInt(42),
+        };
+        const read = wasm.DataContractUpdateTransition.fromObject(edited);
+
+        expect(read.identityContractNonce).to.equal(BigInt(42));
+        expect(read.toObject()['$identity-contract-nonce']).to.equal(BigInt(42));
+      }
+    });
+
+    it('should read an input built from its declaration alone', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const version of [1, PlatformVersion.latest().version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const { dataContract: carried } = transition.toObject();
+
+        // Every top-level field is given here, none spread from a written object
+        const input: wasm.DataContractUpdateTransitionObjectInput = {
+          $formatVersion: '0',
+          dataContract: carried,
+          '$identity-contract-nonce': BigInt(9),
+          userFeeIncrease: 3,
+          signaturePublicKeyId: 2,
+          signature: new Uint8Array([1, 2, 3]),
+        };
+        const read = wasm.DataContractUpdateTransition.fromObject(input);
+
+        expect(read.identityContractNonce).to.equal(BigInt(9));
+        const readBack = read.toObject();
+        expect(readBack.$formatVersion).to.equal('0');
+        expect(readBack.dataContract.$formatVersion).to.equal(carried.$formatVersion);
+        expect(readBack.dataContract.id).to.deep.equal(carried.id);
+        expect(readBack.userFeeIncrease).to.equal(3);
+        expect(readBack.signaturePublicKeyId).to.equal(2);
+        expect(readBack.signature).to.deep.equal(new Uint8Array([1, 2, 3]));
+      }
+    });
   });
 });

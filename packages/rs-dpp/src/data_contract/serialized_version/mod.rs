@@ -585,14 +585,18 @@ impl DataContractInSerializationFormat {
     /// ([`SchemaDefinitions::schema_for_depth_check_without_document_types`]), which
     /// [`Self::schemas_for_depth_check`] gives no schema for. `None` for every other contract:
     /// one in format version 0, 1 or 2, one with a document type, whose own schema carries the
-    /// `$defs`, and one with an empty `$defs`, which registration leaves unchecked.
+    /// `$defs`, one with an empty `$defs`, which registration leaves unchecked, and one with
+    /// neither a document type nor a token, which registration refuses as missing document types
+    /// before it reaches the `$defs`.
     #[cfg(feature = "json-conversion")]
     pub fn definitions_schema_for_depth_check(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<Value>, ProtocolError> {
         match self {
-            DataContractInSerializationFormat::V3(v3) if v3.document_definitions.is_empty() => {
+            DataContractInSerializationFormat::V3(v3)
+                if v3.document_definitions.is_empty() && !v3.tokens.is_empty() =>
+            {
                 match &v3.definitions {
                     Some(definitions @ SchemaDefinitions::V0(entries)) if !entries.is_empty() => {
                         definitions

@@ -1383,6 +1383,49 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
     });
 }
 
+/// A contract carried as definitions with neither a document type nor a token is refused for
+/// having no document type, whatever its `$defs` hold, and `check_tx` gives the error a block
+/// gives: it does not walk the `$defs` of such a contract, which a block never reaches.
+#[test]
+fn should_give_the_same_first_error_in_check_tx_and_a_block_for_a_contract_of_definitions_alone() {
+    on_a_large_stack(|| async {
+        let created = create_at(
+            DEFINITIONS_VERSION,
+            |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+            vec![],
+            |carried| {
+                make_tokens_alone(
+                    carried,
+                    vec![(
+                        "w",
+                        platform_value!({
+                            "type": "array",
+                            "items": { "type": "integer" },
+                            "contains": { "$ref": "#/$defs/missing" },
+                            "maxItems": 5,
+                        }),
+                    )],
+                );
+                let DataContractInSerializationFormat::V3(v3) = carried else {
+                    panic!("expected typed definitions");
+                };
+                v3.tokens = BTreeMap::new();
+            },
+        )
+        .await;
+        assert!(carries_definitions(&created.carried));
+        assert_matches!(
+            same_verdict(&created.outcome),
+            Verdict::Refused {
+                error: ConsensusError::BasicError(BasicError::ContractError(
+                    DataContractError::DocumentTypesAreMissingError(_)
+                )),
+                ..
+            }
+        );
+    });
+}
+
 /// The most bytes Drive stores a contract at, measured in schema form.
 fn max_serialized_size() -> usize {
     platform_version(DEFINITIONS_VERSION)

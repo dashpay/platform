@@ -19,14 +19,17 @@ use wasm_bindgen::prelude::wasm_bindgen;
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &str = r#"
 /**
- * DataContractUpdateTransition serialized as a plain object.
+ * DataContractUpdateTransition serialized as a plain object. The identity contract nonce is
+ * written and read under `$identity-contract-nonce`, and `signature` is always written, empty
+ * on a transition not yet signed.
  */
 export interface DataContractUpdateTransitionObject {
+    $formatVersion: "0";
     dataContract: CarriedDataContractObject;
-    identityNonce: bigint;
+    "$identity-contract-nonce": bigint;
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: Uint8Array;
+    signature: Uint8Array;
 }
 
 /**
@@ -38,14 +41,16 @@ export type DataContractUpdateTransitionObjectInput = Omit<DataContractUpdateTra
 };
 
 /**
- * DataContractUpdateTransition serialized as JSON.
+ * DataContractUpdateTransition serialized as JSON. The nonce is a number, or a string when it
+ * is past what a JavaScript number holds exactly.
  */
 export interface DataContractUpdateTransitionJSON {
+    $formatVersion: "0";
     dataContract: CarriedDataContractJSON;
-    identityNonce: string;
+    "$identity-contract-nonce": number | string;
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: string;
+    signature: string;
 }
 "#;
 
