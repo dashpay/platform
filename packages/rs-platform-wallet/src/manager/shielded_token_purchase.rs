@@ -284,6 +284,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         })
     }
 
+    /// [`Self::shielded_token_purchaser`] for an operation that has built and
+    /// sent nothing when it asks: a wallet the manager does not hold is
+    /// refused as not sent ([`PlatformWalletError::RefusedBeforeDispatch`]),
+    /// with the same message and FFI code, instead of as possibly sent.
+    pub async fn shielded_token_purchaser_before_dispatch(
+        &self,
+        wallet_id: &WalletId,
+    ) -> Result<ShieldedTokenPurchaser, PlatformWalletError> {
+        self.shielded_token_purchaser(wallet_id)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)
+    }
+
     /// Buy a token from `wallet_id`'s shielded notes and request a shielded
     /// sync to look for it ([`ShieldedTokenPurchaser::purchase`]).
     #[allow(clippy::too_many_arguments)]
@@ -384,6 +397,7 @@ fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::PaymentDelivery;
 
     /// An accepted purchase and an unconfirmed one may be on the network, so
     /// each requests a sync; a refusal before anything was sent requests none.
@@ -414,6 +428,18 @@ mod tests {
                 "a refusal before sending needs no sync"
             );
         }
+    }
+
+    /// A wallet the manager does not hold is the answer before anything was
+    /// built, so the entry a shield takes reports it as not sent and keeps
+    /// what it said.
+    #[test]
+    fn should_report_a_missing_wallet_as_not_sent_before_dispatch() {
+        let bare = PlatformWalletError::WalletNotFound("ab12".to_string());
+        assert_eq!(bare.payment_delivery(), PaymentDelivery::MaybeSent);
+        let stamped = bare.before_dispatch();
+        assert_eq!(stamped.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(stamped.to_string().contains("ab12"));
     }
 
     /// A shield that may be in the pool, and one refused for an earlier

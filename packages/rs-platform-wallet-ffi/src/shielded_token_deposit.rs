@@ -91,7 +91,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_shield_from_iden
         let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
 
         let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-            runtime().block_on(manager.shielded_token_purchaser(&wallet_id))
+            runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
         }) else {
             return PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorInvalidHandle,
