@@ -216,6 +216,32 @@ extension PersistentToken {
         )
     }
 
+    /// Whether holders may move this token to another identity (protocol
+    /// version 14). Platform refuses a transfer of a non-transferable token
+    /// with consensus error 40726: normally at broadcast, at no cost, and as
+    /// a paid refusal if the transfer still reaches a block. Mint, claim,
+    /// direct purchase, burn and freeze are unaffected. The value is fixed
+    /// when the contract is created.
+    ///
+    /// Derived from the owning contract's `serializedContract` rather than
+    /// stored, for the reasons given on `oncePerIdentityDistribution`, and
+    /// memoised by the same cache.
+    ///
+    /// Nil when there is nothing to read it from (no `dataContract`, a
+    /// contract persisted without its JSON, or no token configuration at
+    /// this position): the value is then not known, and what to offer in
+    /// that case is the caller's choice. Platform refuses a transfer it
+    /// does not allow either way.
+    public var isTransferable: Bool? {
+        guard let contract = dataContract else { return nil }
+        return TokenOncePerIdentityDistributionCache.shared.isTransferable(
+            contractId: contract.id,
+            serializedContract: contract.serializedContract,
+            lastUpdated: contract.lastUpdated,
+            position: position
+        )
+    }
+
     /// True when the token carries any distribution kind.
     ///
     /// The two column-backed kinds are checked first, so a token that
