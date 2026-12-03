@@ -1796,7 +1796,8 @@ impl AssetLockEntry {
                     && (self.status == AssetLockStatus::Conflicted
                         || (*status == AssetLockStatus::Conflicted
                             || self.operation_revision.saturating_sub(revision) > 1)
-                            && self.status == AssetLockStatus::RecoveredFromChain
+                            && (self.status == AssetLockStatus::RecoveredFromChain
+                                || self.status.is_consumed())
                             && matches!(self.proof, Some(AssetLockProof::Chain(_)))
                             && self.proof.as_ref().and_then(AssetLockProof::out_point)
                                 == Some(self.out_point))
@@ -1811,8 +1812,12 @@ impl AssetLockEntry {
 
     /// Accept an ordered snapshot or the exact re-delivery of a committed CAS.
     /// Hosts call this owner predicate rather than duplicating field equality.
+    /// Omitted immutable bindings are inherited from `previous` first.
     pub fn accepts_operation_snapshot(&self, previous: &Self) -> bool {
-        if self.follows_operation(
+        let mut incoming = self.clone();
+        incoming.operation_id = incoming.operation_id.or(previous.operation_id);
+        incoming.shielded_recipient = incoming.shielded_recipient.or(previous.shielded_recipient);
+        if incoming.follows_operation(
             previous.operation_revision,
             &previous.status,
             previous.shielded_recipient.is_some(),
@@ -1822,10 +1827,7 @@ impl AssetLockEntry {
         if self.expected_operation_revision.is_some()
             && self.operation_revision == previous.operation_revision
         {
-            let mut incoming = self.clone();
             incoming.expected_operation_revision = None;
-            incoming.shielded_recipient =
-                incoming.shielded_recipient.or(previous.shielded_recipient);
             let mut stored = previous.clone();
             stored.expected_operation_revision = None;
             return incoming == stored;
@@ -1904,6 +1906,13 @@ impl Merge for AssetLockChangeSet {
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
                     continue;
+                }
+                // A consumption folded onto a pending recovery keeps the
+                // recovery's proof, which authenticates the folded CAS.
+                if entry.expected_operation_revision.is_none()
+                    && existing.expected_operation_revision.is_some()
+                {
+                    entry.proof = entry.proof.take().or_else(|| existing.proof.clone());
                 }
                 entry.expected_operation_revision = existing
                     .expected_operation_revision
@@ -3124,6 +3133,106 @@ mod tests {
         assert_eq!(
             consumed.persistence_action(Some(&completed)),
             Ok(AssetLockPersistenceAction::Ignore)
+        );
+    }
+
+    fn bound_entry(
+        operation_id: Option<[u8; 16]>,
+        shielded_recipient: Option<ShieldedRecipientRaw>,
+    ) -> AssetLockEntry {
+        AssetLockEntry {
+            operation_id,
+            operation_revision: 0,
+            expected_operation_revision: None,
+            shielded_recipient,
+            out_point: OutPoint::new(Txid::from_byte_array([0x62; 32]), 0),
+            transaction: Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: AssetLockStatus::Broadcast,
+            proof: None,
+        }
+    }
+
+    #[test]
+    fn should_inherit_an_omitted_operation_id_on_first_and_repeated_conflict_delivery() {
+        for recipient in [Some([0x71; 43]), None] {
+            let previous = bound_entry(Some([0x42; 16]), recipient);
+            let mut conflict = previous.clone();
+            conflict.operation_id = None;
+            conflict.status = AssetLockStatus::Conflicted;
+            conflict.advance_operation_revision();
+            assert_eq!(
+                conflict.persistence_action(Some(&previous)),
+                Ok(AssetLockPersistenceAction::Apply),
+                "first delivery, recipient {recipient:?}"
+            );
+            let mut stored = conflict.clone();
+            stored.operation_id = previous.operation_id;
+            assert_eq!(
+                conflict.persistence_action(Some(&stored)),
+                Ok(AssetLockPersistenceAction::Apply),
+                "redelivery, recipient {recipient:?}"
+            );
+            let mut other = conflict.clone();
+            other.operation_id = Some([0x43; 16]);
+            assert_eq!(
+                other.persistence_action(Some(&stored)),
+                Err(AssetLockPersistenceError::OperationIdConflict)
+            );
+        }
+    }
+
+    #[test]
+    fn should_fold_consumption_after_an_authenticated_recovery_into_an_accepted_cas() {
+        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+
+        let mut conflict = bound_entry(None, Some([0x71; 43]));
+        conflict.status = AssetLockStatus::Conflicted;
+        conflict.advance_operation_revision();
+        conflict.expected_operation_revision = None;
+        let mut recovered = conflict.clone();
+        recovered.status = AssetLockStatus::RecoveredFromChain;
+        recovered.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 88,
+            out_point: conflict.out_point,
+        }));
+        recovered.advance_operation_revision();
+        let mut consumed = recovered.clone();
+        consumed.status = AssetLockStatus::Consumed;
+        consumed.proof = None;
+        consumed.expected_operation_revision = None;
+        assert_eq!(
+            recovered.persistence_action(Some(&conflict)),
+            Ok(AssetLockPersistenceAction::Apply)
+        );
+        assert_eq!(
+            consumed.persistence_action(Some(&recovered)),
+            Ok(AssetLockPersistenceAction::Apply)
+        );
+
+        let mut folded = AssetLockChangeSet {
+            asset_locks: [(conflict.out_point, recovered)].into(),
+            ..Default::default()
+        };
+        folded.merge(AssetLockChangeSet {
+            asset_locks: [(conflict.out_point, consumed)].into(),
+            ..Default::default()
+        });
+        let folded = &folded.asset_locks[&conflict.out_point];
+        assert_eq!(folded.status, AssetLockStatus::Consumed);
+        assert_eq!(folded.operation_revision, 2);
+        assert_eq!(
+            folded.persistence_action(Some(&conflict)),
+            Ok(AssetLockPersistenceAction::Apply)
         );
     }
 
