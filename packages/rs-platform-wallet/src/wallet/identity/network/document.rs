@@ -787,8 +787,9 @@ impl IdentityWallet {
     /// revisions; read the document's history to see how many remain and
     /// submit another erase while there are any.
     ///
-    /// Signs with the explicit `signing_key_id` (AUTHENTICATION +
-    /// ECDSA) and broadcasts via `Sdk::document_erase` on the
+    /// Signs with the explicit `signing_key_id`, an AUTHENTICATION key of a
+    /// type Platform verifies that meets the document type's security level
+    /// and contract bounds, and broadcasts via `Sdk::document_erase` on the
     /// platform-wallet 8 MB worker stack. Returns the document's
     /// `Identifier` once Platform has proved it absent from ordinary
     /// reads. That absence predates the erase, so the return is an
