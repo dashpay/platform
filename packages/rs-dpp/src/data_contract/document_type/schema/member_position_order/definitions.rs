@@ -13,22 +13,32 @@
 //! (`refersTo`) or a literal holds, or to a literal that is an object or holds a `$ref`, the
 //! check does not follow it and refuses it ([`NOT_FOLLOWED`]): no such `$ref` is admitted at
 //! registration, which reads a `$ref` of a definition as `#/$defs/<name>` only.
+//!
+//! The same check of an update, of a contract held as definitions before it and after
+//! ([`DefinitionMemberPositionOrder::for_update`]), gives the answers
+//! [`MemberPositionOrder`](super::MemberPositionOrder) gives on the schemas the two write back
+//! to: an object the contract has keeps its members' order and gains new ones after them at its
+//! next free positions, and what the contract gains is held to the rules of registration. A
+//! `$ref` the contract keeps is written the same before and after, and names a definition of
+//! the contract, since the update registers: the pair of definitions it names is walked on its
+//! own, as the pair of schemas is.
 
 use super::{
-    members_not_at_consecutive_positions, nested_too_deep, reaches_its_own_schema,
-    reference_refusal, through_reference, Judged, MemberPositionOrderError, NOT_INTO_DEFINITIONS,
-    REACHES_NOTHING, REACHES_NO_PROPERTY_SCHEMA,
+    members_not_at_consecutive_positions, members_not_kept_or_appended, nested_too_deep,
+    reaches_its_own_schema, reference_refusal, through_reference, Judged, MemberPositionOrderError,
+    NOT_INTO_DEFINITIONS, REACHES_NOTHING, REACHES_NO_PROPERTY_SCHEMA,
 };
 use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::property::{
-    Literal, Property, ValueType, ValueTypes,
+    referred_definition_name, Literal, Property, ValueType, ValueTypes,
 };
 use crate::data_contract::document_type::definition::v0::reference::Reference;
 use crate::data_contract::document_type::definition::v0::support::{OneOrMany, OrderedMap};
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use crate::data_contract::document_type::typed_update_rule::refuses;
 use platform_version::version::PlatformVersion;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Why a `$ref` this check does not follow is refused.
 pub(super) const NOT_FOLLOWED: &str =
@@ -38,6 +48,9 @@ pub(super) const NOT_FOLLOWED: &str =
 /// [`MemberPositionOrder`](super::MemberPositionOrder) for a contract being registered from its
 /// typed definitions, with the `$defs` the registration writes. See the module documentation.
 pub struct DefinitionMemberPositionOrder<'a> {
+    /// The `$defs` the contract holds before an update: `None` at registration, and for a
+    /// contract that held none.
+    old_definitions: Option<&'a SchemaDefinitions>,
     definitions: Option<&'a SchemaDefinitions>,
     /// As [`MemberPositionOrder`](super::MemberPositionOrder) holds it.
     max_depth: usize,
@@ -87,6 +100,7 @@ impl<'a> DefinitionMemberPositionOrder<'a> {
         platform_version: &PlatformVersion,
     ) -> Self {
         Self {
+            old_definitions: None,
             definitions,
             max_depth: platform_version
                 .dpp
@@ -415,4 +429,261 @@ fn array_path(text: &str) -> Result<Option<(&str, Option<usize>)>, ()> {
         .parse::<usize>()
         .map(|index| Some((field, Some(index))))
         .map_err(|_| ())
+}
+
+/// One call's walk of an update: the pairs of definitions a `$ref` the contract keeps names,
+/// those the call reached, by their addresses, so each is walked once, and those waiting to be
+/// walked. As `Call` of [`MemberPositionOrder`](super::MemberPositionOrder).
+#[derive(Default)]
+struct UpdateCall<'a> {
+    reached_kept: RefCell<BTreeSet<[*const Property; 2]>>,
+    kept: RefCell<VecDeque<KeptPair<'a>>>,
+}
+
+/// A pair of definitions a `$ref` the contract keeps names, waiting to be walked, with the
+/// first `$ref` that reached it, which a refusal found in it names.
+struct KeptPair<'a> {
+    old: &'a Property,
+    new: &'a Property,
+    path: String,
+    reference: String,
+}
+
+/// The members of `property` when it is an object written inline: its `properties`.
+fn inline_members(property: &Property) -> Option<&OrderedMap<Nested<Property>>> {
+    if property.reference.is_some()
+        || property.value_type != Some(ValueTypes::One(ValueType::Object))
+    {
+        return None;
+    }
+    property.properties.as_ref()
+}
+
+/// The definition of `definitions` the `$ref` `reference` names.
+fn named_definition<'a>(
+    definitions: Option<&'a SchemaDefinitions>,
+    reference: &str,
+) -> Option<&'a Property> {
+    let SchemaDefinitions::V0(definitions) = definitions?;
+    definitions.get(referred_definition_name(reference)?)
+}
+
+impl<'a> DefinitionMemberPositionOrder<'a> {
+    /// With the `$defs` the contract holds (`old_definitions`) and those an update writes.
+    pub fn for_update(
+        old_definitions: Option<&'a SchemaDefinitions>,
+        new_definitions: Option<&'a SchemaDefinitions>,
+        platform_version: &PlatformVersion,
+    ) -> Self {
+        Self {
+            old_definitions,
+            ..Self::new(new_definitions, platform_version)
+        }
+    }
+
+    /// The first object of the document type definition `new` whose members' order is
+    /// refused, each of the type's own properties judged against the same property of `old`,
+    /// the type as the contract holds it (`None` for a type the contract gains), as
+    /// [`MemberPositionOrder::first_error_of_document_type`](super::MemberPositionOrder::first_error_of_document_type)
+    /// refuses it in the schemas the two write back to.
+    pub fn first_error_of_updated_document_type(
+        &self,
+        old: Option<&'a DocumentTypeDefinition>,
+        new: &'a DocumentTypeDefinition,
+    ) -> Option<MemberPositionOrderError> {
+        self.forget_answers_cut_short();
+        let call = UpdateCall::default();
+        let old_properties = old.map(|DocumentTypeDefinition::V0(old)| &old.properties);
+        let DocumentTypeDefinition::V0(new) = new;
+        new.properties
+            .iter()
+            .find_map(|(name, property)| {
+                let old_property = old_properties.and_then(|properties| properties.get(name));
+                self.first_update_error(old_property, property, name, &call, 0)
+            })
+            .or_else(|| self.first_error_of_kept_references(&call))
+    }
+
+    /// The first `$defs` definition an update writes whose members' order is refused, against
+    /// the same definition the contract holds, with its name, as
+    /// [`MemberPositionOrder::first_error_of_definitions`](super::MemberPositionOrder::first_error_of_definitions)
+    /// refuses it.
+    pub fn first_error_of_updated_definitions(&self) -> Option<(String, MemberPositionOrderError)> {
+        self.forget_answers_cut_short();
+        let call = UpdateCall::default();
+        let SchemaDefinitions::V0(definitions) = self.definitions?;
+        definitions.iter().find_map(|(name, definition)| {
+            let old_definition = self
+                .old_definitions
+                .and_then(|SchemaDefinitions::V0(definitions)| definitions.get(name));
+            self.first_update_error(
+                old_definition,
+                definition,
+                &format!("$defs.{name}"),
+                &call,
+                0,
+            )
+            .or_else(|| self.first_error_of_kept_references(&call))
+            .map(|error| (name.to_string(), error))
+        })
+    }
+
+    /// `MemberPositionOrder::first_error` of the property `new` against `old`, the same
+    /// property as the contract holds it (`None` when the contract gains it, which leaves the
+    /// rules of registration).
+    fn first_update_error(
+        &self,
+        old: Option<&'a Property>,
+        new: &'a Property,
+        path: &str,
+        call: &UpdateCall<'a>,
+        depth: usize,
+    ) -> Option<MemberPositionOrderError> {
+        let Some(old) = old else {
+            return self.first_error(new, path, depth);
+        };
+        if depth > self.max_depth {
+            // Held deeper than any document type may be: left as it is when the update leaves
+            // it so, refused when the update changes it
+            return if old == new {
+                None
+            } else {
+                self.reached(depth, path)
+            };
+        }
+        if let Some(reference) = &new.reference {
+            return if old.reference.as_ref() == Some(reference) {
+                self.queue_kept_reference(reference, path, call, depth)
+            } else {
+                let error = self.gained_reference_error(reference, path, depth);
+                if refuses(error.is_some()) {
+                    error
+                } else {
+                    None
+                }
+            };
+        }
+        if new.value_type != Some(ValueTypes::One(ValueType::Object)) {
+            return None;
+        }
+        let new_members = new.properties.as_ref()?;
+        let old_members = inline_members(old);
+        let error = match old_members {
+            None => members_not_at_consecutive_positions(
+                new_members
+                    .iter()
+                    .map(|(name, member)| (name, member.position)),
+                path,
+            ),
+            Some(old_members) => members_not_kept_or_appended(
+                old_members.iter().map(|(name, _)| name).collect(),
+                old_members
+                    .iter()
+                    .map(|(_, member)| member.position)
+                    .collect(),
+                new_members
+                    .iter()
+                    .map(|(name, member)| (name, member.position))
+                    .collect(),
+                path,
+            ),
+        };
+        if refuses(error.is_some()) {
+            return error;
+        }
+        new_members.iter().find_map(|(name, member)| {
+            let old_member = old_members
+                .and_then(|old_members| old_members.get(name))
+                .map(|member| &member.0);
+            self.first_update_error(
+                old_member,
+                &member.0,
+                &format!("{path}.{name}"),
+                call,
+                depth + 1,
+            )
+        })
+    }
+
+    /// `MemberPositionOrder::queue_kept_reference`: queues the pair of definitions the `$ref`
+    /// the contract keeps at `path` names, unless the call reached it before. One that names
+    /// nothing as the update writes it is left as it is. One that named nothing as the
+    /// contract holds it reaches a definition the contract gains.
+    fn queue_kept_reference(
+        &self,
+        reference: &str,
+        path: &str,
+        call: &UpdateCall<'a>,
+        depth: usize,
+    ) -> Option<MemberPositionOrderError> {
+        let new = named_definition(self.definitions, reference)?;
+        let Some(old) = named_definition(self.old_definitions, reference) else {
+            let error = self.gained_target_error(new, reference, path, depth);
+            return if refuses(error.is_some()) {
+                error
+            } else {
+                None
+            };
+        };
+        if !call
+            .reached_kept
+            .borrow_mut()
+            .insert([std::ptr::from_ref(old), std::ptr::from_ref(new)])
+        {
+            return None;
+        }
+        call.kept.borrow_mut().push_back(KeptPair {
+            old,
+            new,
+            path: path.to_string(),
+            reference: reference.to_string(),
+        });
+        None
+    }
+
+    /// `MemberPositionOrder::gained_target_error`: why the definition `target`, which the
+    /// `$ref` at `path` names and the contract gains, is refused.
+    fn gained_target_error(
+        &self,
+        target: &'a Property,
+        reference: &str,
+        path: &str,
+        depth: usize,
+    ) -> Option<MemberPositionOrderError> {
+        if !matches!(target.value_type, Some(ValueTypes::One(_))) {
+            return Some(reference_refusal(
+                path,
+                reference,
+                REACHES_NO_PROPERTY_SCHEMA,
+            ));
+        }
+        let error = self.judged_gained_reference(
+            std::ptr::from_ref(target).cast(),
+            Some(target),
+            reference,
+            depth,
+        );
+        if self.reference_nesting.get() > 0 {
+            error
+        } else {
+            error.map(|error| through_reference(error, path, reference))
+        }
+    }
+
+    /// `MemberPositionOrder::first_error_of_kept_references`: walks the pairs queued on
+    /// `call`, each on its own from depth 0, until the queue is empty or one is refused.
+    fn first_error_of_kept_references(
+        &self,
+        call: &UpdateCall<'a>,
+    ) -> Option<MemberPositionOrderError> {
+        loop {
+            // The queue is borrowed for the `pop_front` only: the walk below queues on it
+            let work = call.kept.borrow_mut().pop_front()?;
+            if let Some(error) =
+                self.first_update_error(Some(work.old), work.new, &work.reference, call, 0)
+            {
+                return Some(through_reference(error, &work.path, &work.reference));
+            }
+        }
+    }
 }

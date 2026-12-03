@@ -3,11 +3,13 @@ use crate::prelude::DataContract;
 use platform_version::version::PlatformVersion;
 
 mod common;
+mod definitions;
 mod v0;
 mod v1;
 mod v2;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
+pub use definitions::DataContractDefinitions;
 pub use v0::*;
 
 impl DataContractUpdateValidationMethodsV0 for DataContract {

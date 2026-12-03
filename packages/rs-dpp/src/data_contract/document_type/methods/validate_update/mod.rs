@@ -4,6 +4,7 @@ use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
 mod common;
+mod definitions;
 mod v0;
 mod v1;
 mod v2;

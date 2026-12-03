@@ -32,6 +32,7 @@ pub mod serialized_version;
 
 mod summed_properties;
 mod token_costs;
+pub(in crate::data_contract) mod typed_update_rule;
 mod validate_required_since_within_contract_version;
 pub(crate) use validate_required_since_within_contract_version::validate_required_since_within_contract_version;
 pub mod v0;
