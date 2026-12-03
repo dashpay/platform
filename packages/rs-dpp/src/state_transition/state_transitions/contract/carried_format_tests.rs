@@ -4,7 +4,7 @@
 
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
-use crate::serialization::{PlatformSerializable, Signable};
+use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
 use crate::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use crate::state_transition::data_contract_create_transition::{
     DataContractCreateTransition, DataContractCreateTransitionV1,
@@ -200,4 +200,270 @@ fn should_refuse_a_transition_carrying_definitions_in_another_form() {
     );
     // The bytes as written decode
     assert!(StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, sixteen).is_ok());
+}
+
+/// `bytes` with the byte at `at`, a small integer, written in the longer form the platform
+/// bincode configuration also reads it from: a marker (251) and a big endian u16.
+fn in_a_longer_form(bytes: &[u8], at: usize) -> Vec<u8> {
+    let mut longer = bytes[..at].to_vec();
+    longer.extend([251, 0, bytes[at]]);
+    longer.extend(&bytes[at + 1..]);
+    longer
+}
+
+/// A decoder of a tagged transition.
+type Decoder = fn(&[u8]) -> Result<StateTransition, ProtocolError>;
+
+fn refused_as_not_the_one_form<T: std::fmt::Debug>(decoded: Result<T, ProtocolError>) -> bool {
+    matches!(
+        &decoded,
+        Err(ProtocolError::PlatformDeserializationError(message))
+            if message.contains("not in the one form")
+    )
+}
+
+/// Every untrusted decoder of a transition holds a create or update carrying definitions to the
+/// one form it encodes to, whatever the framing: a `StateTransition` with its tag, under its
+/// byte budget, without it and exactly; the transition alone without the tag; and the create or
+/// update decoded on its own. The bytes as written decode through each.
+#[test]
+fn should_refuse_a_transition_carrying_definitions_in_another_form_in_every_framing() {
+    let sixteen = version(16);
+    for transition in transitions(&contract(sixteen), sixteen) {
+        let name = transition.name();
+        let tagged = transition
+            .serialize_to_bytes()
+            .expect("expected it to encode");
+        // The transition's tag, then its version: the version written in a longer form
+        let untagged = &tagged[1..];
+        let longer_tagged = in_a_longer_form(&tagged, 1);
+        let longer_untagged = in_a_longer_form(untagged, 0);
+        let state_transition_type = transition.state_transition_type();
+
+        let tagged_decoders: [Decoder; 3] = [
+            StateTransition::deserialize_from_bytes_untrusted,
+            StateTransition::deserialize_from_bytes_untrusted_no_limit,
+            StateTransition::deserialize_from_bytes_untrusted_exact,
+        ];
+        for decode in tagged_decoders {
+            assert!(
+                refused_as_not_the_one_form(decode(&longer_tagged)),
+                "{name}"
+            );
+            assert_eq!(decode(&tagged).expect("expected it to decode"), transition);
+        }
+        assert!(
+            refused_as_not_the_one_form(StateTransition::deserialize_untagged_untrusted_exact(
+                state_transition_type,
+                &longer_untagged
+            )),
+            "{name}"
+        );
+        assert_eq!(
+            StateTransition::deserialize_untagged_untrusted_exact(state_transition_type, untagged)
+                .expect("expected it to decode"),
+            transition
+        );
+        match &transition {
+            StateTransition::DataContractCreate(create) => {
+                assert!(refused_as_not_the_one_form(
+                    DataContractCreateTransition::deserialize_from_bytes_untrusted(
+                        &longer_untagged
+                    )
+                ));
+                assert!(refused_as_not_the_one_form(
+                    DataContractCreateTransition::deserialize_from_bytes_untrusted_exact(
+                        &longer_untagged
+                    )
+                ));
+                assert_eq!(
+                    &DataContractCreateTransition::deserialize_from_bytes_untrusted(untagged)
+                        .expect("expected it to decode"),
+                    create
+                );
+            }
+            StateTransition::DataContractUpdate(update) => {
+                assert!(refused_as_not_the_one_form(
+                    DataContractUpdateTransition::deserialize_from_bytes_untrusted(
+                        &longer_untagged
+                    )
+                ));
+                assert!(refused_as_not_the_one_form(
+                    DataContractUpdateTransition::deserialize_from_bytes_untrusted_exact(
+                        &longer_untagged
+                    )
+                ));
+                assert_eq!(
+                    &DataContractUpdateTransition::deserialize_from_bytes_untrusted(untagged)
+                        .expect("expected it to decode"),
+                    update
+                );
+            }
+            _ => panic!("expected a contract transition"),
+        }
+
+        // Bytes after the transition are the decoder's to judge, as for any transition: the
+        // loose decoders read the transition before them, the exact one refuses them
+        let mut followed = tagged.clone();
+        followed.push(0);
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted(&followed)
+                .expect("expected the transition before the suffix to decode"),
+            transition
+        );
+        assert!(matches!(
+            StateTransition::deserialize_from_bytes_untrusted_exact(&followed),
+            Err(ProtocolError::PlatformDeserializationError(message)) if message.contains("left over")
+        ));
+    }
+}
+
+/// A transition carrying schemas decodes as it always did: from a longer form of an integer,
+/// which the platform bincode configuration reads, and with bytes after it in a loose decode.
+#[test]
+fn should_decode_a_transition_carrying_schemas_as_before_in_every_framing() {
+    let fifteen = version(15);
+    for transition in transitions(&contract(fifteen), fifteen) {
+        let tagged = transition
+            .serialize_to_bytes()
+            .expect("expected it to encode");
+        // The transition's tag, then its version: the version written in a longer form
+        let longer_tagged = in_a_longer_form(&tagged, 1);
+        let longer_untagged = in_a_longer_form(&tagged[1..], 0);
+        for bytes in [&tagged, &longer_tagged] {
+            assert_eq!(
+                StateTransition::deserialize_from_bytes_untrusted(bytes)
+                    .expect("expected it to decode"),
+                transition
+            );
+            assert_eq!(
+                StateTransition::deserialize_from_bytes_untrusted_exact(bytes)
+                    .expect("expected it to decode"),
+                transition
+            );
+        }
+        assert_eq!(
+            StateTransition::deserialize_untagged_untrusted_exact(
+                transition.state_transition_type(),
+                &longer_untagged
+            )
+            .expect("expected it to decode"),
+            transition
+        );
+        let mut followed = longer_tagged.clone();
+        followed.push(0);
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted(&followed)
+                .expect("expected it to decode"),
+            transition
+        );
+    }
+}
+
+/// A client asks whether the contract a transition carries is in a format a network at a
+/// protocol version takes, without the `validation` feature: schemas through protocol version
+/// 15, definitions from 16. It agrees with the decoding a node runs.
+#[test]
+fn should_say_at_which_protocol_versions_a_transition_carries_its_contract_format() {
+    for built_at in [15, 16] {
+        for transition in transitions(&contract(version(built_at)), version(built_at)) {
+            for protocol_version in [14, 15, 16] {
+                let carried_there =
+                    carried(&transition).is_carried_by_a_transition_at(protocol_version);
+                assert_eq!(
+                    carried_there,
+                    (built_at == 16) == (protocol_version >= 16),
+                    "built at {built_at}, asked at {protocol_version}"
+                );
+                assert_eq!(
+                    carried_there,
+                    decoded(&transition, version(protocol_version)).is_ok(),
+                    "built at {built_at}, decoded at {protocol_version}"
+                );
+            }
+        }
+    }
+}
+
+/// A contract of `types` document types, each of `properties` short text properties.
+fn contract_of(
+    types: usize,
+    properties: usize,
+    platform_version: &PlatformVersion,
+) -> DataContract {
+    let schemas: serde_json::Map<String, serde_json::Value> = (0..types)
+        .map(|document_type| {
+            let members: serde_json::Map<String, serde_json::Value> = (0..properties)
+                .map(|position| {
+                    (
+                        format!("p{position}"),
+                        serde_json::json!({
+                            "type": "string",
+                            "maxLength": 20,
+                            "position": position,
+                        }),
+                    )
+                })
+                .collect();
+            (
+                format!("t{document_type}"),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": members,
+                    "additionalProperties": false,
+                }),
+            )
+        })
+        .collect();
+    let format: DataContractInSerializationFormat = serde_json::from_value(serde_json::json!({
+        "$formatVersion": "1",
+        "id": platform_value::Identifier::new([7; 32]),
+        "ownerId": platform_value::Identifier::new([8; 32]),
+        "version": 1,
+        "documentSchemas": schemas,
+    }))
+    .expect("expected the contract to read");
+    DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+        .expect("expected the contract to build")
+}
+
+/// A transition carrying definitions is bounded by its bytes, the size of a state transition,
+/// and by nothing else when it is decoded: not by how much memory the definitions take once
+/// decoded, which depends on how the types that hold them are laid out. A contract of many
+/// document types, and one of document types with many properties, each within the size of a
+/// state transition, decode as the transitions they were written from.
+#[test]
+fn should_decode_a_transition_carrying_many_definitions_whatever_they_take_in_memory() {
+    let platform_version = version(16);
+    let max_size = platform_version.system_limits.max_state_transition_size as usize;
+    for (types, properties) in [(1000, 1), (10, 100), (1, 100)] {
+        let contract = contract_of(types, properties, platform_version);
+        for state_transition in transitions(&contract, platform_version) {
+            assert!(matches!(
+                carried(&state_transition),
+                DataContractInSerializationFormat::V3(_)
+            ));
+            let bytes = state_transition
+                .serialize_to_bytes()
+                .expect("expected the transition to encode");
+            assert!(
+                bytes.len() <= max_size,
+                "{types} document types of {properties} properties take {} bytes",
+                bytes.len()
+            );
+            // What the definitions take in memory is many times the bytes they are read from
+            assert!(
+                types * properties * std::mem::size_of::<String>() > bytes.len(),
+                "{types} document types of {properties} properties"
+            );
+            let decoded = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
+                &bytes,
+                platform_version,
+            )
+            .unwrap_or_else(|error| {
+                panic!("{types} document types of {properties} properties: {error}")
+            });
+            assert_eq!(decoded, state_transition);
+        }
+    }
 }

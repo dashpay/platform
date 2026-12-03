@@ -114,3 +114,121 @@ fn should_verify_a_contract_create_and_update_in_the_format_they_carry() {
         );
     }
 }
+
+/// Proves `transition` against a drive at `producer` holding `contract`, and verifies the proof
+/// at `verifier` with the producer's layout, as a client checks a proof whose version the
+/// quorum signed.
+fn verified_across(
+    contract: &DataContract,
+    transition: &StateTransition,
+    producer: &PlatformVersion,
+    verifier: &PlatformVersion,
+) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
+    let drive = setup_drive_with_initial_state_structure(Some(producer));
+    drive
+        .insert_contract(contract, BlockInfo::default(), true, None, producer)
+        .expect("expected the contract to be stored");
+    let mut owner = Identity::random_identity(1, Some(16), producer).expect("expected an identity");
+    owner.set_id(contract.owner_id());
+    owner.set_balance(1_000_000);
+    drive
+        .add_new_identity(owner, false, &BlockInfo::default(), true, None, producer)
+        .expect("expected the owner to be stored");
+    let proof = drive
+        .prove_state_transition(transition, None, producer)
+        .expect("expected a proof")
+        .into_data()
+        .expect("expected proof bytes");
+    Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+        transition,
+        &BlockInfo::default(),
+        &proof,
+        &|_| Ok(Some(Arc::new(contract.clone()))),
+        producer,
+        verifier,
+    )
+}
+
+/// A create carrying typed definitions, built at protocol version 16, of a contract registered
+/// at 15 from schemas with the same owner and nonce, and so the same id: the genuine proof a
+/// node at 15 gives of that contract matches the request once written as definitions, and is
+/// only a proof of the state, as no create carrying definitions executes at 15. The create
+/// carrying schemas that registered it is still proved executed by the same proof.
+#[test]
+fn should_not_prove_the_execution_of_a_create_at_16_with_a_proof_from_15() {
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    let registered_at_15 = registered(1, version_15);
+    let create_at_15: StateTransition = DataContractCreateTransition::try_from_platform_versioned(
+        registered_at_15.clone(),
+        version_15,
+    )
+    .expect("expected a create")
+    .into();
+    let create_at_16: StateTransition = DataContractCreateTransition::try_from_platform_versioned(
+        registered_at_15.clone(),
+        version_16,
+    )
+    .expect("expected a create")
+    .into();
+    let StateTransition::DataContractCreate(rebuilt) = &create_at_16 else {
+        panic!("expected a create");
+    };
+    assert!(matches!(
+        rebuilt.data_contract(),
+        DataContractInSerializationFormat::V3(_)
+    ));
+
+    let (_, outcome) = verified_across(&registered_at_15, &create_at_16, version_15, version_16)
+        .expect("expected the proof to verify");
+    assert!(!outcome.is_execution_proved(), "{outcome:?}");
+    assert!(
+        matches!(outcome.result(), VerifiedDataContract(contract) if contract == &registered_at_15)
+    );
+
+    let (_, outcome) = verified_across(&registered_at_15, &create_at_15, version_15, version_16)
+        .expect("expected the proof to verify");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
+}
+
+/// A create carrying typed definitions that executed at protocol version 16 is proved as the
+/// state it left, not as its execution: the proof holds the contract, which a create of the same
+/// id carrying schemas before 16 would have left as well. At 15 a create, carrying schemas, is
+/// proved executed as before, and an update is the state it left at both.
+#[test]
+fn should_prove_the_state_a_create_carrying_definitions_left_at_16() {
+    for protocol_version in [15, 16] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the version");
+        let created = registered(1, platform_version);
+        let create: StateTransition = DataContractCreateTransition::try_from_platform_versioned(
+            created.clone(),
+            platform_version,
+        )
+        .expect("expected a create")
+        .into();
+        let updated = registered(2, platform_version);
+        let update: StateTransition = DataContractUpdateTransition::try_from_platform_versioned(
+            (updated.clone(), 2),
+            platform_version,
+        )
+        .expect("expected an update")
+        .into();
+
+        let (_, outcome) = verified(&created, &create, platform_version)
+            .unwrap_or_else(|error| panic!("{protocol_version}: expected it to verify: {error}"));
+        assert_eq!(
+            outcome.is_execution_proved(),
+            protocol_version == 15,
+            "{protocol_version}: {outcome:?}"
+        );
+        assert!(
+            matches!(outcome.result(), VerifiedDataContract(contract) if contract == &created),
+            "{protocol_version}"
+        );
+
+        let (_, outcome) = verified(&updated, &update, platform_version)
+            .unwrap_or_else(|error| panic!("{protocol_version}: expected it to verify: {error}"));
+        assert!(!outcome.is_execution_proved(), "{protocol_version}");
+    }
+}

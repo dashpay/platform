@@ -930,3 +930,61 @@ fn should_refuse_format_version_3_before_protocol_version_16() {
         );
     }
 }
+
+/// A contract of tokens alone with `schema_defs`, in format version 1.
+fn tokens_alone_with(schema_defs: Vec<(&str, Value)>) -> DataContractInSerializationFormatV1 {
+    use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
+
+    let mut format_v1 = contract_of(vec![], Some(schema_defs));
+    format_v1.tokens.insert(
+        0,
+        TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+    );
+    format_v1
+}
+
+/// The one difference from schemas a contract built from definitions has on purpose: a contract
+/// of tokens alone holds its `$defs` to the rules a document type would hold them to, so the
+/// update adding its first document type is never refused over a definition it does not use.
+/// From schemas such a contract's `$defs` are not checked. An unused definition breaking a rule
+/// is refused from definitions, named at its place under `$defs`, and registered from schemas;
+/// one keeping the rules registers both ways, and without full validation both build.
+#[test]
+fn should_hold_the_definitions_of_a_contract_of_tokens_alone_to_the_rules_of_a_document_type() {
+    let invalid = tokens_alone_with(vec![(
+        "word",
+        platform_value!({ "type": "string", "maxBytes": 0 }),
+    )]);
+    let (from_schemas, _) = built(invalid.clone().into(), true);
+    from_schemas.expect("expected the contract to register from schemas");
+    let (from_definitions, _) = built(definitions_of(&invalid), true);
+    let refusal = from_definitions.expect_err("expected the definition to be refused");
+    assert!(
+        matches!(
+            &refusal,
+            ProtocolError::ConsensusError(error) if matches!(
+                &**error,
+                ConsensusError::BasicError(BasicError::InvalidDocumentTypeDefinitionError(error))
+                    if error.document_type_name().is_empty()
+                        && error.path().starts_with("$defs.word")
+            )
+        ),
+        "{refusal}"
+    );
+    for format in [invalid.clone().into(), definitions_of(&invalid)] {
+        built(format, false)
+            .0
+            .expect("expected the contract to build without full validation");
+    }
+
+    let valid = tokens_alone_with(vec![(
+        "word",
+        platform_value!({ "type": "string", "maxLength": 5 }),
+    )]);
+    for format in [valid.clone().into(), definitions_of(&valid)] {
+        built(format, true)
+            .0
+            .expect("expected the contract to register");
+    }
+}

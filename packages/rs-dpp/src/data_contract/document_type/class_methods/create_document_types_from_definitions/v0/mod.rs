@@ -5,6 +5,8 @@
 use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::try_from_schema::typed_schema_check::check_shared_definitions;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
@@ -61,6 +63,23 @@ impl DocumentType {
             )?;
             if let Some(error) = result.errors.into_iter().next() {
                 return Err(ProtocolError::ConsensusError(Box::new(error)));
+            }
+        }
+
+        // A contract without document types holds its `$defs` to the rules a document type
+        // would hold them to, so the update adding its first document type is never refused
+        // over a definition registration admitted. Each document type below checks them
+        // otherwise. This differs from a contract registered from schemas, whose `$defs` are
+        // not checked where it has no document type. An empty `$defs` is left unchecked, as
+        // schemas leave it: one is stored on mainnet in a contract of tokens alone, an update
+        // cannot remove it, and refusing it would refuse every update of that contract
+        #[cfg(feature = "validation")]
+        if full_validation && document_definitions.is_empty() {
+            match definitions {
+                Some(SchemaDefinitions::V0(definitions)) if !definitions.is_empty() => {
+                    check_shared_definitions(definitions, platform_version)?
+                }
+                _ => {}
             }
         }
 

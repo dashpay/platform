@@ -189,12 +189,7 @@ pub(crate) fn ensure_read_from_its_own_bytes<T: Encode>(
     value: &T,
     bytes: &[u8],
 ) -> Result<(), ProtocolError> {
-    // Written again, against the bytes it was read from: nothing is sized or kept. What decoded
-    // encodes, so the writing fails only where a byte differs
-    let mut read = MatchingBytes { left: bytes };
-    let same = bincode::encode_into_writer(value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
-        && read.left.is_empty();
-    if same {
+    if encodes_to(value, bytes) {
         Ok(())
     } else {
         Err(ProtocolError::PlatformDeserializationError(format!(
@@ -202,6 +197,15 @@ pub(crate) fn ensure_read_from_its_own_bytes<T: Encode>(
             std::any::type_name::<T>()
         )))
     }
+}
+
+/// Whether `value` encodes to exactly `bytes` with the platform bincode configuration. Written
+/// again, against the bytes: nothing is sized or kept. What decoded encodes, so the writing
+/// fails only where a byte differs.
+pub(crate) fn encodes_to<T: Encode>(value: &T, bytes: &[u8]) -> bool {
+    let mut read = MatchingBytes { left: bytes };
+    bincode::encode_into_writer(value, &mut read, PLATFORM_BINCODE_CONFIG).is_ok()
+        && read.left.is_empty()
 }
 
 /// A writer that takes the bytes it holds, in order, and nothing else.

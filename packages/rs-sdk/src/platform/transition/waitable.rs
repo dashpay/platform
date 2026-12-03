@@ -8,9 +8,11 @@ use crate::platform::Fetch;
 use crate::Error;
 use crate::Sdk;
 use dapi_grpc::platform::v0::ResponseMetadata;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::prelude::{DataContract, Identifier, Identity};
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
@@ -40,8 +42,21 @@ impl Waitable for DataContract {
         match &state_transition {
             // A contract update proof authenticates the current contract
             // body — a height-pinned snapshot — and cannot bind this
-            // update's execution, so the snapshot wait is required.
+            // update's execution, so the snapshot wait is required. So is it
+            // for a create carrying typed definitions (protocol version 16):
+            // a create of the same id carrying schemas before 16 leaves the
+            // same contract, so its proof is a snapshot too.
             StateTransition::DataContractUpdate(_) => {
+                state_transition
+                    .wait_for_affected_state(sdk, settings)
+                    .await
+            }
+            StateTransition::DataContractCreate(create)
+                if matches!(
+                    create.data_contract(),
+                    DataContractInSerializationFormat::V3(_)
+                ) =>
+            {
                 state_transition
                     .wait_for_affected_state(sdk, settings)
                     .await

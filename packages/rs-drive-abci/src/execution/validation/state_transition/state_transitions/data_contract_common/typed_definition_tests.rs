@@ -1261,3 +1261,276 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_carried_defini
         );
     });
 }
+
+/// The most bytes Drive stores a contract at, measured in schema form.
+fn max_serialized_size() -> usize {
+    platform_version(DEFINITIONS_VERSION)
+        .dpp
+        .contract_versions
+        .max_serialized_size as usize
+}
+
+/// Bytes the time fields a node adds can add to a contract's schema form: six of them, from
+/// absent to the widest value, nine bytes each at most.
+const MOST_ADDED_BY_TIME_FIELDS: usize = 64;
+
+/// A definition of `properties` short strings with both lengths: keywords a definition holds as
+/// bits of a mask and a schema as strings, so a contract of them takes about six times its wire
+/// bytes in schema form.
+fn dense_definition(properties: usize) -> DocumentTypeDefinition {
+    let properties: Vec<(Value, Value)> = (0..properties as u64)
+        .map(|position| {
+            (
+                Value::Text(format!("{position:x}")),
+                platform_value!({
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1,
+                    "position": position,
+                }),
+            )
+        })
+        .collect();
+    DocumentTypeDefinition::try_from_schema(
+        &platform_value!({
+            "type": "object",
+            "properties": Value::Map(properties),
+            "additionalProperties": false,
+        }),
+        platform_version(DEFINITIONS_VERSION),
+    )
+    .expect("expected the schema to read as a definition")
+}
+
+/// Adds to the carried contract `properties` dense properties, in document types `dense<i>` of
+/// at most 100 properties, the most an object may have.
+fn add_dense_document_types(carried: &mut DataContractInSerializationFormat, properties: usize) {
+    let DataContractInSerializationFormat::V3(v3) = carried else {
+        panic!("expected typed definitions");
+    };
+    let full = dense_definition(100);
+    for index in 0..properties / 100 {
+        v3.document_definitions
+            .insert(format!("dense{index}"), full.clone());
+    }
+    if !properties.is_multiple_of(100) {
+        v3.document_definitions.insert(
+            format!("dense{}", properties / 100),
+            dense_definition(properties % 100),
+        );
+    }
+}
+
+/// What Drive measures the contract built from `carried` at, before a node adds its time fields.
+fn schema_form_size(carried: &DataContractInSerializationFormat) -> usize {
+    let version_16 = platform_version(DEFINITIONS_VERSION);
+    DataContract::try_from_platform_versioned(carried.clone(), true, &mut vec![], version_16)
+        .expect("expected the carried contract to register")
+        .serialize_to_storage_bytes_with_carried_size(version_16)
+        .expect("expected to measure the contract")
+        .1
+}
+
+/// Adds dense document types to `carried`: as many properties as keep the contract under the
+/// cap with any time fields a node adds, or, `over`, the fewest that put it over the cap.
+/// Either way the transition stays within its own size.
+fn add_dense_document_types_at_the_cap(
+    carried: &mut DataContractInSerializationFormat,
+    over: bool,
+) {
+    let mut properties = 900;
+    let mut under = None;
+    loop {
+        let mut candidate = carried.clone();
+        add_dense_document_types(&mut candidate, properties);
+        let size = schema_form_size(&candidate);
+        if size > max_serialized_size() {
+            break;
+        }
+        if size + MOST_ADDED_BY_TIME_FIELDS <= max_serialized_size() {
+            under = Some(properties);
+        }
+        properties += 1;
+    }
+    let properties = if over {
+        properties
+    } else {
+        under.expect("expected a size under the cap")
+    };
+    add_dense_document_types(carried, properties);
+    let size = schema_form_size(carried);
+    if over {
+        assert!(size > max_serialized_size(), "{size}");
+    } else {
+        assert!(
+            size + MOST_ADDED_BY_TIME_FIELDS <= max_serialized_size(),
+            "{size}"
+        );
+        // Within a few properties of the cap
+        assert!(
+            size + MOST_ADDED_BY_TIME_FIELDS + 200 > max_serialized_size(),
+            "{size}"
+        );
+    }
+    // Room left for the rest of the transition: its signature, nonce and key id
+    let wire_size = encoded_size(carried);
+    assert!(
+        wire_size + 1_000
+            < platform_version(DEFINITIONS_VERSION)
+                .system_limits
+                .max_state_transition_size,
+        "the transition carries {wire_size} bytes"
+    );
+}
+
+/// `check_tx` and the block refuse the transition alike, as over the size Drive stores a contract
+/// at, and the block charges for it and bumps the nonce: no internal error.
+fn assert_refused_over_the_schema_form_cap(outcome: &Outcome) {
+    let is_size_error = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(BasicError::DataContractMaxSerializedSizeExceededError(e))
+                if e.serialized_size() > max_serialized_size() as u64
+                    && e.max_serialized_size() as usize == max_serialized_size()
+        )
+    };
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([error]) if is_size_error(error),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::PaidConsensusError { error, .. } if is_size_error(error),
+        "block: {:?}",
+        outcome.block
+    );
+    assert_ne!(
+        outcome.nonce_after, outcome.nonce_before,
+        "the refusal bumps the nonce"
+    );
+    assert!(
+        outcome.balance_after < outcome.balance_before,
+        "the refusal is charged: {:?} -> {:?}",
+        outcome.balance_before,
+        outcome.balance_after
+    );
+}
+
+/// `check_tx` admits the transition and the block executes it.
+fn assert_admitted(outcome: &Outcome) {
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        outcome.block
+    );
+}
+
+/// A create at 16 carrying the fixture contract with dense document types added, by an identity
+/// that can pay for a contract of that size.
+async fn create_dense_at_16(over: bool) -> Outcome {
+    let version_16 = platform_version(DEFINITIONS_VERSION);
+    let (platform, owner, signer, key) =
+        platform_with_identity(DEFINITIONS_VERSION, 7104, dash_to_credits!(100.0));
+    let mut state_transition = DataContractCreateTransition::new_from_data_contract(
+        fixture_contract(owner.id(), DEFINITIONS_VERSION),
+        1,
+        &owner.clone().into_partial_identity_info(),
+        key.id(),
+        &signer,
+        version_16,
+        None,
+    )
+    .await
+    .expect("expected to build the create transition");
+    let bytes = resign_with_contract(
+        &mut state_transition,
+        |carried| add_dense_document_types_at_the_cap(carried, over),
+        &key,
+        &signer,
+    )
+    .await;
+    let owner_id = owner.id();
+    check_and_process(
+        &platform,
+        owner_id,
+        bytes,
+        |platform| identity_nonce_of(platform, owner_id, version_16),
+        version_16,
+    )
+}
+
+/// An update at 16 of the stored fixture contract to version 2, adding dense document types, by
+/// an identity that can pay for a contract of that size.
+async fn update_dense_at_16(over: bool) -> Outcome {
+    let version_16 = platform_version(DEFINITIONS_VERSION);
+    let (platform, owner, signer, key) =
+        platform_with_identity(DEFINITIONS_VERSION, 7105, dash_to_credits!(100.0));
+    let mut contract = fixture_contract(owner.id(), DEFINITIONS_VERSION);
+    platform
+        .drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            version_16,
+        )
+        .expect("expected to apply the contract");
+    contract.set_version(2);
+    let mut state_transition = DataContractUpdateTransition::new_from_data_contract(
+        contract.clone(),
+        &owner.clone().into_partial_identity_info(),
+        key.id(),
+        UPDATE_NONCE,
+        0,
+        &signer,
+        version_16,
+        None,
+    )
+    .await
+    .expect("expected to build the update transition");
+    let bytes = resign_with_contract(
+        &mut state_transition,
+        |carried| add_dense_document_types_at_the_cap(carried, over),
+        &key,
+        &signer,
+    )
+    .await;
+    let owner_id = owner.id();
+    let contract_id = contract.id();
+    check_and_process(
+        &platform,
+        owner_id,
+        bytes,
+        |platform| contract_nonce_of(platform, owner_id, contract_id, version_16),
+        version_16,
+    )
+}
+
+/// A definition is a few bytes where the schema it writes back to is many, and Drive holds a
+/// stored contract to `max_serialized_size` in schema form. A create at 16 within the size of a
+/// transition is admitted just under that cap and refused just over it, alike in `check_tx` and
+/// a block, as a paid consensus error and never as an internal error.
+#[tokio::test]
+async fn should_refuse_a_create_over_the_size_drive_stores_a_contract_at() {
+    assert_admitted(&create_dense_at_16(false).await);
+    assert_refused_over_the_schema_form_cap(&create_dense_at_16(true).await);
+}
+
+/// As a create, an update at 16 adding document types is admitted just under the size Drive
+/// stores a contract at and refused just over it, alike in `check_tx` and a block.
+#[tokio::test]
+async fn should_refuse_an_update_over_the_size_drive_stores_a_contract_at() {
+    assert_admitted(&update_dense_at_16(false).await);
+    assert_refused_over_the_schema_form_cap(&update_dense_at_16(true).await);
+}

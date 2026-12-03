@@ -21,8 +21,11 @@ impl Drive {
     /// [`StateTransitionProofOutcome::ExecutionProved`]. For the transition
     /// families whose proof format cannot establish request-specific
     /// completion (balance top-ups, credit transfers and withdrawals,
-    /// address funds movements, shields, and no-history token
-    /// burn/mint/transfer), the proof only authenticates the affected keys'
+    /// address funds movements, shields, no-history token
+    /// burn/mint/transfer, contract updates, and contract creates carrying
+    /// typed definitions, which a create of the same id carrying schemas
+    /// before protocol version 16 leaves the same contract as), the proof
+    /// only authenticates the affected keys'
     /// state at the committed block, and the outcome is
     /// [`StateTransitionProofOutcome::AffectedState`]: a height-pinned
     /// snapshot (keys derived from the transition, values as of the proof's

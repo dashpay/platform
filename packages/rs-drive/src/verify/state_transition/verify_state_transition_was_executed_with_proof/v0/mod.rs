@@ -3177,6 +3177,23 @@ impl Drive {
         known_contracts_provider_fn: &ContractLookupFn,
     ) -> Result<bool, Error> {
         let binds = match state_transition {
+            // A create carrying typed definitions (contract format version 3,
+            // protocol version 16) is compared with the proved contract written
+            // as definitions, which a contract registered from schemas at an
+            // earlier version, by another create of the same owner and nonce
+            // and so of the same id, writes as too. The proof holds the
+            // contract, not the transition that registered it, so it cannot
+            // tell this create from that one, and only the state is proven:
+            // whatever the producer's version, as one before 16 cannot have
+            // executed this create at all.
+            StateTransition::DataContractCreate(create)
+                if matches!(
+                    create.data_contract(),
+                    DataContractInSerializationFormat::V3(_)
+                ) =>
+            {
+                false
+            }
             // The created contract's id derives from its owner and entropy,
             // and the proven body must equal the transition's declared
             // contract, which cannot exist without this create executing.

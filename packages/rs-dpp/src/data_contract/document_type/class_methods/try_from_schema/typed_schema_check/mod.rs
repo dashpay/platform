@@ -90,6 +90,17 @@ pub(super) fn check_document_type_definition(
     Ok(())
 }
 
+/// Checks the contract's `definitions` alone, against the rules a document type holds them to
+/// in [`check_document_type_definition`], for a contract that declares no document type. The
+/// refusal names no document type: its document type name is empty.
+pub(in crate::data_contract::document_type::class_methods) fn check_shared_definitions(
+    definitions: &SortedMap<Property>,
+    platform_version: &PlatformVersion,
+) -> Checked {
+    Place::root("", platform_version)
+        .at("$defs", |place| properties::definitions(place, definitions))
+}
+
 /// A check of one value of a definition, knowing where the value is.
 struct Place<'a> {
     /// The check of the value holding this one, and this value's keyword, name or index in

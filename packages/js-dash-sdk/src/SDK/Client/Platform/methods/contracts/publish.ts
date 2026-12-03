@@ -17,9 +17,8 @@ export default async function publish(
   identity: Identity,
 ): Promise<DataContractCreateTransition> {
   this.logger.debug(`[Contracts#publish] publish data contract ${dataContract.getId()}`);
-  await this.initialize();
-
-  const { dpp } = this;
+  // Built for the protocol version the network runs, whose contract format it takes
+  const dpp = await this.getContractWriteDpp();
 
   const dataContractCreateTransition = dpp.dataContract
     .createDataContractCreateTransition(dataContract);

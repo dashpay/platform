@@ -69,7 +69,7 @@ mod typed_keywords;
 pub(in crate::data_contract::document_type::class_methods) mod typed_properties;
 pub(in crate::data_contract::document_type::class_methods) mod typed_references;
 #[cfg(feature = "validation")]
-mod typed_schema_check;
+pub(in crate::data_contract::document_type::class_methods) mod typed_schema_check;
 mod v0;
 mod v1;
 mod v2;

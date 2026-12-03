@@ -116,6 +116,18 @@ export class Platform {
 
   protocolVersion?: number;
 
+  /**
+   * Whether `protocolVersion` was given through `driveProtocolVersion`, so every transition is
+   * built at it.
+   */
+  private protocolVersionIsGiven = false;
+
+  /**
+   * The DPP instances contract writes are built with, by the protocol version of the network
+   * they were built for ({@link Platform.getContractWriteDpp}).
+   */
+  private contractWriteDpps: Map<number, DashPlatformProtocol> = new Map();
+
   public documents: Records;
 
   /**
@@ -201,6 +213,7 @@ export class Platform {
     // use protocol version from options if set
     if (options.driveProtocolVersion !== undefined) {
       this.protocolVersion = options.driveProtocolVersion;
+      this.protocolVersionIsGiven = true;
     }
 
     this.fetcher = new Fetcher(this.client.getDAPIClient());
@@ -228,6 +241,53 @@ export class Platform {
         this.protocolVersion,
       );
     }
+  }
+
+  /**
+   * The DPP to build a contract create or update transition with. The format a transition
+   * carries its contract in follows the protocol version: JSON schemas through protocol version
+   * 15, typed definitions from 16, and a network takes only the format of the version it runs.
+   * With `driveProtocolVersion` given, that version is used, as for every transition. Without
+   * it, the version the connected network runs now (`getStatus`), not the latest version of the
+   * bundled DPP, which `this.dpp` keeps for reading what the network returns. Falls back to
+   * `this.dpp` when the network does not say or runs a version the bundled DPP does not know.
+   */
+  async getContractWriteDpp(): Promise<DashPlatformProtocol> {
+    await this.initialize();
+
+    if (this.protocolVersionIsGiven) {
+      return this.dpp;
+    }
+
+    let networkProtocolVersion: number | undefined;
+    try {
+      const status = await this.client.getDAPIClient().platform.getStatus();
+      networkProtocolVersion = status.getVersionStatus().getDriveCurrentProtocol();
+    } catch (e) {
+      this.logger.debug(`[Platform#getContractWriteDpp] network protocol version unknown: ${e}`);
+    }
+
+    if (!networkProtocolVersion || networkProtocolVersion === this.protocolVersion) {
+      return this.dpp;
+    }
+
+    let dpp = this.contractWriteDpps.get(networkProtocolVersion);
+    if (!dpp) {
+      try {
+        dpp = new DashPlatformProtocol(
+          {
+            generate: () => crypto.randomBytes(32),
+          },
+          networkProtocolVersion,
+        );
+      } catch (e) {
+        this.logger.debug(`[Platform#getContractWriteDpp] protocol version ${networkProtocolVersion} is not known to the bundled DPP: ${e}`);
+        return this.dpp;
+      }
+      this.contractWriteDpps.set(networkProtocolVersion, dpp);
+    }
+
+    return dpp;
   }
 
   // Explicitly provide DPPModule as return type.

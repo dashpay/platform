@@ -10,6 +10,21 @@ before(async () => {
   ({ PlatformVersion } = wasm);
 });
 
+/**
+ * What a contract declares, by document type: the name of each property and the keywords it is
+ * declared with. A contract built from typed definitions writes its schemas back in the order
+ * of the grammar and its integers as the grammar types them, so its bytes are not those of a
+ * contract read from schemas, while its declarations are the same.
+ */
+function declarations(dataContract: InstanceType<typeof wasm.DataContract>) {
+  const schemas = dataContract.schemas as Record<string, { properties: Record<string, object> }>;
+  return Object.fromEntries(Object.entries(schemas).map(([name, schema]) => [
+    name,
+    Object.fromEntries(Object.entries(schema.properties)
+      .map(([property, keywords]) => [property, Object.keys(keywords).sort()])),
+  ]));
+}
+
 describe('DataContractUpdateTransition', () => {
   describe('constructor()', () => {
     it('should create transition from data contract', () => {
@@ -94,9 +109,26 @@ describe('DataContractUpdateTransition', () => {
     it('should return true for valid protocol version', () => {
       const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
 
-      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+      // Built at protocol version 1, the transition carries the contract as schemas
+      const dataContractTransition = new wasm.DataContractUpdateTransition(
+        dataContract,
+        BigInt(1),
+        new PlatformVersion(1),
+      );
 
       expect(dataContractTransition.verifyProtocolVersion(1)).to.equal(true);
+    });
+
+    it('should check the format of the carried contract', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+
+      // Built at the latest version, the transition carries typed definitions, which a
+      // network before protocol version 16 does not take
+      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+
+      expect(dataContractTransition.verifyProtocolVersion(PlatformVersion.latest().version)).to.equal(true);
+      expect(dataContractTransition.verifyProtocolVersion(15)).to.equal(false);
+      expect(dataContractTransition.verifyProtocolVersion(1)).to.equal(false);
     });
 
     it('should throw for invalid protocol version', () => {
@@ -117,11 +149,31 @@ describe('DataContractUpdateTransition', () => {
     it('should return data contract', () => {
       const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
 
-      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+      // Built at protocol version 1, the transition carries the contract as schemas, which
+      // read back to the same bytes
+      const dataContractTransition = new wasm.DataContractUpdateTransition(
+        dataContract,
+        BigInt(1),
+        new PlatformVersion(1),
+      );
 
       const newDataContract = dataContractTransition.getDataContract();
 
       expect(dataContract.toBytes()).to.deep.equal(newDataContract.toBytes());
+    });
+
+    it('should return the contract a transition carrying typed definitions declares', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+
+      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+      expect(dataContractTransition.toJSON().dataContract.$formatVersion).to.equal('3');
+
+      const newDataContract = dataContractTransition.getDataContract();
+
+      expect(newDataContract.id.toBase58()).to.equal(dataContract.id.toBase58());
+      expect(newDataContract.ownerId.toBase58()).to.equal(dataContract.ownerId.toBase58());
+      expect(newDataContract.version).to.equal(dataContract.version);
+      expect(declarations(newDataContract)).to.deep.equal(declarations(dataContract));
     });
   });
 

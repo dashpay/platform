@@ -19,7 +19,7 @@ use dashcore::signer;
 #[cfg(feature = "state-transition-validation")]
 use dashcore::signer::double_sha;
 use platform_serialization_derive::{
-    PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable,
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
@@ -92,7 +92,7 @@ use crate::prelude::{AddressNonce, AssetLockProof, UserFeeIncrease};
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
 use crate::serialization::ValueConvertible;
-use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
+use crate::serialization::{PlatformDeserializableUntrusted, Signable};
 use crate::state_transition::address_credit_withdrawal_transition::{
     AddressCreditWithdrawalTransition, AddressCreditWithdrawalTransitionSignable,
 };
@@ -193,6 +193,7 @@ use crate::state_transition::shielded_withdrawal_transition::{
 };
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::state_transitions::document::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use crate::state_transition::state_transitions::ensure_carried_definitions_in_one_form;
 use crate::state_transition::token_purchase_from_shielded_pool_transition::{
     TokenPurchaseFromShieldedPoolTransition, TokenPurchaseFromShieldedPoolTransitionSignable,
 };
@@ -209,6 +210,7 @@ use crate::state_transition::unshield_transition::{
 use crate::voting::vote_polls::VotePoll;
 use crate::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use crate::voting::votes::Vote;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use state_transitions::document::batch_transition::batched_transition::token_transition::TokenTransition;
 pub use state_transitions::*;
 
@@ -608,12 +610,14 @@ pub fn validate_state_transition_size(
     Decode,
     PlatformSerialize,
     PlatformDeserializeTrusted,
-    PlatformDeserializeUntrusted,
     PlatformSignable,
     From,
     PartialEq,
     DecodeUntrusted,
 )]
+// Its untrusted decoders are written below, not derived: they hold a transition carrying typed
+// definitions to the one form it encodes to.
+//
 // `tag = "$type"` matches the system-field convention: every serde-injected
 // discriminator key in this crate carries a `$` prefix so it never collides
 // with user-data field names. Discriminates between **semantically
@@ -671,6 +675,38 @@ pub enum StateTransition {
     TokenUnshieldWithShieldedFee(TokenUnshieldWithShieldedFeeTransition),
     TokenPurchaseFromShieldedPool(TokenPurchaseFromShieldedPoolTransition),
     PrivateDocumentCreateFromShieldedPool(PrivateDocumentCreateFromShieldedPoolTransition),
+}
+
+/// The decoders `PlatformDeserializeUntrusted` derived, each also holding a contract transition
+/// carrying typed definitions to the one form it encodes to, on the bytes it was read from
+/// ([`ensure_carried_definitions_in_one_form`]). Every other transition decodes as the derive
+/// decoded it, bytes after it included. The derive read only the first `platform_serialize`
+/// attribute (`unversioned`), not the `limit` after it, so neither decoder applied a byte budget,
+/// and neither does here.
+impl PlatformDeserializableUntrusted for StateTransition {
+    fn deserialize_from_bytes_untrusted_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        Self::deserialize_from_bytes_untrusted_no_limit_with_bytes_len(data)
+    }
+
+    fn deserialize_from_bytes_untrusted_no_limit_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        let (state_transition, consumed): (Self, usize) =
+            bincode::decode_from_slice_untrusted(data, PLATFORM_BINCODE_CONFIG).map_err(|e| {
+                ProtocolError::PlatformDeserializationError(format!(
+                    "unable to deserialize StateTransition : {}",
+                    e
+                ))
+            })?;
+        ensure_carried_definitions_in_one_form(
+            &state_transition,
+            state_transition.carried_contract(),
+            data.get(..consumed).unwrap_or_default(),
+        )?;
+        Ok((state_transition, consumed))
+    }
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -1168,6 +1204,18 @@ fn active_version_range_for_contract(
     }
 }
 
+impl DataContractInSerializationFormat {
+    /// Whether a contract create or update transition carrying this contract is active at
+    /// `protocol_version` as far as the contract's format goes: formats 0 and 1 through protocol
+    /// version 15 (a version 2 config from 14), format 3 from 16, the stored format 2 at none.
+    /// This is the format's part of [`StateTransition::active_version_range`], which a node
+    /// holds a decoded transition to; it does not need the `validation` feature, so a client
+    /// can ask it before sending.
+    pub fn is_carried_by_a_transition_at(&self, protocol_version: ProtocolVersion) -> bool {
+        active_version_range_for_contract(self).contains(&protocol_version)
+    }
+}
+
 /// The active range of a format no state transition may carry: it contains no protocol
 /// version.
 #[allow(clippy::reversed_empty_ranges)]
@@ -1225,9 +1273,10 @@ impl StateTransition {
             .system_limits
             .max_document_value_depth
             .map(usize::from);
+        // The decoder holds a transition carrying typed definitions to the one form it encodes
+        // to, as every untrusted decoder of a transition does
         let state_transition =
             platform_value::with_value_decode_depth_limit(max_value_depth, || decode(bytes))?;
-        state_transition.ensure_carried_definitions_in_one_form(bytes)?;
         #[cfg(all(feature = "state-transitions", feature = "validation"))]
         {
             let active_version_range = state_transition.active_version_range();
@@ -1252,30 +1301,12 @@ impl StateTransition {
         Ok(state_transition)
     }
 
-    /// Refuses a contract create or update transition carrying format version 3 that `bytes`,
-    /// the bytes it was decoded from, do not start with the bytes of: the platform bincode
-    /// configuration reads an integer from a longer form than the one it writes, which the
-    /// definitions of format version 3 are never read from, so such a transition has one form
-    /// and one id. Every other transition is passed as decoded, as it always was. Bytes after
-    /// the transition are the decoder's to judge.
-    fn ensure_carried_definitions_in_one_form(&self, bytes: &[u8]) -> Result<(), ProtocolError> {
-        let contract = match self {
-            StateTransition::DataContractCreate(transition) => transition.data_contract(),
-            StateTransition::DataContractUpdate(transition) => transition.data_contract(),
-            _ => return Ok(()),
-        };
-        if !matches!(contract, DataContractInSerializationFormat::V3(_)) {
-            return Ok(());
-        }
-        let encoded = self.serialize_to_bytes()?;
-        if bytes.starts_with(&encoded) {
-            Ok(())
-        } else {
-            Err(ProtocolError::PlatformDeserializationError(
-                "unable to deserialize StateTransition: a contract transition carrying typed \
-                 definitions is not in the one form it is written in"
-                    .to_string(),
-            ))
+    /// The contract a create or update transition carries, `None` for every other transition.
+    fn carried_contract(&self) -> Option<&DataContractInSerializationFormat> {
+        match self {
+            StateTransition::DataContractCreate(transition) => Some(transition.data_contract()),
+            StateTransition::DataContractUpdate(transition) => Some(transition.data_contract()),
+            _ => None,
         }
     }
 

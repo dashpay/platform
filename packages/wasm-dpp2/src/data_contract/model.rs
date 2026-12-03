@@ -131,6 +131,64 @@ export interface DataContractJSON {
 }
 
 /**
+ * The contract a DataContractCreateTransition or DataContractUpdateTransition carries, as a
+ * plain object, told apart by its `$formatVersion`. Through protocol version 15 a transition
+ * carries format version 0 or 1: the document types as `documentSchemas` and the shared
+ * definitions as `schemaDefs`, JSON schemas. From protocol version 16 it carries format version
+ * 3: the same declarations as typed definitions, `documentDefinitions` and `definitions`, each
+ * written as the schema it declares. A standalone contract and a query's answer are always a
+ * `DataContractObject`.
+ */
+export type CarriedDataContractObject =
+    | CarriedSchemasDataContractObject
+    | CarriedDefinitionsDataContractObject;
+
+/** A carried contract in format version 0 or 1, its document types as schemas. */
+export interface CarriedSchemasDataContractObject extends DataContractObject {
+    $formatVersion: "0" | "1";
+    schemaDefs?: Record<string, object> | null;
+}
+
+/** A carried contract in format version 3 (protocol version 16), its document types as typed definitions. */
+export interface CarriedDefinitionsDataContractObject {
+    $formatVersion: "3";
+    id: Identifier;
+    ownerId: Identifier;
+    version: number;
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object> | null;
+    config?: DataContractConfig;
+    groups?: Record<number, Group>;
+    tokens?: Record<number, TokenConfiguration>;
+    [key: string]: unknown;
+}
+
+/** CarriedDataContractObject serialized as JSON (with string identifiers). */
+export type CarriedDataContractJSON =
+    | CarriedSchemasDataContractJSON
+    | CarriedDefinitionsDataContractJSON;
+
+/** A carried contract in format version 0 or 1, as JSON. */
+export interface CarriedSchemasDataContractJSON extends DataContractJSON {
+    $formatVersion: "0" | "1";
+    schemaDefs?: Record<string, object> | null;
+}
+
+/** A carried contract in format version 3 (protocol version 16), as JSON. */
+export interface CarriedDefinitionsDataContractJSON {
+    $formatVersion: "3";
+    id: string;
+    ownerId: string;
+    version: number;
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object> | null;
+    config?: DataContractConfig;
+    groups?: Record<number, object>;
+    tokens?: Record<number, object>;
+    [key: string]: unknown;
+}
+
+/**
  * DataContract configuration.
  */
 export interface DataContractConfig {

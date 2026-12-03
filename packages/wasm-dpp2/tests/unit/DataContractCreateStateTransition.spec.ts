@@ -10,6 +10,21 @@ before(async () => {
   ({ PlatformVersion } = wasm);
 });
 
+/**
+ * What a contract declares, by document type: the name of each property and the keywords it is
+ * declared with. A contract built from typed definitions writes its schemas back in the order
+ * of the grammar and its integers as the grammar types them, so its bytes are not those of a
+ * contract read from schemas, while its declarations are the same.
+ */
+function declarations(dataContract: InstanceType<typeof wasm.DataContract>) {
+  const schemas = dataContract.schemas as Record<string, { properties: Record<string, object> }>;
+  return Object.fromEntries(Object.entries(schemas).map(([name, schema]) => [
+    name,
+    Object.fromEntries(Object.entries(schema.properties)
+      .map(([property, keywords]) => [property, Object.keys(keywords).sort()])),
+  ]));
+}
+
 describe('DataContractCreateTransition', () => {
   describe('constructor()', () => {
     it('should create transition from data contract', () => {
@@ -136,10 +151,34 @@ describe('DataContractCreateTransition', () => {
       const bytes = fromHexString(dataContractBytes);
       const newDataContract = wasm.DataContract.fromBytes(bytes, false, new PlatformVersion(1));
 
-      dataContractTransition.setDataContract(newDataContract);
+      // Set at protocol version 1, the transition carries the contract as schemas, the bytes
+      // the fixture holds
+      dataContractTransition.setDataContract(newDataContract, new PlatformVersion(1));
 
       expect(fromHexString(dataContractBytes))
         .to.deep.equal(dataContractTransition.getDataContract().toBytes(new PlatformVersion(1)));
+    });
+
+    it('should carry the set data contract as typed definitions at the latest version', () => {
+      const [dataContractBytes] = dataContractsBytes;
+
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+
+      const dataContractTransition = new wasm.DataContractCreateTransition(dataContract, BigInt(1), new PlatformVersion(1));
+
+      const bytes = fromHexString(dataContractBytes);
+      const newDataContract = wasm.DataContract.fromBytes(bytes, false, new PlatformVersion(1));
+
+      dataContractTransition.setDataContract(newDataContract);
+
+      const json = dataContractTransition.toJSON();
+      expect(json.dataContract.$formatVersion).to.equal('3');
+      expect(json.dataContract).to.have.property('documentDefinitions');
+      expect(json.dataContract).to.not.have.property('documentSchemas');
+
+      const carried = dataContractTransition.getDataContract();
+      expect(carried.id.toBase58()).to.equal(newDataContract.id.toBase58());
+      expect(declarations(carried)).to.deep.equal(declarations(newDataContract));
     });
   });
 

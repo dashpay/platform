@@ -72,7 +72,7 @@ export interface ContractGroupMembershipJSON {
  */
 export interface DataContractCreateTransitionObject {
     $formatVersion?: string;
-    dataContract: DataContractObject;
+    dataContract: CarriedDataContractObject;
     identityNonce: bigint;
     contractGroup?: ContractGroupRegistrationObject | null;
     contractGroupMemberships?: ContractGroupMembershipObject[];
@@ -86,7 +86,7 @@ export interface DataContractCreateTransitionObject {
  */
 export interface DataContractCreateTransitionJSON {
     $formatVersion?: string;
-    dataContract: DataContractJSON;
+    dataContract: CarriedDataContractJSON;
     identityNonce: string;
     contractGroup?: ContractGroupRegistrationJSON | null;
     contractGroupMemberships?: ContractGroupMembershipJSON[];
@@ -278,9 +278,13 @@ impl DataContractCreateTransitionWasm {
         &self,
         #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: ProtocolVersion,
     ) -> WasmDppResult<bool> {
-        self.0
-            .verify_protocol_version(protocol_version)
-            .map_err(Into::into)
+        // The transition's own generation, refusing an unknown protocol version, and the
+        // format of the contract it carries, which changes at protocol version 16
+        Ok(self.0.verify_protocol_version(protocol_version)?
+            && self
+                .0
+                .data_contract()
+                .is_carried_by_a_transition_at(protocol_version))
     }
 
     #[wasm_bindgen(js_name = "setDataContract")]

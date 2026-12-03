@@ -22,7 +22,7 @@ const TS_TYPES: &str = r#"
  * DataContractUpdateTransition serialized as a plain object.
  */
 export interface DataContractUpdateTransitionObject {
-    dataContract: DataContractObject;
+    dataContract: CarriedDataContractObject;
     identityNonce: bigint;
     userFeeIncrease: number;
     signaturePublicKeyId: number;
@@ -33,7 +33,7 @@ export interface DataContractUpdateTransitionObject {
  * DataContractUpdateTransition serialized as JSON.
  */
 export interface DataContractUpdateTransitionJSON {
-    dataContract: DataContractJSON;
+    dataContract: CarriedDataContractJSON;
     identityNonce: string;
     userFeeIncrease: number;
     signaturePublicKeyId: number;
@@ -127,9 +127,13 @@ impl DataContractUpdateTransitionWasm {
         &self,
         #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: ProtocolVersion,
     ) -> WasmDppResult<bool> {
-        self.0
-            .verify_protocol_version(protocol_version)
-            .map_err(Into::into)
+        // The transition's own generation, refusing an unknown protocol version, and the
+        // format of the contract it carries, which changes at protocol version 16
+        Ok(self.0.verify_protocol_version(protocol_version)?
+            && self
+                .0
+                .data_contract()
+                .is_carried_by_a_transition_at(protocol_version))
     }
 
     #[wasm_bindgen(js_name = "setDataContract")]
