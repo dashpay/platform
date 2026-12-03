@@ -1139,13 +1139,20 @@ internal fun sendPermittedAfter(failure: PaymentFailure?): Boolean = PaymentFail
  * no retry is offered: the native wallet classed the payment as maybe sent
  * (a spend whose result is not proved, a state transition the SDK could not
  * confirm, any other verdict no proof backs) or as holding an asset lock.
- * Read from [DashSdkError.delivery], never from the error's type; only
- * rs-sdk-ffi's unconfirmed transition, which carries no native class, is
- * matched by type. ← Swift `SendViewModel.mayHaveGoneThrough`.
+ * Read from [DashSdkError.delivery], never from the error's type. The SDK's
+ * own errors that carry no native class because no verdict was reached (a
+ * timeout, a network error, rs-sdk-ffi's unconfirmed transition) are
+ * unresolved, as on every payment screen
+ * ([org.dashfoundation.example.util.PaymentRecovery.Unconfirmed]): they may
+ * have gone through. A refusal keeps its own wording.
+ * ← Swift `SendViewModel.mayHaveGoneThrough`, which reads only the wallet's
+ * own errors.
  */
 internal fun shieldedOperationMayHaveGoneThrough(error: Throwable): Boolean =
     when ((error as? DashSdkError)?.delivery) {
         PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> true
         PaymentDelivery.NOT_SENT -> false
-        null -> error is DashSdkError.StateTransitionResultUnconfirmed
+        null -> error is DashSdkError.StateTransitionResultUnconfirmed ||
+            error is DashSdkError.Timeout ||
+            error is DashSdkError.NetworkError
     }
