@@ -550,20 +550,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout.map(|t| t.saturating_sub(waited))
     }
 
-    /// A sweep can mark the lock Conflicted while the resume waits for the
-    /// transport; re-check the operation evidence before sending it.
+    /// A sweep can remove the lock, or mark it Conflicted and let finality
+    /// restore it, while the resume waits for the transport. Send the
+    /// snapshot only if the row is still there in the same generation. The
+    /// check and the send are not atomic: holding the wallet lock across the
+    /// network call would stall every wallet event behind it.
     async fn ensure_dispatch_after_transport_wait(
         &self,
         out_point: &OutPoint,
+        snapshot_revision: u64,
     ) -> Result<(), PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
-        match wm
+        let lock = wm
             .get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
-        {
-            Some(lock) => self.ensure_operation_evidence(lock),
-            None => Ok(()),
+            .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        self.ensure_operation_evidence(lock)?;
+        // Only a conflict or its recovery advances the generation.
+        if lock.operation_revision != snapshot_revision {
+            return Err(PlatformWalletError::AssetLockConflicted(*out_point));
         }
+        Ok(())
     }
 
     /// The status `out_point` would be deferred from: its current status
@@ -988,7 +995,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
         // 1. Look up the tracked lock — snapshot the fields we need.
-        let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
+        let (
+            tx,
+            status,
+            existing_proof,
+            account_index,
+            input_conflict,
+            mut dispatch_claim,
+            snapshot_revision,
+        ) = {
             let wm = self.wallet_manager.read().await;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
@@ -1053,6 +1068,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 lock.account_index,
                 input_conflict,
                 dispatch_claim,
+                lock.operation_revision,
             )
         };
 
@@ -1188,7 +1204,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
                     .await;
-                self.ensure_dispatch_after_transport_wait(out_point).await?;
+                self.ensure_dispatch_after_transport_wait(out_point, snapshot_revision)
+                    .await?;
 
                 // No verdict this broadcaster can return ends the resume by
                 // itself. `MaybeSent` means the outcome is unknown — and for
@@ -1480,7 +1497,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
                     .await;
-                self.ensure_dispatch_after_transport_wait(out_point).await?;
+                self.ensure_dispatch_after_transport_wait(out_point, snapshot_revision)
+                    .await?;
 
                 // A lock can sit at `Broadcast` across app restarts long
                 // enough for its funding tx to be evicted from every mempool
@@ -5432,11 +5450,20 @@ mod tests {
         OutPoint,
     );
 
-    /// Transport that comes up only after a Core sweep marked the lock
-    /// Conflicted, as a sweep can while a resume waits for readiness.
+    /// What a Core sweep does to the lock while a resume waits for readiness.
+    #[derive(Clone, Copy, Debug, Default)]
+    enum SweepDuringWait {
+        #[default]
+        Conflict,
+        Remove,
+        ConflictThenRecover,
+    }
+
+    /// Transport that comes up only after a Core sweep changed the lock.
     #[derive(Default)]
     struct ConflictWhileWaitingBroadcaster {
         target: Mutex<Option<ConflictTarget>>,
+        sweep: SweepDuringWait,
         broadcasts: AtomicU32,
     }
 
@@ -5451,14 +5478,27 @@ mod tests {
             let target = self.target.lock().expect("target mutex").clone();
             if let Some((wallet_manager, wallet_id, out_point)) = target {
                 let mut wm = wallet_manager.write().await;
-                let lock = wm
+                let locks = &mut wm
                     .get_wallet_info_mut(&wallet_id)
                     .expect("wallet")
-                    .tracked_asset_locks
-                    .get_mut(&out_point)
-                    .expect("tracked lock");
+                    .tracked_asset_locks;
+                if let SweepDuringWait::Remove = self.sweep {
+                    locks.remove(&out_point);
+                    return true;
+                }
+                let lock = locks.get_mut(&out_point).expect("tracked lock");
                 lock.status = AssetLockStatus::Conflicted;
                 lock.operation_revision += 1;
+                if let SweepDuringWait::ConflictThenRecover = self.sweep {
+                    lock.status = AssetLockStatus::RecoveredFromChain;
+                    lock.operation_revision += 1;
+                    lock.proof = Some(dpp::prelude::AssetLockProof::Chain(
+                        dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof {
+                            core_chain_locked_height: 77,
+                            out_point,
+                        },
+                    ));
+                }
             }
             true
         }
@@ -5466,32 +5506,46 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn resume_does_not_broadcast_a_lock_that_conflicted_during_the_transport_wait() {
-        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
-            let broadcaster = Arc::new(ConflictWhileWaitingBroadcaster::default());
-            let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
-            *broadcaster.target.lock().expect("target mutex") = Some((
-                Arc::clone(&fixture.wallet_manager),
-                fixture.wallet_id,
-                fixture.out_point,
-            ));
-            let error = fixture
-                .manager
-                .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(30)))
-                .await
-                .expect_err("the conflict wins over the resume");
-            assert!(
-                matches!(
-                    error.dispatched_source(),
-                    PlatformWalletError::AssetLockConflicted(out_point)
-                        if *out_point == fixture.out_point
-                ),
-                "{status:?}: {error:?}"
-            );
-            assert_eq!(
-                broadcaster.broadcasts.load(Ordering::SeqCst),
-                0,
-                "{status:?}: the losing transaction must not be sent"
-            );
+        for sweep in [
+            SweepDuringWait::Conflict,
+            SweepDuringWait::Remove,
+            SweepDuringWait::ConflictThenRecover,
+        ] {
+            for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+                let broadcaster = Arc::new(ConflictWhileWaitingBroadcaster {
+                    sweep,
+                    ..Default::default()
+                });
+                let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+                *broadcaster.target.lock().expect("target mutex") = Some((
+                    Arc::clone(&fixture.wallet_manager),
+                    fixture.wallet_id,
+                    fixture.out_point,
+                ));
+                let error = fixture
+                    .manager
+                    .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(30)))
+                    .await
+                    .expect_err("the sweep wins over the resume");
+                let refused = match sweep {
+                    SweepDuringWait::Remove => matches!(
+                        error.dispatched_source(),
+                        PlatformWalletError::AssetLockNotTracked(out_point)
+                            if *out_point == fixture.out_point
+                    ),
+                    SweepDuringWait::Conflict | SweepDuringWait::ConflictThenRecover => matches!(
+                        error.dispatched_source(),
+                        PlatformWalletError::AssetLockConflicted(out_point)
+                            if *out_point == fixture.out_point
+                    ),
+                };
+                assert!(refused, "{sweep:?} {status:?}: {error:?}");
+                assert_eq!(
+                    broadcaster.broadcasts.load(Ordering::SeqCst),
+                    0,
+                    "{sweep:?} {status:?}: the snapshot taken before the wait must not be sent"
+                );
+            }
         }
     }
 
