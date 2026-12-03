@@ -318,9 +318,9 @@ enum TokenActionResolver {
     ///
     /// The non-transferable reason comes first because it is permanent: the
     /// flag is fixed when the contract is created, so resuming the token
-    /// would not make a transfer possible. Platform refuses such a transfer
-    /// (consensus 40726) and still charges for the attempt, which is why
-    /// the row is disabled rather than left to fail.
+    /// would not make a transfer possible. Platform always refuses such a
+    /// transfer (consensus 40726), which is why the row is disabled rather
+    /// than left to fail.
     static func resolveTransfer(token: PersistentToken) -> TokenActionPermission {
         if !token.isTransferable {
             return .denied(reason: "Token is not transferable")

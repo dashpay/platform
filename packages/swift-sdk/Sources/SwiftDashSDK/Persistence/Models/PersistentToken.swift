@@ -218,9 +218,10 @@ extension PersistentToken {
 
     /// Whether holders may move this token to another identity (protocol
     /// version 14). Platform refuses a transfer of a non-transferable token
-    /// with consensus error 40726 and still charges for the attempt; mint,
-    /// claim, direct purchase, burn and freeze are unaffected. The value is
-    /// fixed when the contract is created.
+    /// with consensus error 40726: normally at broadcast, at no cost, and as
+    /// a paid refusal if the transfer still reaches a block. Mint, claim,
+    /// direct purchase, burn and freeze are unaffected. The value is fixed
+    /// when the contract is created.
     ///
     /// Derived from the owning contract's `serializedContract` rather than
     /// stored, for the reasons given on `oncePerIdentityDistribution`, and
