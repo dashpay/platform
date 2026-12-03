@@ -77,6 +77,7 @@ pub mod harness;
 pub mod harness_persister;
 pub mod identities;
 pub mod identity_sync;
+pub mod platform_pool;
 pub mod registry;
 pub mod sdk;
 #[cfg(feature = "shielded")]
@@ -92,7 +93,7 @@ pub mod wallet_factory;
 pub mod workdir;
 
 use self::signer_derivation::{from_seed_for_platform_address_account, SignerDerivationError};
-use key_wallet::gap_limit::DIP17_GAP_LIMIT;
+use key_wallet::managed_account::address_pool::DIP17_GAP_LIMIT;
 use key_wallet::Network;
 use simple_signer::signer::SimpleSigner;
 

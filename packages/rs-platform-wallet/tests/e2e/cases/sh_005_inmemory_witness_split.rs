@@ -1,4 +1,4 @@
-//! SH-005 — Spend against the in-memory store fails witness-unavailable;
+//! SH-005 — Spend against the in-memory store fails with a store error;
 //! the file-backed store succeeds (Found-027 pin).
 //! Spec: `tests/e2e/TEST_SPEC.md` §3 "### Shielded (SH)" → SH-005.
 //! Priority: P1. PASS-as-documentation: the in-memory store explicitly
@@ -8,7 +8,9 @@
 use std::time::Duration;
 
 use platform_wallet::error::PlatformWalletError;
-use platform_wallet::wallet::shielded::{operations, OrchardKeySet, SubwalletId};
+use platform_wallet::wallet::shielded::{
+    operations, OrchardKeySet, RecordedAnchorCache, SubwalletId,
+};
 
 use crate::framework::prelude::*;
 use crate::framework::shielded::{
@@ -125,11 +127,12 @@ async fn sh_005_inmemory_witness_split() {
         .expect("derive addr_dst");
 
     // InMemory arm: note selection succeeds, but `witness()` is a hard
-    // Err → mapped to `ShieldedMerkleWitnessUnavailable`. This is the
-    // Found-027 pin.
+    // Err → a store failure, `ShieldedStoreError`. This is the Found-027
+    // pin.
     let inmem_result = operations::unshield(
         &pw.sdk_arc(),
         &inmem,
+        &RecordedAnchorCache::new(),
         None,
         wallet_id,
         &keyset,
@@ -142,10 +145,10 @@ async fn sh_005_inmemory_witness_split() {
     assert!(
         matches!(
             &inmem_result,
-            Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(message))
+            Err(PlatformWalletError::ShieldedStoreError(message))
                 if message.contains("not supported in in-memory store")
         ),
-        "InMemory spend must fail with ShieldedMerkleWitnessUnavailable (Found-027); \
+        "InMemory spend must fail with ShieldedStoreError (Found-027); \
          observed {inmem_result:?}"
     );
 

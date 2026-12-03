@@ -7,7 +7,7 @@
 //! race (see the RED-by-design pin at the `assert_ne!` below).
 //!
 //! Registers an identity (ID-001 helper), funds a second platform
-//! address from the bank, then drives `top_up_from_addresses` and
+//! address from the bank, then drives `top_up_identity_from_addresses` and
 //! pins the post-top-up balance delta against the topped-up amount.
 
 use std::collections::BTreeMap;
@@ -140,7 +140,7 @@ async fn id_002_top_up_identity_from_addresses() {
         .await
         .expect("bank.fund_address(top-up)");
     // Found-025: same poisoned-map hazard as the register-funding gate
-    // above — `top_up_from_addresses` re-fetches this address's
+    // above — `top_up_identity_from_addresses` re-fetches this address's
     // balance + nonce from a round-robin DAPI replica, so gate on the
     // proof-verified chain view rather than the local sync map.
     wait_for_address_balance_chain_confirmed_n(
@@ -159,13 +159,17 @@ async fn id_002_top_up_identity_from_addresses() {
 
     let inputs: BTreeMap<PlatformAddress, Credits> =
         std::iter::once((top_up_addr, TOP_UP_AMOUNT)).collect();
-    let (_address_infos, new_balance, _) = s
+    let new_balance = s
         .test_wallet
         .platform_wallet()
-        .identity()
-        .top_up_from_addresses(&registered.id, inputs, s.test_wallet.address_signer(), None)
+        .top_up_identity_from_addresses(
+            &registered.id,
+            inputs,
+            s.test_wallet.address_signer(),
+            None,
+        )
         .await
-        .expect("top_up_from_addresses");
+        .expect("top_up_identity_from_addresses");
 
     // The wallet returns the post-fee balance. Cross-check against
     // an on-chain fetch so we trust both surfaces.

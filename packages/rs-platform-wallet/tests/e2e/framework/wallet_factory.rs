@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use super::harness_persister::HarnessPersister;
+use super::platform_pool;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -51,7 +52,7 @@ pub(super) const DEFAULT_KEY_CLASS_PUB: u32 = DEFAULT_PLATFORM_PAYMENT_ACCOUNT_S
 
 /// `PlatformPaymentAccountKey` for the default DIP-17 account, derived
 /// from the canonical [`PlatformPaymentAccountSpec`] in `key_wallet`.
-fn default_platform_payment_account_key() -> PlatformPaymentAccountKey {
+pub(crate) fn default_platform_payment_account_key() -> PlatformPaymentAccountKey {
     let PlatformPaymentAccountSpec { account, key_class } = PlatformPaymentAccountSpec::default();
     PlatformPaymentAccountKey { account, key_class }
 }
@@ -160,15 +161,12 @@ impl TestWallet {
     }
 
     /// Next unused receive address on the wallet's default
-    /// platform-payment account. Each hand-out is reserved immediately;
-    /// a later sync promotes it to used after observing an inbound credit.
+    /// platform-payment account. The harness reserves each hand-out (see
+    /// [`reserve_next_unused_address`]), so consecutive calls return
+    /// distinct addresses; a later sync promotes a funded one to used.
     /// A freshly returned address has balance `0` until funded.
     pub async fn next_unused_address(&self) -> FrameworkResult<PlatformAddress> {
-        self.wallet
-            .platform()
-            .next_unused_receive_address(default_platform_payment_account_key())
-            .await
-            .map_err(wallet_err)
+        reserve_next_unused_address(&self.wallet).await
     }
 
     /// Run a BLAST sync pass and refresh balances for every
@@ -1209,62 +1207,45 @@ fn drop_shutdown_identity_sync(ctx: &'static E2eContext) {
     }
 }
 
-/// Hand out the DIP-17 slot-0 receive address of (account=0, key_class=0)
-/// so the next `next_unused_receive_address` call returns slot-1.
-///
-/// `next_unused_receive_address` reserves the index it hands out, so a
-/// single call consumes slot 0. This shifts every test wallet's "first
-/// usable address" off the slot reserved for
-/// [`super::bank::BankWallet::primary_receive_address`] (QA-002).
-async fn consume_platform_address_index_zero(wallet: &Arc<PlatformWallet>) -> FrameworkResult<()> {
-    let _index_zero = wallet
+/// Hand out the default platform-payment account's next unused receive
+/// address and reserve it in the pool. The wallet's hand-out is idempotent
+/// until the address is used, so without the reservation the next call
+/// would return the same address.
+async fn reserve_next_unused_address(
+    wallet: &Arc<PlatformWallet>,
+) -> FrameworkResult<PlatformAddress> {
+    let address = wallet
         .platform()
         .next_unused_receive_address(default_platform_payment_account_key())
         .await
         .map_err(wallet_err)?;
-
-    let wallet_id = wallet.wallet_id();
-    let mut wm = wallet.wallet_manager().write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).ok_or_else(|| {
-        FrameworkError::Wallet(format!(
-            "wallet {} missing from manager during slot-0 consume",
-            hex::encode(wallet_id)
-        ))
-    })?;
-    // TODO: reaches into the deprecated platform_payment_managed_account
-    // pool for state the modern PlatformPaymentAddressProvider doesn't yet
-    // expose (AddressState inspection for the Found-026 reserve guard).
-    // Migrate or retire once the pool moves to the provider (per
-    // @QuantumExplorer's review on #3648).
-    #[allow(deprecated)]
-    let account = info
-        .core_wallet
-        .platform_payment_managed_account_at_index_mut(DEFAULT_ACCOUNT_INDEX_PUB)
-        .ok_or_else(|| {
-            FrameworkError::Wallet(format!(
-                "no platform-payment account at index {DEFAULT_ACCOUNT_INDEX_PUB} \
-                 during slot-0 consume"
-            ))
-        })?;
-    if account.addresses.used_indices.contains(&0) {
-        return Err(FrameworkError::Wallet(
-            "slot-0 hand-out was marked Used instead of Reserved".into(),
-        ));
-    }
-    let slot_zero = account.addresses.info_at_index(0).ok_or_else(|| {
-        FrameworkError::Wallet(
-            "slot-0 missing from the platform-payment pool after hand-out".into(),
-        )
-    })?;
-    if !matches!(
-        slot_zero.state,
-        key_wallet::managed_account::address_pool::AddressState::Reserved { .. }
-    ) {
+    if !platform_pool::reserve_address(wallet, DEFAULT_ACCOUNT_INDEX_PUB, &address)
+        .await
+        .map_err(wallet_err)?
+    {
         return Err(FrameworkError::Wallet(format!(
-            "slot-0 not reserved after next_unused_receive_address \
-             (state={:?})",
-            slot_zero.state
+            "handed-out receive address {address:?} could not be reserved in the pool"
         )));
+    }
+    Ok(address)
+}
+
+/// Hand out and reserve the DIP-17 slot-0 receive address of
+/// (account=0, key_class=0), so the test wallet's first
+/// `next_unused_address` returns slot-1. This keeps every test wallet's
+/// "first usable address" off the slot reserved for
+/// [`super::bank::BankWallet::primary_receive_address`] (QA-002).
+async fn consume_platform_address_index_zero(wallet: &Arc<PlatformWallet>) -> FrameworkResult<()> {
+    let slot_zero = reserve_next_unused_address(wallet).await?;
+    let next = wallet
+        .platform()
+        .next_unused_receive_address(default_platform_payment_account_key())
+        .await
+        .map_err(wallet_err)?;
+    if next == slot_zero {
+        return Err(FrameworkError::Wallet(
+            "slot-0 still handed out after its reservation".into(),
+        ));
     }
     Ok(())
 }

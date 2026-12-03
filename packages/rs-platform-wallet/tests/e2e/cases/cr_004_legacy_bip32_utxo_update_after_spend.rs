@@ -5,10 +5,9 @@
 //! (testnet + bank Core funding required).
 //!
 //! Pins two contracts:
-//! 1. The multi-variant `next_receive_addresses(count=2, advance=true)` API
-//!    advances the address pool per slot (upstream `next_unused_multiple`
-//!    path; see `key_wallet::AddressPool::next_unused` idempotency contract
-//!    at `address_pool.rs:1196-1214`).
+//! 1. `next_receive_address_and_reserve` hands out a distinct address per
+//!    call (key-wallet's plain `next_unused` is idempotent until the address
+//!    is used).
 //! 2. dash-evo-tool#845: after a legacy BIP-32 account spends, the change
 //!    UTXO is routed *back into the BIP-32 account*, not lost. Post-broadcast
 //!    `check_core_transaction`
@@ -84,20 +83,18 @@ async fn cr_004_legacy_bip32_utxo_update_after_spend() {
         .await
         .expect("setup (CR-004 — fresh-seeded test wallet with default account set)");
 
-    // Step 2: derive two distinct legacy BIP32 account 0 receive addresses.
-    // `next_receive_addresses(count=2, advance=true)` uses the upstream
-    // `next_unused_multiple` path which advances the pool index per slot,
-    // producing two distinct frontier addresses in one call.
+    // Step 2: derive two distinct legacy BIP32 account 0 receive addresses,
+    // reserving each on hand-out.
     let [bip32_recv_1, bip32_recv_2] =
         next_two_receive_addresses_for_bip32_account(&s.test_wallet, 0)
             .await
             .expect("derive two legacy BIP32 receive addresses")
             .try_into()
-            .expect("next_receive_addresses(2) returned wrong count");
+            .expect("two receive addresses");
     assert_ne!(
         bip32_recv_1, bip32_recv_2,
         "PRE-pin violated: BIP32 receive-address pool returned the same \
-         address for both slots — next_unused_multiple pool advance is broken."
+         address for both slots — the hand-out reservation is broken."
     );
 
     // Step 3: bank-fund the legacy account with TWO distinct UTXOs.
@@ -296,11 +293,10 @@ async fn cr_004_legacy_bip32_utxo_update_after_spend() {
 // derivation point lands on `CoreWallet`.
 // ---------------------------------------------------------------------------
 
-/// Derive `count=2` distinct receive addresses on the wallet's legacy BIP-32
-/// account at `account_index` using the upstream `next_unused_multiple` path
-/// (via `ManagedCoreFundsAccount::next_receive_addresses`). Passing
-/// `add_to_state=true` forces the pool to commit the generated indices and
-/// bump `highest_generated`, guaranteeing the returned addresses are distinct.
+/// Derive two distinct receive addresses on the wallet's legacy BIP-32
+/// account at `account_index`. Each comes from
+/// `ManagedCoreFundsAccount::next_receive_address_and_reserve`, which
+/// reserves the address it hands out, so the second call returns another.
 async fn next_two_receive_addresses_for_bip32_account(
     test_wallet: &crate::framework::wallet_factory::TestWallet,
     account_index: u32,
@@ -340,9 +336,17 @@ async fn next_two_receive_addresses_for_bip32_account(
             ))
         })?;
 
-    account
-        .next_receive_addresses(Some(&xpub), 2, true)
-        .map_err(PlatformWalletError::AddressOperation)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    (0..2)
+        .map(|_| {
+            account
+                .next_receive_address_and_reserve(Some(&xpub), now)
+                .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+        })
+        .collect()
 }
 
 /// Snapshot `(bip44_spendable_count, bip32_spendable_count)` at

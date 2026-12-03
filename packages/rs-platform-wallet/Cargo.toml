@@ -155,10 +155,6 @@ rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider",
 # that exercises the wallet → SDK → broadcast pipeline against a
 # live testnet bank wallet.
 tokio-shared-rt = "0.1"
-# `stack_size` attribute macro: runs a test body on a std::thread with an
-# explicit stack, sidestepping the ~2MB libtest thread stack that deep SDK
-# GroveDB proof-verification recursion overflows (tk_001).
-dash-platform-macros = { path = "../rs-dash-platform-macros" }
 dotenvy = "0.15"
 bip39 = "2"
 fs2 = "0.4"

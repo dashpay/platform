@@ -2,14 +2,11 @@
 //! Spec: `tests/e2e/TEST_SPEC.md` §3 "Platform Addresses (PA)" → PA-005.
 //! Priority: P1.
 //!
-//! Pins two invariants of `next_unused_receive_address`:
-//!   1. **Reserve on hand-out.** Each call reserves its index on
-//!      hand-out and returns a distinct address; the cursor advances
-//!      on hand-out, not on observed-used. Three back-to-back calls
-//!      (no sync between) return three pairwise-distinct addresses
-//!      (Found-026 `bc87e4dec9`).
-//!   2. **Cursor advances after funding + sync.** Once `addr_n` is
-//!      observed-used, the next call returns a fresh distinct address.
+//! Pins the observed-used cursor of `next_unused_receive_address`: once
+//! the address it hands out is funded and synced, the next call returns a
+//! fresh, distinct address. Calls the wallet API directly, not the
+//! harness's reserving `TestWallet::next_unused_address`, so the advance
+//! observed is the wallet's own.
 //!
 //! The spec asks for 16 funding rounds to validate sustained rotation
 //! through the full DIP-17 gap window (`DIP17_GAP_LIMIT = 20`). We
@@ -24,6 +21,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::framework::prelude::*;
+use crate::framework::wallet_factory::default_platform_payment_account_key;
 
 /// Per-fund credit amount. Bank uses `[ReduceOutput(0)]`, so the
 /// recipient receives `FUND_AMOUNT − bank_fee`. Sized above the
@@ -54,39 +52,14 @@ async fn pa_005_address_rotation() {
 
     let s = setup().await.expect("e2e setup failed");
 
-    // ---- Invariant 1: each hand-out reserves its index (distinct). ----
-    let a1 = s
-        .test_wallet
-        .next_unused_address()
+    let platform = s.test_wallet.platform_wallet().platform();
+    let account_key = default_platform_payment_account_key();
+    let a1 = platform
+        .next_unused_receive_address(account_key)
         .await
         .expect("derive a1");
-    let a2 = s
-        .test_wallet
-        .next_unused_address()
-        .await
-        .expect("derive a2 (reserved on hand-out)");
-    let a3 = s
-        .test_wallet
-        .next_unused_address()
-        .await
-        .expect("derive a3 (reserved on hand-out)");
-    assert_ne!(
-        a1, a2,
-        "Invariant 1: each hand-out reserves its index; back-to-back \
-         calls must return DISTINCT addresses (Found-026)"
-    );
-    assert_ne!(
-        a1, a3,
-        "Invariant 1: each hand-out reserves its index; back-to-back \
-         calls must return DISTINCT addresses (Found-026)"
-    );
-    assert_ne!(
-        a2, a3,
-        "Invariant 1: each hand-out reserves its index; back-to-back \
-         calls must return DISTINCT addresses (Found-026)"
-    );
 
-    // ---- Invariant 2: cursor advances after funding + sync. ----
+    // ---- The cursor advances after funding + sync. ----
     // Track every address we observe so we can assert distinctness
     // across the full sequence at the end (catches a hypothetical
     // bug where the cursor skips forward then back).
@@ -104,9 +77,8 @@ async fn pa_005_address_rotation() {
             .await
             .unwrap_or_else(|err| panic!("round {round} balance: {err:?}"));
 
-        let next = s
-            .test_wallet
-            .next_unused_address()
+        let next = platform
+            .next_unused_receive_address(account_key)
             .await
             .unwrap_or_else(|err| panic!("round {round} derive next: {err:?}"));
         assert_ne!(

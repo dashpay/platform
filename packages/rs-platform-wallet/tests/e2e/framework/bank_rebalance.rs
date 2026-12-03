@@ -23,7 +23,7 @@
 //! 3. [`refill_core_from_platform_if_below_threshold`] — if the bank's
 //!    L1 Core balance is below the configured threshold, refill it from
 //!    the Platform address via a (slow) Platform→Core withdrawal,
-//!    chained `top_up_from_addresses` → `withdraw_credits_with_external_signer`.
+//!    chained `top_up_identity_from_addresses` → `withdraw_credits_with_external_signer`.
 //!    Gated by the threshold so the slow path runs only when needed.
 //!
 //! After this refactor lands, the operator can ignore the Core address
@@ -518,7 +518,7 @@ pub async fn drain_bank_identity_to_addresses(
 /// `target_duff` afterwards, never taking the bank's primary Platform
 /// address below `platform_keep`. Best-effort; never fails harness init.
 ///
-/// Chain: `top_up_from_addresses` (bank address → bank identity)
+/// Chain: `top_up_identity_from_addresses` (bank address → bank identity)
 /// followed by `withdraw_credits_with_external_signer` (bank identity →
 /// bank Core address). The withdrawal is the canonical slow path — it
 /// rides the Core withdrawal pool — so it's gated behind the
@@ -627,18 +627,17 @@ pub async fn refill_core_from_platform_if_below_threshold(
     let inputs: BTreeMap<_, _> =
         std::iter::once((*bank.primary_receive_address(), topup_credits)).collect();
     let identity_balance_after_topup = match bank_wallet
-        .identity()
-        .top_up_from_addresses(&bank_identity.id, inputs, bank.address_signer(), None)
+        .top_up_identity_from_addresses(&bank_identity.id, inputs, bank.address_signer(), None)
         .await
     {
-        Ok((_address_infos, new_balance, _)) => new_balance,
+        Ok(new_balance) => new_balance,
         Err(err) => {
             tracing::warn!(
                 target: "platform_wallet::e2e::bank_rebalance",
                 bank_identity_id = %bank_identity.id,
                 topup_credits,
                 error = %err,
-                "core-refill skipped: top_up_from_addresses failed"
+                "core-refill skipped: top_up_identity_from_addresses failed"
             );
             return Ok(0);
         }
@@ -841,7 +840,7 @@ pub async fn asset_lock_core_to_platform(
 }
 
 /// E3 — top up the bank identity from the bank's Platform address pool by
-/// `credits`. Thin wrapper over `top_up_from_addresses` that loads the
+/// `credits`. Thin wrapper over `top_up_identity_from_addresses` that loads the
 /// identity into the manager first (the primitive looks it up there).
 pub async fn top_up_identity_from_platform(
     bank: &BankWallet,
@@ -862,13 +861,16 @@ pub async fn top_up_identity_from_platform(
     let inputs: BTreeMap<_, _> =
         std::iter::once((*bank.primary_receive_address(), credits)).collect();
     bank_wallet
-        .identity()
-        .top_up_from_addresses(&bank_identity.id, inputs, bank.address_signer(), None)
+        .top_up_identity_from_addresses(&bank_identity.id, inputs, bank.address_signer(), None)
         .await
         .map(|_new_balance| {
             super::funding_ledger::record_identity_requested(credits);
         })
-        .map_err(|e| FrameworkError::Bank(format!("E3 top-up: top_up_from_addresses failed: {e}")))
+        .map_err(|e| {
+            FrameworkError::Bank(format!(
+                "E3 top-up: top_up_identity_from_addresses failed: {e}"
+            ))
+        })
 }
 
 /// E4 — shield `credits` from the bank's Platform address into its

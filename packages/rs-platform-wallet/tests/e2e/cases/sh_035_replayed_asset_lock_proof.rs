@@ -14,9 +14,9 @@
 //! success, so it is structurally incapable of resubmitting one proof
 //! twice. This probe targets DRIVE's independent single-use outpoint
 //! check, which requires submitting a duplicate proof directly — so it
-//! builds each Type-18 transition through the `e2e-seams` seam
-//! `operations::build_shield_from_asset_lock_st` and broadcasts it straight
-//! through the SDK. The POSITIVE production-path coverage lives in SH-018
+//! builds each Type-18 transition with the harness's
+//! `build_shield_from_asset_lock_st` and broadcasts it straight through the
+//! SDK. The POSITIVE production-path coverage lives in SH-018
 //! (`shielded_fund_from_asset_lock` end-to-end).
 //!
 //! Core-L1 gated — a RED on the proof-build documents the gate, not a
@@ -34,14 +34,13 @@ use dpp::consensus::ConsensusError;
 use dpp::prelude::AssetLockProof;
 use dpp::shielded::builder::OrchardProver;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use platform_wallet::wallet::shielded::operations::build_shield_from_asset_lock_st;
-use platform_wallet::wallet::shielded::operations::test_utils::derive_asset_lock_private_key;
 use platform_wallet::wallet::shielded::{AccountViewingKeys, OrchardKeySet};
 use platform_wallet::{AssetLockFundingType, PlatformWalletError};
 
 use crate::framework::prelude::*;
 use crate::framework::shielded::{
-    adversarial_enabled, bind_shielded, shielded_prover, teardown_sweep_shielded, unspent_notes,
+    adversarial_enabled, bind_shielded, build_shield_from_asset_lock_st,
+    derive_asset_lock_private_key, shielded_prover, teardown_sweep_shielded, unspent_notes,
     wait_for_shielded_balance,
 };
 use crate::framework::signer::SeedBackedCoreSigner;
@@ -73,15 +72,8 @@ async fn shield_with_proof(
     credits: u64,
     prover: &impl OrchardProver,
 ) -> Result<StateTransitionProofResult, PlatformWalletError> {
-    let state_transition = build_shield_from_asset_lock_st(
-        sdk,
-        keys,
-        SHIELDED_ACCOUNT,
-        proof,
-        one_time_key,
-        credits,
-        prover,
-    )?;
+    let state_transition =
+        build_shield_from_asset_lock_st(sdk, keys, proof, one_time_key, credits, prover)?;
     state_transition
         .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(sdk.as_ref(), None)
         .await

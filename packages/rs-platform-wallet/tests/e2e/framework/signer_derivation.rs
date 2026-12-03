@@ -115,7 +115,11 @@ pub fn from_seed_for_identity(
             KeyDerivationType::ECDSA,
             identity_index,
             key_index,
-        );
+        )
+        .map_err(|source| SignerDerivationError::InvalidIndex {
+            index: key_index,
+            source,
+        })?;
         let xpriv = root_xpriv.derive_priv(&leaf_path).map_err(|source| {
             SignerDerivationError::DerivePriv {
                 index: key_index,

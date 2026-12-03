@@ -45,14 +45,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
+use dash_sdk::query_types::ShieldedAnchors;
+use dpp::address_funds::OrchardAddress;
 use dpp::consensus::codes::ErrorWithCode;
-use dpp::shielded::builder::OrchardProver;
-use grovedb_commitment_tree::ProvingKey;
+use dpp::shielded::builder::{
+    build_shield_from_asset_lock_transition, build_unshield_transition, OrchardProver,
+    SpendableNote,
+};
+use grovedb_commitment_tree::{
+    Anchor, ExtractedNoteCommitment, Note, NoteValue, PaymentAddress, ProvingKey, RandomSeed, Rho,
+    SpendAuthorizingKey, SpendingKey,
+};
 use platform_wallet::error::PlatformWalletError;
 use platform_wallet::manager::shielded_sync::WalletShieldedOutcome;
 use platform_wallet::wallet::shielded::{
-    CachedOrchardProver, FileBackedShieldedStore, InMemoryShieldedStore,
-    NetworkShieldedCoordinator, ShieldedStore, SubwalletId,
+    AccountViewingKeys, CachedOrchardProver, FileBackedShieldedStore, InMemoryShieldedStore,
+    NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
 };
 
 use super::wallet_factory::TestWallet;
@@ -113,27 +122,24 @@ impl ShieldedHandle {
     /// Force a sync pass so on-chain notes are scanned into the store.
     /// `force=true` bypasses the coordinator's caught-up cooldown.
     ///
-    /// Panics on any sync failure. An inconsistent tree must be retained as
-    /// evidence and never rebuilt.
+    /// Panics on any sync failure.
     pub async fn sync(&self) {
         self.try_sync().await.expect("shielded sync must succeed");
     }
 
     /// Preserve recoverable failures for best-effort teardown only.
-    /// Tree inconsistency always panics, including during teardown.
     async fn try_sync(&self) -> FrameworkResult<()> {
-        let summary = match self
+        let summary = self
             .coordinator
-            .try_sync(true, &tokio_util::sync::CancellationToken::new())
-            .await
-        {
-            Ok(summary) => summary,
-            Err(error @ PlatformWalletError::ShieldedTreeInconsistent { .. }) => panic!(
-                "{error}; keep {} as evidence; never rebuild the tree",
-                self.coordinator.db_path().display(),
-            ),
-            Err(error) => return Err(FrameworkError::Wallet(format!("shielded sync: {error:?}"))),
-        };
+            .sync(true, &tokio_util::sync::CancellationToken::new())
+            .await;
+        // A pass cut short (a gap between fetched ranges) returns the empty
+        // summary with a zero timestamp: nothing was published.
+        if summary.sync_unix_seconds == 0 {
+            return Err(FrameworkError::Wallet(
+                "shielded sync pass did not complete".into(),
+            ));
+        }
         for (wallet_id, outcome) in &summary.wallet_results {
             if let WalletShieldedOutcome::Err(message) = outcome {
                 return Err(FrameworkError::Wallet(format!(
@@ -567,9 +573,8 @@ fn unshield_sweep_amount(
 // Adversarial injection hooks (SH-020..SH-035)
 //
 // These reach Drive with transitions the guarded `PlatformWallet::shielded_*`
-// methods would never assemble: built via the production build/broadcast
-// split (`operations::build_*_st`) + the `e2e-seams` spend-assembly seams,
-// then byte-tampered and broadcast directly. All live broadcasts are gated
+// methods would never assemble: built with the harness's spend assembly over
+// the DPP builders, then byte-tampered and broadcast directly. All live broadcasts are gated
 // behind `adversarial_enabled()`.
 // ---------------------------------------------------------------------------
 
@@ -828,11 +833,9 @@ pub fn mutate_serialized_bundle(
 /// against the wallet's synced notes WITHOUT broadcasting it — the shared
 /// capture seam for the byte-tamper abuse cases (SH-022/024/025/026/034).
 ///
-/// Reserves and selects notes via the production reservation path
-/// (`e2e-seams` seam), then calls `operations::build_unshield_st`. The
-/// reservation is intentionally NOT released: the abuse case discards the
-/// transition after tampering, and the per-test coordinator is torn down,
-/// so the in-memory pending mark is irrelevant.
+/// Spends every unspent note of the account; the builder returns the
+/// surplus as shielded change. No note is reserved: the abuse case
+/// discards the transition after tampering.
 pub async fn capture_unshield_st(
     wallet: &TestWallet,
     handle: &ShieldedHandle,
@@ -840,83 +843,231 @@ pub async fn capture_unshield_st(
     to_platform_addr: &dpp::address_funds::PlatformAddress,
     amount: u64,
 ) -> FrameworkResult<dpp::state_transition::StateTransition> {
-    use platform_wallet::wallet::shielded::{operations, OrchardKeySet, SubwalletId};
-
-    let pw = wallet.platform_wallet();
-    let id = SubwalletId::new(pw.wallet_id(), account);
-    let keyset = OrchardKeySet::from_seed(&wallet.seed_bytes(), pw.sdk().network, account)
-        .map_err(|e| FrameworkError::Wallet(format!("capture_unshield_st: keyset: {e}")))?;
-
-    let (selected, _total, exact_fee) = operations::test_utils::reserve_unspent_notes_for_test(
-        &pw.sdk_arc(),
-        handle.coordinator.store(),
-        id,
-        amount,
-        1,
-    )
-    .await
-    .map_err(|e| FrameworkError::Wallet(format!("capture_unshield_st: reserve: {e}")))?;
-
-    operations::build_unshield_st(
-        &pw.sdk_arc(),
-        handle.coordinator.store(),
-        &keyset,
-        to_platform_addr,
-        amount,
-        exact_fee,
-        &selected,
-        &shielded_prover(),
-    )
-    .await
-    .map_err(|e| FrameworkError::Wallet(format!("capture_unshield_st: build: {e}")))
+    let notes = unspent_notes(wallet, handle, account).await?;
+    build_unshield_st_against_notes(wallet, handle, account, to_platform_addr, amount, 0, &notes)
+        .await
 }
 
 /// All unspent notes for `account`, so an abuse case can capture a note
 /// to build a second (double-spend / replay) or duplicated (intra-bundle)
-/// transition against. Reads via the `e2e-seams` seam.
+/// transition against.
 pub async fn unspent_notes(
     wallet: &TestWallet,
     handle: &ShieldedHandle,
     account: u32,
-) -> FrameworkResult<Vec<platform_wallet::wallet::shielded::ShieldedNote>> {
-    use platform_wallet::wallet::shielded::{operations, SubwalletId};
-    let pw = wallet.platform_wallet();
-    let id = SubwalletId::new(pw.wallet_id(), account);
-    operations::test_utils::unspent_notes_for_test(handle.coordinator.store(), id)
+) -> FrameworkResult<Vec<ShieldedNote>> {
+    let id = SubwalletId::new(wallet.platform_wallet().wallet_id(), account);
+    handle
+        .coordinator
+        .store()
+        .read()
         .await
+        .get_unspent_notes(id)
         .map_err(|e| FrameworkError::Wallet(format!("unspent_notes: {e}")))
 }
 
 /// Build a Type-17 unshield [`StateTransition`] against a CHOSEN note set,
-/// SKIPPING the reservation guard — the build-against-note seam for the
-/// double-spend (SH-020), replay (SH-021), and intra-bundle-duplicate
-/// (SH-033) abuse cases. `exact_fee` is diagnostic-only in the wallet seam;
-/// the DPP builder derives the on-wire fee itself. It cannot inject underpayment.
+/// SKIPPING the wallet's reservation guard — the build-against-note seam
+/// for the double-spend (SH-020), replay (SH-021), and intra-bundle-duplicate
+/// (SH-033) abuse cases. `_exact_fee` is kept for call-site symmetry; the
+/// DPP builder derives the on-wire fee itself, so it cannot inject
+/// underpayment.
+///
+/// The wallet exposes no build-without-broadcast spend path, so this
+/// assembles the spend from public pieces: the notes' witnesses at the
+/// shallowest checkpoint whose root Platform recorded (as the wallet's
+/// spend path selects its anchor), then the DPP unshield builder.
 pub async fn build_unshield_st_against_notes(
     wallet: &TestWallet,
     handle: &ShieldedHandle,
     account: u32,
     to_platform_addr: &dpp::address_funds::PlatformAddress,
     amount: u64,
-    exact_fee: u64,
-    notes: &[platform_wallet::wallet::shielded::ShieldedNote],
+    _exact_fee: u64,
+    notes: &[ShieldedNote],
 ) -> FrameworkResult<dpp::state_transition::StateTransition> {
-    use platform_wallet::wallet::shielded::{operations, OrchardKeySet};
     let pw = wallet.platform_wallet();
-    let keyset = OrchardKeySet::from_seed(&wallet.seed_bytes(), pw.sdk().network, account)
-        .map_err(|e| FrameworkError::Wallet(format!("build_unshield_st_against_notes: {e}")))?;
-    operations::build_unshield_st(
-        &pw.sdk_arc(),
-        handle.coordinator.store(),
-        &keyset,
-        to_platform_addr,
+    let sdk = pw.sdk();
+    let network = sdk.network;
+    let keyset = OrchardKeySet::from_seed(&wallet.seed_bytes(), network, account)
+        .map_err(|e| FrameworkError::Wallet(format!("build_unshield_st: keyset: {e}")))?;
+    let spend_auth_key = spend_authorizing_key(&wallet.seed_bytes(), network, account)?;
+    let change_addr = orchard_address(&keyset.default_address)?;
+
+    let (ShieldedAnchors(recorded), _) = ShieldedAnchors::fetch_current_with_metadata(sdk)
+        .await
+        .map_err(|e| FrameworkError::Wallet(format!("build_unshield_st: anchors: {e}")))?;
+    let recorded: std::collections::HashSet<[u8; 32]> = recorded.into_iter().collect();
+    let (spends, anchor) = {
+        let store = handle.coordinator.store().read().await;
+        select_recorded_spends(&*store, notes, &recorded)?
+    };
+
+    let (st, _fee) = build_unshield_transition(
+        spends,
+        *to_platform_addr,
         amount,
-        exact_fee,
-        notes,
+        &change_addr,
+        &keyset.full_viewing_key,
+        &spend_auth_key,
+        anchor,
         &shielded_prover(),
+        [0u8; 36],
+        sdk.version(),
     )
-    .await
-    .map_err(|e| FrameworkError::Wallet(format!("build_unshield_st_against_notes: {e}")))
+    .map_err(|e| FrameworkError::Wallet(format!("build_unshield_st: build: {e}")))?;
+    Ok(st)
+}
+
+/// Checkpoint depths probed for a recorded anchor; matches the commitment
+/// tree's checkpoint retention.
+const MAX_ANCHOR_PROBE_DEPTH: usize = 100;
+
+/// Witness every note at the shallowest checkpoint depth whose root is in
+/// `recorded`, returning the spends and that shared anchor.
+fn select_recorded_spends<S: ShieldedStore>(
+    store: &S,
+    notes: &[ShieldedNote],
+    recorded: &std::collections::HashSet<[u8; 32]>,
+) -> FrameworkResult<(Vec<SpendableNote>, Anchor)> {
+    if notes.is_empty() {
+        return Err(FrameworkError::Wallet("no notes to spend".into()));
+    }
+    let prepared = notes
+        .iter()
+        .map(|note| {
+            let orchard_note = deserialize_note(&note.note_data).ok_or_else(|| {
+                FrameworkError::Wallet(format!(
+                    "Failed to deserialize note at position {}",
+                    note.position
+                ))
+            })?;
+            let cmx = ExtractedNoteCommitment::from_bytes(&note.cmx)
+                .into_option()
+                .ok_or_else(|| {
+                    FrameworkError::Wallet(format!(
+                        "invalid stored cmx for note at position {}",
+                        note.position
+                    ))
+                })?;
+            Ok((note.position, orchard_note, cmx))
+        })
+        .collect::<FrameworkResult<Vec<_>>>()?;
+
+    for depth in 0..MAX_ANCHOR_PROBE_DEPTH {
+        let mut spends = Vec::with_capacity(prepared.len());
+        let mut anchor: Option<Anchor> = None;
+        for (position, note, cmx) in &prepared {
+            let Some(merkle_path) = store.witness_at_depth(*position, depth).map_err(|e| {
+                FrameworkError::Wallet(format!("witness for the note at position {position}: {e}"))
+            })?
+            else {
+                // Not witnessable this deep; no older checkpoint covers it.
+                return Err(FrameworkError::Wallet(format!(
+                    "no recorded anchor covers the note at position {position}"
+                )));
+            };
+            let witness_anchor = merkle_path.root(*cmx);
+            if anchor.is_some_and(|prev| prev.to_bytes() != witness_anchor.to_bytes()) {
+                return Err(FrameworkError::Wallet(format!(
+                    "witness anchor mismatch across selected notes (position {position})"
+                )));
+            }
+            anchor = Some(witness_anchor);
+            spends.push(SpendableNote {
+                note: *note,
+                merkle_path,
+            });
+        }
+        if let Some(anchor) = anchor.filter(|anchor| recorded.contains(&anchor.to_bytes())) {
+            return Ok((spends, anchor));
+        }
+    }
+    Err(FrameworkError::Wallet(
+        "no recorded anchor covers the selected notes".into(),
+    ))
+}
+
+/// Decode a stored note: `recipient(43) || value(8 LE) || rho(32) || rseed(32)`.
+fn deserialize_note(data: &[u8]) -> Option<Note> {
+    let data: &[u8; 115] = data.try_into().ok()?;
+    let recipient_bytes: [u8; 43] = data[0..43].try_into().ok()?;
+    let recipient = PaymentAddress::from_raw_address_bytes(&recipient_bytes).into_option()?;
+    let value = NoteValue::from_raw(u64::from_le_bytes(data[43..51].try_into().ok()?));
+    let rho = Rho::from_bytes(&data[51..83].try_into().ok()?).into_option()?;
+    let rseed = RandomSeed::from_bytes(data[83..115].try_into().ok()?, &rho).into_option()?;
+    Note::from_parts(recipient, value, rho, rseed).into_option()
+}
+
+/// The account's ZIP-32 spend authorizing key. `OrchardKeySet` keeps its
+/// own crate-private, so the harness derives it from the seed the same way.
+fn spend_authorizing_key(
+    seed: &[u8],
+    network: dashcore::Network,
+    account: u32,
+) -> FrameworkResult<SpendAuthorizingKey> {
+    let coin_type = match network {
+        dashcore::Network::Mainnet => 5,
+        _ => 1,
+    };
+    let account_id = zip32::AccountId::try_from(account)
+        .map_err(|_| FrameworkError::Wallet(format!("invalid shielded account {account}")))?;
+    let sk = SpendingKey::from_zip32_seed(seed, coin_type, account_id)
+        .map_err(|e| FrameworkError::Wallet(format!("ZIP-32 derivation: {e}")))?;
+    Ok(SpendAuthorizingKey::from(&sk))
+}
+
+fn orchard_address(address: &PaymentAddress) -> FrameworkResult<OrchardAddress> {
+    OrchardAddress::from_raw_bytes(&address.to_raw_address_bytes())
+        .map_err(|_| FrameworkError::Wallet("PaymentAddress to OrchardAddress".into()))
+}
+
+/// Build a Type-18 shield-from-asset-lock [`StateTransition`] paying the
+/// account's default Orchard address, WITHOUT broadcasting it — the capture
+/// seam for SH-035's replay. `private_key` is the asset lock's one-time key
+/// (see [`derive_asset_lock_private_key`]).
+pub fn build_shield_from_asset_lock_st<P: OrchardProver>(
+    sdk: &dash_sdk::Sdk,
+    keys: &AccountViewingKeys,
+    asset_lock_proof: dpp::prelude::AssetLockProof,
+    private_key: &[u8],
+    amount: u64,
+    prover: &P,
+) -> Result<dpp::state_transition::StateTransition, PlatformWalletError> {
+    let recipient = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
+        .map_err(|_| {
+            PlatformWalletError::ShieldedBuildError("PaymentAddress to OrchardAddress".into())
+        })?;
+    build_shield_from_asset_lock_transition(
+        &recipient,
+        amount,
+        asset_lock_proof,
+        private_key,
+        prover,
+        [0u8; 36],
+        Some(keys.outgoing_viewing_key.clone()),
+        None,
+        0,
+        sdk.version(),
+    )
+    .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))
+}
+
+/// The one-time asset-lock private key at `path`, derived from `seed`
+/// (seed → master xpriv → `derive_priv`). The asset-lock builder returns
+/// only the proof and the path.
+pub fn derive_asset_lock_private_key(
+    seed: &[u8],
+    network: dashcore::Network,
+    path: &key_wallet::bip32::DerivationPath,
+) -> FrameworkResult<[u8; 32]> {
+    let root = key_wallet::wallet::root_extended_keys::RootExtendedPrivKey::new_master(seed)
+        .map_err(|e| FrameworkError::Wallet(format!("asset-lock key: invalid seed: {e}")))?;
+    let derived = root
+        .to_extended_priv_key(network)
+        .derive_priv(path)
+        .map_err(|e| FrameworkError::Wallet(format!("asset-lock key: derive_priv: {e}")))?;
+    Ok(*derived.private_key.to_bytes())
 }
 
 /// Inject a `ShieldedNote` with caller-controlled `note_data` / `cmx` /

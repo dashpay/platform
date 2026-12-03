@@ -16,7 +16,12 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use super::harness_persister::HarnessPersister;
-use platform_wallet::{PlatformEventHandler, PlatformWalletManager, SpvRuntime};
+use dash_spv::network::NetworkEvent;
+use dash_spv::SyncEvent;
+use platform_wallet::events::{EventHandler, WalletEvent};
+use platform_wallet::{
+    PlatformAddressSyncSummary, PlatformEventHandler, PlatformWalletManager, SpvRuntime,
+};
 use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
@@ -416,13 +421,13 @@ impl E2eContext {
         let wait_hub = Arc::new(WaitEventHub::new());
         let mn_list_observer = Arc::new(spv::MnListErrorObserver::new());
 
-        let manager = Arc::new(PlatformWalletManager::with_handlers(
+        let manager = Arc::new(PlatformWalletManager::new(
             Arc::clone(&sdk),
             Arc::clone(&persister),
-            vec![
-                Arc::clone(&wait_hub) as Arc<dyn PlatformEventHandler>,
-                Arc::clone(&mn_list_observer) as Arc<dyn PlatformEventHandler>,
-            ],
+            Arc::new(HarnessEventHandler {
+                wait_hub: Arc::clone(&wait_hub),
+                mn_list_observer: Arc::clone(&mn_list_observer),
+            }) as Arc<dyn PlatformEventHandler>,
         ));
 
         // Start SPV before the bank loads so any L1 funding /
@@ -1164,5 +1169,33 @@ mod min_stack_guard_tests {
     fn should_accept_8_mib_or_more() {
         assert!(check_min_stack(Some(&E2E_MIN_STACK_BYTES.to_string())).is_ok());
         assert!(check_min_stack(Some("33554432")).is_ok());
+    }
+}
+
+/// The manager takes one app handler; this forwards the events the
+/// harness's [`WaitEventHub`] and [`spv::MnListErrorObserver`] consume.
+struct HarnessEventHandler {
+    wait_hub: Arc<WaitEventHub>,
+    mn_list_observer: Arc<spv::MnListErrorObserver>,
+}
+
+impl EventHandler for HarnessEventHandler {
+    fn on_sync_event(&self, event: &SyncEvent) {
+        self.wait_hub.on_sync_event(event);
+        self.mn_list_observer.on_sync_event(event);
+    }
+
+    fn on_network_event(&self, event: &NetworkEvent) {
+        self.wait_hub.on_network_event(event);
+    }
+
+    fn on_wallet_event(&self, event: &WalletEvent) {
+        self.wait_hub.on_wallet_event(event);
+    }
+}
+
+impl PlatformEventHandler for HarnessEventHandler {
+    fn on_platform_address_sync_completed(&self, summary: &PlatformAddressSyncSummary) {
+        self.wait_hub.on_platform_address_sync_completed(summary);
     }
 }

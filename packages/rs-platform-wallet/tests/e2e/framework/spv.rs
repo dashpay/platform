@@ -333,8 +333,7 @@ const MN_LIST_ERROR_CHANNEL_CAP: usize = 16;
 /// Single-purpose [`PlatformEventHandler`] that forwards
 /// [`SyncEvent::ManagerError`] events scoped to
 /// [`ManagerIdentifier::Masternode`] onto a broadcast channel. Built
-/// once during harness init and threaded into
-/// [`PlatformWalletManager::with_handlers`] as one of its `app_handlers`; each
+/// once during harness init and fed by the harness's app handler; each
 /// [`wait_for_mn_list_synced`] call [`subscribe`](Self::subscribe)s a
 /// fresh receiver so it escapes the cold-cache floor as soon as
 /// dash-spv signals a fatal manager error during that wait.

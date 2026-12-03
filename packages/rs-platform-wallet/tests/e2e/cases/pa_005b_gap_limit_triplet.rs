@@ -169,7 +169,7 @@ async fn open_full_gap_window(
         .expect("wallet present in manager");
     // TODO: reaches into the deprecated platform_payment_managed_account
     // pool for state the modern PlatformPaymentAddressProvider doesn't yet
-    // expose (mark_index_used mutation on a boundary index). Migrate or
+    // expose (marking a boundary index used). Migrate or
     // retire once the pool moves to the provider (per @QuantumExplorer's
     // review on #3648).
     #[allow(deprecated)]
@@ -179,13 +179,17 @@ async fn open_full_gap_window(
         .expect("default platform-payment account exists");
 
     let top = gap_limit - 1;
+    let top_address = account
+        .addresses
+        .address_at_index(top)
+        .unwrap_or_else(|| panic!("index {top} must be present (eager fill)"));
     assert!(
-        account.addresses.mark_index_used(top),
-        "index {top} must be present (eager fill) and not yet used"
+        account.addresses.mark_used(&top_address),
+        "index {top} must not be used yet"
     );
 
-    let highest_used = account.addresses.highest_used;
-    let highest_generated = account.addresses.highest_generated;
+    let highest_used = account.addresses.highest_used();
+    let highest_generated = account.addresses.highest_generated();
     // Mirror the helper's headroom math (framework/gap_limit.rs) so the
     // window assertion fails loudly if the eager-fill contract drifts.
     let ceiling = highest_used
@@ -210,9 +214,7 @@ async fn pool_gap_limit(
     wallet: &Arc<platform_wallet::PlatformWallet>,
     key: PlatformPaymentAccountKey,
 ) -> u32 {
-    wallet
-        .platform()
-        .platform_payment_account_gap_limit(key.account)
+    crate::framework::platform_pool::gap_limit(wallet, key.account)
         .await
         .expect("default platform-payment account exists")
 }

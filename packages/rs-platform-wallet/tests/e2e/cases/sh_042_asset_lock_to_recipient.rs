@@ -56,7 +56,7 @@ async fn sh_042_should_fund_foreign_shielded_recipient_from_asset_lock() {
     let recipient = OrchardAddress::from_raw_bytes(&recipient_raw).expect("valid receiver address");
     let core_before = sender.test_wallet.core_balance_confirmed();
     assert_eq!(core_before, CORE_FUNDING_DUFFS);
-    // Reuse AL-002's read-only fee quote; no drain operation is registered.
+    // The wallet-drain preview's read-only fee quote; no drain operation is registered.
     let preview = wallet
         .shielded_wallet_drain_preview(0, 0)
         .await

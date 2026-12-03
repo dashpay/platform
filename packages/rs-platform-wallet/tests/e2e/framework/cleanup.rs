@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::harness_persister::HarnessPersister;
+use super::platform_pool;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
 use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
@@ -24,7 +25,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::gap_limit::DIP17_GAP_LIMIT;
+use key_wallet::managed_account::address_pool::DIP17_GAP_LIMIT;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 use platform_wallet::wallet::platform_addresses::InputSelection;
@@ -244,9 +245,7 @@ async fn derive_sweep_pool_signer(
     seed_bytes: &[u8; 64],
     network: Network,
 ) -> FrameworkResult<SimpleSigner> {
-    let highest_index = wallet
-        .platform()
-        .platform_payment_account_max_derived_index(DEFAULT_ACCOUNT_INDEX_PUB)
+    let highest_index = platform_pool::max_derived_index(wallet, DEFAULT_ACCOUNT_INDEX_PUB)
         .await
         .map_err(|err| {
             FrameworkError::Cleanup(format!("sweep pool signer: max derived index: {err}"))

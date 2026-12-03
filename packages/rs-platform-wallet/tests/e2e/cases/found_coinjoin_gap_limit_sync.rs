@@ -124,7 +124,7 @@ use dash_spv::client::config::MempoolStrategy;
 use dash_spv::types::ValidationMode;
 use dash_spv::ClientConfig;
 use key_wallet::account::AccountType;
-use key_wallet::gap_limit::DEFAULT_COINJOIN_GAP_LIMIT;
+use key_wallet::managed_account::address_pool::DEFAULT_COINJOIN_GAP_LIMIT;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::Network;
@@ -423,12 +423,12 @@ async fn pre_derive_wide(wallet: &Arc<platform_wallet::PlatformWallet>, count: u
             continue;
         };
         for pool in funds.managed_account_type_mut().address_pools_mut() {
-            let already = pool.highest_generated.map(|h| h + 1).unwrap_or(0);
+            let already = pool.highest_generated().map(|h| h + 1).unwrap_or(0);
             if already >= count {
                 continue;
             }
             let to_generate = count - already;
-            if let Err(e) = pool.generate_addresses(to_generate, key_source, true) {
+            if let Err(e) = pool.generate_addresses(to_generate, key_source) {
                 tracing::warn!(
                     target: "platform_wallet::e2e::cases::found_coinjoin_gap_limit_sync",
                     ?account_type,
@@ -469,7 +469,10 @@ async fn per_account_report(wallet: &Arc<platform_wallet::PlatformWallet>) -> Ve
             .map(|p| {
                 format!(
                     "{:?}[gap={} highest_used={:?} highest_generated={:?}]",
-                    p.pool_type, p.gap_limit, p.highest_used, p.highest_generated
+                    p.pool_type(),
+                    p.gap_limit(),
+                    p.highest_used(),
+                    p.highest_generated()
                 )
             })
             .collect();
@@ -498,8 +501,8 @@ async fn coinjoin_external_highest_used(
             AT::CoinJoin { .. }
         ) {
             for pool in funds.managed_account_type().address_pools() {
-                if pool.pool_type == AddressPoolType::External {
-                    return pool.highest_used;
+                if pool.pool_type() == AddressPoolType::External {
+                    return pool.highest_used();
                 }
             }
         }
@@ -529,12 +532,18 @@ async fn gap_analysis_report(
     for funds in state.core_wallet.accounts.all_funding_accounts() {
         let account_type = funds.managed_account_type().to_account_type();
         for pool in funds.managed_account_type().address_pools() {
-            let mut used: Vec<u32> = pool.used_indices.iter().copied().collect();
-            used.sort_unstable();
+            // `addresses()` is a `BTreeMap`, so the indices come out sorted.
+            let used: Vec<u32> = pool
+                .addresses()
+                .values()
+                .filter(|info| info.is_used())
+                .map(|info| info.index)
+                .collect();
 
             out.push(format!(
                 "── {account_type:?} / {:?} (gap_limit={}) ──",
-                pool.pool_type, pool.gap_limit
+                pool.pool_type(),
+                pool.gap_limit()
             ));
             if used.is_empty() {
                 out.push("   used indices: (none)".to_string());
@@ -588,7 +597,7 @@ async fn gap_analysis_report(
             // For CoinJoin External, contrast against Wallet A's observed
             // ceiling — the headline finding of this reproduction.
             let is_coinjoin_external = matches!(account_type, AT::CoinJoin { .. })
-                && pool.pool_type == AddressPoolType::External;
+                && pool.pool_type() == AddressPoolType::External;
             if is_coinjoin_external {
                 if let Some(ceiling) = coinjoin_external_default_ceiling {
                     let hidden = used.iter().filter(|&&i| i > ceiling).count();
@@ -606,7 +615,7 @@ async fn gap_analysis_report(
                         } else {
                             "punctuated by some large runs"
                         },
-                        pool.gap_limit,
+                        pool.gap_limit(),
                     ));
                 }
             }
@@ -826,13 +835,13 @@ async fn set_coinjoin_gap_limit(wallet: &Arc<platform_wallet::PlatformWallet>, g
             continue;
         }
         for pool in funds.managed_account_type_mut().address_pools_mut() {
-            if pool.pool_type != AddressPoolType::External {
+            if pool.pool_type() != AddressPoolType::External {
                 continue;
             }
             // Rebuild from the existing base path so the rebuilt pool
             // derives the identical scripts, with exactly `gap` generated.
             *pool = AddressPool::new(
-                pool.base_path.clone(),
+                pool.base_path().clone(),
                 AddressPoolType::External,
                 gap,
                 network,
@@ -859,8 +868,8 @@ fn coinjoin_external_pool_state(
         ) {
             let confirmed = funds.balance.confirmed();
             for pool in funds.managed_account_type().address_pools() {
-                if pool.pool_type == AddressPoolType::External {
-                    return Some((pool.highest_used, pool.highest_generated, confirmed));
+                if pool.pool_type() == AddressPoolType::External {
+                    return Some((pool.highest_used(), pool.highest_generated(), confirmed));
                 }
             }
         }
@@ -1038,7 +1047,7 @@ async fn coinjoin_external_first_funding_heights(
             .managed_account_type()
             .address_pools()
             .into_iter()
-            .find(|p| p.pool_type == AddressPoolType::External)
+            .find(|p| p.pool_type() == AddressPoolType::External)
         else {
             continue;
         };

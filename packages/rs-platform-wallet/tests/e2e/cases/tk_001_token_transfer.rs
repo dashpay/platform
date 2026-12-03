@@ -14,7 +14,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dash_platform_macros::stack_size;
 use dash_sdk::platform::Fetch;
 use dpp::data_contract::DataContract;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -41,14 +40,35 @@ const TRANSFER_AMOUNT: u64 = 50;
 /// the SDK + proof verifier rather than a wallet-cached map.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
-// 16MB stack (driving thread + tokio worker threads) — the deep SDK GroveDB
-// proof/quorum verification recursion overflows libtest's ~2MB thread stack.
-// The macro strips `async` and drives the body on a multi-threaded tokio
-// runtime whose workers also get the 16MB stack, so this test's concurrent
-// work has the same recursion budget on every thread.
-#[stack_size(16 * 1024 * 1024, worker_threads = 12)]
+/// The deep SDK GroveDB proof/quorum verification recursion overflows
+/// libtest's ~2 MiB thread stack.
+const TEST_STACK_SIZE: usize = 16 * 1024 * 1024;
+
+// Drives the body on a big-stack thread with a multi-thread runtime whose
+// workers get the same stack, so every thread has the same recursion budget
+// and a nested sync-over-async bridge cannot wedge a current-thread runtime.
 #[test]
-async fn tk_001_token_transfer_between_identities() {
+fn tk_001_token_transfer_between_identities() {
+    let joined = std::thread::Builder::new()
+        .stack_size(TEST_STACK_SIZE)
+        .name("tk_001_token_transfer_between_identities".into())
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(12)
+                .thread_stack_size(TEST_STACK_SIZE)
+                .enable_all()
+                .build()
+                .expect("build the tk_001 runtime")
+                .block_on(token_transfer_between_identities())
+        })
+        .expect("spawn the tk_001 thread")
+        .join();
+    if let Err(panic) = joined {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn token_transfer_between_identities() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

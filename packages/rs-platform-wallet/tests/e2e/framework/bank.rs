@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::harness_persister::HarnessPersister;
+use super::platform_pool;
 use bip39::Mnemonic as Bip39Mnemonic;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::AddressInfo;
@@ -23,7 +24,7 @@ use dpp::prelude::AddressNonce;
 use dpp::util::hash::ripemd160_sha256;
 use dpp::version::PlatformVersion;
 use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::gap_limit::DIP17_GAP_LIMIT;
+use key_wallet::managed_account::address_pool::DIP17_GAP_LIMIT;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::Signer;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -355,9 +356,7 @@ impl BankWallet {
         seed_bytes: &[u8; 64],
         network: Network,
     ) -> FrameworkResult<SimpleSigner> {
-        let highest_index = wallet
-            .platform()
-            .platform_payment_account_max_derived_index(DEFAULT_ACCOUNT_INDEX_PUB)
+        let highest_index = platform_pool::max_derived_index(wallet, DEFAULT_ACCOUNT_INDEX_PUB)
             .await
             .map_err(|err| {
                 FrameworkError::Bank(format!("bank pool signer: max derived index: {err}"))
@@ -771,11 +770,13 @@ impl BankWallet {
             return;
         };
         let p2pkh = key_wallet::PlatformP2PKHAddress::new(hash);
-        if let Err(e) = self
-            .wallet
-            .platform()
-            .inject_address_balance(DEFAULT_ACCOUNT_INDEX_PUB, p2pkh, credits)
-            .await
+        if let Err(e) = platform_pool::inject_address_balance(
+            &self.wallet,
+            DEFAULT_ACCOUNT_INDEX_PUB,
+            p2pkh,
+            credits,
+        )
+        .await
         {
             tracing::error!(
                 target: "platform_wallet::e2e::bank",
@@ -1102,11 +1103,35 @@ pub(crate) async fn core_send_from_account<S: Signer>(
         tx
     };
 
-    wallet
-        .core()
-        .broadcast_transaction_releasing_reservation(account_type, account_index, &tx)
-        .await?;
+    let broadcast = wallet.core().broadcast_transaction(&tx).await;
+    if let Err(PlatformWalletError::TransactionBroadcast(_)) = &broadcast {
+        // `build_signed` reserved the inputs; a definitive rejection frees
+        // them so an immediate retry can reselect them.
+        release_core_reservation(wallet, account_type, account_index, &tx).await;
+    }
+    broadcast?;
     Ok(tx)
+}
+
+/// Release the funding reservation `build_signed` placed on `tx`'s inputs.
+async fn release_core_reservation(
+    wallet: &Arc<PlatformWallet>,
+    account_type: StandardAccountType,
+    account_index: u32,
+    tx: &dashcore::Transaction,
+) {
+    let wm = wallet.wallet_manager().read().await;
+    let Some(info) = wm.get_wallet_info(&wallet.wallet_id()) else {
+        return;
+    };
+    let accounts = &info.core_wallet.accounts;
+    let managed_account = match account_type {
+        StandardAccountType::BIP44Account => accounts.standard_bip44_accounts.get(&account_index),
+        StandardAccountType::BIP32Account => accounts.standard_bip32_accounts.get(&account_index),
+    };
+    if let Some(managed_account) = managed_account {
+        managed_account.release_reservation(tx);
+    }
 }
 
 /// Rebuild a fresh, **signable** [`key_wallet::Wallet`] from the bank's

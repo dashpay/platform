@@ -190,13 +190,13 @@ pub(super) fn derive_fresh_unused_addresses(
     // absent ⇒ ceiling at gap_limit-1; highest_generated absent ⇒
     // start at index 0). All arithmetic stays in u32: gap_limit is u32
     // and the watermarks are u32.
-    let gap_limit = pool.gap_limit;
-    let ceiling: u32 = match pool.highest_used {
+    let gap_limit = pool.gap_limit();
+    let ceiling: u32 = match pool.highest_used() {
         None => gap_limit.saturating_sub(1),
         Some(highest) => highest.saturating_add(gap_limit),
     };
     let next_index: u32 = pool
-        .highest_generated
+        .highest_generated()
         .map(|h| h.saturating_add(1))
         .unwrap_or(0);
     let available: u32 = ceiling.saturating_sub(next_index).saturating_add(1);
@@ -205,13 +205,14 @@ pub(super) fn derive_fresh_unused_addresses(
         return Err(GapLimitError::Exceeded {
             requested: count,
             available,
-            highest_used: pool.highest_used,
-            highest_generated: pool.highest_generated,
+            highest_used: pool.highest_used(),
+            highest_generated: pool.highest_generated(),
             gap_limit,
         });
     }
 
-    pool.generate_addresses(count_u32, key_source, true)
+    pool.generate_addresses(count_u32, key_source)
+        .map(|infos| infos.into_iter().map(|info| info.address).collect())
         .map_err(|e| GapLimitError::from(PlatformWalletError::AddressSync(e.to_string())))
 }
 
@@ -264,7 +265,7 @@ mod tests {
         assert_eq!(addrs.len(), 19);
         let unique: std::collections::HashSet<_> = addrs.iter().collect();
         assert_eq!(unique.len(), 19, "all 19 addresses must be distinct");
-        assert_eq!(pool.highest_generated, Some(18));
+        assert_eq!(pool.highest_generated(), Some(18));
     }
 
     #[test]
@@ -284,7 +285,7 @@ mod tests {
             second.iter().all(|a| !intersection.contains(a)),
             "consecutive calls must not return any overlapping address"
         );
-        assert_eq!(pool.highest_generated, Some(9));
+        assert_eq!(pool.highest_generated(), Some(9));
     }
 
     #[test]
@@ -309,7 +310,7 @@ mod tests {
             other => panic!("expected GapLimitError::Exceeded, got {:?}", other),
         }
         // Pool must remain untouched after a rejected request.
-        assert_eq!(pool.highest_generated, None);
+        assert_eq!(pool.highest_generated(), None);
     }
 
     #[test]
@@ -319,7 +320,7 @@ mod tests {
         let addrs = derive_fresh_unused_addresses(&mut pool, &key_source, 0)
             .expect("count = 0 is a no-op success");
         assert!(addrs.is_empty());
-        assert_eq!(pool.highest_generated, None);
+        assert_eq!(pool.highest_generated(), None);
     }
 
     #[test]

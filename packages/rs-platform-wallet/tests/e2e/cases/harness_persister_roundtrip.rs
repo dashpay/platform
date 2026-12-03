@@ -2,7 +2,7 @@
 //!
 //! `framework::harness_persister::HarnessPersister` backs the live and
 //! after-reload asset-lock accounting checks in CR-003 / CR-005 / ID-002b /
-//! AL-001 and the wallet drain in AL-002. Those only run against a live
+//! AL-001. Those only run against a live
 //! network, so these cases pin the plumbing offline:
 //!
 //! - a wallet registered through a manager on the persister, then one
@@ -159,11 +159,9 @@ async fn harness_persister_round_trips_a_wallet_record() {
 }
 
 /// The harness persister reports the capabilities of its SQLite store
-/// unchanged: no mask, no additions. That includes `WALLET_DRAIN` and the
-/// inline commit the wallet drain requires (AL-002).
+/// unchanged: no mask, no additions.
 #[test]
 fn harness_persister_attests_exactly_what_the_store_attests() {
-    use platform_wallet::changeset::PersistenceCapabilities;
     use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 
     use crate::framework::harness_persister::private_temp_dir;
@@ -180,19 +178,9 @@ fn harness_persister_attests_exactly_what_the_store_attests() {
         reference.persistence_capabilities(),
         "the harness must attest exactly what SqlitePersister attests"
     );
-    assert!(
-        persister
-            .persistence_capabilities()
-            .contains(PersistenceCapabilities::WALLET_DRAIN),
-        "SqlitePersister attests WALLET_DRAIN; the harness must pass it through"
-    );
     assert_eq!(
         persister.store_commits_inline(),
         reference.store_commits_inline()
-    );
-    assert!(
-        persister.store_commits_inline(),
-        "the wallet drain requires an inline-committing backend"
     );
     assert_eq!(
         persister.store_transient_is_reissuable(),
@@ -225,6 +213,8 @@ async fn harness_persister_honours_shielded_fvk_restart() {
         "the harness persister must attest what bind_shielded requires"
     );
 
+    // `Sdk::new_mock()` is a Mainnet SDK; the wallet and the coordinator
+    // match it, as `bind_shielded` requires.
     let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = PlatformWalletManager::new(
         Arc::clone(&sdk),
@@ -233,7 +223,7 @@ async fn harness_persister_honours_shielded_fvk_restart() {
     );
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            Network::Testnet,
+            Network::Mainnet,
             &SHIELDED_SEED,
             WalletAccountCreationOptions::Default,
             Some(0),
@@ -246,7 +236,7 @@ async fn harness_persister_honours_shielded_fvk_restart() {
     let store = FileBackedShieldedStore::open_path(&tree_path, 100).expect("open tree store");
     let coordinator = Arc::new(NetworkShieldedCoordinator::new(
         Arc::clone(&sdk),
-        Network::Testnet,
+        Network::Mainnet,
         tree_path,
         store,
     ));
