@@ -1,3 +1,4 @@
+use crate::version::dpp_versions::dpp_document_versions::v6::DOCUMENT_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -82,6 +83,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      withdrawal limit is measured from. A transaction Core already holds is not recalled.
 ///    - The proofs of the statuses and of the flips are verified by
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
+///
+/// 3. **Registered masternode payouts**: the withdrawals contract v3 appends the
+///    payout commitment, fee and outputs to the withdrawal queue format. Document
+///    conversion generation 2 builds registered payouts from those frozen outputs.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
@@ -91,9 +96,10 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
+        document_versions: DOCUMENT_VERSIONS_V6, // changed: conversion 2 supports registered withdrawals (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: token market v1 (note 1), withdrawals v3 (note 3)
     ..PLATFORM_V15
 };

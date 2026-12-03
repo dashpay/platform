@@ -48,7 +48,8 @@ export interface IdentityCreditWithdrawalTransitionObject {
     identityId: Uint8Array;
     amount: bigint;
     coreFeePerByte: number;
-    pooling: PoolingWasm;
+    pooling?: PoolingWasm;
+    policyCommitment?: Uint8Array;
     outputScript?: Uint8Array;
     nonce: bigint;
     userFeeIncrease: number;
@@ -63,7 +64,8 @@ export interface IdentityCreditWithdrawalTransitionJSON {
     identityId: string;
     amount: number | string;
     coreFeePerByte: number;
-    pooling: string;
+    pooling?: string;
+    policyCommitment?: string;
     outputScript?: string;
     nonce: number | string;
     userFeeIncrease: number;
@@ -152,6 +154,11 @@ impl IdentityCreditWithdrawalTransitionWasm {
         self.0.output_script().map(|script| script.into())
     }
 
+    #[wasm_bindgen(getter = "policyCommitment")]
+    pub fn policy_commitment(&self) -> Option<Vec<u8>> {
+        self.0.policy_commitment().map(|bytes| bytes.to_vec())
+    }
+
     #[wasm_bindgen(getter = "pooling")]
     pub fn pooling(&self) -> String {
         PoolingWasm::from(self.0.pooling()).into()
@@ -207,6 +214,11 @@ impl IdentityCreditWithdrawalTransitionWasm {
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "CoreScript | undefined")] script: &JsValue,
     ) -> WasmDppResult<()> {
+        if self.0.policy_commitment().is_some() {
+            return Err(WasmDppError::invalid_argument(
+                "registered withdrawals have a fixed payout policy",
+            ));
+        }
         if script.is_undefined() {
             self.0.set_output_script(None);
         } else {
@@ -219,6 +231,11 @@ impl IdentityCreditWithdrawalTransitionWasm {
 
     #[wasm_bindgen(setter = "pooling")]
     pub fn set_pooling(&mut self, pooling: PoolingLikeJs) -> WasmDppResult<()> {
+        if self.0.policy_commitment().is_some() {
+            return Err(WasmDppError::invalid_argument(
+                "registered withdrawals have no pooling option",
+            ));
+        }
         let pooling: dpp::withdrawal::Pooling = pooling.try_into()?;
         self.0.set_pooling(pooling);
         Ok(())

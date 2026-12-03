@@ -22,6 +22,7 @@ use platform_serialization_derive::{
 use platform_version::version::feature_initial_protocol_versions::{
     EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
+use platform_version::version::v16::PROTOCOL_VERSION_16;
 use platform_version::version::{PlatformVersion, ProtocolVersion, ALL_VERSIONS, LATEST_VERSION};
 
 #[cfg(any(
@@ -1302,6 +1303,9 @@ impl StateTransition {
                 ShieldFromAssetLockTransition::V0(_) => 12..=13,
                 ShieldFromAssetLockTransition::V1(_) => 14..=LATEST_VERSION,
             },
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(
+                _,
+            )) => PROTOCOL_VERSION_16..=LATEST_VERSION,
             // These types are active in a range their contents cannot change, defined once on the
             // type. Each is named here so a new type cannot compile without a range decision. The
             // fallback is unreachable, since the type answers for every one of them; it would keep

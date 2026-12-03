@@ -42,6 +42,7 @@ use dpp::state_transition::identity_create_transition::accessors::IdentityCreate
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
@@ -82,7 +83,10 @@ impl Drive {
             state_transition,
             StateTransition::IdentityCreditTransfer(_)
                 | StateTransition::IdentityTopUp(_)
-                | StateTransition::IdentityCreditWithdrawal(_)
+                | StateTransition::IdentityCreditWithdrawal(
+                    IdentityCreditWithdrawalTransition::V0(_)
+                        | IdentityCreditWithdrawalTransition::V1(_)
+                )
         )
     }
 
@@ -271,6 +275,16 @@ impl Drive {
                     st.identity_id().to_buffer(),
                     &platform_version.drive.grove_version,
                 )?
+            }
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(
+                _,
+            )) => {
+                return Ok(ProofCreationResult::new_with_error(
+                    ProofError::InvalidTransition(
+                        "registered payout withdrawal execution proofs are not yet available"
+                            .to_string(),
+                    ),
+                ));
             }
             StateTransition::IdentityCreditWithdrawal(st) => {
                 Drive::identity_balance_query(&st.identity_id().to_buffer())

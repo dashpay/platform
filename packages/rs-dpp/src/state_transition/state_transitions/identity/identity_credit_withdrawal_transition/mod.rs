@@ -8,10 +8,13 @@ pub mod accessors;
 pub mod fields;
 mod identity_signed;
 pub mod methods;
+#[cfg(test)]
+mod registered_payout_tests;
 mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 pub mod v0;
 pub mod v1;
+pub mod v2;
 mod version;
 
 use crate::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0Signable;
@@ -34,6 +37,7 @@ use platform_version::version::PlatformVersion;
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
+use v2::{IdentityCreditWithdrawalTransitionV2, IdentityCreditWithdrawalTransitionV2Signable};
 
 /// Minimal core per byte. Must be a fibonacci number
 pub const MIN_CORE_FEE_PER_BYTE: u32 = 1;
@@ -89,9 +93,19 @@ pub enum IdentityCreditWithdrawalTransition {
     V0(IdentityCreditWithdrawalTransitionV0),
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
     V1(IdentityCreditWithdrawalTransitionV1),
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "2"))]
+    V2(IdentityCreditWithdrawalTransitionV2),
 }
 
 impl IdentityCreditWithdrawalTransition {
+    /// The signed commitment on a registered payout withdrawal.
+    pub fn policy_commitment(&self) -> Option<&[u8; 32]> {
+        match self {
+            Self::V0(_) | Self::V1(_) => None,
+            Self::V2(transition) => Some(&transition.policy_commitment),
+        }
+    }
+
     pub fn default_versioned(platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
@@ -125,7 +139,7 @@ impl StateTransitionFieldTypes for IdentityCreditWithdrawalTransition {
     }
 
     fn binary_property_paths() -> Vec<&'static str> {
-        vec![SIGNATURE, OUTPUT_SCRIPT]
+        vec![SIGNATURE, OUTPUT_SCRIPT, POLICY_COMMITMENT]
     }
 }
 
@@ -178,10 +192,7 @@ mod test {
     fn test_default_versioned() {
         let t = IdentityCreditWithdrawalTransition::default_versioned(LATEST_PLATFORM_VERSION)
             .expect("should create default");
-        match t {
-            IdentityCreditWithdrawalTransition::V0(_)
-            | IdentityCreditWithdrawalTransition::V1(_) => {}
-        }
+        assert!(matches!(t, IdentityCreditWithdrawalTransition::V1(_)));
     }
 
     #[test]
@@ -276,7 +287,7 @@ mod test {
         let ids = IdentityCreditWithdrawalTransition::identifiers_property_paths();
         assert_eq!(ids.len(), 1);
         let bin = IdentityCreditWithdrawalTransition::binary_property_paths();
-        assert_eq!(bin.len(), 2);
+        assert_eq!(bin, [SIGNATURE, OUTPUT_SCRIPT, POLICY_COMMITMENT]);
     }
 
     // Legacy `StateTransitionValueConvert` round-trip and

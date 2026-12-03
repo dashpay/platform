@@ -1016,7 +1016,7 @@ where
 
     /// When transitioning to version 16 we add the token marketplace (v16 note 1): its escrow
     /// trees and the token market contract, and the emergency switches branch of the votes
-    /// tree (v16 note 2).
+    /// tree (v16 note 2), and upgrade the withdrawals contract to v3.
     fn transition_to_version_16(
         &self,
         block_info: &BlockInfo,
@@ -1047,6 +1047,19 @@ where
 
         self.drive.apply_contract(
             &token_market_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // The new properties are trailing and optional, so queued withdrawals retain
+        // their original layout and can be read under the new system contract.
+        let withdrawals_contract =
+            load_system_data_contract(SystemDataContract::Withdrawals, platform_version)?;
+        self.drive.apply_contract(
+            &withdrawals_contract,
             *block_info,
             true,
             None,
@@ -4903,6 +4916,40 @@ mod tests {
             .find_by_id(token_market_id, platform_version)
             .expect("expected the post-activation lookup to succeed")
             .is_some());
+    }
+
+    #[test]
+    fn should_upgrade_the_stored_withdrawals_contract_on_transition_to_version_16() {
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let version = PlatformVersion::latest();
+        let previous = PlatformVersion::get(15).unwrap();
+        let transaction = platform.drive.grove.start_transaction();
+        let contract_version = |platform_version| {
+            platform
+                .drive
+                .fetch_contract(
+                    SystemDataContract::Withdrawals.id().to_buffer(),
+                    None,
+                    None,
+                    Some(&transaction),
+                    platform_version,
+                )
+                .value
+                .unwrap()
+                .unwrap()
+                .contract
+                .version()
+        };
+
+        assert_eq!(contract_version(previous), 2);
+        platform
+            .transition_to_version_16(&BlockInfo::default(), &transaction, version)
+            .unwrap();
+        assert_eq!(contract_version(version), 3);
     }
 
     /// CONSENSUS-CRITICAL equivalence guard for the v11→v12 boundary.

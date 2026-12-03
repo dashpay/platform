@@ -7,6 +7,7 @@ impl FeatureVersioned for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(v0) => v0.feature_version(),
             IdentityCreditWithdrawalTransition::V1(v1) => v1.feature_version(),
+            IdentityCreditWithdrawalTransition::V2(v2) => v2.feature_version(),
         }
     }
 }

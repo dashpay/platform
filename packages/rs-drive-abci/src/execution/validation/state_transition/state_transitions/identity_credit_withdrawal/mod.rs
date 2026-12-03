@@ -27,6 +27,7 @@ use crate::execution::validation::state_transition::identity_credit_withdrawal::
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v0::IdentityCreditWithdrawalStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v1::IdentityCreditWithdrawalStateTransitionStructureValidationV1;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v2::IdentityCreditWithdrawalStateTransitionStructureValidationV2;
+use structure::registered_payout::validate_registered_payout_structure;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
@@ -94,7 +95,15 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditWithdrawalTrans
                 self.validate_basic_structure_v0(platform_version)
             }
             Some(1) => self.validate_basic_structure_v1(platform_version),
-            Some(2) => self.validate_basic_structure_v2(platform_version),
+            Some(2) => match self {
+                IdentityCreditWithdrawalTransition::V2(transition) => {
+                    validate_registered_payout_structure(transition, platform_version)
+                }
+                IdentityCreditWithdrawalTransition::V0(_)
+                | IdentityCreditWithdrawalTransition::V1(_) => {
+                    self.validate_basic_structure_v2(platform_version)
+                }
+            },
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity credit withdrawal transition: validate_basic_structure"
                     .to_string(),

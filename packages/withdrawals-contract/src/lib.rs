@@ -9,6 +9,7 @@ use std::fmt;
 mod error;
 pub mod v1;
 pub mod v2;
+pub mod v3;
 
 pub const ID_BYTES: [u8; 32] = [
     54, 98, 187, 97, 225, 127, 174, 62, 162, 148, 207, 96, 49, 151, 251, 10, 171, 109, 81, 24, 11,
@@ -67,10 +68,10 @@ impl fmt::Display for WithdrawalStatus {
 
 pub fn load_definitions(platform_version: &PlatformVersion) -> Result<Option<Value>, Error> {
     match platform_version.system_data_contracts.withdrawals {
-        1 | 2 => Ok(None),
+        1..=3 => Ok(None),
         version => Err(Error::UnknownVersionMismatch {
             method: "withdrawals_contract::load_definitions".to_string(),
-            known_versions: vec![1, 2],
+            known_versions: vec![1, 2, 3],
             received: version,
         }),
     }
@@ -79,9 +80,10 @@ pub fn load_documents_schemas(platform_version: &PlatformVersion) -> Result<Valu
     match platform_version.system_data_contracts.withdrawals {
         1 => v1::load_documents_schemas(),
         2 => v2::load_documents_schemas(),
+        3 => v3::load_documents_schemas(),
         version => Err(Error::UnknownVersionMismatch {
             method: "withdrawals_contract::load_documents_schemas".to_string(),
-            known_versions: vec![1, 2],
+            known_versions: vec![1, 2, 3],
             received: version,
         }),
     }

@@ -146,11 +146,15 @@ mod tests {
     use dpp::block::epoch::Epoch;
     use dpp::dashcore::consensus::Decodable;
     use dpp::dashcore::transaction::special_transaction::asset_unlock::unqualified_asset_unlock::AssetUnlockBaseTransactionInfo;
+    use dpp::dashcore::{PubkeyHash, ScriptBuf, ScriptHash};
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contracts::withdrawals_contract::v1::document_types::withdrawal;
+    use dpp::data_contracts::withdrawals_contract::v3::document_types::withdrawal::{
+        properties, REGISTERED_PAYOUT_KIND,
+    };
     use dpp::data_contracts::withdrawals_contract::WithdrawalStatus;
     use dpp::data_contracts::SystemDataContract;
-    use dpp::document::Document;
+    use dpp::document::{Document, DocumentV0Getters};
     use dpp::fee::Credits;
     use dpp::identity::core_script::CoreScript;
     use dpp::platform_value::platform_value;
@@ -158,6 +162,7 @@ mod tests {
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::tests::fixtures::get_withdrawal_document_fixture;
     use dpp::version::PlatformVersion;
+    use dpp::withdrawal::payout_policy::{encode_outputs, PayoutPolicy, PayoutPolicyEntry};
     use dpp::withdrawal::{
         core_dust_threshold_duffs, Pooling, WithdrawalTransactionIndex,
         WithdrawalTransactionIndexAndBytes,
@@ -323,6 +328,70 @@ mod tests {
     fn decode(untied_transaction_bytes: &[u8]) -> AssetUnlockBaseTransactionInfo {
         AssetUnlockBaseTransactionInfo::consensus_decode(&mut &untied_transaction_bytes[..])
             .expect("expected an untied asset unlock transaction")
+    }
+
+    #[test]
+    fn should_pool_minimum_registered_withdrawals_with_the_v24_payload_version() {
+        let version = PlatformVersion::latest();
+        let p2pkh = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0; 20]));
+        let p2sh = ScriptBuf::new_p2sh(&ScriptHash::from_byte_array([0; 20]));
+        for (primary, other) in [(p2pkh.clone(), p2sh.clone()), (p2sh, p2pkh)] {
+            let policy = PayoutPolicy::new(vec![
+                PayoutPolicyEntry {
+                    script: primary.clone(),
+                    share_bps: 100,
+                },
+                PayoutPolicyEntry {
+                    script: other,
+                    share_bps: 9_900,
+                },
+            ])
+            .unwrap();
+            let gross = policy.minimum_gross_credits(1, version).unwrap();
+            let withdrawal = policy.calculate_withdrawal(gross, 1, version).unwrap();
+            assert_eq!(withdrawal.outputs.first().unwrap().value, 1_000);
+            let fee = withdrawal.core_fee_duffs;
+            let outputs = encode_outputs(
+                &withdrawal.outputs,
+                gross / CREDITS_PER_DUFF - u64::from(fee),
+            )
+            .unwrap();
+            let mut document = withdrawal_document(
+                gross,
+                &CoreScript::new(primary),
+                WithdrawalStatus::QUEUED,
+                None,
+                version,
+            );
+            let commitment = policy.commitment(&document.owner_id());
+            document.properties_mut().extend([
+                (properties::KIND.to_string(), REGISTERED_PAYOUT_KIND.into()),
+                (properties::CORE_FEE.to_string(), fee.into()),
+                (
+                    properties::POLICY_COMMITMENT.to_string(),
+                    commitment.to_vec().into(),
+                ),
+                (properties::OUTPUTS.to_string(), outputs.into()),
+            ]);
+            let relay_rate = version.system_limits.core_dust_relay_fee_per_kb.unwrap();
+            assert!(!withdrawal_amount_is_core_dust(&document, relay_rate).unwrap());
+
+            for (v24, payload_version) in [(None, 1), (Some(CORE_HEIGHT), 2)] {
+                let mut queued = queued_withdrawals(&[gross], version);
+                queued.push(document.clone());
+                let built = build_untied(v24, queued, version);
+                assert_eq!(built.total_amount, 2 * gross);
+                assert_eq!(built.transactions.len(), 2);
+                assert_eq!(decode(&built.transactions[0].1).output.len(), 1);
+                let (index, bytes) = &built.transactions[1];
+                let transaction = decode(bytes);
+                assert_eq!(*index, START_INDEX + 1);
+                assert_eq!(transaction.base_payload.index, *index);
+                assert_eq!(transaction.base_payload.version, payload_version);
+                assert_eq!(transaction.base_payload.fee, fee);
+                assert_eq!(transaction.output, withdrawal.outputs);
+            }
+        }
     }
 
     /// A withdrawal pooled once Platform has recorded Core's V24 as active, at the block's

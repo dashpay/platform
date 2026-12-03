@@ -13,6 +13,7 @@ impl StateTransitionLike for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.modified_data_ids(),
             IdentityCreditWithdrawalTransition::V1(transition) => transition.modified_data_ids(),
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.modified_data_ids(),
         }
     }
 
@@ -20,6 +21,7 @@ impl StateTransitionLike for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(_) => 0,
             IdentityCreditWithdrawalTransition::V1(_) => 0,
+            IdentityCreditWithdrawalTransition::V2(_) => 0,
         }
     }
     /// returns the type of State Transition
@@ -31,6 +33,9 @@ impl StateTransitionLike for IdentityCreditWithdrawalTransition {
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.state_transition_type()
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.state_transition_type()
+            }
         }
     }
 
@@ -38,6 +43,7 @@ impl StateTransitionLike for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.unique_identifiers(),
             IdentityCreditWithdrawalTransition::V1(transition) => transition.unique_identifiers(),
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.unique_identifiers(),
         }
     }
 }
@@ -47,6 +53,7 @@ impl StateTransitionHasUserFeeIncrease for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.user_fee_increase(),
             IdentityCreditWithdrawalTransition::V1(transition) => transition.user_fee_increase(),
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.user_fee_increase(),
         }
     }
 
@@ -56,6 +63,9 @@ impl StateTransitionHasUserFeeIncrease for IdentityCreditWithdrawalTransition {
                 transition.set_user_fee_increase(user_fee_increase)
             }
             IdentityCreditWithdrawalTransition::V1(transition) => {
+                transition.set_user_fee_increase(user_fee_increase)
+            }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
                 transition.set_user_fee_increase(user_fee_increase)
             }
         }
@@ -68,6 +78,7 @@ impl StateTransitionSingleSigned for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.signature(),
             IdentityCreditWithdrawalTransition::V1(transition) => transition.signature(),
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.signature(),
         }
     }
     /// set a new signature
@@ -77,6 +88,9 @@ impl StateTransitionSingleSigned for IdentityCreditWithdrawalTransition {
                 transition.set_signature(signature)
             }
             IdentityCreditWithdrawalTransition::V1(transition) => {
+                transition.set_signature(signature)
+            }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
                 transition.set_signature(signature)
             }
         }
@@ -89,6 +103,9 @@ impl StateTransitionSingleSigned for IdentityCreditWithdrawalTransition {
             IdentityCreditWithdrawalTransition::V1(transition) => {
                 transition.set_signature_bytes(signature)
             }
+            IdentityCreditWithdrawalTransition::V2(transition) => {
+                transition.set_signature_bytes(signature)
+            }
         }
     }
 }
@@ -98,6 +115,7 @@ impl StateTransitionOwned for IdentityCreditWithdrawalTransition {
         match self {
             IdentityCreditWithdrawalTransition::V0(transition) => transition.owner_id(),
             IdentityCreditWithdrawalTransition::V1(transition) => transition.owner_id(),
+            IdentityCreditWithdrawalTransition::V2(transition) => transition.owner_id(),
         }
     }
 }

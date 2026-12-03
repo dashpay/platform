@@ -263,6 +263,7 @@ mod tests {
     use crate::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
     use crate::state_transition::identity_create_transition::IdentityCreateTransition;
     use crate::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+    use crate::state_transition::identity_credit_withdrawal_transition::v2::IdentityCreditWithdrawalTransitionV2;
     use crate::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
     use crate::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
     use crate::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
@@ -319,6 +320,16 @@ mod tests {
                 EmergencySwitch::StopTransfersToCore,
                 EmergencySwitch::KeyTypeBls12381
             ]
+        );
+    }
+
+    #[test]
+    fn should_gate_registered_payout_withdrawals_with_stop_transfers_to_core() {
+        let withdrawal: StateTransition = IdentityCreditWithdrawalTransitionV2::default().into();
+        assert!(withdrawal.transfers_credits_to_core());
+        assert_eq!(
+            switches(&withdrawal, None),
+            vec![EmergencySwitch::StopTransfersToCore]
         );
     }
 

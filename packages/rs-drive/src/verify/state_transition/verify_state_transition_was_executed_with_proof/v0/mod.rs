@@ -69,6 +69,7 @@ use dpp::state_transition::batch_transition::token_unfreeze_transition::v0::v0_m
 use dpp::state_transition::address_credit_withdrawal_transition::accessors::AddressCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
@@ -1406,6 +1407,11 @@ impl Drive {
                     }),
                 ))
             }
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(
+                _,
+            )) => Err(Error::Proof(ProofError::InvalidTransition(
+                "registered payout withdrawal execution proofs are not yet available".to_string(),
+            ))),
             StateTransition::IdentityCreditWithdrawal(identity_credit_withdrawal_transition) => {
                 {
                     // snapshot of the identity's balance at the proof's block
