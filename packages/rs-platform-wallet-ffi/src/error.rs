@@ -960,6 +960,13 @@ pub enum PlatformWalletFFIResultCode {
     /// the bounds.
     ErrorWithdrawalAmountOutOfRange = 92,
 
+    /// Maps `PlatformWalletError::AssetLockConflicted`: a Core transaction
+    /// spent an input of the operation's asset-lock funding. The conflict is
+    /// provisional, as authenticated finality can restore the same outpoint,
+    /// so the payment may still execute (`MaybeSent`, not retryable). Wait for
+    /// sync and read the operation status again; never fund a replacement.
+    ErrorAssetLockConflicted = 93,
+
     /// The named thing does not exist.
     ///
     /// Originally (and still mostly) the code for every `Option` returned as an
@@ -1670,6 +1677,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::AssetLockRecipientMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockRecipientMismatch
+            }
+            PlatformWalletError::AssetLockConflicted(..) => {
+                PlatformWalletFFIResultCode::ErrorAssetLockConflicted
             }
             // A quiesce/drain barrier that did not complete within budget
             // (clear/reset paths). The host must fail closed: keep its
@@ -3373,6 +3383,29 @@ mod tests {
     /// starts emitting it. The message must carry the typed `Display` —
     /// including the spender's finality — since that is the only detail
     /// channel the frozen `{ code, message }` ABI has.
+    /// A provisional funding conflict keeps its own code: possibly sent, not
+    /// retryable, and naming no held lock.
+    #[test]
+    fn asset_lock_conflicted_code_is_pinned_at_93() {
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAssetLockConflicted as i32,
+            93
+        );
+        let result: PlatformWalletFFIResult =
+            PlatformWalletError::AssetLockConflicted(dashcore::OutPoint::null()).into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockConflicted
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert_eq!(result.held_asset_lock.txid, [0; 32]);
+        assert_eq!(result.held_asset_lock.vout, 0);
+    }
+
     /// The recipient-mismatch refusal a shielded resume raises, pinned so the
     /// Swift/Kotlin mirrors decode it, together with the conversion that keeps
     /// it from flattening to `ErrorUnknown`.

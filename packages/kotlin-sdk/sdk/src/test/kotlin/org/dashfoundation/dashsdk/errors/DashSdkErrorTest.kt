@@ -29,6 +29,15 @@ class DashSdkErrorTest {
     }
 
     @Test
+    fun shouldPreserveAssetLockConflictAsATypedRefusal() {
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93, "Asset lock funding conflicted")
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockConflicted)
+        assertEquals(native.message, mapped.message)
+        assertFalse(mapped.isRetryable)
+    }
+
+    @Test
     fun mapsNativeCodesToHierarchy() {
         // Codes mirror DashSDKErrorCode in rs-sdk-ffi/src/error.rs.
         val cases = mapOf(

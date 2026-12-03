@@ -752,6 +752,22 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// A provisional asset-lock funding conflict keeps its own code and typed
+    /// case instead of flattening to `errorUnknown`.
+    func testShouldReportAnAssetLockFundingConflictByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_CONFLICTED
+        )
+        XCTAssertEqual(code, .errorAssetLockConflicted)
+        XCTAssertEqual(code.rawValue, 93)
+        let detail = "Asset lock funding conflicted: 00:0"
+        guard case .assetLockConflicted(let message) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed asset-lock conflict error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
     /// A network on a protocol version this SDK has no tables for keeps its
     /// own code and typed case, apart from a generic shielded build error, so
     /// a host can ask for an app update.

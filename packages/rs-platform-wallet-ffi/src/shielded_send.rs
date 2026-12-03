@@ -1207,6 +1207,8 @@ fn catch_plan_panic(
 /// - `AssetLockAlreadyConsumed` -> `ErrorAssetLockAlreadyConsumed` (24). The
 ///   wallet retains nonterminal consumption-unknown state; the host must not
 ///   interpret this code as authenticated completion.
+/// - `AssetLockConflicted` -> `ErrorAssetLockConflicted` (93): the funding
+///   conflict is provisional; wait for finality, never fund a replacement.
 /// - `AssetLockTooManyInputs` -> `ErrorAssetLockTooManyInputs` (60), for
 ///   the fresh build and for the resume of a tracked lock over the input
 ///   cap, as `asset_lock_manager_resume` reports it.
@@ -1275,7 +1277,8 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockAlreadyConsumed(_) => e.into(),
         PlatformWalletError::AssetLockNotTracked(_)
         | PlatformWalletError::AssetLockFundingMismatch { .. }
-        | PlatformWalletError::AssetLockRecipientMismatch { .. } => e.into(),
+        | PlatformWalletError::AssetLockRecipientMismatch { .. }
+        | PlatformWalletError::AssetLockConflicted(_) => e.into(),
         PlatformWalletError::AssetLockInputConflict { .. }
         | PlatformWalletError::AssetLockInputContested { .. } => e.into(),
         PlatformWalletError::AssetLockInsufficientFunds { .. }
@@ -6259,6 +6262,20 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorAssetLockFundingMismatch
         );
         assert!(message_of(&mismatch).contains("is ineligible for"));
+
+        let conflicted = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockConflicted(out_point)),
+            "shielded resume fund-from-asset-lock",
+        );
+        assert_eq!(
+            conflicted.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockConflicted
+        );
+        assert_eq!(
+            conflicted.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!conflicted.retryable);
 
         // The input-cap refusal of a resumed lock: the host offers coin
         // consolidation on this code and nothing else.

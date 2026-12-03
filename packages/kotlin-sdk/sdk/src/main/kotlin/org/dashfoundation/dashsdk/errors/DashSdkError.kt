@@ -265,6 +265,15 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * Code 93: a Core transaction spent an input of the operation's asset-lock
+         * funding. Provisional: finality can restore the same outpoint, so the
+         * payment may still execute. Wait for sync and read the operation status
+         * again; never fund a replacement.
+         */
+        class AssetLockConflicted(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * Code 63: a key of the DashPay invitation claim is already
          * registered to another identity ([identityId], base58; `null` when
          * Platform refused the broadcast without naming it). Definitive for
@@ -1162,6 +1171,7 @@ sealed class DashSdkError(
             29 -> PlatformWallet.AssetLockInsufficientFunds(message, cause) // ErrorAssetLockInsufficientFunds
             60 -> PlatformWallet.AssetLockTooManyInputs(message, cause) // ErrorAssetLockTooManyInputs
             61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
+            93 -> PlatformWallet.AssetLockConflicted(message, cause) // ErrorAssetLockConflicted
             63 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InvitationKeysAlreadyRegistered(

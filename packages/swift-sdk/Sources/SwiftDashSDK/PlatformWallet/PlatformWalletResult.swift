@@ -412,6 +412,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
+    /// A Core transaction spent an input of the operation's asset-lock
+    /// funding. Provisional: finality can restore the same outpoint, so the
+    /// payment may still execute. Wait for sync and read the status again;
+    /// never fund a replacement.
+    case errorAssetLockConflicted = 93
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -595,6 +600,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedMerkleWitnessUnavailable
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_CONFLICTED:
+            self = .errorAssetLockConflicted
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
@@ -794,6 +801,10 @@ public enum PlatformWalletError: LocalizedError {
     /// `TrackedAssetLock.shieldedRecipientRaw43`). Locks tracked before the
     /// recipient was recorded carry none and accept the caller's.
     case assetLockRecipientMismatch(String)
+    /// The asset-lock funding lost a Core input conflict (code 93). It may
+    /// still execute once finality restores the outpoint: wait for sync and
+    /// read the operation status again; never fund a replacement.
+    case assetLockConflicted(String)
     /// The asset lock cannot be used yet: its transaction has not reached the
     /// queried node, or it needs a ChainLock proof and is not chain-locked
     /// yet. Retry later. Produced today by `claimInvitation`.
@@ -1202,6 +1213,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockNotTracked(let m), .assetLockAlreadyConsumed(let m),
              .assetLockFundingMismatch(let m), .assetLockInsufficientFunds(let m),
              .assetLockTooManyInputs(let m), .assetLockRecipientMismatch(let m),
+             .assetLockConflicted(let m),
              .assetLockNotChainLocked(let m), .invitationNotReady(let m),
              .privateContactRequestNeedsPrivateReply(let m),
              .shieldedBuildRequired(let m), .protocolVersionNotActive(let m),
@@ -1345,6 +1357,7 @@ public enum PlatformWalletError: LocalizedError {
         case .errorAssetLockInsufficientFunds: self = .assetLockInsufficientFunds(detail)
         case .errorAssetLockTooManyInputs: self = .assetLockTooManyInputs(detail)
         case .errorAssetLockRecipientMismatch: self = .assetLockRecipientMismatch(detail)
+        case .errorAssetLockConflicted: self = .assetLockConflicted(detail)
         case .errorAssetLockNotChainLocked: self = .assetLockNotChainLocked(detail)
         case .errorInvitationNotReady: self = .invitationNotReady(detail)
         // Codes 63/64 carry a stable JSON detail naming the identity; a
