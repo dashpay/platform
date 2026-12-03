@@ -1,8 +1,9 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use dpp::identity::PartialIdentity;
+use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::{PartialIdentity, Purpose};
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
-use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::StateTransitionIdentitySigned;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -37,10 +38,13 @@ impl IdentityCreditWithdrawalStateTransitionSignaturePurposeMatchesRequirementsV
                 )));
             };
 
-            // The shared rule preserves the OWNER-only check and the same error payload for v0.
-            if let Err(error) = validate_withdrawal_output_script(signing_key, Some(&output_script))
-            {
-                result.add_error(error);
+            if signing_key.purpose() == Purpose::OWNER {
+                result.add_error(
+                    WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
+                        output_script.clone(),
+                        signing_key.id(),
+                    ),
+                );
             }
         }
 
@@ -56,9 +60,10 @@ mod tests {
     use dpp::consensus::ConsensusError;
     use dpp::identity::core_script::CoreScript;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::Purpose;
+    use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
     use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
     use dpp::version::v15::PLATFORM_V15;
+    use dpp::version::PLATFORM_VERSIONS;
 
     const SIGNING_KEY_ID: u32 = 17;
 
@@ -157,5 +162,58 @@ mod tests {
                 "we should have a loaded key at this point"
             ))
         ));
+    }
+
+    #[test]
+    fn should_match_the_wallet_withdrawal_output_script_rule_at_every_version_selecting_v0() {
+        let versions: Vec<_> = PLATFORM_VERSIONS
+            .iter()
+            .filter(|platform_version| {
+                platform_version
+                    .drive_abci
+                    .validation_and_processing
+                    .state_transitions
+                    .identity_credit_withdrawal_state_transition_purpose_matches_requirements
+                    == 0
+            })
+            .collect();
+        assert!(versions
+            .iter()
+            .any(|v| v.protocol_version == PlatformVersion::latest().protocol_version));
+
+        for platform_version in versions {
+            for purpose in [
+                Purpose::AUTHENTICATION,
+                Purpose::ENCRYPTION,
+                Purpose::DECRYPTION,
+                Purpose::TRANSFER,
+                Purpose::SYSTEM,
+                Purpose::VOTING,
+                Purpose::OWNER,
+            ] {
+                let identity = partial_identity(Some(purpose));
+                let signing_key = &identity.loaded_public_keys[&SIGNING_KEY_ID];
+                for output_script in [None, Some(CoreScript::from_bytes(vec![0x51]))] {
+                    let result = withdrawal(output_script.clone())
+                        .validate_signature_purpose_matches_requirements(
+                            &identity,
+                            platform_version,
+                        )
+                        .expect("a loaded key yields a validation result");
+                    let expected: Vec<ConsensusError> =
+                        validate_withdrawal_output_script(signing_key, output_script.as_ref())
+                            .err()
+                            .into_iter()
+                            .map(ConsensusError::from)
+                            .collect();
+
+                    assert_eq!(
+                        result.errors, expected,
+                        "protocol {}, {purpose:?}, script {output_script:?}",
+                        platform_version.protocol_version
+                    );
+                }
+            }
+        }
     }
 }

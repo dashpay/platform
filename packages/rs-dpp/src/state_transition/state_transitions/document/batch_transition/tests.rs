@@ -825,64 +825,55 @@ mod batch_transition_tests {
         );
     }
 
-    /// `purpose_requirement` answers through `signing_key_purposes`, with the action of the
-    /// batch's only transition when that is a token transition: a lone burn and an empty batch
-    /// keep AUTHENTICATION only, as before the rule moved.
+    /// `purpose_requirement` (consensus, protocol 9 onwards) and `signing_key_purposes` (the
+    /// wallet's pre-build rule) are separate code; they must agree on every batch shape: each
+    /// token action and document action alone, several transitions, and none.
     #[test]
-    fn v1_purpose_requirement_answers_through_signing_key_purposes() {
-        use crate::identity::Purpose;
+    fn should_agree_v1_purpose_requirement_with_signing_key_purposes_for_every_batch() {
+        use crate::identity::identity_public_key::contract_bounds::batched_transition_tests::{
+            documents, tokens,
+        };
         use crate::state_transition::StateTransitionIdentitySigned;
 
-        let cases = [
-            (
-                make_batch_v1(vec![BatchedTransition::Token(
-                    make_token_transfer_transition(1),
-                )]),
-                Some(TokenTransitionActionType::Transfer),
-            ),
-            (
-                make_batch_v1(vec![BatchedTransition::Token(make_token_claim_transition(
-                    1,
-                ))]),
-                Some(TokenTransitionActionType::Claim),
-            ),
-            (
-                make_batch_v1(vec![BatchedTransition::Token(make_token_burn_transition(
-                    1, 100,
-                ))]),
-                Some(TokenTransitionActionType::Burn),
-            ),
-            (
-                make_batch_v1(vec![BatchedTransition::Document(make_delete_transition(1))]),
+        let mut cases: Vec<(Vec<BatchedTransition>, Option<TokenTransitionActionType>)> = tokens()
+            .into_iter()
+            .map(|token| {
+                let action = token.action_type();
+                (vec![BatchedTransition::Token(token)], Some(action))
+            })
+            .collect();
+        assert_eq!(cases.len(), 18);
+        cases.extend(
+            documents()
+                .into_iter()
+                .map(|document| (vec![BatchedTransition::Document(document)], None)),
+        );
+        cases.push((vec![], None));
+        for token in tokens() {
+            cases.push((
+                vec![
+                    BatchedTransition::Token(token.clone()),
+                    BatchedTransition::Token(token.clone()),
+                ],
                 None,
-            ),
-            (
-                make_batch_v1(vec![
-                    BatchedTransition::Token(make_token_transfer_transition(1)),
-                    BatchedTransition::Token(make_token_claim_transition(2)),
-                ]),
+            ));
+            cases.push((
+                vec![
+                    BatchedTransition::Token(token),
+                    BatchedTransition::Document(make_delete_transition(2)),
+                ],
                 None,
-            ),
-            (make_batch_v1(vec![]), None),
-        ];
-        for (batch, lone_token_action) in cases {
+            ));
+        }
+
+        for (transitions, lone_token_action) in cases {
+            let description = format!("{transitions:?}");
             assert_eq!(
-                batch.purpose_requirement(),
+                make_batch_v1(transitions).purpose_requirement(),
                 BatchTransitionV1::signing_key_purposes(lone_token_action).to_vec(),
-                "{lone_token_action:?}"
+                "{description}"
             );
         }
-        let lone_burn = make_batch_v1(vec![BatchedTransition::Token(make_token_burn_transition(
-            1, 100,
-        ))]);
-        assert_eq!(
-            lone_burn.purpose_requirement(),
-            vec![Purpose::AUTHENTICATION]
-        );
-        assert_eq!(
-            make_batch_v1(vec![]).purpose_requirement(),
-            vec![Purpose::AUTHENTICATION]
-        );
     }
 
     #[tokio::test]
