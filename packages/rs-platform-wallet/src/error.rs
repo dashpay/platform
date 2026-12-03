@@ -1995,11 +1995,15 @@ impl PlatformWalletError {
             Self::AssetLockTooManyInputs { resumed: false, .. } => NotSent,
             // An asset lock exists and may be on the network, but the error
             // names no lock this payment can resume: consumed (Platform's
-            // completion is unconfirmed), a resumed row over the input cap (a
-            // resume is refused, and an earlier attempt may have sent it), or
-            // a proof failure that carries no outpoint.
+            // completion is unconfirmed), funding that lost a Core input
+            // conflict (its resume is refused until authenticated finality
+            // restores it, and an earlier attempt may have sent it), a resumed
+            // row over the input cap (a resume is refused, and an earlier
+            // attempt may have sent it), or a proof failure that carries no
+            // outpoint.
             Self::AssetLockProofWait(_)
             | Self::AssetLockAlreadyConsumed(_)
+            | Self::AssetLockConflicted(_)
             | Self::AssetLockTooManyInputs { resumed: true, .. }
             | Self::AssetLockExpired(_) => MaybeSent,
             // Not usable yet: before anything was sent, nothing left; after
@@ -2321,6 +2325,7 @@ impl PlatformWalletError {
                 | Self::AssetLockRecipientMismatch { .. }
                 | Self::AssetLockProofWait(_)
                 | Self::AssetLockAlreadyConsumed(_)
+                | Self::AssetLockConflicted(_)
                 | Self::AssetLockExpired(_)
                 | Self::AddressNonceMismatch { .. }
                 | Self::DocumentNotForSale { .. }
@@ -3387,7 +3392,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 132;
+    const VARIANT_COUNT: usize = 133;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3528,6 +3533,7 @@ mod payment_delivery_tests {
             E::NetworkProtocolVersionUnsupported { .. } => 129,
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
+            E::AssetLockConflicted(_) => 132,
         }
     }
 
@@ -3667,6 +3673,7 @@ mod payment_delivery_tests {
             (E::AssetLockProofWait(s()), MaybeSent),
             (E::AssetLockNotTracked(out_point()), NotSent),
             (E::AssetLockAlreadyConsumed(out_point()), MaybeSent),
+            (E::AssetLockConflicted(out_point()), MaybeSent),
             (
                 E::AssetLockFundingMismatch {
                     out_point: out_point(),

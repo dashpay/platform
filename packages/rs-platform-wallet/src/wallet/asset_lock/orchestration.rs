@@ -364,6 +364,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
     match error.dispatched_source() {
         E::AssetLockNotTracked(..)
         | E::AssetLockAlreadyConsumed(..)
+        | E::AssetLockConflicted(..)
         | E::AssetLockFundingMismatch { .. }
         | E::AssetLockInputConflict { .. }
         | E::AssetLockTooManyInputs { .. } => true,
@@ -1113,6 +1114,9 @@ mod tests {
                 source: Box::new(consumed()),
             }
         ));
+        assert!(refuses_resume(&PlatformWalletError::AssetLockConflicted(
+            OutPoint::null()
+        )));
         assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
     }
 

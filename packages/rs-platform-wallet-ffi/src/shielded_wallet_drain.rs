@@ -322,6 +322,7 @@ fn operation_state_from_u8(state: u8) -> Result<AssetLockOperationState, Platfor
         0 => Ok(AssetLockOperationState::NotSent),
         1 => Ok(AssetLockOperationState::Pending),
         2 => Ok(AssetLockOperationState::Completed),
+        3 => Ok(AssetLockOperationState::Conflicted),
         other => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
             format!("unknown wallet drain outcome state {other}"),
@@ -500,6 +501,7 @@ pub unsafe extern "C" fn platform_wallet_wallet_drain_status_during_host_call(
                 AssetLockOperationState::NotSent => 0,
                 AssetLockOperationState::Pending => 1,
                 AssetLockOperationState::Completed => 2,
+                AssetLockOperationState::Conflicted => 3,
             };
             PlatformWalletFFIResult::ok()
         }
@@ -651,6 +653,10 @@ mod tests {
         result = unsafe { platform_wallet_wallet_drain_marker_decision(true, 0, true, &mut keep) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert!(keep, "not sent, overlapped by an attempt: keep");
+        keep = false;
+        result = unsafe { platform_wallet_wallet_drain_marker_decision(true, 3, false, &mut keep) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(keep, "conflicted: keep");
         // A failed read ignores the state byte, even an undeclared one.
         keep = false;
         result =
@@ -672,6 +678,11 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(action, 1, "pending with a named lock: resume");
+        result = unsafe {
+            platform_wallet_wallet_drain_recovery_action(false, true, true, 3, true, &mut action)
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(action, 2, "conflicted with a named lock: check again");
         result = unsafe {
             platform_wallet_wallet_drain_recovery_action(false, false, true, 1, true, &mut action)
         };
@@ -705,6 +716,10 @@ mod tests {
             unsafe { platform_wallet_wallet_drain_status_during_host_call(2, true, &mut state) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(state, 2, "the wallet's own answer stands");
+        result =
+            unsafe { platform_wallet_wallet_drain_status_during_host_call(3, true, &mut state) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(state, 3, "a conflict stands while a host call is active");
         result =
             unsafe { platform_wallet_wallet_drain_status_during_host_call(9, true, &mut state) };
         assert_eq!(
