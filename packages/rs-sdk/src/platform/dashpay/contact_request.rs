@@ -1323,6 +1323,7 @@ mod tests {
         assert_eq!(prepared.dashpay_contract_id(), held.id());
     }
 
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_prepare_the_signing_requirement_from_the_fetched_dashpay_contract() {
         use dpp::identity::SecurityLevel;
@@ -1354,6 +1355,7 @@ mod tests {
     /// The DashPay contract the proof confirming `prepared`'s request is verified with: what
     /// the SDK's context provider answers at the SDK's version, the lookup
     /// `Waitable::wait_for_response` hands Drive's state-transition proof check.
+    #[cfg(feature = "mocks")]
     fn confirmation_contract(
         sdk: &crate::Sdk,
         prepared: &PreparedContactRequest,
@@ -1366,6 +1368,7 @@ mod tests {
             .expect("the provider answers")
     }
 
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_register_the_fetched_dashpay_contract_for_the_confirmation_proof() {
         use dpp::version::PlatformVersion;
@@ -1646,6 +1649,7 @@ mod tests {
     /// The trusted HTTP provider the Swift and Kotlin wallets run (directly or under the
     /// adaptive one) confirms a request against the DashPay contract it was built from, whether
     /// it bundles DashPay or the SDK fetched it.
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_confirm_against_the_contract_the_request_was_built_from_on_the_trusted_provider(
     ) {

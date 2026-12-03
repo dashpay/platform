@@ -69,17 +69,20 @@ impl Sdk {
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::platform::DataContract;
-    use crate::SdkBuilder;
-    use dash_context_provider::{ContextProvider, ContextProviderError};
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-    use dpp::data_contract::TokenConfiguration;
     use dpp::identity::SecurityLevel;
     use dpp::platform_value::Value;
-    use dpp::prelude::{CoreBlockHeight, Identifier};
-    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
-    use std::sync::{Arc, Mutex};
+    #[cfg(feature = "mocks")]
+    use {
+        crate::SdkBuilder,
+        dash_context_provider::{ContextProvider, ContextProviderError},
+        dpp::data_contract::accessors::v0::DataContractV0Getters,
+        dpp::data_contract::TokenConfiguration,
+        dpp::prelude::{CoreBlockHeight, Identifier},
+        dpp::system_data_contracts::{load_system_data_contract, SystemDataContract},
+        std::sync::{Arc, Mutex},
+    };
 
     /// `contract` with its `document_type_name` type requiring a `level` key to sign: a contract
     /// an upgrade could store in place of the one the SDK bundles.
@@ -109,12 +112,14 @@ pub(crate) mod tests {
     /// A provider that records the contracts registered with it and, the first time it is
     /// asked for a contract, runs `on_lookup`: the hook that swaps the SDK's provider while
     /// a fetch is in flight.
+    #[cfg(feature = "mocks")]
     #[derive(Default)]
     struct Recording {
         registered: Mutex<Vec<Arc<DataContract>>>,
         on_lookup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
+    #[cfg(feature = "mocks")]
     impl ContextProvider for Recording {
         fn get_data_contract(
             &self,
@@ -157,6 +162,7 @@ pub(crate) mod tests {
     /// A provider set with `Sdk::set_context_provider` while a system contract fetch is in
     /// flight receives nothing it did not verify itself, and the provider the fetch started
     /// with, no longer installed, is not written to either.
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_register_a_fetched_contract_only_with_the_provider_still_installed() {
         let started_with = Arc::new(Recording::default());
