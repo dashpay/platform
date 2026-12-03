@@ -582,6 +582,46 @@ describe('Update command', () => {
       expect(process.exitCode).to.equal(1);
     });
 
+    [
+      ['string', 'com.docker.compose.service=gateway,com.docker.compose.oneoff=True'],
+      ['object', { 'com.docker.compose.oneoff': 'True' }],
+    ].forEach(([labelFormat, Labels]) => {
+      it(`should not let a running one-off container (${labelFormat} labels) mask a stopped required service`, async () => {
+        dockerCompose.getContainersList.resolves([
+          core,
+          ...platform.map((service) => (service.Service === 'gateway'
+            ? { ...service, State: 'exited', Labels: 'com.docker.compose.oneoff=False' }
+            : service)),
+          { Service: 'gateway', State: 'running', Labels },
+          helper(DASHMATE_HELPER_DOCKER_IMAGE),
+        ]);
+
+        const output = await apply();
+
+        expect(output.node.state).to.equal('failed');
+        expect(output.node.message).to.include('partially running');
+        expect(output.node.message).to.include('gateway (0/1)');
+        expect(deps.restartNodeTask).not.to.have.been.called();
+        expect(process.exitCode).to.equal(1);
+      });
+    });
+
+    it('should ignore an exited one-off container when checking stopped services', async () => {
+      const quorumList = { Service: 'quorum_list', State: 'running' };
+      config.set('platform.quorumList.enabled', true);
+      dockerCompose.getServiceReplicas.resolves({ ...requirements, quorum_list: 1 });
+      const withExitedOneOff = [
+        ...old,
+        { Service: 'quorum_list', State: 'exited', Labels: 'com.docker.compose.oneoff=True' },
+      ];
+      dockerCompose.getContainersList.onFirstCall().resolves(withExitedOneOff);
+      dockerCompose.getContainersList.onSecondCall().resolves(withExitedOneOff);
+      dockerCompose.getContainersList.onThirdCall().resolves([...current, quorumList]);
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(stop).to.have.been.calledOnce();
+    });
+
     it('should accept zero replicas in the target Compose model', async () => {
       dockerCompose.getServiceReplicas.resolves({ ...requirements, rs_dapi: 0 });
       dockerCompose.getContainersList.onThirdCall().resolves(current.filter(({ Service }) => Service !== 'rs_dapi'));
@@ -822,10 +862,42 @@ describe('Update command', () => {
   });
 
   describe('home ownership', () => {
+    let platform;
+
     beforeEach(function skipWithoutEuid() {
       if (!process.geteuid) {
         this.skip();
       }
+      platform = this.sinon.stub(process, 'platform').value('linux');
+    });
+
+    it('should refuse root apply on non-Linux platforms before initializing config', async function it() {
+      platform.value('darwin');
+      const command = new UpdateCommand(['--apply']);
+      this.sinon.stub(command, 'parse').resolves({ flags: { apply: true, format: 'json' } });
+      this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: homeDir.getPath() });
+      this.sinon.stub(process, 'geteuid').returns(0);
+      const lstat = this.sinon.stub(fs, 'lstatSync');
+      const loadDotenv = this.sinon.stub(dotenv, 'config');
+      const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+
+      const stdout = this.sinon.stub(process.stdout, 'write').returns(true);
+      try {
+        await command.init();
+      } catch (e) {
+        await command.catch(e);
+        await command.finally(e);
+      } finally {
+        stdout.restore();
+      }
+
+      const output = JSON.parse(stdout.args.map(([chunk]) => chunk).join(''));
+      expect(output.node.state).to.equal('failed');
+      expect(output.node.message).to.contain('Linux');
+      expect(process.exitCode).to.equal(1);
+      expect(lstat).not.to.have.been.called();
+      expect(loadDotenv).not.to.have.been.called();
+      expect(baseInit).not.to.have.been.called();
     });
 
     it('should refuse another user’s home before loading config when applying as root', async function it() {

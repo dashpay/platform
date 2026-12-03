@@ -61,6 +61,10 @@ function assertTrustedHomeContents(directory) {
  * @return {string}
  */
 function rootApplyHome() {
+  if (process.platform !== 'linux') {
+    throw new Error('Running dashmate update --apply as root is supported only on Linux. Run dashmate as the node user.');
+  }
+
   const home = path.resolve(process.env.DASHMATE_HOME_DIR ?? path.join(os.homedir(), '.dashmate'));
   const { root } = path.parse(home);
   const ancestors = home.slice(root.length).split(path.sep).filter(Boolean);

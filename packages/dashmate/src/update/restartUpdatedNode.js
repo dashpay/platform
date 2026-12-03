@@ -21,6 +21,24 @@ function assertRunningReplicas(running, expected) {
   }
 }
 
+function isOneOffContainer({ Labels: labels }) {
+  if (typeof labels === 'string') {
+    return labels.split(',').some((entry) => {
+      const separator = entry.indexOf('=');
+      return separator !== -1
+        && entry.slice(0, separator).trim() === 'com.docker.compose.oneoff'
+        && entry.slice(separator + 1).trim().toLowerCase() === 'true';
+    });
+  }
+
+  if (labels && typeof labels === 'object') {
+    const value = labels['com.docker.compose.oneoff'];
+    return value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+  }
+
+  return false;
+}
+
 function stoppedExpected(containers, expected) {
   const stopped = new Set(
     containers
@@ -41,7 +59,8 @@ function stoppedExpected(containers, expected) {
  * @return {Promise<Object>} Containers, running containers, and the reason to skip, if any
  */
 async function probeNode(config, docker, dockerCompose) {
-  const containers = await dockerCompose.getContainersList(config, { all: true });
+  const containers = (await dockerCompose.getContainersList(config, { all: true }))
+    .filter((container) => !isOneOffContainer(container));
   const running = containers.filter(({ State: state }) => state === 'running');
   if (running.length === 0) {
     return {
