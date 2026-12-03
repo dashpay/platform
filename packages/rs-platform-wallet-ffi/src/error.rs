@@ -1003,8 +1003,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::AssetLockAbandonedBeforeSend`: an asset lock
     /// was built, but its row could not be made durable before the broadcast,
     /// so the row was removed and its inputs released. Nothing was sent and
-    /// nothing can send it (`NotSent`, retryable): a new call builds another
-    /// lock and cannot pay twice. An export that reports the built outpoint
+    /// nothing can send it (`NotSent`): a new call builds another lock and
+    /// cannot pay twice. The result's `retryable` says whether the store's
+    /// failure was transient, so the same call may get past it; a permanent
+    /// refusal is not retryable. An export that reports the built outpoint
     /// reports it all zero for this code.
     ErrorAssetLockAbandonedBeforeSend = 93,
 
@@ -3545,6 +3547,7 @@ mod tests {
         let result: PlatformWalletFFIResult = PlatformWalletError::AssetLockAbandonedBeforeSend {
             out_point: dashcore::OutPoint::null(),
             reason: "row not durable".into(),
+            retryable: false,
         }
         .into();
         assert_eq!(

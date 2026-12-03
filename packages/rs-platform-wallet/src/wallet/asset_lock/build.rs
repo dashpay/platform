@@ -1754,6 +1754,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ..Default::default()
             });
             if let Err(error) = durable {
+                // Only a transient failure lets a new call get past it: a
+                // backend's transient error, or another flush still settling.
+                let transient = match &error {
+                    NotDurable::Store(source) | NotDurable::Flush(source) => source.is_transient(),
+                    NotDurable::OtherFlushUnsettled => true,
+                    NotDurable::Lost => false,
+                };
                 // The row may survive the failure: a failed flush may leave it
                 // buffered (a backend that restores a failed flush to its
                 // buffer) or committed (a store that succeeded before it), and
@@ -1883,6 +1890,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     reason: format!(
                         "its {kind} recipient was not made durable before dispatch: {error}"
                     ),
+                    retryable: transient,
                 });
             }
             self.track_asset_lock(tracked, in_broadcast_pin.generation())
@@ -4068,6 +4076,13 @@ mod tests {
                 assert!(
                     matches!(&result, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
                         if message.contains("identity recipient was not made durable")),
+                    "{:?}",
+                    result.as_ref().err()
+                );
+                // The flush failed for good: a new call is safe, but meets the
+                // same refusal, so it is not retryable.
+                assert!(
+                    !result.as_ref().unwrap_err().is_retryable(),
                     "{:?}",
                     result.as_ref().err()
                 );
