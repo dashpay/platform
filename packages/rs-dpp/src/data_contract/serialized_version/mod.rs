@@ -1,4 +1,6 @@
 use super::EMPTY_KEYWORDS;
+#[cfg(feature = "validation")]
+use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::accessors::v1::DataContractV1Getters;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
@@ -14,9 +16,15 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::schema::{
+    validate_definition_max_depth, validate_max_depth,
+};
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
@@ -532,10 +540,10 @@ impl DataContractInSerializationFormat {
     /// version 3 they are the schemas and `$defs` its definitions write back to
     /// ([`DocumentTypeDefinition::to_schema`], [`SchemaDefinitions::to_schema_defs`]).
     ///
-    /// This exists only for that check, which `check_tx` runs before it parses a contract. A
-    /// block runs the same check on the same written-back schemas when it builds a document
-    /// type from its definition (`DocumentType::try_from_definition`). A later change replaces
-    /// both with a check of the definitions themselves, and this function goes with it.
+    /// The check itself is [`Self::first_schema_depth_error_for_mempool`], which reads a
+    /// contract of schemas directly and walks a contract in format version 3 from its
+    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it. That walk calls
+    /// this only for its refusal of a definition that does not write back.
     ///
     /// A definition that does not write back, because its schema would nest deeper than a
     /// schema registers, is refused with the error a block refuses it with: a consensus error
@@ -608,6 +616,122 @@ impl DataContractInSerializationFormat {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The first error of the depth, `$ref` cycle and reference walk registration runs on a
+    /// contract in format version 3, walked from its definitions
+    /// (`validate_definition_max_depth`): the walk of the schema each document type's definition
+    /// writes back to, in name order, with the `$defs` the contract's definitions write back to,
+    /// and for a contract of tokens alone with non-empty `$defs` the walk of the schema a first
+    /// document type would be checked with. `None` where the walk accepts the contract, and for a
+    /// contract in another format, whose schemas are walked as they are
+    /// ([`Self::schemas_for_depth_check`]).
+    ///
+    /// A definition that does not write back is refused first, with the error a block refuses it
+    /// with, in the order [`Self::schemas_for_depth_check`] and
+    /// [`Self::definitions_schema_for_depth_check`] refuse it; what they write is not walked.
+    #[cfg(feature = "validation")]
+    pub fn first_definition_depth_error(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, ProtocolError> {
+        let DataContractInSerializationFormat::V3(v3) = self else {
+            return Ok(None);
+        };
+        // For the refusal of a definition that does not write back
+        self.schemas_for_depth_check(platform_version)?;
+        let definitions = v3
+            .definitions
+            .as_ref()
+            .map(|SchemaDefinitions::V0(definitions)| definitions);
+        for definition in v3.document_definitions.values() {
+            let DocumentTypeDefinition::V0(definition) = definition;
+            let result =
+                validate_definition_max_depth(Some(definition), definitions, platform_version)?;
+            if let Some(error) = result.errors.into_iter().next() {
+                return Ok(Some(error));
+            }
+        }
+        // A contract with neither a document type nor a token is left to registration, which
+        // refuses it as missing document types before it walks any definition
+        if v3.document_definitions.is_empty()
+            && !v3.tokens.is_empty()
+            && definitions.is_some_and(|entries| !entries.is_empty())
+        {
+            // For the refusal of definitions that do not write back
+            self.definitions_schema_for_depth_check(platform_version)?;
+            let result = validate_definition_max_depth(None, definitions, platform_version)?;
+            return Ok(result.errors.into_iter().next());
+        }
+        Ok(None)
+    }
+
+    /// The first error of the schema depth, `$ref` cycle and reference check a mempool runs on
+    /// the contract before it parses it, `None` where the check accepts it: whatever format the
+    /// contract is in, the check a block runs on it under the rules of registration, so this
+    /// refuses nothing a block accepts.
+    ///
+    /// A contract of schemas (format versions 0 to 2) is checked as a block checks it: each
+    /// document schema, in name order, with its property type shorthands written in the long
+    /// form they stand for (`DocumentType::expand_property_type_shorthands`, protocol version
+    /// 14) and the base schema and the contract's `$defs` added. The check resolves every
+    /// `$ref`, so a reference to a keyword only the long form writes resolves here as there.
+    /// Without the rules of registration the rewrite refuses nothing: a shorthand a block
+    /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
+    /// from them ([`Self::first_definition_depth_error`]).
+    ///
+    /// The check runs from its generation 1 only, and accepts every contract at a platform
+    /// version selecting generation 0: that generation takes time exponential in a `$defs`
+    /// graph reaching one definition along many paths, which is what the check is there to
+    /// keep out of a mempool.
+    #[cfg(feature = "validation")]
+    pub fn first_schema_depth_error_for_mempool(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, ProtocolError> {
+        if platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .validate_max_depth
+            < 1
+        {
+            return Ok(None);
+        }
+        if self.document_definitions().is_some() {
+            return self.first_definition_depth_error(platform_version);
+        }
+        let carried_schema_defs = self.schema_defs();
+        let expanded_schema_defs = carried_schema_defs
+            .map(|defs| {
+                DocumentType::expand_schema_defs_property_type_shorthands(
+                    defs,
+                    false,
+                    platform_version,
+                )
+            })
+            .transpose()?
+            .flatten();
+        let schema_defs = match expanded_schema_defs {
+            Some(defs) => Some(Value::from(defs)),
+            None => carried_schema_defs.map(|defs| Value::from(defs.clone())),
+        };
+        for schema in self.document_schemas().values() {
+            let schema =
+                DocumentType::expand_property_type_shorthands(schema, false, platform_version)?
+                    .unwrap_or_else(|| schema.clone());
+            let root_schema = DocumentType::enrich_with_base_schema(
+                schema,
+                schema_defs.clone(),
+                platform_version,
+            )?;
+            let result = validate_max_depth(&root_schema, platform_version)?;
+            if let Some(error) = result.errors.into_iter().next() {
+                return Ok(Some(error));
+            }
+        }
+        Ok(None)
     }
 
     /// The raw document schemas, to change. Refuses a contract in format version 2, the stored
