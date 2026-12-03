@@ -1632,7 +1632,7 @@ pub enum PlatformWalletError {
 
     /// No checkpoint of the local commitment tree covers a note selected for a
     /// shielded spend yet: the note's position was appended after the latest
-    /// checkpoint (a sync pass that appended and stopped before checkpointing).
+    /// checkpoint, or a rebuild retained the note and its rescan is pending.
     /// A token pool spend (token transfer or unshield) raises it for a note
     /// past the leaves its pool's scan kept; a token pool tree that does not
     /// build from those leaves is [`Self::ShieldedStoreError`].
@@ -1646,8 +1646,8 @@ pub enum PlatformWalletError {
     /// watermark rounded down to a chunk boundary, so a gap in the kept leaves
     /// before that point stays until a scan starts at or before it (a Clear
     /// restarts the scan from position 0). Only these cases: a store
-    /// that cannot produce the path (unreadable, poisoned, a position the tree
-    /// does not hold, or a covered position the tree cannot witness) is [`Self::ShieldedStoreError`],
+    /// that cannot produce the path (unreadable, poisoned, a missing position with
+    /// no pending rescan, or a covered position it cannot witness) is [`Self::ShieldedStoreError`],
     /// which no sync repairs. FFI mirror:
     /// `PlatformWalletFFIResultCode::ErrorShieldedMerkleWitnessUnavailable`,
     /// whose message is this Display alone (no code 19 prefix), so every text
