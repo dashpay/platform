@@ -679,11 +679,26 @@ impl DataContractInSerializationFormat {
     /// Without the rules of registration the rewrite refuses nothing: a shorthand a block
     /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
     /// from them ([`Self::first_definition_depth_error`]).
+    ///
+    /// The check runs from its generation 1 only, and accepts every contract at a platform
+    /// version selecting generation 0: that generation takes time exponential in a `$defs`
+    /// graph reaching one definition along many paths, which is what the check is there to
+    /// keep out of a mempool.
     #[cfg(feature = "validation")]
     pub fn first_schema_depth_error_for_mempool(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ConsensusError>, ProtocolError> {
+        if platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .validate_max_depth
+            < 1
+        {
+            return Ok(None);
+        }
         if self.document_definitions().is_some() {
             return self.first_definition_depth_error(platform_version);
         }

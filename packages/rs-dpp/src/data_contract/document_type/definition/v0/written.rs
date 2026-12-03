@@ -13,11 +13,12 @@
 //! A test holds the shape given here to the schema written back, value for value, over every
 //! contract of the corpus and every generated document type.
 //!
-//! A `$ref` is followed one pointer segment at a time ([`WrittenShape::child`]). A list and a map
-//! of names, which an author may make as long as a transition allows, answer for one element or
-//! one name without writing the others, so following a pointer costs what the pointer is long,
-//! not what the values on its way hold. The same test holds each answer to the value found by
-//! writing them all.
+//! A `$ref` is followed one pointer segment at a time ([`WrittenShape::child`]). A list, which an
+//! author may make as long as a transition allows, gives the element at an index directly. A map
+//! of names looks through its names for the one asked for and its place, as the walk of a schema
+//! looks through a map, so that segment still costs what the map is wide; it writes none of the
+//! other entries. The same test holds each child and its place to the one found by writing the
+//! value.
 
 use super::nested::Nested;
 use super::property::Literal;

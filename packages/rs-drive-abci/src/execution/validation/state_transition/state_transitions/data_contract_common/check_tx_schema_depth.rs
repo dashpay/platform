@@ -11,13 +11,13 @@ use dpp::ProtocolError;
 /// exponentially there.
 ///
 /// Mempool only: block execution runs the same check first under full validation, so this
-/// refuses nothing a block accepts. Generation 0 of the check is itself exponential on such a
-/// graph, so it runs from generation 1 only.
+/// refuses nothing a block accepts.
 ///
 /// What is checked, for a contract of schemas and for one carried as typed definitions (format
-/// version 3, protocol version 16), is DPP's to say
-/// ([`DataContractInSerializationFormat::first_schema_depth_error_for_mempool`]): this decides
-/// only when the check runs.
+/// version 3, protocol version 16), and from which generation of the check, is DPP's to say
+/// ([`DataContractInSerializationFormat::first_schema_depth_error_for_mempool`]): generation 0
+/// is itself exponential on such a graph, so the check runs from generation 1 only. This decides
+/// only in which mode it runs.
 pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
     contract: &DataContractInSerializationFormat,
     validation_mode: ValidationMode,
@@ -29,16 +29,6 @@ pub(in crate::execution) fn validate_document_schemas_depth_for_check_tx(
     ) {
         return Ok(());
     }
-    let depth_check_version = platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .validate_max_depth;
-    if depth_check_version < 1 {
-        return Ok(());
-    }
-
     match contract.first_schema_depth_error_for_mempool(platform_version)? {
         Some(error) => Err(ProtocolError::ConsensusError(Box::new(error))),
         None => Ok(()),
