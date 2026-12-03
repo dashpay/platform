@@ -280,9 +280,7 @@ impl IdentityWallet {
         // 3. Owner identity + signing key from the wallet manager. The
         //    document state transition must be signed by an
         //    AUTHENTICATION key of one of `WALLET_SIGNING_KEY_TYPES` whose
-        //    security level satisfies
-        //    the document type's requirement (NOT a fixed CRITICAL like
-        //    the contract-create path).
+        //    security level satisfies the document type's requirement.
         //    A key the signer reports unavailable when asked to sign is
         //    passed over and the next eligible key signs.
         //
