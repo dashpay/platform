@@ -59,7 +59,6 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
-import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
@@ -407,11 +406,11 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                     modifier = Modifier.testTag("topup.pending"),
                 )
             }
-            // A failure that may have left the wallet with no lock held keeps
-            // both sources off until the user checked it in the history.
-            failure?.let { f ->
-                ReleasePaymentHoldButton(f, testTagPrefix = "topUpIdentity") { failure = null }
-            }
+            // No release here, unlike the Core top-up: a top-up from Platform
+            // addresses leaves no record of the attempt, so no history can
+            // show whether it went through. A failure that may have left the
+            // wallet keeps both sources off until the user leaves the screen
+            // (← TopUpIdentityView, which offers none either).
 
             SubmitButton(
                 text = when {
