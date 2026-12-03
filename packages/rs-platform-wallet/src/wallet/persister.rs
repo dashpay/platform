@@ -297,6 +297,12 @@ impl WalletPersister {
         }
     }
 
+    /// Underlying shared persistence backend for wallet-wide records such as
+    /// pending masternode withdrawals.
+    pub(crate) fn backend(&self) -> &dyn PlatformWalletPersistence {
+        self.inner.as_ref()
+    }
+
     /// Note how the last restoration of this wallet's private payments went:
     /// `Some(reason)` when it failed, `None` once one succeeded
     /// ([`Self::private_payment_restore_failure`]).

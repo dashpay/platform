@@ -9,10 +9,11 @@ use dpp::tokens::contract_info::TokenContractInfo;
 use dpp::tokens::info::IdentityTokenInfo;
 use dpp::tokens::status::TokenStatus;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
+use dpp::withdrawal::payout_policy::{PayoutPolicy, PayoutPolicyEntry};
 use dpp::{
     bincode,
     block::{extended_epoch_info::ExtendedEpochInfo, finalized_epoch_info::FinalizedEpochInfo},
-    dashcore::{hashes::Hash as CoreHash, ProTxHash},
+    dashcore::{hashes::Hash as CoreHash, ProTxHash, ScriptBuf},
     document::{serialization_traits::DocumentCborMethodsV0, Document},
     identifier::Identifier,
     identity::{identities_contract_keys::IdentitiesContractKeys, IdentityPublicKey},
@@ -29,6 +30,7 @@ use drive_proof_verifier::types::identity_keys_remaining_budgets::IdentityKeysRe
 use drive_proof_verifier::types::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntry,
 };
+use drive_proof_verifier::types::masternode_payout_policy::MasternodePayoutPolicy;
 use drive_proof_verifier::types::yes_no_vote_polls::{MasternodeYesNoVote, YesNoVotePollState};
 use drive_proof_verifier::types::emergency_switches::{EmergencySwitchFlips, EmergencySwitchStatuses};
 use dpp::voting::emergency_switch::{
@@ -716,6 +718,40 @@ impl MockResponse for MasternodeYesNoVote {
             vote_choice,
             times_voted,
         }
+    }
+}
+
+type EncodedPolicyEntries = Option<Vec<(Vec<u8>, u16)>>;
+
+impl MockResponse for MasternodePayoutPolicy {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        let entries: EncodedPolicyEntries = self.0.as_ref().map(|policy| {
+            policy
+                .entries()
+                .iter()
+                .map(|entry| (entry.script.to_bytes(), entry.share_bps))
+                .collect()
+        });
+        bincode::encode_to_vec(entries, BINCODE_CONFIG).expect("encode MasternodePayoutPolicy")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (entries, _): (EncodedPolicyEntries, usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode MasternodePayoutPolicy");
+        let policy = entries.map(|entries| {
+            let entries = entries
+                .into_iter()
+                .map(|(script, share_bps)| PayoutPolicyEntry {
+                    script: ScriptBuf::from_bytes(script),
+                    share_bps,
+                })
+                .collect();
+            PayoutPolicy::new(entries).expect("decode valid PayoutPolicy")
+        });
+        MasternodePayoutPolicy(policy)
     }
 }
 

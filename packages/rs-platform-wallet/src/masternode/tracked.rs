@@ -53,13 +53,16 @@ use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
 use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::masternode_withdrawal::{
-    execute_masternode_withdrawal, MasternodeWithdrawalKey, RawSecretCoreSigner,
+    execute_masternode_withdrawal, preview_masternode_withdrawal,
+    reconcile_pending_masternode_withdrawal, MasternodeWithdrawalKey,
+    MasternodeWithdrawalReconciliation, PendingRegisteredPayoutWithdrawal, RawSecretCoreSigner,
 };
 use crate::wallet::outpoint_locks::{
     named_collateral, persist_outpoint_locks, track_masternode_collaterals,
     untrack_masternode_collateral_blocking,
 };
 use crate::wallet::platform_wallet::PlatformWalletInfo;
+use dash_sdk::platform::transition::registered_payout_withdrawal::RegisteredPayoutPreview;
 
 // ---------------------------------------------------------------------------
 // Model
@@ -1115,6 +1118,7 @@ impl TrackedMasternodes {
         let path = crate::wallet::masternode_withdrawal::provider_owner_key_path(network, 0)?;
         execute_masternode_withdrawal(
             self.sdk.as_ref(),
+            self.persister.as_ref(),
             *pro_tx_hash,
             amount_credits,
             signing_key,
@@ -1122,6 +1126,43 @@ impl TrackedMasternodes {
             path,
             destination,
             &signer,
+        )
+        .await
+    }
+
+    /// Preview a registered-payout withdrawal for a tracked masternode
+    /// identified by wire-order `pro_tx_hash`. Returns `Ok(None)` when the
+    /// masternode is not enrolled for registered payouts or the network has
+    /// not activated protocol version 16.
+    pub async fn preview_withdrawal(
+        &self,
+        pro_tx_hash: &[u8; 32],
+        amount_credits: u64,
+    ) -> Result<Option<RegisteredPayoutPreview>, PlatformWalletError> {
+        preview_masternode_withdrawal(self.sdk.as_ref(), *pro_tx_hash, amount_credits).await
+    }
+
+    /// Load persisted pending registered-payout withdrawals for this service's
+    /// network.
+    pub fn load_pending_withdrawals(
+        &self,
+    ) -> Result<Vec<PendingRegisteredPayoutWithdrawal>, PlatformWalletError> {
+        self.persister
+            .load_pending_masternode_withdrawals(self.network)
+            .map_err(|e| PlatformWalletError::Persistence(e.to_string()))
+    }
+
+    /// Reconcile a persisted pending registered-payout withdrawal for a
+    /// tracked masternode against proved Platform state.
+    pub async fn reconcile_pending_withdrawal(
+        &self,
+        pending: &PendingRegisteredPayoutWithdrawal,
+    ) -> Result<MasternodeWithdrawalReconciliation, PlatformWalletError> {
+        reconcile_pending_masternode_withdrawal(
+            self.sdk.as_ref(),
+            self.persister.as_ref(),
+            self.network,
+            pending,
         )
         .await
     }

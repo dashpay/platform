@@ -44,9 +44,23 @@ use key_wallet::bip32::{ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
+use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal;
+use dash_sdk::platform::masternode_payout_policy::MasternodePayoutPolicy;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::registered_payout_withdrawal::{
+    prepare_registered_payout_withdrawal, PreparedRegisteredPayoutWithdrawal,
+    RegisteredPayoutPreview,
+};
+use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dash_sdk::platform::Fetch;
+use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::identity::core_script::CoreScript;
+use dpp::identity::identity_nonce::{
+    IDENTITY_NONCE_VALUE_FILTER, IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES,
+    MAX_MISSING_IDENTITY_REVISIONS, MISSING_IDENTITY_REVISIONS_FILTER,
+};
+use dpp::prelude::IdentityNonce;
+use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
@@ -55,9 +69,11 @@ use dpp::state_transition::identity_credit_withdrawal_transition::{
 };
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
+use dpp::withdrawal::payout_policy::decode_outputs;
 use dpp::withdrawal::Pooling;
 
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
+use crate::changeset::PlatformWalletPersistence;
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::wallet::core::is_signable_funding_account;
 use crate::wallet::identity::network::{
@@ -130,6 +146,186 @@ pub struct MasternodeWithdrawalRequest {
     /// payout address. MUST be `None` for [`MasternodeWithdrawalKey::Owner`]
     /// — Platform rejects an output script signed with the owner key.
     pub destination: Option<DashAddress>,
+}
+
+/// Convert a masternode's wire-order `pro_tx_hash` (the byte layout used by
+/// Core `Txid` and masternode aggregation records) into Platform's canonical
+/// 32-byte owner identity ID (`ProTxHash::to_byte_array()`, display order).
+pub fn owner_identity_id_from_wire_pro_tx_hash(wire_pro_tx_hash: [u8; 32]) -> Identifier {
+    let mut canonical = wire_pro_tx_hash;
+    canonical.reverse();
+    Identifier::new(canonical)
+}
+
+/// Signed registered-payout masternode withdrawal persisted before its first
+/// broadcast so timeout reconciliation or idempotent rebroadcast never signs a
+/// second withdrawal with a fresh identity nonce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRegisteredPayoutWithdrawal {
+    /// Wire-order `pro_tx_hash` of the masternode.
+    pub pro_tx_hash: [u8; 32],
+    /// Canonical owner identity ID (`owner_identity_id_from_wire_pro_tx_hash`).
+    pub owner_id: Identifier,
+    /// Identity nonce signed into the V2 withdrawal transition.
+    pub nonce: IdentityNonce,
+    /// Gross credits requested in the withdrawal transition.
+    pub gross_amount_credits: u64,
+    /// Core fee rate (duffs/byte) signed into the transition.
+    pub core_fee_per_byte: u32,
+    /// SHA256d commitment of the enrolled payout policy bound into the transition.
+    pub policy_commitment: [u8; 32],
+    /// Consensus-exact Core fee in duffs previewed before signing.
+    pub expected_core_fee_duffs: u32,
+    /// Total net duffs distributed across outputs previewed before signing.
+    pub expected_net_amount_duffs: u64,
+    /// Consensus-encoded outputs blob previewed before signing.
+    pub expected_outputs_blob: Vec<u8>,
+    /// Deterministic withdrawal document ID (`Document::generate_document_id_v1`).
+    pub expected_document_id: Identifier,
+    /// SHA-256 hash of the serialized signed state transition.
+    pub transition_hash: [u8; 32],
+    /// Exact serialized signed `StateTransition` bytes for idempotent rebroadcast.
+    pub signed_transition_bytes: Vec<u8>,
+}
+
+impl PendingRegisteredPayoutWithdrawal {
+    /// Construct a persistence record from a signed [`PreparedRegisteredPayoutWithdrawal`].
+    pub fn from_prepared(
+        pro_tx_hash: [u8; 32],
+        prepared: &PreparedRegisteredPayoutWithdrawal,
+    ) -> Self {
+        Self {
+            pro_tx_hash,
+            owner_id: prepared.preview.owner_id,
+            nonce: prepared.nonce,
+            gross_amount_credits: prepared.preview.gross_amount_credits,
+            core_fee_per_byte: prepared.preview.core_fee_per_byte,
+            policy_commitment: prepared.preview.policy_commitment,
+            expected_core_fee_duffs: prepared.preview.core_fee_duffs,
+            expected_net_amount_duffs: prepared.preview.net_amount_duffs,
+            expected_outputs_blob: prepared.preview.encoded_outputs.clone(),
+            expected_document_id: prepared.expected_document_id,
+            transition_hash: prepared.transition_hash,
+            signed_transition_bytes: prepared.signed_transition_bytes.clone(),
+        }
+    }
+
+    /// Deserialize the persisted signed state transition for idempotent rebroadcast.
+    pub fn deserialize_state_transition(&self) -> Result<StateTransition, PlatformWalletError> {
+        StateTransition::deserialize_from_bytes_untrusted(&self.signed_transition_bytes).map_err(
+            |e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "corrupted pending masternode withdrawal transition bytes: {e}"
+                ))
+            },
+        )
+    }
+
+    /// Verify that a proof-verified [`IdentityWithdrawal`] matches the exact
+    /// previewed document ID, owner, gross amount, fee rate, policy commitment,
+    /// Core fee, and ordered output breakdown.
+    pub fn verify_withdrawal(
+        &self,
+        withdrawal: &IdentityWithdrawal,
+    ) -> Result<(), PlatformWalletError> {
+        if withdrawal.id != self.expected_document_id {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal document ID mismatch: expected {}, got {}",
+                self.expected_document_id, withdrawal.id
+            )));
+        }
+        if withdrawal.owner_id != self.owner_id {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal owner mismatch: expected {}, got {}",
+                self.owner_id, withdrawal.owner_id
+            )));
+        }
+        if withdrawal.amount != self.gross_amount_credits {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal gross amount mismatch: expected {}, got {}",
+                self.gross_amount_credits, withdrawal.amount
+            )));
+        }
+        if withdrawal.core_fee_per_byte != self.core_fee_per_byte {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal core fee rate mismatch: expected {}, got {}",
+                self.core_fee_per_byte, withdrawal.core_fee_per_byte
+            )));
+        }
+        let details = withdrawal.registered_payout().ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "proved withdrawal document is missing registered payout breakdown".to_string(),
+            )
+        })?;
+        if details.policy_commitment != self.policy_commitment {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal policy commitment mismatch: expected {}, got {}",
+                hex::encode(self.policy_commitment),
+                hex::encode(details.policy_commitment)
+            )));
+        }
+        if details.core_fee_duffs != self.expected_core_fee_duffs {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal core fee mismatch: previewed {} duffs, actual {} duffs",
+                self.expected_core_fee_duffs, details.core_fee_duffs
+            )));
+        }
+        let expected_outputs =
+            decode_outputs(&self.expected_outputs_blob, self.expected_net_amount_duffs).map_err(
+                |e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "corrupted persisted preview outputs blob: {e}"
+                    ))
+                },
+            )?;
+        if details.outputs.len() != expected_outputs.len() {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "proved withdrawal output count mismatch: expected {}, got {}",
+                expected_outputs.len(),
+                details.outputs.len()
+            )));
+        }
+        for (index, (expected, actual)) in expected_outputs
+            .iter()
+            .zip(details.outputs.iter())
+            .enumerate()
+        {
+            if expected.value != actual.amount_duffs
+                || expected.script_pubkey != actual.output_script
+            {
+                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                    "proved withdrawal output {index} mismatch: previewed ({} duffs, {}), \
+                     actual ({} duffs, {})",
+                    expected.value,
+                    hex::encode(expected.script_pubkey.as_bytes()),
+                    actual.amount_duffs,
+                    hex::encode(actual.output_script.as_bytes()),
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Proved reconciliation outcome for a [`PendingRegisteredPayoutWithdrawal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MasternodeWithdrawalReconciliation {
+    /// The deterministic withdrawal document was fetched with a proof (at any
+    /// status: `QUEUED`, `POOLED`, `BROADCASTED`, `COMPLETE`, or `EXPIRED`)
+    /// and matched the persisted preview; the pending record was removed.
+    Executed(IdentityWithdrawal),
+    /// Proved not to have executed (either committed in a proved block with a
+    /// non-zero error code, or the owner's nonce was consumed while the
+    /// deterministic withdrawal document was proved absent at a height >= the
+    /// nonce proof height); the pending record was removed.
+    Failed {
+        consensus_code: Option<u32>,
+        reason: String,
+    },
+    /// Still unsettled (document absent and nonce unused, or proofs not yet
+    /// height-coherent); the pending record remains persisted and its exact
+    /// `signed_transition_bytes` may be rebroadcast idempotently.
+    Pending,
 }
 
 /// Default provider-key scan window when the owner pool has no deeper
@@ -370,6 +566,7 @@ impl PlatformWallet {
 
         execute_masternode_withdrawal(
             self.sdk(),
+            self.persister().backend(),
             request.pro_tx_hash,
             request.amount_credits,
             request.signing_key,
@@ -380,24 +577,98 @@ impl PlatformWallet {
         )
         .await
     }
+
+    /// Preview a registered-payout masternode withdrawal for `wire_pro_tx_hash`.
+    /// Returns `Ok(None)` if the masternode is not enrolled for registered payouts
+    /// or the network has not activated registered payout queries yet.
+    pub async fn preview_masternode_withdrawal(
+        &self,
+        wire_pro_tx_hash: [u8; 32],
+        amount_credits: u64,
+    ) -> Result<Option<RegisteredPayoutPreview>, PlatformWalletError> {
+        preview_masternode_withdrawal(self.sdk(), wire_pro_tx_hash, amount_credits).await
+    }
+
+    /// Load persisted pending registered-payout masternode withdrawals for this
+    /// wallet's network.
+    pub fn load_pending_masternode_withdrawals(
+        &self,
+    ) -> Result<Vec<PendingRegisteredPayoutWithdrawal>, PlatformWalletError> {
+        self.persister()
+            .backend()
+            .load_pending_masternode_withdrawals(self.network())
+            .map_err(|e| PlatformWalletError::Persistence(e.to_string()))
+    }
+
+    /// Reconcile a persisted pending registered-payout masternode withdrawal
+    /// against proved Platform state (deterministic withdrawal document, proved
+    /// block transaction status, and identity nonce).
+    pub async fn reconcile_pending_masternode_withdrawal(
+        &self,
+        pending: &PendingRegisteredPayoutWithdrawal,
+    ) -> Result<MasternodeWithdrawalReconciliation, PlatformWalletError> {
+        reconcile_pending_masternode_withdrawal(
+            self.sdk(),
+            self.persister().backend(),
+            self.network(),
+            pending,
+        )
+        .await
+    }
+}
+
+/// Preview a registered-payout masternode withdrawal for `wire_pro_tx_hash`
+/// using the proved enrolled payout policy. Returns `Ok(None)` when the owner
+/// identity is not enrolled or the network has not activated protocol version 16.
+pub(crate) async fn preview_masternode_withdrawal(
+    sdk: &dash_sdk::Sdk,
+    wire_pro_tx_hash: [u8; 32],
+    amount_credits: u64,
+) -> Result<Option<RegisteredPayoutPreview>, PlatformWalletError> {
+    if amount_credits == 0 {
+        return Err(PlatformWalletError::InvalidParameter(
+            "masternode withdrawal amount must be greater than zero".to_string(),
+        ));
+    }
+    let owner_id = owner_identity_id_from_wire_pro_tx_hash(wire_pro_tx_hash);
+    let policy = match MasternodePayoutPolicy::fetch(sdk, owner_id).await {
+        Ok(Some(MasternodePayoutPolicy(Some(policy)))) => policy,
+        Ok(Some(MasternodePayoutPolicy(None)))
+        | Ok(None)
+        | Err(dash_sdk::Error::ProtocolVersionNotActive { .. }) => return Ok(None),
+        Err(e) => return Err(PlatformWalletError::Sdk(e)),
+    };
+    let preview = RegisteredPayoutPreview::new(
+        owner_id,
+        &policy,
+        amount_credits,
+        MIN_CORE_FEE_PER_BYTE,
+        sdk.network,
+        sdk.version(),
+    )
+    .map_err(|e| PlatformWalletError::InvalidParameter(e.to_string()))?;
+    Ok(Some(preview))
 }
 
 /// The network half of a masternode withdrawal, shared by the wallet path
 /// ([`PlatformWallet::masternode_withdraw`], key resolved by derivation) and
-/// the tracked path (`PlatformWalletManager::tracked_masternode_withdraw`,
-/// key supplied by the host): fetch the owner identity (id = display-order
-/// proTxHash), select the OWNER / TRANSFER identity key matching
-/// `expected_hash160`, sign with `signer` at `path` through
-/// [`DerivedKeyIdentitySigner`] (which re-checks the derived key against
-/// `expected_hash160` before emitting a signature), broadcast, and wait for
-/// the proved balance. Error semantics: a failure before the broadcast, or a
-/// broadcast refused before anything was sent, stays retryable; every other
-/// outcome short of a proved result is
-/// [`PlatformWalletError::MasternodeWithdrawalUnconfirmed`]
-/// ([`settle_masternode_withdrawal`]).
+/// the tracked path (`TrackedMasternodes::withdraw`, key supplied by the host):
+/// fetch the owner identity (id = display-order proTxHash), select the enabled
+/// OWNER / TRANSFER identity key matching `expected_hash160`, sign with `signer`
+/// at `path` through [`DerivedKeyIdentitySigner`] (which re-checks the derived
+/// key against `expected_hash160` before emitting a signature), broadcast, and
+/// wait for the proved outcome.
+///
+/// When `signing_key == MasternodeWithdrawalKey::Owner` and Platform proves an
+/// enrolled payout policy for the owner identity, this constructs and signs an
+/// `IdentityCreditWithdrawalTransition::V2`, persists the signed transition
+/// bytes, expected deterministic document ID, and transition hash via
+/// `persister` **before** the first broadcast, and verifies the proved
+/// withdrawal document against the consensus-exact preview before returning.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     sdk: &dash_sdk::Sdk,
+    persister: &dyn PlatformWalletPersistence,
     pro_tx_hash: [u8; 32],
     amount_credits: u64,
     signing_key: MasternodeWithdrawalKey,
@@ -420,10 +691,7 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
         )));
     }
 
-    // Owner identity id = display-order proTxHash.
-    let mut id_bytes = pro_tx_hash;
-    id_bytes.reverse();
-    let identity_id = Identifier::from(id_bytes);
+    let identity_id = owner_identity_id_from_wire_pro_tx_hash(pro_tx_hash);
 
     let identity = Identity::fetch(sdk, identity_id)
         .await?
@@ -462,8 +730,59 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
         })
     };
 
-    // Build + sign locally. Nothing has left the wallet yet, so every
-    // error here is definitive and retryable.
+    // Owner-key withdrawals check whether the owner identity is enrolled for
+    // registered multi-output payouts (V2). If not enrolled or if the network
+    // is below protocol version 16, fall back to the legacy V1 withdrawal path.
+    if signing_key == MasternodeWithdrawalKey::Owner {
+        let enrolled_policy = match MasternodePayoutPolicy::fetch(sdk, identity_id).await {
+            Ok(Some(MasternodePayoutPolicy(Some(policy)))) => Some(policy),
+            Ok(Some(MasternodePayoutPolicy(None)))
+            | Ok(None)
+            | Err(dash_sdk::Error::ProtocolVersionNotActive { .. }) => None,
+            Err(e) => return Err(definitive(e)),
+        };
+
+        if let Some(policy) = enrolled_policy {
+            let nonce = sdk
+                .get_identity_nonce(identity_id, true, None)
+                .await
+                .map_err(definitive)?;
+            let prepared = prepare_registered_payout_withdrawal(
+                &identity,
+                &policy,
+                amount_credits,
+                MIN_CORE_FEE_PER_BYTE,
+                0,
+                nonce,
+                Some(&identity_key),
+                &identity_signer,
+                sdk.network,
+                sdk.version(),
+            )
+            .await
+            .map_err(definitive)?;
+
+            let pending = PendingRegisteredPayoutWithdrawal::from_prepared(pro_tx_hash, &prepared);
+            // Persist the signed transition bytes, deterministic document ID, and
+            // transition hash BEFORE the first broadcast so a timeout or restart
+            // can always reconcile or rebroadcast idempotently.
+            persister
+                .persist_pending_masternode_withdrawal(sdk.network, &pending)
+                .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
+
+            return broadcast_registered_masternode_withdrawal(
+                sdk,
+                persister,
+                &prepared,
+                &pending,
+                identity.balance(),
+            )
+            .await;
+        }
+    }
+
+    // Build + sign locally (legacy V1 path). Nothing has left the wallet yet,
+    // so every error here is definitive and retryable.
     let nonce = sdk
         .get_identity_nonce(identity_id, true, None)
         .await
@@ -487,6 +806,298 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     .map_err(|e| definitive(dash_sdk::Error::Protocol(e)))?;
 
     broadcast_masternode_withdrawal(sdk, &state_transition, identity_id, amount_credits).await
+}
+
+/// Broadcast a persisted V2 registered-payout withdrawal and settle it against
+/// its strict execution proof.
+async fn broadcast_registered_masternode_withdrawal(
+    sdk: &dash_sdk::Sdk,
+    persister: &dyn PlatformWalletPersistence,
+    prepared: &PreparedRegisteredPayoutWithdrawal,
+    pending: &PendingRegisteredPayoutWithdrawal,
+    pre_balance: u64,
+) -> Result<u64, PlatformWalletError> {
+    let delivery = broadcast_tracking_delivery(sdk, &prepared.state_transition, None).await;
+    let owner_id = prepared.preview.owner_id;
+    settle_registered_masternode_withdrawal(
+        persister,
+        sdk.network,
+        prepared,
+        pending,
+        pre_balance,
+        delivery,
+        || {
+            prepared
+                .state_transition
+                .wait_for_response::<StateTransitionProofResult>(sdk, None)
+        },
+        || async move {
+            IdentityBalance::fetch(sdk, owner_id)
+                .await
+                .map_err(PlatformWalletError::Sdk)
+        },
+    )
+    .await
+}
+
+/// Settle a V2 registered-payout withdrawal after its broadcast attempt.
+///
+/// - [`BroadcastDelivery::NeverDelivered`]: nothing left the wallet, so the
+///   persisted pending record is removed and a retryable error is returned.
+/// - [`BroadcastDelivery::Admitted`] / [`BroadcastDelivery::MaybeDelivered`]:
+///   waits strictly for the proved withdrawal document and checks it against
+///   the exact preview (including `coreFee` and ordered outputs). Only on a
+///   matching proof is the pending record removed. Any wait error, stale-policy
+///   verdict, or preview mismatch keeps the pending record persisted and
+///   returns [`PlatformWalletError::MasternodeWithdrawalUnconfirmed`] for
+///   proved reconciliation.
+#[allow(clippy::too_many_arguments)]
+async fn settle_registered_masternode_withdrawal<W, WFut, B, BFut>(
+    persister: &dyn PlatformWalletPersistence,
+    network: Network,
+    prepared: &PreparedRegisteredPayoutWithdrawal,
+    pending: &PendingRegisteredPayoutWithdrawal,
+    pre_balance: u64,
+    delivery: BroadcastDelivery,
+    wait: W,
+    fetch_post_balance: B,
+) -> Result<u64, PlatformWalletError>
+where
+    W: FnOnce() -> WFut,
+    WFut: std::future::Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
+    B: FnOnce() -> BFut,
+    BFut: std::future::Future<Output = Result<Option<IdentityBalance>, PlatformWalletError>>,
+{
+    let identity_id = prepared.preview.owner_id;
+    let amount_credits = prepared.preview.gross_amount_credits;
+
+    let broadcast_answer = match delivery {
+        BroadcastDelivery::Admitted => None,
+        BroadcastDelivery::NeverDelivered(e) => {
+            if let Err(remove_err) =
+                persister.remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+            {
+                tracing::warn!(
+                    identity = %identity_id,
+                    error = %remove_err,
+                    "failed to remove unsent pending masternode withdrawal"
+                );
+            }
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "masternode withdrawal failed: {e}"
+            )));
+        }
+        BroadcastDelivery::MaybeDelivered(e) => {
+            tracing::warn!(
+                identity = %identity_id,
+                error = %e,
+                "registered masternode withdrawal broadcast may have been delivered; \
+                 falling through to the result wait"
+            );
+            Some(e.to_string())
+        }
+    };
+
+    let unconfirmed = |waited: String| PlatformWalletError::MasternodeWithdrawalUnconfirmed {
+        identity_id,
+        amount_credits,
+        reason: match &broadcast_answer {
+            Some(answer) => format!("{waited}; its broadcast answered: {answer}"),
+            None => waited,
+        },
+    };
+
+    match wait().await {
+        Ok(proof_result) => match prepared.verify_proof_result(proof_result, network) {
+            Ok(_verified_withdrawal) => {
+                if let Err(remove_err) = persister
+                    .remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+                {
+                    tracing::warn!(
+                        identity = %identity_id,
+                        error = %remove_err,
+                        "failed to remove settled pending masternode withdrawal"
+                    );
+                }
+                match fetch_post_balance().await {
+                    Ok(Some(balance)) => Ok(balance),
+                    Ok(None) => Ok(pre_balance.saturating_sub(amount_credits)),
+                    Err(e) => {
+                        tracing::warn!(
+                            identity = %identity_id,
+                            error = %e,
+                            "post-proof balance read failed after proved registered withdrawal; \
+                             returning pre-balance minus withdrawn amount"
+                        );
+                        Ok(pre_balance.saturating_sub(amount_credits))
+                    }
+                }
+            }
+            Err(mismatch) => Err(unconfirmed(mismatch.to_string())),
+        },
+        Err(e) => Err(unconfirmed(e.to_string())),
+    }
+}
+
+/// Reconcile a persisted [`PendingRegisteredPayoutWithdrawal`] against proved
+/// Platform state without trusting unauthenticated endpoint answers:
+///
+/// 1. Fetch the deterministic withdrawal document (`pending.expected_document_id`)
+///    with a proof. If present (in any lifecycle status), verify it against the
+///    persisted preview, remove the pending record, and return
+///    [`MasternodeWithdrawalReconciliation::Executed`].
+/// 2. If absent, check proved block status via
+///    [`dash_sdk::Sdk::state_transition_status_by_hash`]. A proved
+///    [`TransitionStatusByHash::InBlock`] with a non-zero error code settles
+///    the attempt as [`MasternodeWithdrawalReconciliation::Failed`] and removes
+///    the pending record.
+/// 3. Check the proved owner identity nonce. If the signed nonce is still
+///    unused, keep the pending record intact and return
+///    [`MasternodeWithdrawalReconciliation::Pending`] (the caller may
+///    rebroadcast `pending.deserialize_state_transition()`). If the nonce is
+///    consumed and the withdrawal document is proved absent at a block height
+///    `>=` the nonce proof height (re-fetching the document once when the
+///    initial document proof was older), remove the pending record and return
+///    [`MasternodeWithdrawalReconciliation::Failed`].
+pub async fn reconcile_pending_masternode_withdrawal(
+    sdk: &dash_sdk::Sdk,
+    persister: &dyn PlatformWalletPersistence,
+    network: Network,
+    pending: &PendingRegisteredPayoutWithdrawal,
+) -> Result<MasternodeWithdrawalReconciliation, PlatformWalletError> {
+    reconcile_pending_masternode_withdrawal_with(
+        persister,
+        network,
+        pending,
+        || async {
+            let (doc, metadata) = sdk
+                .fetch_identity_withdrawal_by_id_with_metadata(pending.expected_document_id)
+                .await?;
+            Ok((doc, metadata.height))
+        },
+        || async {
+            sdk.state_transition_status_by_hash(pending.transition_hash, None)
+                .await
+                .ok()
+        },
+        || async {
+            let (nonce, metadata) =
+                IdentityNonceFetcher::fetch_with_metadata(sdk, pending.owner_id, None).await?;
+            Ok((nonce.map(|fetcher| fetcher.0), metadata.height))
+        },
+    )
+    .await
+}
+
+async fn reconcile_pending_masternode_withdrawal_with<FD, FDFut, FS, FSFut, FN, FNFut>(
+    persister: &dyn PlatformWalletPersistence,
+    network: Network,
+    pending: &PendingRegisteredPayoutWithdrawal,
+    mut fetch_doc: FD,
+    fetch_tx_status: FS,
+    fetch_nonce: FN,
+) -> Result<MasternodeWithdrawalReconciliation, PlatformWalletError>
+where
+    FD: FnMut() -> FDFut,
+    FDFut: std::future::Future<
+        Output = Result<(Option<IdentityWithdrawal>, u64), PlatformWalletError>,
+    >,
+    FS: FnOnce() -> FSFut,
+    FSFut: std::future::Future<Output = Option<TransitionStatusByHash>>,
+    FN: FnOnce() -> FNFut,
+    FNFut: std::future::Future<Output = Result<(Option<IdentityNonce>, u64), PlatformWalletError>>,
+{
+    let (doc, doc_height) = fetch_doc().await?;
+    if let Some(withdrawal) = doc {
+        pending.verify_withdrawal(&withdrawal)?;
+        persister
+            .remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+            .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
+        return Ok(MasternodeWithdrawalReconciliation::Executed(withdrawal));
+    }
+
+    if let Some(TransitionStatusByHash::InBlock {
+        block_height,
+        transaction,
+        ..
+    }) = fetch_tx_status().await
+    {
+        if transaction.code != 0 {
+            persister
+                .remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+                .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
+            return Ok(MasternodeWithdrawalReconciliation::Failed {
+                consensus_code: Some(transaction.code),
+                reason: format!(
+                    "registered payout withdrawal committed in block {block_height} with \
+                     consensus error code {}",
+                    transaction.code
+                ),
+            });
+        }
+        if doc_height < block_height {
+            let (refetched_doc, _) = fetch_doc().await?;
+            if let Some(withdrawal) = refetched_doc {
+                pending.verify_withdrawal(&withdrawal)?;
+                persister
+                    .remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+                    .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
+                return Ok(MasternodeWithdrawalReconciliation::Executed(withdrawal));
+            }
+        }
+        return Ok(MasternodeWithdrawalReconciliation::Pending);
+    }
+
+    let (stored_nonce, nonce_height) = fetch_nonce().await?;
+    let nonce_unused =
+        stored_nonce.is_none_or(|stored| identity_nonce_proves_unused(stored, pending.nonce));
+    if nonce_unused {
+        return Ok(MasternodeWithdrawalReconciliation::Pending);
+    }
+
+    if doc_height < nonce_height {
+        let (refetched_doc, refetched_height) = fetch_doc().await?;
+        if let Some(withdrawal) = refetched_doc {
+            pending.verify_withdrawal(&withdrawal)?;
+            persister
+                .remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+                .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
+            return Ok(MasternodeWithdrawalReconciliation::Executed(withdrawal));
+        }
+        if refetched_height < nonce_height {
+            return Ok(MasternodeWithdrawalReconciliation::Pending);
+        }
+    }
+
+    persister
+        .remove_pending_masternode_withdrawal(network, &pending.transition_hash)
+        .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
+    Ok(MasternodeWithdrawalReconciliation::Failed {
+        consensus_code: None,
+        reason: format!(
+            "identity nonce {} was consumed at height {} while withdrawal document {} was \
+             proved absent",
+            pending.nonce, nonce_height, pending.expected_document_id
+        ),
+    })
+}
+
+/// Whether Platform's proved `stored` identity nonce bitfield proves that
+/// `used` has not yet been merged into the identity's nonce window.
+fn identity_nonce_proves_unused(stored: IdentityNonce, used: IdentityNonce) -> bool {
+    let tip = stored & IDENTITY_NONCE_VALUE_FILTER;
+    if used > tip {
+        return true;
+    }
+    if used == tip {
+        return false;
+    }
+    let position = tip - used;
+    if position > MAX_MISSING_IDENTITY_REVISIONS {
+        return false;
+    }
+    let missing = stored & MISSING_IDENTITY_REVISIONS_FILTER;
+    missing & (1u64 << (position - 1 + IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)) != 0
 }
 
 /// Broadcast the signed masternode withdrawal `state_transition`, keeping
@@ -789,18 +1400,38 @@ where
 mod tests {
     use super::*;
     use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
+    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
+    use crate::wallet::platform_wallet::WalletId;
     use dash_sdk::dapi_client::transport::TransportError;
     use dash_sdk::dapi_client::DapiClientError;
     use dash_sdk::dapi_grpc::tonic::{Code, Status};
     use dash_sdk::error::StateTransitionBroadcastError;
+    use dash_sdk::platform::blocks::BlockTransaction;
+    use dash_sdk::platform::transition::registered_payout_withdrawal::is_stale_policy_error;
+    use dash_sdk::SdkBuilder;
     use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSecretKey as SecretKey};
+    use dashcore::{ProTxHash, PubkeyHash, ScriptHash, TxOut, Txid};
     use dpp::consensus::basic::{BasicError, UnsupportedFeatureError};
+    use dpp::consensus::state::identity::registered_payout_withdrawal_error::{
+        RegisteredPayoutWithdrawalError, RegisteredPayoutWithdrawalRefusal,
+    };
     use dpp::consensus::ConsensusError;
+    use dpp::document::{Document, DocumentV0};
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
     use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
+    use dpp::platform_value::{platform_value, Value};
     use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+    use dpp::system_data_contracts::withdrawals_contract;
+    use dpp::system_data_contracts::withdrawals_contract::v1::document_types::withdrawal;
+    use dpp::system_data_contracts::withdrawals_contract::WithdrawalStatus;
+    use dpp::version::PlatformVersion;
+    use dpp::withdrawal::payout_policy::{encode_outputs, PayoutPolicy, PayoutPolicyEntry};
     use std::cell::Cell;
+    use std::collections::BTreeMap;
     use std::str::FromStr;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     /// The identity the withdrawal tests withdraw from, and the amount.
     const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
@@ -1153,5 +1784,667 @@ mod tests {
         };
         assert!(transfer.can_withdraw());
         assert!(transfer.can_choose_destination());
+    }
+
+    #[derive(Default)]
+    struct PendingWithdrawalMemoryPersister {
+        records: Mutex<BTreeMap<[u8; 32], PendingRegisteredPayoutWithdrawal>>,
+        fail_persist: AtomicBool,
+        persist_calls: AtomicUsize,
+        remove_calls: AtomicUsize,
+    }
+
+    impl PendingWithdrawalMemoryPersister {
+        fn snapshot(&self) -> Vec<PendingRegisteredPayoutWithdrawal> {
+            self.records.lock().unwrap().values().cloned().collect()
+        }
+    }
+
+    impl PlatformWalletPersistence for PendingWithdrawalMemoryPersister {
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+
+        fn persist_pending_masternode_withdrawal(
+            &self,
+            _network: Network,
+            pending: &PendingRegisteredPayoutWithdrawal,
+        ) -> Result<(), PersistenceError> {
+            self.persist_calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_persist.load(Ordering::SeqCst) {
+                return Err(PersistenceError::backend("disk full"));
+            }
+            self.records
+                .lock()
+                .unwrap()
+                .insert(pending.transition_hash, pending.clone());
+            Ok(())
+        }
+
+        fn remove_pending_masternode_withdrawal(
+            &self,
+            _network: Network,
+            transition_hash: &[u8; 32],
+        ) -> Result<(), PersistenceError> {
+            self.remove_calls.fetch_add(1, Ordering::SeqCst);
+            self.records.lock().unwrap().remove(transition_hash);
+            Ok(())
+        }
+
+        fn load_pending_masternode_withdrawals(
+            &self,
+            _network: Network,
+        ) -> Result<Vec<PendingRegisteredPayoutWithdrawal>, PersistenceError> {
+            Ok(self.snapshot())
+        }
+    }
+
+    fn golden_non_palindromic_pro_tx_hash() -> ([u8; 32], Identifier) {
+        let display_hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        let wire_bytes = Txid::from_str(display_hex)
+            .expect("valid display txid")
+            .to_byte_array();
+        let canonical_pro_tx = ProTxHash::from_str(display_hex).expect("valid display ProTxHash");
+        let canonical_owner_id = Identifier::new(canonical_pro_tx.to_byte_array());
+        // Wire bytes and canonical owner ID bytes must be exact reverses (non-palindromic).
+        assert_ne!(wire_bytes, canonical_owner_id.to_buffer());
+        (wire_bytes, canonical_owner_id)
+    }
+
+    fn golden_payout_policy() -> PayoutPolicy {
+        PayoutPolicy::new(vec![
+            PayoutPolicyEntry {
+                script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x11; 20])),
+                share_bps: 6_000,
+            },
+            PayoutPolicyEntry {
+                script: ScriptBuf::new_p2sh(&ScriptHash::from_byte_array([0x11; 20])),
+                share_bps: 4_000,
+            },
+        ])
+        .expect("valid golden policy")
+    }
+
+    fn registered_owner_identity(owner_id: Identifier, owner_key: IdentityPublicKey) -> Identity {
+        Identity::V0(IdentityV0 {
+            id: owner_id,
+            public_keys: BTreeMap::from([(owner_key.id(), owner_key)]),
+            balance: 500_000_000,
+            revision: 1,
+        })
+    }
+
+    fn proved_registered_withdrawal_document(
+        prepared: &PreparedRegisteredPayoutWithdrawal,
+        status: u8,
+        core_fee_override: Option<u32>,
+        outputs_blob_override: Option<Vec<u8>>,
+    ) -> Document {
+        let core_fee = core_fee_override.unwrap_or(prepared.preview.core_fee_duffs);
+        let outputs_blob =
+            outputs_blob_override.unwrap_or_else(|| prepared.preview.encoded_outputs.clone());
+        let first_script = prepared.preview.outputs[0]
+            .output_script
+            .as_bytes()
+            .to_vec();
+        Document::V0(DocumentV0 {
+            id: prepared.expected_document_id,
+            owner_id: prepared.preview.owner_id,
+            properties: BTreeMap::from([
+                (
+                    withdrawal::properties::AMOUNT.to_string(),
+                    Value::U64(prepared.preview.gross_amount_credits),
+                ),
+                (
+                    withdrawal::properties::CORE_FEE_PER_BYTE.to_string(),
+                    Value::U32(prepared.preview.core_fee_per_byte),
+                ),
+                (
+                    withdrawal::properties::POOLING.to_string(),
+                    Value::U8(Pooling::Never as u8),
+                ),
+                (
+                    withdrawal::properties::OUTPUT_SCRIPT.to_string(),
+                    Value::Bytes(first_script),
+                ),
+                (
+                    withdrawal::properties::STATUS.to_string(),
+                    Value::U8(status),
+                ),
+                ("kind".to_string(), platform_value!(1u8)),
+                (
+                    "policyCommitment".to_string(),
+                    Value::Bytes32(prepared.preview.policy_commitment),
+                ),
+                ("coreFee".to_string(), Value::U32(core_fee)),
+                ("outputs".to_string(), Value::Bytes(outputs_blob)),
+            ]),
+            revision: Some(1),
+            created_at: Some(1_700_000_000_000),
+            updated_at: Some(1_700_000_001_000),
+            created_at_block_height: Some(100),
+            updated_at_block_height: Some(101),
+            ..Default::default()
+        })
+    }
+
+    async fn sample_prepared_registered_withdrawal() -> (
+        [u8; 32],
+        PreparedRegisteredPayoutWithdrawal,
+        PendingRegisteredPayoutWithdrawal,
+    ) {
+        let (wire_pro_tx, owner_id) = golden_non_palindromic_pro_tx_hash();
+        let (signer, owner_hash, owner_key) = fixture();
+        let identity = registered_owner_identity(owner_id, owner_key.clone());
+        let policy = golden_payout_policy();
+        let identity_signer = DerivedKeyIdentitySigner {
+            signer: &signer,
+            path: DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
+            expected_key_hash160: owner_hash,
+        };
+        let prepared = prepare_registered_payout_withdrawal(
+            &identity,
+            &policy,
+            100_000_000,
+            MIN_CORE_FEE_PER_BYTE,
+            0,
+            9,
+            Some(&owner_key),
+            &identity_signer,
+            Network::Testnet,
+            PlatformVersion::latest(),
+        )
+        .await
+        .expect("prepares V2 withdrawal");
+        let pending = PendingRegisteredPayoutWithdrawal::from_prepared(wire_pro_tx, &prepared);
+        (wire_pro_tx, prepared, pending)
+    }
+
+    #[tokio::test]
+    async fn should_reverse_non_palindromic_pro_tx_hash_to_canonical_owner_id_and_persist_v2_before_broadcast(
+    ) {
+        let (wire_pro_tx, canonical_owner_id) = golden_non_palindromic_pro_tx_hash();
+        assert_eq!(
+            owner_identity_id_from_wire_pro_tx_hash(wire_pro_tx),
+            canonical_owner_id
+        );
+
+        let (signer, owner_hash, owner_key) = fixture();
+        let identity = registered_owner_identity(canonical_owner_id, owner_key);
+        let policy = golden_payout_policy();
+        let path = DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap();
+        let gross_credits = 100_000_000u64;
+        let expected_commitment =
+            hex::decode("08d614cc25376289bc29025fe577e18f7e49abbb91d11301e5278107b52fccc6")
+                .expect("golden hex");
+
+        // 1) Preview uses canonical owner ID reversed from wire pro_tx_hash.
+        let mut preview_sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        preview_sdk
+            .mock()
+            .expect_fetch(
+                canonical_owner_id,
+                Some(MasternodePayoutPolicy(Some(policy.clone()))),
+            )
+            .await
+            .expect("mock policy");
+        let preview = preview_masternode_withdrawal(&preview_sdk, wire_pro_tx, gross_credits)
+            .await
+            .expect("preview succeeds")
+            .expect("enrolled policy produces preview");
+        assert_eq!(preview.owner_id, canonical_owner_id);
+        assert_eq!(
+            preview.policy_commitment.as_slice(),
+            expected_commitment.as_slice()
+        );
+
+        // 2) Pre-broadcast persistence failure aborts BEFORE any broadcast attempt.
+        let mut fail_sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        fail_sdk
+            .mock()
+            .expect_fetch(canonical_owner_id, Some(identity.clone()))
+            .await
+            .expect("mock identity")
+            .expect_fetch(
+                canonical_owner_id,
+                Some(MasternodePayoutPolicy(Some(policy.clone()))),
+            )
+            .await
+            .expect("mock policy")
+            .expect_fetch(canonical_owner_id, Some(IdentityNonceFetcher(6)))
+            .await
+            .expect("mock nonce");
+
+        let failing_persister = PendingWithdrawalMemoryPersister::default();
+        failing_persister.fail_persist.store(true, Ordering::SeqCst);
+        let err = execute_masternode_withdrawal(
+            &fail_sdk,
+            &failing_persister,
+            wire_pro_tx,
+            gross_credits,
+            MasternodeWithdrawalKey::Owner,
+            owner_hash,
+            path.clone(),
+            None,
+            &signer,
+        )
+        .await
+        .expect_err("persistence failure must abort before broadcast");
+        assert!(
+            matches!(err, PlatformWalletError::Persistence(_)),
+            "{err:?}"
+        );
+        assert_eq!(failing_persister.persist_calls.load(Ordering::SeqCst), 1);
+        assert!(failing_persister.snapshot().is_empty());
+
+        // 3) When persistence succeeds, the exact signed V2 bytes, expected
+        //    deterministic document ID, and transition hash are stored BEFORE
+        //    broadcast (even when the mock broadcast is unmocked and fails as
+        //    MaybeDelivered/Unconfirmed).
+        let mut persist_sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        persist_sdk
+            .mock()
+            .expect_fetch(canonical_owner_id, Some(identity))
+            .await
+            .expect("mock identity")
+            .expect_fetch(
+                canonical_owner_id,
+                Some(MasternodePayoutPolicy(Some(policy))),
+            )
+            .await
+            .expect("mock policy")
+            .expect_fetch(canonical_owner_id, Some(IdentityNonceFetcher(6)))
+            .await
+            .expect("mock nonce");
+
+        let persister = PendingWithdrawalMemoryPersister::default();
+        let outcome = execute_masternode_withdrawal(
+            &persist_sdk,
+            &persister,
+            wire_pro_tx,
+            gross_credits,
+            MasternodeWithdrawalKey::Owner,
+            owner_hash,
+            path,
+            None,
+            &signer,
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed { identity_id, .. })
+                    if identity_id == canonical_owner_id
+            ),
+            "unmocked broadcast leaves withdrawal unconfirmed with pending record kept: {outcome:?}"
+        );
+        let stored = persister.snapshot();
+        assert_eq!(stored.len(), 1);
+        let pending = &stored[0];
+        assert_eq!(pending.pro_tx_hash, wire_pro_tx);
+        assert_eq!(pending.owner_id, canonical_owner_id);
+        assert_eq!(pending.nonce, 7);
+        assert_eq!(
+            pending.policy_commitment.as_slice(),
+            expected_commitment.as_slice()
+        );
+        assert_eq!(
+            pending.expected_document_id,
+            Document::generate_document_id_v1(
+                &withdrawals_contract::ID,
+                &canonical_owner_id,
+                withdrawal::NAME,
+                &pending.policy_commitment,
+                7,
+            )
+        );
+        let roundtripped = pending
+            .deserialize_state_transition()
+            .expect("persisted transition bytes deserialize");
+        assert_eq!(
+            roundtripped.transaction_id().expect("hashes"),
+            pending.transition_hash
+        );
+        assert!(matches!(
+            roundtripped,
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn should_settle_registered_withdrawal_and_reject_preview_vs_actual_fee_mismatch() {
+        let (_, prepared, pending) = sample_prepared_registered_withdrawal().await;
+        let persister = PendingWithdrawalMemoryPersister::default();
+
+        // 1) NeverDelivered removes the persisted pending record and returns retryable error.
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+        let never = settle_registered_masternode_withdrawal(
+            &persister,
+            Network::Testnet,
+            &prepared,
+            &pending,
+            500_000_000,
+            BroadcastDelivery::NeverDelivered(dash_sdk::Error::DapiClientError(
+                DapiClientError::NoAvailableAddresses,
+            )),
+            || std::future::ready(Err(wait_timeout())),
+            || std::future::ready(Ok(None)),
+        )
+        .await;
+        assert!(matches!(
+            never,
+            Err(PlatformWalletError::InvalidIdentityData(_))
+        ));
+        assert!(persister.snapshot().is_empty());
+
+        // 2) Admitted + matching proved document (even at POOLED status) removes pending
+        //    and returns proved post-withdrawal balance.
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+        let pooled_doc = proved_registered_withdrawal_document(
+            &prepared,
+            WithdrawalStatus::POOLED as u8,
+            None,
+            None,
+        );
+        let settled = settle_registered_masternode_withdrawal(
+            &persister,
+            Network::Testnet,
+            &prepared,
+            &pending,
+            500_000_000,
+            BroadcastDelivery::Admitted,
+            || {
+                std::future::ready(Ok(StateTransitionProofResult::VerifiedDocuments(
+                    BTreeMap::from([(prepared.expected_document_id, Some(pooled_doc))]),
+                )))
+            },
+            || std::future::ready(Ok(Some(399_999_500))),
+        )
+        .await
+        .expect("matching proof settles withdrawal");
+        assert_eq!(settled, 399_999_500);
+        assert!(persister.snapshot().is_empty());
+
+        // 3) Preview vs actual fee mismatch keeps pending persisted and reports Unconfirmed.
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+        let tampered_fee = prepared.preview.core_fee_duffs + 1;
+        let mut tampered_outputs: Vec<TxOut> = prepared
+            .preview
+            .outputs
+            .iter()
+            .map(|o| TxOut {
+                value: o.amount_duffs,
+                script_pubkey: o.output_script.clone(),
+            })
+            .collect();
+        tampered_outputs[0].value -= 1;
+        let tampered_blob =
+            encode_outputs(&tampered_outputs, prepared.preview.net_amount_duffs - 1)
+                .expect("encodes tampered outputs");
+        let bad_fee_doc = proved_registered_withdrawal_document(
+            &prepared,
+            WithdrawalStatus::QUEUED as u8,
+            Some(tampered_fee),
+            Some(tampered_blob),
+        );
+        let mismatch = settle_registered_masternode_withdrawal(
+            &persister,
+            Network::Testnet,
+            &prepared,
+            &pending,
+            500_000_000,
+            BroadcastDelivery::Admitted,
+            || {
+                std::future::ready(Ok(StateTransitionProofResult::VerifiedDocuments(
+                    BTreeMap::from([(prepared.expected_document_id, Some(bad_fee_doc))]),
+                )))
+            },
+            || std::future::ready(Ok(Some(400_000_000))),
+        )
+        .await;
+        let Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed { reason, .. }) = mismatch
+        else {
+            panic!("expected Unconfirmed on fee mismatch, got {mismatch:?}");
+        };
+        assert!(reason.contains("core fee mismatch"), "{reason}");
+        assert_eq!(
+            persister.snapshot().len(),
+            1,
+            "fee mismatch must keep pending record persisted"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_preserve_pending_on_stale_policy_verdict_and_reconcile_proved_failure() {
+        let (_, prepared, pending) = sample_prepared_registered_withdrawal().await;
+        let persister = PendingWithdrawalMemoryPersister::default();
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+
+        let stale_consensus = ConsensusError::from(RegisteredPayoutWithdrawalError::new(
+            prepared.preview.owner_id,
+            RegisteredPayoutWithdrawalRefusal::StalePolicy,
+        ));
+        let stale_wait_err =
+            dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                code: 40000,
+                message: "policy commitment is stale".to_string(),
+                cause: Some(stale_consensus),
+            });
+        assert!(is_stale_policy_error(&stale_wait_err));
+
+        // Unauthenticated stale-policy verdict keeps pending persisted as Unconfirmed.
+        let unconfirmed = settle_registered_masternode_withdrawal(
+            &persister,
+            Network::Testnet,
+            &prepared,
+            &pending,
+            500_000_000,
+            BroadcastDelivery::Admitted,
+            || std::future::ready(Err(stale_wait_err)),
+            || std::future::ready(Ok(None)),
+        )
+        .await;
+        let Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed { reason, .. }) = unconfirmed
+        else {
+            panic!("expected Unconfirmed, got {unconfirmed:?}");
+        };
+        assert!(reason.contains("stale"), "{reason}");
+        assert_eq!(persister.snapshot().len(), 1);
+
+        // Once the failed transition is proved in a block with non-zero code, reconciliation
+        // marks it Failed and removes the pending record.
+        let failed_block_tx = BlockTransaction {
+            state_transition: prepared.state_transition.clone(),
+            hash: pending.transition_hash,
+            code: 40000,
+            result_data: Vec::new(),
+            gas_used: 12_345,
+        };
+        let reconciled = reconcile_pending_masternode_withdrawal_with(
+            &persister,
+            Network::Testnet,
+            &pending,
+            || std::future::ready(Ok((None, 250))),
+            || {
+                std::future::ready(Some(TransitionStatusByHash::InBlock {
+                    block_height: 250,
+                    block_hash: [0xaa; 32],
+                    block_time_ms: 1_700_000_250_000,
+                    transaction: Box::new(failed_block_tx),
+                }))
+            },
+            || std::future::ready(Ok((Some(pending.nonce), 250))),
+        )
+        .await
+        .expect("reconciliation succeeds");
+        assert!(
+            matches!(
+                reconciled,
+                MasternodeWithdrawalReconciliation::Failed {
+                    consensus_code: Some(40000),
+                    ..
+                }
+            ),
+            "{reconciled:?}"
+        );
+        assert!(persister.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_reconcile_timeout_across_executed_pending_consumed_nonce_and_cross_height_race()
+    {
+        let (_, prepared, pending) = sample_prepared_registered_withdrawal().await;
+        let persister = PendingWithdrawalMemoryPersister::default();
+
+        // (a) Timeout leaves pending persisted; reconciliation finds proved COMPLETE document
+        //     -> verifies preview, removes pending, returns Executed.
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+        let complete_doc = proved_registered_withdrawal_document(
+            &prepared,
+            WithdrawalStatus::COMPLETE as u8,
+            None,
+            None,
+        );
+        let complete_withdrawal =
+            IdentityWithdrawal::try_from_document(&complete_doc, Network::Testnet)
+                .expect("decodes complete registered withdrawal");
+        let executed = reconcile_pending_masternode_withdrawal_with(
+            &persister,
+            Network::Testnet,
+            &pending,
+            || std::future::ready(Ok((Some(complete_withdrawal.clone()), 300))),
+            || std::future::ready(None),
+            || std::future::ready(Ok((Some(pending.nonce), 300))),
+        )
+        .await
+        .expect("reconciles executed");
+        assert_eq!(
+            executed,
+            MasternodeWithdrawalReconciliation::Executed(complete_withdrawal.clone())
+        );
+        assert!(persister.snapshot().is_empty());
+
+        // (b) Document absent + nonce still unused -> Pending, record preserved intact
+        //     for idempotent rebroadcast of exact signed bytes.
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+        let still_pending = reconcile_pending_masternode_withdrawal_with(
+            &persister,
+            Network::Testnet,
+            &pending,
+            || std::future::ready(Ok((None, 310))),
+            || {
+                std::future::ready(Some(TransitionStatusByHash::Unknown {
+                    node_height: Some(310),
+                }))
+            },
+            || std::future::ready(Ok((Some(pending.nonce - 1), 310))),
+        )
+        .await
+        .expect("reconciles pending");
+        assert_eq!(still_pending, MasternodeWithdrawalReconciliation::Pending);
+        assert_eq!(persister.snapshot(), vec![pending.clone()]);
+
+        // (c) Cross-height race: initial doc absent at height 310, nonce consumed at 315;
+        //     refetch at 315 finds the document -> Executed (never falsely Failed!).
+        let calls = AtomicUsize::new(0);
+        let refetched_exec = reconcile_pending_masternode_withdrawal_with(
+            &persister,
+            Network::Testnet,
+            &pending,
+            || {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                let result = if n == 0 {
+                    Ok((None, 310))
+                } else {
+                    Ok((Some(complete_withdrawal.clone()), 315))
+                };
+                std::future::ready(result)
+            },
+            || std::future::ready(None),
+            || std::future::ready(Ok((Some(pending.nonce), 315))),
+        )
+        .await
+        .expect("reconciles refetched executed");
+        assert_eq!(
+            refetched_exec,
+            MasternodeWithdrawalReconciliation::Executed(complete_withdrawal)
+        );
+        assert!(persister.snapshot().is_empty());
+
+        // (d) Cross-height race where refetch is still behind nonce height -> Pending (safe).
+        persister
+            .persist_pending_masternode_withdrawal(Network::Testnet, &pending)
+            .unwrap();
+        let lagging_refetch = reconcile_pending_masternode_withdrawal_with(
+            &persister,
+            Network::Testnet,
+            &pending,
+            || std::future::ready(Ok((None, 310))),
+            || std::future::ready(None),
+            || std::future::ready(Ok((Some(pending.nonce), 315))),
+        )
+        .await
+        .expect("lagging refetch stays pending");
+        assert_eq!(lagging_refetch, MasternodeWithdrawalReconciliation::Pending);
+        assert_eq!(persister.snapshot().len(), 1);
+
+        // (e) Coherent absence at height >= nonce height with consumed nonce -> Failed + removed.
+        let coherent_failed = reconcile_pending_masternode_withdrawal_with(
+            &persister,
+            Network::Testnet,
+            &pending,
+            || std::future::ready(Ok((None, 320))),
+            || std::future::ready(None),
+            || std::future::ready(Ok((Some(pending.nonce), 320))),
+        )
+        .await
+        .expect("reconciles coherent failure");
+        assert!(
+            matches!(
+                coherent_failed,
+                MasternodeWithdrawalReconciliation::Failed {
+                    consensus_code: None,
+                    ..
+                }
+            ),
+            "{coherent_failed:?}"
+        );
+        assert!(persister.snapshot().is_empty());
     }
 }

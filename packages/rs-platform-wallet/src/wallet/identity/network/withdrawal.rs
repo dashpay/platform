@@ -251,7 +251,8 @@ where
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::KeyType;
     identity_keys.into_iter().find(|key| {
-        key.purpose() == purpose
+        key.disabled_at().is_none()
+            && key.purpose() == purpose
             && key.key_type() == KeyType::ECDSA_HASH160
             && key.data().as_slice() == key_hash160.as_slice()
     })
@@ -373,6 +374,29 @@ mod masternode_withdrawal_tests {
         assert_eq!(
             select_owner_withdrawal_key(keys.iter(), &payout_hash).map(|k| k.id()),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn should_ignore_disabled_withdrawal_keys() {
+        let hash = [0x55u8; 20];
+        let disabled_owner = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::OWNER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_HASH160,
+            read_only: false,
+            data: dpp::platform_value::BinaryData::new(hash.to_vec()),
+            disabled_at: Some(1_700_000_000),
+        });
+        assert!(select_owner_withdrawal_key(std::iter::once(&disabled_owner), &hash).is_none());
+
+        let active_owner = make_key(1, Purpose::OWNER, KeyType::ECDSA_HASH160, hash.to_vec());
+        let keys = [disabled_owner, active_owner];
+        assert_eq!(
+            select_owner_withdrawal_key(keys.iter(), &hash).map(|k| k.id()),
+            Some(1)
         );
     }
 }

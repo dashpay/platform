@@ -15,6 +15,7 @@ use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransition
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
@@ -115,6 +116,16 @@ pub fn token_unshield_with_shielded_fee_requirement() -> ProtocolRequirement {
     }
 }
 
+/// What a registered masternode payout withdrawal (V2) needs: every node serves it from protocol
+/// version 16.
+pub fn registered_payout_withdrawal_requirement() -> ProtocolRequirement {
+    ProtocolRequirement {
+        protocol_version: 16,
+        method: BROADCAST_STATE_TRANSITION_METHOD,
+        feature: Some("registered masternode payout withdrawals"),
+    }
+}
+
 /// The protocol version `transition`'s kind needs before every node serves it, for a kind
 /// newer than every node may run: nodes of an older release reject it, which the client would
 /// take for the transition's own rejection. The broadcast gate applies it; a caller that keeps
@@ -128,6 +139,9 @@ pub fn transition_protocol_requirement(
     transition: &StateTransition,
 ) -> Option<ProtocolRequirement> {
     match transition {
+        StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V2(_)) => {
+            Some(registered_payout_withdrawal_requirement())
+        }
         StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
             Some(private_document_create_requirement())
         }

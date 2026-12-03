@@ -8,6 +8,7 @@ use std::error::Error as StdError;
 use crate::changeset::changeset::{DpnsNameStateEntry, PlatformWalletChangeSet};
 use crate::changeset::client_start_state::ClientStartState;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
+use crate::wallet::masternode_withdrawal::PendingRegisteredPayoutWithdrawal;
 use crate::wallet::platform_wallet::WalletId;
 use dashcore::Txid;
 use dpp::prelude::Identifier;
@@ -578,6 +579,43 @@ pub trait PlatformWalletPersistence: Send + Sync {
         &self,
         network: dashcore::Network,
     ) -> Result<Vec<crate::masternode::TrackedMasternode>, PersistenceError> {
+        let _ = network;
+        Ok(Vec::new())
+    }
+
+    /// Persist a signed registered-payout masternode withdrawal before its
+    /// first broadcast so a timeout or process restart can reconcile or
+    /// rebroadcast the exact signed bytes without minting a second nonce.
+    ///
+    /// Default: a successful no-op for backends that do not store pending
+    /// masternode withdrawals across restarts.
+    fn persist_pending_masternode_withdrawal(
+        &self,
+        network: dashcore::Network,
+        pending: &PendingRegisteredPayoutWithdrawal,
+    ) -> Result<(), PersistenceError> {
+        let _ = (network, pending);
+        Ok(())
+    }
+
+    /// Remove a previously persisted pending masternode withdrawal identified
+    /// by its state transition hash once it is proved executed, proved failed,
+    /// or confirmed never to have left the wallet.
+    fn remove_pending_masternode_withdrawal(
+        &self,
+        network: dashcore::Network,
+        transition_hash: &[u8; 32],
+    ) -> Result<(), PersistenceError> {
+        let _ = (network, transition_hash);
+        Ok(())
+    }
+
+    /// Load all pending registered-payout masternode withdrawals for `network`.
+    /// Default: empty.
+    fn load_pending_masternode_withdrawals(
+        &self,
+        network: dashcore::Network,
+    ) -> Result<Vec<PendingRegisteredPayoutWithdrawal>, PersistenceError> {
         let _ = network;
         Ok(Vec::new())
     }

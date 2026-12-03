@@ -117,7 +117,9 @@ pub use wallet::identity::{
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
-    MasternodeWithdrawalKey, MasternodeWithdrawalKeys, MasternodeWithdrawalRequest,
+    owner_identity_id_from_wire_pro_tx_hash, reconcile_pending_masternode_withdrawal,
+    MasternodeWithdrawalKey, MasternodeWithdrawalKeys, MasternodeWithdrawalReconciliation,
+    MasternodeWithdrawalRequest, PendingRegisteredPayoutWithdrawal,
 };
 pub use wallet::mnemonic::{
     first_receive_address_for_mnemonic, master_key_for_mnemonic, parse_mnemonic_any_language,

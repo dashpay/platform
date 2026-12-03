@@ -340,6 +340,9 @@ impl MockDashPlatformSdk {
                 "GetMasternodeYesNoVoteRequest" => {
                     load_expectation::<proto::GetMasternodeYesNoVoteRequest>(&mut dapi, filename)?
                 }
+                "GetMasternodePayoutPolicyRequest" => load_expectation::<
+                    proto::GetMasternodePayoutPolicyRequest,
+                >(&mut dapi, filename)?,
                 "GetEmergencySwitchesRequest" => {
                     load_expectation::<proto::GetEmergencySwitchesRequest>(&mut dapi, filename)?
                 }
