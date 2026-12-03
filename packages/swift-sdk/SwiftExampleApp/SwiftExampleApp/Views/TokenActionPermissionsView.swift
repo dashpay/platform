@@ -313,28 +313,32 @@ struct ResolvedTokenAction: Identifiable {
 /// pair. The result is already in display order; the caller just
 /// filters out `.hidden` rows and renders.
 enum TokenActionResolver {
+    /// Transfer always shows. It is denied for a token its contract
+    /// declares non-transferable and for a paused one.
+    ///
+    /// The non-transferable reason comes first because it is permanent: the
+    /// flag is fixed when the contract is created, so resuming the token
+    /// would not make a transfer possible. Platform refuses such a transfer
+    /// (consensus 40726) and still charges for the attempt, which is why
+    /// the row is disabled rather than left to fail.
+    static func resolveTransfer(token: PersistentToken) -> TokenActionPermission {
+        if !token.isTransferable {
+            return .denied(reason: "Token is not transferable")
+        }
+        if token.isPaused {
+            return .denied(reason: "Token is paused")
+        }
+        return .allowed
+    }
+
     static func resolve(
         token: PersistentToken,
         identity: PersistentIdentity
     ) -> [ResolvedTokenAction] {
         let contract = token.dataContract
 
-        // Transfer always shows; gated on paused state and the
-        // (currently unmodelled) "transfer-restricted-to-X" rule.
-        // PersistentToken doesn't carry a transferRules field today,
-        // so the only signal we can act on is `isPaused`. Surface a
-        // TODO subtitle when we get into the unmodelled territory.
-        let transfer: TokenActionPermission = {
-            if token.isPaused {
-                return .denied(reason: "Token is paused")
-            }
-            // TODO: token transfer-restriction rules (per-identity / per-group)
-            // aren't on PersistentToken yet. When they land, evaluate them here.
-            return .allowed
-        }()
-
         var rows: [ResolvedTokenAction] = []
-        rows.append(ResolvedTokenAction(kind: .transfer, permission: transfer))
+        rows.append(ResolvedTokenAction(kind: .transfer, permission: resolveTransfer(token: token)))
 
         // Mint
         if token.canManuallyMint {

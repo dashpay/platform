@@ -179,6 +179,7 @@ struct TokenDetailsView: View {
                                 isEnabled: token.unfreezeRules?.hasAuthorizedTakers ?? false)
                 TokenFeatureRow(label: "Can destroy frozen funds",
                                 isEnabled: token.destroyFrozenFundsRules?.hasAuthorizedTakers ?? false)
+                TokenFeatureRow(label: "Transferable", isEnabled: token.isTransferable)
                 TokenFeatureRow(label: "Transfer to frozen allowed", isEnabled: token.allowTransferToFrozenBalance)
                 TokenFeatureRow(label: "Emergency action available",
                                 isEnabled: token.emergencyActionRules?.hasAuthorizedTakers ?? false)

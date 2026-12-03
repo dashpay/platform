@@ -1,7 +1,12 @@
 import Foundation
 
-/// Memo for the once-per-identity distribution blocks a contract's JSON
-/// declares, keyed by token position (protocol version 14).
+/// Memo for the values `PersistentToken` derives from its contract's JSON
+/// instead of storing in columns, keyed by token position: the
+/// once-per-identity distribution block and whether the token is
+/// transferable (both protocol version 14).
+///
+/// The type keeps its first value's name because the frozen schema snapshots
+/// call it by that name and are never edited.
 ///
 /// `PersistentToken.oncePerIdentityDistribution` has no column to read: the
 /// value is derived from the owning contract's `serializedContract`, and
@@ -43,11 +48,20 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
         let lastUpdated: Date
     }
 
+    /// What one contract payload says about its tokens. Both members hold
+    /// only the positions that depart from the common case, which is what
+    /// makes a cache hit able to answer for any position without
+    /// re-decoding.
+    private struct Parsed {
+        /// Token position -> once-per-identity block, for the positions
+        /// that declare one.
+        var distributions: [Int: TokenOncePerIdentityDistribution] = [:]
+        /// Positions whose token is declared non-transferable.
+        var nonTransferablePositions: Set<Int> = []
+    }
+
     private let lock = NSLock()
-    /// Token position -> parsed block, holding only the positions that
-    /// declare one. A position missing from the map declares none, which is
-    /// what makes a cache hit able to answer nil without re-decoding.
-    private var entries: [Key: [Int: TokenOncePerIdentityDistribution]] = [:]
+    private var entries: [Key: Parsed] = [:]
     /// Insertion order of `entries`' keys, oldest first, for eviction.
     private var insertionOrder: [Key] = []
     private var decodes: Int = 0
@@ -78,6 +92,37 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
         lastUpdated: Date,
         position: Int
     ) -> TokenOncePerIdentityDistribution? {
+        parsed(
+            contractId: contractId,
+            serializedContract: serializedContract,
+            lastUpdated: lastUpdated
+        ).distributions[position]
+    }
+
+    /// Whether the token at `position` of a contract payload may be moved
+    /// to another identity. True unless the payload declares that token
+    /// non-transferable, so an unreadable payload or an unknown position
+    /// answers true and Platform stays the one that refuses a transfer.
+    func isTransferable(
+        contractId: Data,
+        serializedContract: Data,
+        lastUpdated: Date,
+        position: Int
+    ) -> Bool {
+        !parsed(
+            contractId: contractId,
+            serializedContract: serializedContract,
+            lastUpdated: lastUpdated
+        ).nonTransferablePositions.contains(position)
+    }
+
+    /// The memoised decode of one contract payload, decoding it on the
+    /// first request.
+    private func parsed(
+        contractId: Data,
+        serializedContract: Data,
+        lastUpdated: Date
+    ) -> Parsed {
         let key = Key(
             contractId: contractId,
             byteCount: serializedContract.count,
@@ -86,7 +131,7 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
 
         return lock.withLock {
             if let cached = entries[key] {
-                return cached[position]
+                return cached
             }
 
             // The decode runs under the lock so two callers racing on a cold
@@ -99,35 +144,39 @@ final class TokenOncePerIdentityDistributionCache: @unchecked Sendable {
                 let evicted = insertionOrder.removeFirst()
                 entries.removeValue(forKey: evicted)
             }
-            return parsed[position]
+            return parsed
         }
     }
 
-    /// Decode the contract payload once and collect every token position
-    /// that declares a once-per-identity distribution. Positions whose block
-    /// is absent or malformed are left out, so they read back as nil.
-    private static func parseAllPositions(
-        _ serialized: Data
-    ) -> [Int: TokenOncePerIdentityDistribution] {
+    /// Decode the contract payload once and collect, per token position,
+    /// the once-per-identity distribution it declares and whether it is
+    /// declared non-transferable. A position whose distribution block is
+    /// absent or malformed is left out of `distributions`, so it reads back
+    /// as nil.
+    private static func parseAllPositions(_ serialized: Data) -> Parsed {
         guard let root = try? JSONSerialization.jsonObject(with: serialized, options: []),
               let contract = root as? [String: Any],
               let tokens = contract["tokens"] as? [String: Any] else {
-            return [:]
+            return Parsed()
         }
 
-        var parsed: [Int: TokenOncePerIdentityDistribution] = [:]
+        var parsed = Parsed()
         for (positionKey, tokenValue) in tokens {
             // Skips `$formatVersion` and any other non-numeric key rs-dpp
             // puts alongside the positions.
             guard let position = Int(positionKey),
-                  let tokenDict = tokenValue as? [String: Any],
-                  let distributionRules = tokenDict["distributionRules"] as? [String: Any],
-                  let distribution = DataContractParser.parseOncePerIdentityDistribution(
-                      distributionRules["oncePerIdentityDistribution"]
-                  ) else {
+                  let tokenDict = tokenValue as? [String: Any] else {
                 continue
             }
-            parsed[position] = distribution
+            if !DataContractParser.parseTokenTransferable(tokenDict) {
+                parsed.nonTransferablePositions.insert(position)
+            }
+            if let distributionRules = tokenDict["distributionRules"] as? [String: Any],
+               let distribution = DataContractParser.parseOncePerIdentityDistribution(
+                   distributionRules["oncePerIdentityDistribution"]
+               ) {
+                parsed.distributions[position] = distribution
+            }
         }
         return parsed
     }

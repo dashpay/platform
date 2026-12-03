@@ -2686,6 +2686,54 @@
       ]
     },
     {
+      "id": "tokens.non_transferable_flag",
+      "title": "Transfer is not offered for a token its contract declares non-transferable",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_token_transfer"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PersistentToken.isTransferable reads the token configuration's transferable key (protocol version 14; a missing key is true) from the contract JSON already stored on PersistentDataContract, with no new column. The SDK refuses nothing: tokenTransfer is unchanged and Platform's consensus 40726 stays the authority. SwiftExampleApp disables the Transfer row with the reason \"Token is not transferable\" and shows a Transferable row in the token details. Not yet run against a network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "Nothing reads the token configuration's transferable key and KotlinExampleApp always offers Transfer. Port PersistentToken.isTransferable from packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentToken.swift and TokenActionResolver.resolveTransfer from the SwiftExampleApp TokenActionPermissionsView."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DataContractParserTransferableTests.swift",
+          "id": "testShouldReportATokenDeclaredNonTransferable",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/DataContractParserTransferableTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/TokenTransferPermissionTests.swift",
+          "id": "testShouldDenyTransferOfANonTransferableToken",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/TokenTransferPermissionTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "TOK-27",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "tokens.max_supply_proposal_discovery",
       "title": "Pending max-supply group proposals are discoverable",
       "area": "example_app",
