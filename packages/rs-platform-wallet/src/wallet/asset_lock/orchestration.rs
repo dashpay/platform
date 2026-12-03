@@ -821,16 +821,23 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         cl_wait: Option<Duration>,
         identity: Identifier,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        let chain_proof = self
-            .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
-            .await?;
-        let authorize = |current: &TrackedResumeMetadata| {
-            authorize_top_up_resume(*out_point, identity, current)
-        };
-        let (_, path) = self
-            .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
-            .await?;
-        Ok((chain_proof, path))
+        // As in the sibling: the lock was broadcast before the InstantSend
+        // wait timed out, so no failure from here on is `NotSent`, not even
+        // a refusal (the row gone, its recipient unknown) during the long
+        // ChainLock wait.
+        self.with_funded_lock(Some(*out_point), async {
+            let chain_proof = self
+                .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
+                .await?;
+            let authorize = |current: &TrackedResumeMetadata| {
+                authorize_top_up_resume(*out_point, identity, current)
+            };
+            let (_, path) = self
+                .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
+                .await?;
+            Ok((chain_proof, path))
+        })
+        .await
     }
 
     /// Resolve an [`AssetLockFunding`] to a concrete proof + path +

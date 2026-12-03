@@ -1967,6 +1967,9 @@ impl PlatformWalletError {
             // An unbound top-up lock that records no recipient: no resume
             // pays it until one is assigned, and nothing was submitted.
             | Self::AssetLockRecipientUnknown(_)
+            // The assignment of a recipient to such a lock, refused without
+            // the caller's acknowledgement: an assignment sends nothing.
+            | Self::AssetLockConsumptionUnknown(_)
             // A build whose row could not be made durable: removed, inputs
             // released, never sent.
             | Self::AssetLockAbandonedBeforeSend { .. }
@@ -2072,9 +2075,6 @@ impl PlatformWalletError {
             // a proof failure that carries no outpoint.
             Self::AssetLockProofWait(_)
             | Self::AssetLockAlreadyConsumed(_)
-            // A lock with no recorded recipient Platform may already have
-            // used (refused without the caller's acknowledgement).
-            | Self::AssetLockConsumptionUnknown(_)
             | Self::AssetLockTooManyInputs { resumed: true, .. }
             | Self::AssetLockExpired(_) => MaybeSent,
             // Not usable yet: before anything was sent, nothing left; after
@@ -2279,6 +2279,9 @@ impl PlatformWalletError {
                 // Proven never to execute, so a new attempt cannot pay twice;
                 // it selects other notes.
                 Self::ShieldedSpendNotExecuted { .. } => true,
+                // A lock removed with its inputs released, never sent: a new
+                // call builds another and cannot pay twice.
+                Self::AssetLockAbandonedBeforeSend { .. } => true,
                 Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
                 // Not even when transient: a transient flush leaves the
                 // operation's record buffered, and it may still commit at a
@@ -2359,7 +2362,9 @@ impl PlatformWalletError {
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
                 | Self::AssetLockRecipientUnknown(_)
-                | Self::AssetLockAbandonedBeforeSend { .. }
+                // The same assignment meets the same refusal; the one made
+                // with the acknowledgement is another request.
+                | Self::AssetLockConsumptionUnknown(_)
                 | Self::AssetLockInsufficientFunds { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
                 | Self::AssetLockTooManyInputs { .. }
@@ -2400,7 +2405,6 @@ impl PlatformWalletError {
                 | Self::AssetLockIdentityNotLoaded { .. }
                 | Self::AssetLockProofWait(_)
                 | Self::AssetLockAlreadyConsumed(_)
-                | Self::AssetLockConsumptionUnknown(_)
                 | Self::AssetLockExpired(_)
                 | Self::AddressNonceMismatch { .. }
                 | Self::DocumentNotForSale { .. }
@@ -3845,7 +3849,7 @@ mod payment_delivery_tests {
                 LockHeld(out_point()),
             ),
             (E::AssetLockRecipientUnknown(out_point()), NotSent),
-            (E::AssetLockConsumptionUnknown(out_point()), MaybeSent),
+            (E::AssetLockConsumptionUnknown(out_point()), NotSent),
             (
                 E::AssetLockIdentityNotLoaded {
                     out_point: out_point(),
@@ -4257,6 +4261,7 @@ mod payment_delivery_tests {
                 | PlatformWalletError::ShieldedOperationInProgress
                 | PlatformWalletError::TokenConfigurationUnavailable { .. }
                 | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+                | PlatformWalletError::AssetLockAbandonedBeforeSend { .. }
         )
     }
 
