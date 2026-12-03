@@ -674,6 +674,36 @@ class WalletDrainCoordinatorTest {
         assertTrue(f.store.rows.isEmpty())
     }
 
+    /**
+     * A drain that returned Pending with no error is unclassified: its
+     * failure holds the slot and names no lock. The Resume a later read
+     * offers for that operation's own lock still runs (it finishes that
+     * payment, it does not start one), while a fresh Max stays refused.
+     */
+    @Test
+    fun `an unclassified pending drain's resume runs the resume of the lock the read named`() = runTest {
+        val f = fixture()
+        f.wallet.drain = { WalletDrainOutcome(State.Pending, outpoint) }
+        f.wallet.status = { WalletDrainOutcome(State.Pending, outpoint) }
+
+        val controller = (f.start() as StartResult.Started).controller
+        advanceUntilIdle()
+        val failure = (controller.phase.value as Phase.Failed).failure
+        assertEquals(PaymentRecovery.Unconfirmed, failure.recovery)
+        assertEquals(null, failure.heldLock)
+        assertFalse("a fresh Max is still refused", failure.permitsRestart(null))
+
+        val entry = f.coordinator.entries.value.single()
+        val action = f.coordinator.rowAction(false, entry) as RowAction.Resume
+        f.wallet.status = { WalletDrainOutcome(State.Completed, outpoint) }
+        val result = f.coordinator.resume(entry.record, action.outpoint, Network.TESTNET, f.wallet)
+        assertTrue((result as StartFundingResult.Started).bodyScheduled)
+        advanceUntilIdle()
+
+        assertEquals(outpoint, f.wallet.resumed.single().second)
+        assertEquals(Phase.Completed, controller.phase.value)
+    }
+
     @Test
     fun `a resume of a lock the wallet does not track keeps the error's class`() = runTest {
         val f = fixture()

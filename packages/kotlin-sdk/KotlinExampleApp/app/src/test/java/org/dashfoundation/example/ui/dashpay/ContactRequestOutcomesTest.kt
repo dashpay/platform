@@ -96,6 +96,13 @@ class ContactRequestOutcomesTest {
         assertTrue(shieldedOperationMayHaveGoneThrough(maybeSent))
         assertTrue(shieldedOperationMayHaveGoneThrough(lockHeld))
         assertFalse(shieldedOperationMayHaveGoneThrough(notSent))
+        // An SDK error with no class (a timeout, a network error) is
+        // unresolved, as on every payment screen: it may have gone through.
+        // Only a throwable that is not an SDK error (the screen's own check)
+        // did not.
+        assertTrue(shieldedOperationMayHaveGoneThrough(DashSdkError.Timeout("proof wait timed out")))
+        assertTrue(shieldedOperationMayHaveGoneThrough(DashSdkError.NetworkError("connection reset")))
+        assertFalse(shieldedOperationMayHaveGoneThrough(IllegalArgumentException("amount is zero")))
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(maybeSent))
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(lockHeld))
         assertEquals(ContactRequestSubmissionOutcome.Failed(notSent.message!!), ContactRequestSubmissionOutcome.of(notSent))

@@ -140,9 +140,10 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     // (topUpPermittedAfter).
     var failure by remember { mutableStateOf<PaymentFailure?>(null) }
     // The top-up may have been broadcast and its outcome is not confirmed
-    // (Rust classes it MAYBE_SENT): shown as pending, and the same top-up
-    // cannot be sent again.
-    val pending = failure?.recovery == PaymentRecovery.Reconcile
+    // (Rust classes it MAYBE_SENT, or gave it no class): shown as pending
+    // for as long as it holds its slot, so the disabled button keeps its
+    // reason once the alert is gone, and the same top-up cannot be sent again.
+    val pending = topUpPendingAfter(failure)
     var checkStatus by remember { mutableStateOf<CheckNowStatus>(CheckNowStatus.Idle) }
     var isChecking by remember { mutableStateOf(false) }
 
@@ -406,6 +407,13 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                     modifier = Modifier.testTag("topup.pending"),
                 )
             }
+            // No release here, unlike the Core top-up: a top-up from Platform
+            // addresses leaves no record of the attempt, so no history can
+            // show whether it went through. A failure that may have left the
+            // wallet keeps both sources off until the user leaves the screen.
+            // (Swift's TopUpIdentityView offers no release in its pending
+            // section, but its held-failure section still does for a failure
+            // with no class.)
 
             SubmitButton(
                 text = when {
@@ -636,6 +644,14 @@ private fun PendingShieldedTopUpsSection(
  */
 internal fun topUpPermittedAfter(failure: PaymentFailure?): Boolean =
     PaymentFailure.permitsFreshPayment(failure)
+
+/**
+ * Whether the screen shows [failure] as a pending top-up: whenever it holds
+ * its slot ([topUpPermittedAfter] is false), whatever its class, so the
+ * disabled button always has a visible reason once the alert is dismissed.
+ */
+internal fun topUpPendingAfter(failure: PaymentFailure?): Boolean =
+    failure?.holdsSlot == true
 
 /**
  * Greedily select funding inputs from [candidates] (assumed sorted
