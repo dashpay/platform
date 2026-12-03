@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.tokens
 
+import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 
@@ -63,7 +64,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 accountLabel, autoAcceptProof, signerHandle, coreSignerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     /**
@@ -83,7 +91,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 walletHandle, request.value, signerHandle, coreSignerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**
@@ -684,7 +699,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 walletHandle, senderIdentityId, uri, signerHandle, coreSignerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     // ── DIP-13 invitations ────────────────────────────────────────────

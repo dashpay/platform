@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.documents
 
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 
 import kotlinx.coroutines.Dispatchers
@@ -231,7 +232,9 @@ class DocumentTransactions internal constructor(
                 walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle,
             )
         }
-        DocumentEraseOutcome.fromJson(json)
+        // The erase already went through: an outcome Kotlin cannot read
+        // carries Rust's handback class.
+        readingPaidOutput("the erase outcome") { DocumentEraseOutcome.fromJson(json) }
     }
 
     /**

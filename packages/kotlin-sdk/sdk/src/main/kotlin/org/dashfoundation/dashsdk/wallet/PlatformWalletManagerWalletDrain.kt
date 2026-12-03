@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -103,18 +104,19 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
             require(recipientRaw43.size == 43) {
                 "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
             }
-            WalletDrainOutcome.decode(
-                mapNativeErrors {
-                    WalletDrainNative.fundFromWalletDrainV2(
-                        managerHandle,
-                        walletId,
-                        operationId.toWalletDrainOperationIdBytes(),
-                        fundingAccountIndex,
-                        recipientRaw43,
-                        mnemonicResolverHandle,
-                    )
-                },
-            )
+            val packed = mapNativeErrors {
+                WalletDrainNative.fundFromWalletDrainV2(
+                    managerHandle,
+                    walletId,
+                    operationId.toWalletDrainOperationIdBytes(),
+                    fundingAccountIndex,
+                    recipientRaw43,
+                    mnemonicResolverHandle,
+                )
+            }
+            // The drain ran: an outcome Kotlin cannot read carries Rust's
+            // handback class, and is returned unresolved below.
+            readingPaidOutput("the wallet drain outcome") { WalletDrainOutcome.decode(packed) }
         }
     } catch (e: CancellationException) {
         throw e

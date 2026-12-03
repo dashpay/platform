@@ -16,8 +16,12 @@ import org.dashfoundation.dashsdk.ffi.HandbackNative
  *
  * [failure] builds the error for [what] and the cause; tests replace it, as
  * JVM tests never load the native library.
+ *
+ * Inline, so [read] allocates no closure: call it right after the paid
+ * native call returns, with every step up to the returned value inside
+ * [read], and nothing is allocated before the `try`.
  */
-internal fun <T> readingPaidOutput(
+internal inline fun <T> readingPaidOutput(
     what: String,
     failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
     read: () -> T,
@@ -34,6 +38,29 @@ internal fun <T> readingPaidOutput(
     } catch (e: OutOfMemoryError) {
         throw failure(what, e)
     }
+
+/**
+ * [own] the raw [handle] a paid native call returned, inside the handback
+ * guard ([readingPaidOutput]): when building its Kotlin owner fails (an
+ * OutOfMemoryError, say), [destroy] releases the handle and the failure
+ * carries Rust's handback class, since the paid call already went through.
+ * Inline, so nothing is allocated between the paid call's return and the
+ * guard. [failure] as in [readingPaidOutput].
+ */
+internal inline fun <T> owningPaidHandle(
+    what: String,
+    handle: Long,
+    destroy: (Long) -> Unit,
+    failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
+    own: (Long) -> T,
+): T {
+    var owned = false
+    try {
+        return readingPaidOutput(what, failure) { own(handle).also { owned = true } }
+    } finally {
+        if (!owned && handle != 0L) destroy(handle)
+    }
+}
 
 /**
  * The error for an output of a paid call Kotlin cannot read: the native

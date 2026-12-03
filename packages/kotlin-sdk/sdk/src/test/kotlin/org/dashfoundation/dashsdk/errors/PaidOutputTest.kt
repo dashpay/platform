@@ -68,6 +68,54 @@ class PaidOutputTest {
         assertSame(unclassified, failureOf { throw unclassified })
     }
 
+    /**
+     * Inline: reading a paid output allocates nothing before the guard, not
+     * even the closure over the output, so an OutOfMemoryError right after
+     * the paid call still lands inside it.
+     */
+    @Test
+    fun shouldAllocateNothingToReadAPaidOutput() {
+        val output = Any()
+        val threads = Class.forName("java.lang.management.ManagementFactory")
+            .getMethod("getThreadMXBean").invoke(null)
+        val counter = Class.forName("com.sun.management.ThreadMXBean")
+            .getMethod("getCurrentThreadAllocatedBytes")
+        val allocated = { counter.invoke(threads) as Long }
+        var read: Any? = null
+        repeat(50) {
+            read = readingPaidOutput("the output", handback) { output }
+            allocated()
+        }
+        val idleStart = allocated()
+        val idle = allocated() - idleStart
+        val before = allocated()
+        read = readingPaidOutput("the output", handback) { output }
+        val reading = allocated() - before
+        assertEquals("bytes allocated reading a paid output", idle, reading)
+        assertSame(output, read)
+    }
+
+    /**
+     * A raw handle a paid call returned is released when its Kotlin owner
+     * cannot be built, and the failure carries the handback class; an owner
+     * that was built keeps it.
+     */
+    @Test
+    fun shouldReleaseAPaidHandleWhoseOwnerCannotBeBuilt() {
+        val destroyed = mutableListOf<Long>()
+        val failure = runCatching {
+            owningPaidHandle("the contact", 42L, { destroyed += it }, handback) {
+                throw OutOfMemoryError("heap")
+            }
+        }.exceptionOrNull() as DashSdkError
+        assertEquals(PaymentDelivery.MAYBE_SENT, failure.delivery)
+        assertEquals(listOf(42L), destroyed)
+
+        destroyed.clear()
+        assertEquals("owner of 7", owningPaidHandle("the contact", 7L, { destroyed += it }, handback) { "owner of $it" })
+        assertEquals(emptyList<Long>(), destroyed)
+    }
+
     @Test
     fun shouldReturnTheOutputItReads() {
         assertEquals(7, readingPaidOutput("the output", handback) { 7 })

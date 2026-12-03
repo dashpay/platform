@@ -146,15 +146,21 @@ internal suspend fun <T> TeardownGate?.opWithCleanupOnCancellation(
 internal suspend fun <T> TeardownGate?.opReturningCompletedResult(
     block: suspend () -> T,
 ): T {
-    class CompletedResult<T>(val value: T)
-
-    var completed: CompletedResult<T>? = null
+    // The result itself, or NotCompleted: holding it needs no allocation
+    // after a paid call returned, so a payment's result is never lost to the
+    // heap between its return and the caller.
+    var completed: Any? = NotCompleted
     try {
         return op {
-            block().also { completed = CompletedResult(it) }
+            block().also { completed = it }
         }
     } catch (e: CancellationException) {
-        completed?.let { return it.value }
+        val result = completed
+        @Suppress("UNCHECKED_CAST")
+        if (result !== NotCompleted) return result as T
         throw e
     }
 }
+
+/** [opReturningCompletedResult]'s marker for a block that has not returned. */
+private object NotCompleted

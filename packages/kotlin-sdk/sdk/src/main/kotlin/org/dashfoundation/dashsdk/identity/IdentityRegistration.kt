@@ -183,24 +183,18 @@ class IdentityRegistration internal constructor(
                 consumeInvitationVoucher = false,
             )
         }
-        // Adopt immediately. The standalone handle is only an FFI result;
-        // the identity itself is already folded into Rust's manager and Room.
-        val managed = ManagedIdentityResultHandle(
-            native.managedIdentityHandle,
-            destroyManagedIdentity,
-        )
-        managed.use {
-            // The registration already went through: a result Kotlin
-            // cannot read carries Rust's handback class.
-            readingPaidOutput("the registered identity", handbackFailure) {
-                check(native.managedIdentityHandle != 0L) {
-                    "native registration returned a null managed-identity handle"
-                }
-                check(native.identityId.size == 32) {
-                    "native registration returned ${native.identityId.size}-byte identity id"
-                }
-                native.identityId.copyOf()
+        // The registration already went through: a result Kotlin cannot read
+        // carries Rust's handback class. The standalone handle is only an FFI
+        // result (the identity is already folded into Rust's manager and
+        // Room), released here whatever the read does.
+        readingRegisteredIdentity(native.managedIdentityHandle) {
+            check(native.managedIdentityHandle != 0L) {
+                "native registration returned a null managed-identity handle"
             }
+            check(native.identityId.size == 32) {
+                "native registration returned ${native.identityId.size}-byte identity id"
+            }
+            native.identityId.copyOf()
         }
     }
 
@@ -254,22 +248,18 @@ class IdentityRegistration internal constructor(
                 consumeInvitationVoucher = true,
             )
         }
-        val managed = ManagedIdentityResultHandle(
-            native.managedIdentityHandle,
-            destroyManagedIdentity,
-        )
-        managed.use {
-            // The registration already went through: a result Kotlin
-            // cannot read carries Rust's handback class.
-            readingPaidOutput("the registered identity", handbackFailure) {
-                check(native.managedIdentityHandle != 0L) {
-                    "native reclaim returned a null managed-identity handle"
-                }
-                check(native.identityId.size == 32) {
-                    "native reclaim returned ${native.identityId.size}-byte identity id"
-                }
-                native.identityId.copyOf()
+        // The registration already went through: a result Kotlin cannot read
+        // carries Rust's handback class. The standalone handle is only an FFI
+        // result (the identity is already folded into Rust's manager and
+        // Room), released here whatever the read does.
+        readingRegisteredIdentity(native.managedIdentityHandle) {
+            check(native.managedIdentityHandle != 0L) {
+                "native reclaim returned a null managed-identity handle"
             }
+            check(native.identityId.size == 32) {
+                "native reclaim returned ${native.identityId.size}-byte identity id"
+            }
+            native.identityId.copyOf()
         }
     }
 
@@ -319,26 +309,34 @@ class IdentityRegistration internal constructor(
                 nowUnix = nowUnix,
             )
         }
-        // Adopt immediately. The standalone handle is only an FFI result;
-        // the identity itself is already folded into Rust's manager and Room.
-        val managed = ManagedIdentityResultHandle(
-            native.managedIdentityHandle,
-            destroyManagedIdentity,
-        )
-        managed.use {
-            // The registration already went through: a result Kotlin
-            // cannot read carries Rust's handback class.
-            readingPaidOutput("the registered identity", handbackFailure) {
-                check(native.managedIdentityHandle != 0L) {
-                    "native claim returned a null managed-identity handle"
-                }
-                check(native.identityId.size == 32) {
-                    "native claim returned ${native.identityId.size}-byte identity id"
-                }
-                native.identityId.copyOf()
+        // The registration already went through: a result Kotlin cannot read
+        // carries Rust's handback class. The standalone handle is only an FFI
+        // result (the identity is already folded into Rust's manager and
+        // Room), released here whatever the read does.
+        readingRegisteredIdentity(native.managedIdentityHandle) {
+            check(native.managedIdentityHandle != 0L) {
+                "native claim returned a null managed-identity handle"
             }
+            check(native.identityId.size == 32) {
+                "native claim returned ${native.identityId.size}-byte identity id"
+            }
+            native.identityId.copyOf()
         }
     }
+
+    /**
+     * [read] the output of a paid registration inside the handback guard
+     * ([readingPaidOutput]), then release its managed-identity [handle]
+     * whatever the read does. Inline and holding the raw handle, so nothing
+     * is allocated between the paid call's return and the guard, and no
+     * Kotlin owner can fail to be built while the handle is unowned.
+     */
+    private inline fun <T> readingRegisteredIdentity(handle: Long, read: () -> T): T =
+        try {
+            readingPaidOutput("the registered identity", handbackFailure, read)
+        } finally {
+            if (handle != 0L) destroyManagedIdentity(handle)
+        }
 
     /**
      * Derive the identity-registration keys for a wallet slot (path +
@@ -532,14 +530,3 @@ class IdentityRegistration internal constructor(
     }
 }
 
-private class ManagedIdentityResultHandle(
-    handle: Long,
-    private val destroy: (Long) -> Unit,
-) : AutoCloseable {
-    private val handleRef = java.util.concurrent.atomic.AtomicLong(handle)
-
-    override fun close() {
-        val handle = handleRef.getAndSet(0L)
-        if (handle != 0L) destroy(handle)
-    }
-}
