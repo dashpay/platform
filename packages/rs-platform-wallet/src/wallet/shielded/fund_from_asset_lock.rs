@@ -1883,6 +1883,7 @@ mod tests {
                         wallet: wallet.clone(),
                         wallet_info: info.clone(),
                         identity_manager: Default::default(),
+                        funding_issuance_floors: Default::default(),
                         unused_asset_locks: BTreeMap::from([(
                             0,
                             self.committed_locks.lock().unwrap().clone(),

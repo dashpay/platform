@@ -928,7 +928,7 @@ async fn should_report_conflict_and_refuse_same_uuid_drain_after_conflict_and_re
             },
             Vec::new(),
             &signer,
-            &CachedOrchardProver::new(),
+            &CachedOrchardProver,
             None,
             0,
             None,

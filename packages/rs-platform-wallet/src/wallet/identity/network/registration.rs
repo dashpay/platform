@@ -604,6 +604,7 @@ mod tests {
                 out_point,
                 TrackedAssetLock {
                     operation_id: None,
+                    operation_revision: 0,
                     out_point,
                     transaction,
                     account_index: 0,

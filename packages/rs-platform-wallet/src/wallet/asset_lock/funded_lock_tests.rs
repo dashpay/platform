@@ -137,6 +137,7 @@ async fn track_chain_locked_lock_at(
             out_point,
             TrackedAssetLock {
                 operation_id: None,
+                operation_revision: 0,
                 shielded_recipient: None,
                 out_point,
                 transaction,

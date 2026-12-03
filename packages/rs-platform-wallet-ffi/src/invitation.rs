@@ -880,6 +880,7 @@ mod tests {
                     tracked,
                     TrackedAssetLock {
                         operation_id: None,
+                        operation_revision: 0,
                         shielded_recipient: None,
                         out_point: tracked,
                         transaction: dashcore::Transaction {
