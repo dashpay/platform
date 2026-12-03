@@ -113,10 +113,15 @@ struct TokenShieldActionView: View {
             TextField("Amount", text: $amountText)
                 .keyboardType(.decimalPad)
                 .accessibilityIdentifier("tokenShield.amount")
-            if let amount = parsedAmount, amount > balanceValue {
+            if let amount = parsedAmount, let balance = knownBalance, amount > balance {
                 Text("Amount exceeds your balance.")
                     .font(.caption)
                     .foregroundColor(.red)
+            }
+            if knownBalance == nil {
+                Text("This identity's balance of the token isn't known here, so the amount isn't checked against it. Platform refuses a shield above the balance.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
 
@@ -142,16 +147,26 @@ struct TokenShieldActionView: View {
 
     // MARK: - Derived state
 
-    private var balanceValue: UInt64 {
-        if let initialBalance { return initialBalance }
-        return matchingBalance?.unsignedBalance ?? 0
+    /// The identity's balance of the token as this screen knows it: `nil`
+    /// when the parent fetched none and no local row holds one, which is
+    /// not a balance of zero.
+    private var knownBalance: UInt64? {
+        initialBalance ?? matchingBalance?.unsignedBalance
     }
 
     private var balanceDisplay: String {
         if let initialBalance {
             return formatTokenAmount(initialBalance, decimals: token.decimals)
         }
-        return matchingBalance?.displayBalance ?? "0"
+        return matchingBalance?.displayBalance ?? "Unavailable"
+    }
+
+    /// Whether `amount` may be sent: positive, and within the balance when
+    /// one is known. Platform decides for an unknown balance.
+    private func isWithinBalance(_ amount: UInt64) -> Bool {
+        guard amount > 0 else { return false }
+        guard let balance = knownBalance else { return true }
+        return amount <= balance
     }
 
     private var matchingBalance: PersistentTokenBalance? {
@@ -165,7 +180,7 @@ struct TokenShieldActionView: View {
     }
 
     private var canSubmit: Bool {
-        guard let amount = parsedAmount, amount > 0, amount <= balanceValue else {
+        guard let amount = parsedAmount, isWithinBalance(amount) else {
             return false
         }
         return identity.wallet?.walletId != nil
@@ -198,7 +213,7 @@ struct TokenShieldActionView: View {
             submitError = .init(message: "This identity is not linked to a loaded wallet.")
             return
         }
-        guard let amount = parsedAmount, amount > 0, amount <= balanceValue else {
+        guard let amount = parsedAmount, isWithinBalance(amount) else {
             submitError = .init(message: "Amount is invalid or exceeds your balance.")
             return
         }

@@ -25,6 +25,13 @@
 //!   deposit's, it never landed and its rows go. Until then the new deposit is refused
 //!   ([`PlatformWalletError::ShieldedIdentityDebitPending`]) and the caller waits for a
 //!   shielded sync.
+//!
+//! This covers a deposit only while its outcome is unknown. Once the scan holds its
+//! commitment the wallet knows it landed, and the next call is a new deposit that moves its
+//! amount again: nothing here tells a repeat of the first request from a second one. A caller
+//! answered [`PlatformWalletError::ShieldedSpendUnconfirmed`] therefore reads the balances
+//! after a sync before it offers the deposit again, as after any payment that may have been
+//! sent ([`PaymentDelivery::MaybeSent`](crate::PaymentDelivery::MaybeSent)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -161,7 +168,9 @@ struct DepositVerdict {
 ///
 /// A nonce still unused keeps its deposit executable. A used one was taken at or before the
 /// height that showed it: by the deposit, whose commitment the scan then holds once it
-/// covers that height, or by something else, and the deposit is dead. More than one nonce
+/// covers that height, or by something else, and the deposit is dead. A nonce once proved
+/// used stays used, so a height already kept wins over a proof from a node a block behind
+/// that still shows the nonce free. More than one nonce
 /// still open cannot come from this module, which opens a second only once the first is
 /// settled, so it is refused rather than guessed at.
 fn judge_open_deposits(
@@ -174,7 +183,9 @@ fn judge_open_deposits(
     let mut executable = Vec::new();
     let mut awaiting_scan = false;
     for (&nonce, &known_height) in open {
-        if proven_nonce.is_none_or(|stored| identity_nonce_proves_unused(stored, nonce)) {
+        if known_height.is_none()
+            && proven_nonce.is_none_or(|stored| identity_nonce_proves_unused(stored, nonce))
+        {
             executable.push(nonce);
             continue;
         }
@@ -588,7 +599,8 @@ where
 /// Returns the identity's token balance the result proof shows. A proof of anything else,
 /// or of another identity's balance, leaves the shield unconfirmed
 /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]); the next shield of the same token
-/// settles it ([`submit_identity_signed_token_pool_deposit`]).
+/// settles it ([`submit_identity_signed_token_pool_deposit`]) and, once a scan has found the
+/// note, is a new shield (see the module docs).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn token_shield_from_identity<S, Sig, P>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -605,7 +617,7 @@ where
     Sig: Signer<IdentityPublicKey>,
     P: OrchardProver,
 {
-    let recipient = default_orchard_address(keys)?;
+    let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
     let identity_id = depositor.identity_id;
     let proved = submit_identity_signed_token_pool_deposit(
         sdk,

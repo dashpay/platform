@@ -2950,10 +2950,16 @@ impl PlatformWallet {
     /// [`ShieldedTokenPurchaser::shield_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::shield_from_identity)
     /// requests that sync. A shield whose outcome is unknown
     /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]) is settled by the
-    /// next shield of the same token from the same identity, which is built
-    /// on the same nonce or refused with
+    /// next shield of the same token from the same identity. While the
+    /// outcome is still unknown, that one is built on the same nonce, so at
+    /// most one of the two lands, or refused with
     /// [`PlatformWalletError::ShieldedIdentityDebitPending`] until a sync has
-    /// looked for the first.
+    /// looked for the first. Once a sync has found the first shield's note,
+    /// the next call is a new shield that moves `amount` again: read the
+    /// balances after the sync before offering it.
+    ///
+    /// Everything before the operation's own steps (admission, the account's
+    /// keys, the signing key) is refused as not sent.
     ///
     /// Admitted for its whole run and one at a time on a wallet, as
     /// [`Self::shielded_shield_from_identity`] is: the identity contract
@@ -2992,10 +2998,13 @@ impl PlatformWallet {
                 })?
                 .clone()
         };
+        // A wallet or key that is missing is found before anything is built:
+        // those variants alone do not say so.
         let signing_key = self
             .identity()
             .token_resolve_signing_key(identity_id, signer)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         token_shield_from_identity(
             &self.sdk,
             coordinator.store(),

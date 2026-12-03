@@ -38,11 +38,14 @@ const TOKEN_SHIELD_OPERATION: &str = "shielded token shield from identity";
 ///
 /// Errors follow the other identity-signed shielded exports.
 /// `ErrorShieldedSpendUnconfirmed` means the shield may have reached a node
-/// and its outcome is unknown; Rust keeps a record of it, and builds the next
+/// and its outcome is unknown. Do not repeat the call on that answer: wait
+/// for a shielded sync and read the balances first. Rust keeps a record of
+/// the shield, and while its outcome is still unknown it builds a further
 /// shield of this token from this identity so that at most one of the two
-/// lands. `ErrorShieldedIdentityDebitPending` means an earlier shield of this
-/// token from this identity is unsettled and nothing was built or sent: wait
-/// for a shielded sync. A token without a shielded pool and an unreadable
+/// lands. Once a sync has found the first shield's note, a further call is a
+/// new shield that moves `amount` again. `ErrorShieldedIdentityDebitPending`
+/// means an earlier shield of this token from this identity is unsettled and
+/// nothing was built or sent: wait for a shielded sync. A token without a shielded pool and an unreadable
 /// token configuration are `ErrorWalletOperation` with Rust's reason in the
 /// message. A signer that reports the key unavailable surfaces as
 /// `ErrorSigningKeyUnavailable`. On any error `*out_new_token_balance` is not

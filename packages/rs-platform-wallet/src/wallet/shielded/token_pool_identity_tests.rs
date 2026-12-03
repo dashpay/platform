@@ -390,6 +390,19 @@ fn should_wait_for_the_scan_to_cover_the_height_a_nonce_was_used_at() {
 }
 
 #[test]
+fn should_not_reuse_a_nonce_already_kept_as_used_when_an_older_proof_shows_it_free() {
+    // 7 was proved used at 500. A node one block behind now proves the word still at 6.
+    let behind = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(499), Some(6), 499);
+    assert_eq!(behind.nonce, None, "the scan has not covered 500 yet");
+    assert!(behind.settled.is_empty() && behind.newly_consumed.is_empty());
+
+    // The kept height still settles it once the scan covers it, whatever the proof shows.
+    let covered = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(6), 499);
+    assert_eq!(covered.settled, vec![7]);
+    assert_eq!(covered.nonce, Some(DepositNonce::Fresh));
+}
+
+#[test]
 fn should_settle_a_used_nonce_once_the_scan_covers_its_height() {
     // Judged against the height first kept, not the later proof's: the scan need not catch
     // up with every new block.

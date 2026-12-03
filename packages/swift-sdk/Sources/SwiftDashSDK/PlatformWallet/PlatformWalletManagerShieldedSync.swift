@@ -2301,11 +2301,15 @@ extension PlatformWalletManager {
     /// once a shielded sync finds it.
     ///
     /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the shield
-    /// may have reached a node and its result is not proved. Rust keeps a
-    /// record of it and builds the next shield of this token from this
-    /// identity so that at most one of the two lands, or refuses it with
-    /// `.shieldedIdentityDebitPending` until a shielded sync has looked for
-    /// the first. Other refusals (a token without a shielded pool, not
+    /// may have reached a node and its result is not proved. Don't repeat
+    /// the call on that error: wait for a shielded sync and read the
+    /// balances first. Rust keeps a record of the shield, and while its
+    /// outcome is still unknown it builds a further shield of this token
+    /// from this identity so that at most one of the two lands, or refuses
+    /// it with `.shieldedIdentityDebitPending` until a shielded sync has
+    /// looked for the first. Once a sync has found the first shield's note,
+    /// a further call is a new shield that moves `amount` again. Other
+    /// refusals (a token without a shielded pool, not
     /// enough credits, a missing signing key) carry Rust's reason in the
     /// thrown error.
     ///
