@@ -483,11 +483,7 @@ impl Sdk {
         // Another SDK may have prepared the request: this one must run a version with the
         // address too.
         if prepared.with_shielded_address {
-            self.require_protocol_version(
-                DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
-                "a contact request's shielded address",
-            )
-            .await?;
+            self.require_shielded_address_protocol_version().await?;
         }
 
         // Fetch recipient identity if only ID was provided
@@ -689,6 +685,16 @@ impl Sdk {
         })
     }
 
+    /// Learn the network's protocol version if this SDK runs one where contact requests carry
+    /// no shielded address, and refuse if the network does not carry one either.
+    async fn require_shielded_address_protocol_version(&self) -> Result<(), Error> {
+        self.require_protocol_version(
+            DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
+            "a contact request's shielded address",
+        )
+        .await
+    }
+
     /// The DashPay contract a contact request is built against.
     ///
     /// For a request that carries a shielded address the SDK first learns the network's
@@ -701,11 +707,7 @@ impl Sdk {
         with_shielded_address: bool,
     ) -> Result<Arc<DataContract>, Error> {
         if with_shielded_address {
-            self.require_protocol_version(
-                DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
-                "a contact request's shielded address",
-            )
-            .await?;
+            self.require_shielded_address_protocol_version().await?;
         }
         self.fetch_dashpay_contract().await
     }
@@ -779,6 +781,11 @@ impl Sdk {
     {
         prepared.check_address_mode(input.contact_request.shielded_address.is_some())?;
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
+        // An unpinned SDK learns the network's version first, so the provider is asked for
+        // DashPay at the version the request's address needs.
+        if prepared.with_shielded_address {
+            self.require_shielded_address_protocol_version().await?;
+        }
         let contract_id = prepared.dashpay_contract_id();
         self.context_provider_arc()
             .get_data_contract(&contract_id, self.version())?
@@ -1213,11 +1220,12 @@ mod tests {
         );
     }
 
-    /// A context provider holding `contract`, if any, for every id and protocol version, and
-    /// otherwise the contract last registered with it.
+    /// A context provider holding `contract`, if any, for every id and for protocol versions
+    /// from `resolves_from`, and otherwise the contract last registered with it.
     #[derive(Default)]
     struct DashPayProvider {
         contract: Option<Arc<DataContract>>,
+        resolves_from: u32,
         registered: std::sync::Mutex<Option<Arc<DataContract>>>,
     }
 
@@ -1225,9 +1233,12 @@ mod tests {
         fn get_data_contract(
             &self,
             _id: &Identifier,
-            _platform_version: &dpp::version::PlatformVersion,
+            platform_version: &dpp::version::PlatformVersion,
         ) -> Result<Option<Arc<DataContract>>, dash_context_provider::ContextProviderError>
         {
+            if platform_version.protocol_version < self.resolves_from {
+                return Ok(None);
+            }
             Ok(self
                 .contract
                 .clone()
@@ -1566,6 +1577,69 @@ mod tests {
             .await
             .expect_err("the request is refused before broadcast");
         assert!(matches!(&refusal, Error::InvalidRequest(_)), "{refusal}");
+        assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A request prepared with a shielded address and submitted by an unpinned SDK seeded at
+    /// protocol version 14, whose provider resolves DashPay only at the network's newer
+    /// version: the submitting SDK learns the network's version before it looks DashPay up.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_learn_the_network_version_before_checking_the_submitting_provider_for_a_shielded_address(
+    ) {
+        let latest = PlatformVersion::latest();
+        let (preparing, _preparing_directory) = sdk_resolving(latest, &dashpay(latest)).await;
+        let prepared = preparing
+            .prepare_contact_request(true)
+            .await
+            .expect("the contact request is prepared");
+        let directory = tempfile::tempdir().expect("a mock dump directory");
+        let mut submitting: Sdk = crate::SdkBuilder::new_mock()
+            .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
+            .with_dump_dir(directory.path())
+            .with_context_provider(DashPayProvider {
+                contract: Some(Arc::new(dashpay(latest))),
+                resolves_from: DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
+                ..Default::default()
+            })
+            .build()
+            .expect("the submitting SDK builds");
+        crate::sdk::test::expect_epoch_refresh(&mut submitting).await;
+        let signer = Arc::new(CountingSigner::default());
+
+        let refusal = submitting
+            .submit_contact_request(
+                prepared,
+                SendContactRequestInput {
+                    contact_request: contact_request_input(Some([3u8; SHIELDED_ADDRESS_LEN])),
+                    identity_public_key:
+                        IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                            3,
+                            Some(1),
+                            latest,
+                        )
+                        .unwrap()
+                        .0,
+                    signer: Arc::clone(&signer),
+                },
+                EcdhProvider::<NoPrivateKey, _, _, _>::ClientSide {
+                    get_shared_secret: |_: &PublicKey| {
+                        std::future::ready(Err(Error::Generic("stopped at ECDH".to_string())))
+                    },
+                },
+                |_| std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN])),
+            )
+            .await
+            .expect_err("the test stops the request at ECDH");
+
+        assert!(
+            matches!(&refusal, Error::Generic(message) if message == "stopped at ECDH"),
+            "the provider check refused the request: {refusal}"
+        );
+        assert_eq!(
+            submitting.protocol_version_number(),
+            latest.protocol_version
+        );
         assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
