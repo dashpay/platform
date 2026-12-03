@@ -6,6 +6,7 @@ use dpp::bincode;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::DataContract;
+use dpp::voting::emergency_switch::{EmergencySwitchFlip, EmergencySwitchStatus};
 use dpp::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -87,6 +88,19 @@ pub(super) fn decode_proof_data_contract(
         .into());
     }
 
+    // State holds the formats a node has stored, 0, 1 and 2, and never format version 3, which
+    // only a transition carries. Building a contract from typed definitions writes each one
+    // back to a schema and follows its `$defs`, work the bytes of a proof not yet checked
+    // against a signed root must not be able to ask for
+    if matches!(serialized_format, DataContractInSerializationFormat::V3(_)) {
+        return Err(ProtocolError::PlatformDeserializationError(
+            "proof data contract is in format version 3, typed definitions, which only a state \
+             transition carries and state never holds"
+                .to_string(),
+        )
+        .into());
+    }
+
     DataContract::try_from_platform_versioned(
         serialized_format,
         // Contract semantics were validated before insertion into authenticated
@@ -110,6 +124,22 @@ pub(super) fn decode_yes_no_vote_reference(
     serialized_reference: &[u8],
 ) -> Result<YesNoVoteReferenceStorageForm, Error> {
     decode_bounded_vote_reference(serialized_reference)
+}
+
+/// An emergency switch's proved status, decoded under the same budget and exact-length rule
+/// as a vote reference.
+pub(super) fn decode_emergency_switch_status(
+    serialized_status: &[u8],
+) -> Result<EmergencySwitchStatus, Error> {
+    decode_bounded_vote_reference(serialized_status)
+}
+
+/// An evonode's proved flip of an emergency switch, decoded under the same budget and
+/// exact-length rule as a vote reference.
+pub(super) fn decode_emergency_switch_flip(
+    serialized_flip: &[u8],
+) -> Result<EmergencySwitchFlip, Error> {
+    decode_bounded_vote_reference(serialized_flip)
 }
 
 fn decode_bounded_vote_reference<T: bincode::de::DecodeUntrusted<()>>(
@@ -295,6 +325,95 @@ mod tests {
 
         assert!(regexes[0].is_match("dash"));
         assert!(regexes[0].is_compiled());
+    }
+
+    /// Contract format version 3 is what a transition carries, never what state holds, so a
+    /// proof's item in it is refused before a contract is built from it. Its one document type
+    /// refers to a definition the contract lacks: a build would refuse it with an error of its
+    /// own, and the refusal here is the format's.
+    #[test]
+    fn should_refuse_a_proof_contract_in_format_version_3_before_building_it() {
+        use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+        use dpp::platform_value::platform_value;
+
+        let platform_version = PlatformVersion::latest();
+        let contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the fixture to convert");
+        assert!(matches!(carried, DataContractInSerializationFormat::V3(_)));
+        let mut unbuildable = carried.clone();
+        let DataContractInSerializationFormat::V3(v3) = &mut unbuildable else {
+            panic!("expected typed definitions");
+        };
+        v3.definitions = None;
+        v3.document_definitions = [(
+            "item".to_string(),
+            DocumentTypeDefinition::try_from_schema(
+                &platform_value!({
+                    "type": "object",
+                    "properties": { "p": { "$ref": "#/$defs/missing", "position": 0 } },
+                    "additionalProperties": false,
+                }),
+                platform_version,
+            )
+            .expect("expected the schema to read as a definition"),
+        )]
+        .into_iter()
+        .collect();
+        assert!(DataContract::try_from_platform_versioned(
+            unbuildable.clone(),
+            false,
+            &mut vec![],
+            platform_version
+        )
+        .is_err_and(|error| !error.to_string().contains("format version 3")));
+
+        for format in [carried, unbuildable] {
+            let bytes =
+                bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG).expect("encode format");
+            let error = decode_proof_data_contract(&bytes, platform_version)
+                .expect_err("expected format version 3 to be refused");
+            assert!(error.to_string().contains("format version 3"), "{error}");
+        }
+    }
+
+    /// Every format state has held a contract in still decodes from a proof: 0 and 1 in schema
+    /// form, 2 compiled.
+    #[test]
+    fn should_decode_a_proof_contract_in_every_stored_format() {
+        let platform_version = PlatformVersion::latest();
+        let contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let in_format = |format_version: u8| {
+            let mut version = platform_version.clone();
+            version
+                .dpp
+                .contract_versions
+                .contract_serialization_version
+                .default_current_version = format_version.into();
+            contract
+                .serialize_to_bytes_with_platform_version(&version)
+                .expect("serialize the contract")
+        };
+        let stored = contract
+            .serialize_to_storage_bytes(platform_version)
+            .expect("serialize the contract for storage");
+        for (format_version, bytes) in [(0, in_format(0)), (1, in_format(1)), (2, stored)] {
+            assert_eq!(bytes[0], format_version, "format version {format_version}");
+            let decoded =
+                decode_proof_data_contract(&bytes, platform_version).unwrap_or_else(|error| {
+                    panic!("format version {format_version} does not decode: {error}")
+                });
+            assert_eq!(
+                decoded.id(),
+                contract.id(),
+                "format version {format_version}"
+            );
+        }
     }
 
     #[test]

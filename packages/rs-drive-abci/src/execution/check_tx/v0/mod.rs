@@ -336,7 +336,7 @@ mod tests {
 
     use dpp::consensus::ConsensusError;
     use dpp::dashcore::{signer, Network, PrivateKey};
-    use dpp::secp256k1::Keypair;
+    use dpp::util::ecdsa::random_secret_key;
 
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -379,6 +379,8 @@ mod tests {
     use assert_matches::assert_matches;
     use dpp::consensus::state::state_error::StateError;
     use dpp::dash_to_credits;
+    use dpp::dashcore::key::rand::rngs::StdRng as SecpStdRng;
+    use dpp::dashcore::key::rand::SeedableRng as _;
     use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Setters;
     use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
     use dpp::data_contract::change_control_rules::v0::ChangeControlRulesV0;
@@ -396,8 +398,6 @@ mod tests {
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::signer::Signer;
     use dpp::platform_value::Bytes32;
-    use dpp::secp256k1::rand::rngs::StdRng as SecpStdRng;
-    use dpp::secp256k1::rand::SeedableRng as _;
     use dpp::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
     use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
     use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -780,7 +780,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26005989310
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            26006020140
         );
 
         let check_result = platform
@@ -967,6 +970,10 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the invalid
+    /// document type here is invalid for an unknown keyword, `invalid`, which only a schema can
+    /// hold. From protocol version 16 a transition carries typed definitions, which hold no
+    /// unknown keyword, so no transition can carry this contract.
     #[test]
     fn data_contract_create_check_tx_for_invalid_contract() {
         let platform_config = PlatformConfig {
@@ -979,6 +986,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -1459,7 +1467,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26011978620
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            26012040280
         );
 
         let check_result = platform
@@ -1949,7 +1960,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each of its four compiled document
             // types records the width of its sums (one byte each)
-            26005989310
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            26006020140
         );
 
         platform
@@ -2051,7 +2065,10 @@ mod tests {
             // privateContactRequest type (one more document type registration fee) and the
             // contact request's encryptedShieldedAddress, and each compiled document type of the
             // contract read and of the one stored records the width of its sums (one byte each)
-            31006813300
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            31006872150
         );
 
         let check_result = platform
@@ -2551,8 +2568,13 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the update's
+    /// document type is invalid for an unknown keyword, `invalid`, which only a schema can hold.
+    /// From protocol version 16 a transition carries typed definitions, which hold no unknown
+    /// keyword, so no transition can carry this update. Named for protocol version 15 since it
+    /// stopped running at the latest one.
     #[test]
-    fn data_contract_update_check_tx_for_invalid_update_latest_protocol_version() {
+    fn data_contract_update_check_tx_for_invalid_update_protocol_version_15() {
         let platform_config = PlatformConfig {
             testing_configs: PlatformTestConfig {
                 disable_instant_lock_signature_verification: true,
@@ -2563,6 +2585,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -4011,7 +4034,7 @@ mod tests {
 
         let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
 
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
@@ -4019,7 +4042,7 @@ mod tests {
             security_level: SecurityLevel::HIGH,
             key_type: ECDSA_SECP256K1,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: None,
         };
@@ -4027,9 +4050,9 @@ mod tests {
         let signable_bytes = new_key
             .signable_bytes()
             .expect("expected to get signable bytes");
-        let secret = new_key_pair.secret_key();
+        let secret = &new_key_pair;
         let signature =
-            signer::sign(&signable_bytes, &secret.to_secret_bytes()).expect("expected to sign");
+            signer::sign(&signable_bytes, secret.to_bytes().as_ref()).expect("expected to sign");
 
         new_key.signature = signature.to_vec().into();
 
@@ -4111,7 +4134,7 @@ mod tests {
 
         let platform_state = platform.state.load();
 
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
@@ -4119,7 +4142,7 @@ mod tests {
             security_level: SecurityLevel::MEDIUM,
             key_type: ECDSA_SECP256K1,
             read_only: true,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: Some(SingleContractDocumentType {
                 id: Dashpay.id(),
@@ -4146,8 +4169,8 @@ mod tests {
         let data = update_transition
             .signable_bytes()
             .expect("expected signable bytes");
-        let secret = new_key_pair.secret_key();
-        new_key.signature = signer::sign(&data, &secret.to_secret_bytes())
+        let secret = &new_key_pair;
+        new_key.signature = signer::sign(&data, secret.to_bytes().as_ref())
             .expect("expected to sign")
             .to_vec()
             .into();

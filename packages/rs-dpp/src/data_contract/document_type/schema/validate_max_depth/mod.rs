@@ -3,9 +3,14 @@ use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 
+mod definitions;
 mod v0;
 mod v1;
 mod v2;
+
+pub(crate) use definitions::validate_definition_max_depth;
+#[cfg(test)]
+pub(crate) use definitions::written_difference;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct MaxDepthValidationResult {

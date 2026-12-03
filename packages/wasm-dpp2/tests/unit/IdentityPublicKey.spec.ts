@@ -221,6 +221,43 @@ describe('IdentityPublicKey', () => {
 
       expect(pubKey.keyType).to.equal('ECDSA_HASH160');
     });
+
+    it('should read ML_DSA_65 from its name and from the number 5', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 5;
+      expect(pubKey.keyType).to.equal('ML_DSA_65');
+
+      pubKey.keyType = keyTypeSet;
+      pubKey.keyType = 'ml_dsa_65';
+      expect(pubKey.keyType).to.equal('ML_DSA_65');
+    });
+
+    it('should refuse a number that is not a key type value', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      // Each of these used to be cut down to a valid value: 5.5 to 5, -1 and NaN to 0.
+      [5.5, 0.5, -1, 6, 256, NaN, Infinity].forEach((value) => {
+        expect(() => {
+          pubKey.keyType = value as never;
+        }, String(value)).to.throw(/unsupported key type/);
+        expect(pubKey.keyType).to.equal('ECDSA_SECP256K1');
+      });
+    });
   });
 
   describe('isReadOnly', () => {

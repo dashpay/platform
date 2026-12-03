@@ -513,6 +513,11 @@ pub struct PlatformWallet {
     /// ([`Self::shielded_coordinator`]).
     #[cfg(feature = "shielded")]
     shielded_coordinator: ShieldedCoordinatorSlot,
+    /// Test seam: while set, a shielded fund-from-asset-lock proof of this
+    /// wallet (and its clones) fails instead of proving. Per wallet, so a
+    /// test's fault reaches no other test's wallet.
+    #[cfg(all(test, feature = "shielded"))]
+    pub(crate) fail_shield_from_asset_lock_proof: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Refuse an account number of the range reserved for identity accounts in
@@ -926,7 +931,10 @@ impl PlatformWallet {
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
-        let signed = sign.await?;
+        // Nothing reached the network before `send`: an error building or
+        // signing the top-up (a short input, an oversized transition) is a
+        // refusal before dispatch, keeping its diagnostic.
+        let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
         let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             return Err(removed());
@@ -1186,6 +1194,8 @@ impl PlatformWallet {
             private_payment_restores: Arc::default(),
             #[cfg(feature = "shielded")]
             shielded_coordinator,
+            #[cfg(all(test, feature = "shielded"))]
+            fail_shield_from_asset_lock_proof: Arc::default(),
         }
     }
 
@@ -2165,6 +2175,15 @@ impl PlatformWallet {
     /// and the coordinator's admission itself and holds them until it
     /// returns, so a caller must hold neither: a removal or a Clear queued
     /// in between would deadlock it.
+    ///
+    /// A refusal of the recipient, the amount or the note reservation is
+    /// `NotSent`. One whose variant is otherwise classed possibly sent (a zero
+    /// amount, an invalid recipient) arrives wrapped in
+    /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic
+    /// on [`PlatformWalletError::dispatched_source`], and read delivery and
+    /// retry from the outer error. A later failure keeps its own class, even
+    /// one before the build: a failed recorded-anchor fetch is an SDK error,
+    /// classed possibly sent.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to<P: dpp::shielded::builder::OrchardProver>(
@@ -2196,8 +2215,27 @@ impl PlatformWallet {
     /// [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan))
     /// to run exactly that selection, or have it refused with
     /// [`PlatformWalletError::ShieldedPlanChanged`] when the notes moved.
+    ///
+    /// Planning only reads the notes: it reserves, signs and sends nothing, so
+    /// every failure is `NotSent`. One whose variant is otherwise classed
+    /// possibly sent (a zero amount, a spend kind not active at this protocol
+    /// version) arrives wrapped in [`PlatformWalletError::RefusedBeforeDispatch`]:
+    /// match the diagnostic on [`PlatformWalletError::dispatched_source`], and
+    /// read delivery and retry from the outer error.
     #[cfg(feature = "shielded")]
     pub async fn shielded_plan_spend(
+        &self,
+        account: u32,
+        kind: super::shielded::note_selection::ShieldedSpendKind,
+        amount: super::shielded::note_selection::ShieldedSpendAmount,
+    ) -> Result<super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError> {
+        self.shielded_plan_spend_inner(account, kind, amount)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn shielded_plan_spend_inner(
         &self,
         account: u32,
         kind: super::shielded::note_selection::ShieldedSpendKind,
@@ -2305,10 +2343,12 @@ impl PlatformWallet {
         let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
             grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
         )
+        // Refused before anything is built or sent.
         .ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError(
                 "invalid Orchard payment address bytes".to_string(),
             )
+            .before_dispatch()
         })?;
         super::shielded::operations::transfer_once_claimed(
             &self.sdk,
@@ -4121,6 +4161,8 @@ impl Clone for PlatformWallet {
             private_payment_restores: self.private_payment_restores.clone(),
             #[cfg(feature = "shielded")]
             shielded_coordinator: self.shielded_coordinator.clone(),
+            #[cfg(all(test, feature = "shielded"))]
+            fail_shield_from_asset_lock_proof: self.fail_shield_from_asset_lock_proof.clone(),
         }
     }
 }

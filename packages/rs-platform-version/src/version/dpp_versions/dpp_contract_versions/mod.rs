@@ -6,6 +6,7 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
@@ -21,6 +22,13 @@ pub struct DPPContractVersions {
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
     pub contract_storage_serialization_version: FeatureVersion,
+    /// The format a contract create or update transition built at this protocol version
+    /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
+    /// transition did before protocol version 16. 3 carries format version 3, the document
+    /// types and `$defs` as typed definitions. It is the format a transition is built in, not
+    /// the one it is checked against: which formats a node accepts is the transition's active
+    /// version range.
+    pub contract_transition_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
@@ -70,12 +78,29 @@ pub struct DataContractMethodVersions {
     /// contract they would store. `None` on versions that predate the rule: the method refuses
     /// nothing there.
     pub validate_gained_requirements: OptionalFeatureVersion,
+    /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
+    /// update and a token configuration update hold the contract they would store to. 0 refuses
+    /// a contract stored compiled (`contract_storage_serialization_version` 2) over
+    /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
+    /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
+    /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
+    /// far fewer bytes than the schemas they write back to.
+    pub validate_compiled_size: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DocumentTypeClassMethodVersions {
     pub try_from_schema: FeatureVersion,
     pub create_document_types_from_document_schemas: FeatureVersion,
+    /// Builds a document type from its typed definition
+    /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
+    /// its schema alone.
+    pub try_from_definition: OptionalFeatureVersion,
+    /// Builds the document types of a contract from their typed definitions
+    /// (`DocumentType::create_document_types_from_definitions`), as
+    /// `create_document_types_from_document_schemas` builds them from schemas. `None` where a
+    /// contract's document types are built from its schemas alone.
+    pub create_document_types_from_definitions: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

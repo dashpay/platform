@@ -1015,7 +1015,8 @@ where
     }
 
     /// When transitioning to version 16 we add the token marketplace (v16 note 1): its escrow
-    /// trees and the token market contract.
+    /// trees and the token market contract, and the emergency switches branch of the votes
+    /// tree (v16 note 2).
     fn transition_to_version_16(
         &self,
         block_info: &BlockInfo,
@@ -1029,6 +1030,13 @@ where
         // `[Tokens]` and `[PreFundedSpecializedBalances]` subtrees.
         self.drive
             .insert_token_order_escrow_trees(Some(transaction), platform_version)?;
+
+        // The emergency switches branch of the votes tree (v16 note 2): the statuses and the
+        // flips trees, empty. The same helper builds them at genesis
+        // (`create_initial_state_structure_v5`), so both node populations build the same
+        // `[Votes]` subtree.
+        self.drive
+            .insert_emergency_switch_trees(Some(transaction), platform_version)?;
 
         // Token market contract: the open listings and offers of the token marketplace, one
         // system contract id on every network from this version. Fresh chains register it at

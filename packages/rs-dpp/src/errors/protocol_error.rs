@@ -15,7 +15,7 @@ use crate::document::errors::*;
 ))]
 use crate::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 
-#[cfg(all(feature = "state-transitions", feature = "validation"))]
+#[cfg(feature = "state-transitions")]
 use crate::state_transition::errors::StateTransitionError;
 
 #[cfg(any(
@@ -118,7 +118,7 @@ pub enum ProtocolError {
     #[error(transparent)]
     DataContractError(#[from] DataContractError),
 
-    #[cfg(all(feature = "state-transitions", feature = "validation"))]
+    #[cfg(feature = "state-transitions")]
     #[error(transparent)]
     StateTransitionError(#[from] StateTransitionError),
 

@@ -259,6 +259,41 @@ where
     // the transition. See `crate::voting::masternode_vote`.
     let voter = read_voter()?;
 
+    let vote = contested_resource_vote_from_ffi(
+        contract_id,
+        document_type_name,
+        index_name,
+        index_values_json,
+        vote_choice,
+        contender_identity_id,
+    )?;
+
+    // ---- Broadcast, then diagnose only on failure ---------------------------
+    let wrapper = &*(sdk_handle as *const SDKWrapper);
+    wrapper
+        .runtime
+        .block_on(voter.put_vote(&wrapper.sdk, &vote))
+}
+
+/// The contested-resource [`Vote`] the vote arguments of
+/// [`dash_sdk_contested_resource_cast_vote`] name: the vote poll
+/// (`contract_id`, `document_type_name`, `index_name`, `index_values_json`)
+/// and the choice (`vote_choice`, with `contender_identity_id` for
+/// `TowardsIdentity`). Shared with the wallet FFI, so both ways of casting
+/// this vote read their arguments the same way.
+///
+/// # Safety
+/// `contract_id`, `document_type_name`, `index_name` and `index_values_json`
+/// must be valid, NUL-terminated C strings; `contender_identity_id` must be
+/// null or one.
+pub unsafe fn contested_resource_vote_from_ffi(
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+) -> Result<Vote, FFIError> {
     // ---- Parse the vote poll strings ----------------------------------------
     let contract_id_str = cstr(contract_id, "contract_id")?;
     let document_type_name_str = cstr(document_type_name, "document_type_name")?;
@@ -325,16 +360,10 @@ where
         }
     };
 
-    let vote = Vote::ResourceVote(ResourceVote::V0(ResourceVoteV0 {
+    Ok(Vote::ResourceVote(ResourceVote::V0(ResourceVoteV0 {
         vote_poll,
         resource_vote_choice,
-    }));
-
-    // ---- Broadcast, then diagnose only on failure ---------------------------
-    let wrapper = &*(sdk_handle as *const SDKWrapper);
-    wrapper
-        .runtime
-        .block_on(voter.put_vote(&wrapper.sdk, &vote))
+    })))
 }
 
 fn invalid(message: &str) -> FFIError {

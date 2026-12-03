@@ -24,6 +24,7 @@ mod dashpay_payment_address;
 mod decision_proposals;
 mod dpns_give_up;
 mod dpns_marketplace;
+mod emergency_switches;
 mod events;
 mod funding;
 mod identity;

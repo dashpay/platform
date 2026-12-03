@@ -1080,7 +1080,7 @@ async fn should_refuse_a_spend_preview_the_store_cannot_answer() {
         .expect_err("the host wipe fails");
     let result = preview(Arc::clone(&wallet)).await;
     assert!(
-        matches!(&result, Err(PlatformWalletError::ShieldedStoreError(message)) if message.contains("did not wipe host storage")),
+        matches!(result.as_ref().map_err(PlatformWalletError::dispatched_source), Err(PlatformWalletError::ShieldedStoreError(message)) if message.contains("did not wipe host storage")),
         "{result:?}"
     );
 
@@ -1106,7 +1106,12 @@ async fn should_refuse_a_spend_preview_the_store_cannot_answer() {
     drop(removal);
     let result = pending.await;
     assert!(
-        matches!(result, Err(PlatformWalletError::WalletNotFound(_))),
+        matches!(
+            result
+                .as_ref()
+                .map_err(PlatformWalletError::dispatched_source),
+            Err(PlatformWalletError::WalletNotFound(_))
+        ),
         "{result:?}"
     );
 }

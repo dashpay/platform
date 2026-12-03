@@ -1,6 +1,6 @@
 import { expect } from './helpers/chai.ts';
 import { initWasm, wasm } from '../../dist/dpp.compressed.js';
-import { value, dataContractsBytes } from './mocks/DataContract/index.js';
+import { value, dataContractsBytes, withGroupAndToken } from './mocks/DataContract/index.js';
 import { fromHexString } from './utils/hex.ts';
 
 let PlatformVersion: typeof wasm.PlatformVersion;
@@ -9,6 +9,42 @@ before(async () => {
   await initWasm();
   ({ PlatformVersion } = wasm);
 });
+
+/**
+ * A value of a schema with the two things set aside that a contract built from typed
+ * definitions writes differently from one read from schemas: the order of an object's keys,
+ * which it writes in the order of the grammar, and how an integer is held, which it writes as
+ * the grammar types it. Everything else is kept: every keyword, its value, the order of a list.
+ */
+function declared(schemaValue: unknown): unknown {
+  if (typeof schemaValue === 'bigint') {
+    return Number(schemaValue);
+  }
+  if (Array.isArray(schemaValue)) {
+    return schemaValue.map(declared);
+  }
+  if (schemaValue instanceof Uint8Array) {
+    return Array.from(schemaValue);
+  }
+  if (schemaValue instanceof Map) {
+    return declared(Object.fromEntries(schemaValue));
+  }
+  if (schemaValue !== null && typeof schemaValue === 'object') {
+    return Object.fromEntries(Object.entries(schemaValue as Record<string, unknown>)
+      .sort(([left], [right]) => (left < right ? -1 : Number(left > right)))
+      .map(([key, entry]) => [key, declared(entry)]));
+  }
+  return schemaValue;
+}
+
+/**
+ * What a contract declares: each document type's whole schema, keyword values included. A
+ * contract built from typed definitions does not have the bytes of a contract read from
+ * schemas, while its declarations are the same.
+ */
+function declarations(dataContract: InstanceType<typeof wasm.DataContract>) {
+  return declared(dataContract.schemas);
+}
 
 describe('DataContractUpdateTransition', () => {
   describe('constructor()', () => {
@@ -94,9 +130,26 @@ describe('DataContractUpdateTransition', () => {
     it('should return true for valid protocol version', () => {
       const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
 
-      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+      // Built at protocol version 1, the transition carries the contract as schemas
+      const dataContractTransition = new wasm.DataContractUpdateTransition(
+        dataContract,
+        BigInt(1),
+        new PlatformVersion(1),
+      );
 
       expect(dataContractTransition.verifyProtocolVersion(1)).to.equal(true);
+    });
+
+    it('should check the format of the carried contract', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+
+      // Built at the latest version, the transition carries typed definitions, which a
+      // network before protocol version 16 does not take
+      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+
+      expect(dataContractTransition.verifyProtocolVersion(PlatformVersion.latest().version)).to.equal(true);
+      expect(dataContractTransition.verifyProtocolVersion(15)).to.equal(false);
+      expect(dataContractTransition.verifyProtocolVersion(1)).to.equal(false);
     });
 
     it('should throw for invalid protocol version', () => {
@@ -117,11 +170,31 @@ describe('DataContractUpdateTransition', () => {
     it('should return data contract', () => {
       const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
 
-      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+      // Built at protocol version 1, the transition carries the contract as schemas, which
+      // read back to the same bytes
+      const dataContractTransition = new wasm.DataContractUpdateTransition(
+        dataContract,
+        BigInt(1),
+        new PlatformVersion(1),
+      );
 
       const newDataContract = dataContractTransition.getDataContract();
 
       expect(dataContract.toBytes()).to.deep.equal(newDataContract.toBytes());
+    });
+
+    it('should return the contract a transition carrying typed definitions declares', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+
+      const dataContractTransition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1));
+      expect(dataContractTransition.toJSON().dataContract.$formatVersion).to.equal('3');
+
+      const newDataContract = dataContractTransition.getDataContract();
+
+      expect(newDataContract.id.toBase58()).to.equal(dataContract.id.toBase58());
+      expect(newDataContract.ownerId.toBase58()).to.equal(dataContract.ownerId.toBase58());
+      expect(newDataContract.version).to.equal(dataContract.version);
+      expect(declarations(newDataContract)).to.deep.equal(declarations(dataContract));
     });
   });
 
@@ -223,6 +296,121 @@ describe('DataContractUpdateTransition', () => {
       const restoredContract = restored.getDataContract();
       expect(restoredContract.id.toBase58()).to.equal(value.id);
       expect(restoredContract.ownerId.toBase58()).to.equal(value.ownerId);
+    });
+  });
+
+  describe('toObject() runtime shape', () => {
+    // What `toObject()` writes for the carried contract: plain data, as its declaration says
+    function assertPlainCarriedContract(dataContract: wasm.CarriedDataContractObjectFields) {
+      expect(dataContract.id).to.be.an.instanceof(Uint8Array);
+      expect(dataContract.ownerId).to.be.an.instanceof(Uint8Array);
+      expect(dataContract.version).to.be.a('number');
+      expect(Object.getPrototypeOf(dataContract.config)).to.equal(Object.prototype);
+    }
+
+    it('should write plain data at protocol version 1 and at the latest version', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const [version, format] of [[1, '0'], [PlatformVersion.latest().version, '3']] as const) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const obj = transition.toObject();
+        expect(obj.dataContract.$formatVersion).to.equal(format);
+        assertPlainCarriedContract(obj.dataContract);
+      }
+    });
+
+    it('should write groups, tokens and time fields as plain data', () => {
+      const latest = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(withGroupAndToken, false, latest);
+      for (const version of [15, latest.version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const { dataContract: carried } = transition.toObject();
+        assertPlainCarriedContract(carried);
+        expect(carried.createdAt).to.be.a('bigint');
+        expect(carried.createdAtBlockHeight).to.be.a('bigint');
+        expect(carried.createdAtEpoch).to.be.a('number');
+        expect(carried.updatedAt).to.equal(undefined);
+        const group = carried.groups?.['0'];
+        expect(Object.getPrototypeOf(group)).to.equal(Object.prototype);
+        expect(group?.members).to.deep.equal({ '4fJLR2GYTPFdomuTVvNy3VRrvWgvkKPzqehEBpNf2nk6': 1 });
+        expect(group?.requiredPower).to.equal(1);
+        const token = carried.tokens?.['0'];
+        expect(Object.getPrototypeOf(token)).to.equal(Object.prototype);
+        expect(token?.$formatVersion).to.be.a('string');
+        expect(carried.keywords).to.deep.equal(['music']);
+        expect(carried.description).to.equal('A contract');
+      }
+    });
+  });
+
+  describe('fromObject() input', () => {
+    // What `fromObject()` reads may leave out what its reader defaults or takes as absent: the
+    // config of the carried contract, and its shared definitions, given as `null`
+    it('should read a carried contract without a config or with null definitions', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const version of [1, PlatformVersion.latest().version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const written = transition.toObject();
+
+        const { config: omitted, ...withoutConfig } = written.dataContract;
+        expect(omitted).to.be.an('object');
+        const input: wasm.DataContractUpdateTransitionObjectInput = { ...written, dataContract: withoutConfig };
+        const readWithoutConfig = wasm.DataContractUpdateTransition.fromObject(input);
+        expect(readWithoutConfig.toObject().dataContract.config.$formatVersion).to.be.a('string');
+
+        const nullDefinitions: wasm.DataContractUpdateTransitionObjectInput = written.dataContract.$formatVersion === '3'
+          ? { ...written, dataContract: { ...written.dataContract, definitions: null } }
+          : { ...written, dataContract: { ...written.dataContract, schemaDefs: null } };
+        const readWithNullDefinitions = wasm.DataContractUpdateTransition.fromObject(nullDefinitions);
+        // Read as the contract written without definitions is
+        const readAsWritten = wasm.DataContractUpdateTransition.fromObject(written);
+        expect(readWithNullDefinitions.toBytes()).to.deep.equal(readAsWritten.toBytes());
+      }
+    });
+
+    // The nonce is written and read under `$identity-contract-nonce`, as the declaration says
+    it('should read the nonce edited under its declared key', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const version of [1, PlatformVersion.latest().version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const written = transition.toObject();
+
+        const edited: wasm.DataContractUpdateTransitionObjectInput = {
+          ...written,
+          '$identity-contract-nonce': BigInt(42),
+        };
+        const read = wasm.DataContractUpdateTransition.fromObject(edited);
+
+        expect(read.identityContractNonce).to.equal(BigInt(42));
+        expect(read.toObject()['$identity-contract-nonce']).to.equal(BigInt(42));
+      }
+    });
+
+    it('should read an input built from its declaration alone', () => {
+      const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
+      for (const version of [1, PlatformVersion.latest().version]) {
+        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const { dataContract: carried } = transition.toObject();
+
+        // Every top-level field is given here, none spread from a written object
+        const input: wasm.DataContractUpdateTransitionObjectInput = {
+          $formatVersion: '0',
+          dataContract: carried,
+          '$identity-contract-nonce': BigInt(9),
+          userFeeIncrease: 3,
+          signaturePublicKeyId: 2,
+          signature: new Uint8Array([1, 2, 3]),
+        };
+        const read = wasm.DataContractUpdateTransition.fromObject(input);
+
+        expect(read.identityContractNonce).to.equal(BigInt(9));
+        const readBack = read.toObject();
+        expect(readBack.$formatVersion).to.equal('0');
+        expect(readBack.dataContract.$formatVersion).to.equal(carried.$formatVersion);
+        expect(readBack.dataContract.id).to.deep.equal(carried.id);
+        expect(readBack.userFeeIncrease).to.equal(3);
+        expect(readBack.signaturePublicKeyId).to.equal(2);
+        expect(readBack.signature).to.deep.equal(new Uint8Array([1, 2, 3]));
+      }
     });
   });
 });

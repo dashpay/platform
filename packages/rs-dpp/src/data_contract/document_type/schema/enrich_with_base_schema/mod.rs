@@ -1,5 +1,5 @@
 mod v0;
-mod v1;
+pub(in crate::data_contract::document_type) mod v1;
 
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
@@ -37,6 +37,55 @@ impl DocumentType {
             ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "enrich_with_base_schema".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    /// Whether the base schema [`Self::enrich_with_base_schema`] adds at `platform_version`
+    /// drops the name `field` from a document schema's `required`: the system times and
+    /// heights, which no document value holds. For a builder that reads a document type
+    /// without the schema the base schema is added to.
+    /// The `$schema` the base schema adds to a document type schema: what
+    /// [`DocumentType::enrich_with_base_schema`] adds, for a walk of the enriched schema that
+    /// does not build it.
+    #[cfg(feature = "validation")]
+    pub(in crate::data_contract::document_type) fn base_schema_uri(
+        platform_version: &PlatformVersion,
+    ) -> Result<&'static str, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .enrich_with_base_schema
+        {
+            0 => Ok(v0::DATA_CONTRACT_SCHEMA_URI_V0),
+            1 => Ok(v1::DATA_CONTRACT_SCHEMA_URI_V1),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "enrich_with_base_schema".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    pub(in crate::data_contract::document_type) fn base_schema_drops_from_required(
+        field: &str,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .enrich_with_base_schema
+        {
+            0 => Ok(v0::SYSTEM_GENERATED_FIELDS.contains(&field)),
+            1 => Ok(v1::SYSTEM_GENERATED_FIELDS.contains(&field)),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "base_schema_drops_from_required".to_string(),
                 known_versions: vec![0, 1],
                 received: version,
             }),

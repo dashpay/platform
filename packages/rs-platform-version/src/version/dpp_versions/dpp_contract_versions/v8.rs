@@ -1,0 +1,43 @@
+use crate::version::dpp_versions::dpp_contract_versions::v7::CONTRACT_VERSIONS_V7;
+use crate::version::dpp_versions::dpp_contract_versions::{
+    DPPContractVersions, DataContractMethodVersions, DocumentTypeClassMethodVersions,
+    DocumentTypeVersions,
+};
+
+/// Introduced in protocol version 16. Differs from v7 in:
+/// - `try_from_definition`, `Some(0)` rather than `None`: a document type can be built from its
+///   typed definition (`DocumentTypeDefinition`) as well as from its schema, to the same
+///   document type. No state transition carries a definition yet, so registration still goes
+///   through `try_from_schema` 4, unchanged.
+/// - `create_document_types_from_definitions`, `Some(0)` rather than `None`: the document types
+///   of a contract can be built from their typed definitions, as a contract in serialization
+///   format version 3 holds them.
+/// - `contract_transition_serialization_version`, 3 rather than 1: a contract create or update
+///   transition carries its contract in format version 3, the document types and `$defs` as
+///   typed definitions. From this version a transition carrying format version 0 or 1 is not
+///   active, so a contract is registered and updated from its definitions only. Query
+///   responses and clients keep format version 1 (`contract_serialization_version`).
+/// - `methods.validate_compiled_size`, 1 rather than 0: a contract registration, a contract
+///   update and a token configuration update also refuse a contract whose schema form, as
+///   Drive measures it, is over `max_serialized_size`, which a contract carried as typed
+///   definitions can reach within the size of a transition.
+///
+/// v7 remains unchanged for `PROTOCOL_VERSION_15`.
+pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
+    contract_transition_serialization_version: 3,
+    methods: DataContractMethodVersions {
+        validate_compiled_size: 1,
+        ..CONTRACT_VERSIONS_V7.methods
+    },
+    document_type_versions: DocumentTypeVersions {
+        class_method_versions: DocumentTypeClassMethodVersions {
+            try_from_definition: Some(0),
+            create_document_types_from_definitions: Some(0),
+            ..CONTRACT_VERSIONS_V7
+                .document_type_versions
+                .class_method_versions
+        },
+        ..CONTRACT_VERSIONS_V7.document_type_versions
+    },
+    ..CONTRACT_VERSIONS_V7
+};

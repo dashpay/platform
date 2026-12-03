@@ -65,7 +65,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         do {
             try manager.deleteWallet(walletId: Data(repeating: 1, count: 32))
             XCTFail("deleteWallet must be rejected while the spend is in flight")
-        } catch PlatformWalletError.invalidHandle(let message) {
+        } catch PlatformWalletError.invalidHandle(let message, _) {
             XCTAssertTrue(message.contains("in flight"), "deleteWallet rejected for another reason: \(message)")
         }
 

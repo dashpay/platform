@@ -334,6 +334,21 @@ pub(super) fn unresolved_transfer_recipients(
     Ok(recipients)
 }
 
+/// The recipient the name resolves to now is the one the user reviewed:
+/// another identity, or the same identity with another shielded address, is
+/// refused so the payment is reviewed again.
+pub(super) fn ensure_recipient_unchanged(
+    current: &ShieldedTipRecipient,
+    reviewed: &ShieldedTipRecipient,
+) -> Result<(), PlatformWalletError> {
+    if current != reviewed {
+        return Err(PlatformWalletError::InvalidIdentityData(
+            "The tip recipient changed; review and confirm the payment again".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a name that resolves to another identity than the one the caller
 /// expects it to belong to ([`PlatformWalletError::ShieldedTipRecipientMismatch`]).
 /// `None` expects nothing: the user typed the name.
@@ -589,10 +604,16 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
+        // Everything up to the transfer below only checks and looks up:
+        // nothing is built or sent, so every refusal here (a changed
+        // recipient, a name or profile lookup that failed) is proven before
+        // the dispatch. The guards it takes are held through the transfer.
+        //
         // The tip pays `expected_recipient` or nothing, so a recipient of
         // another identity than the caller expects is refused before any
         // wait or lookup.
-        ensure_expected_identity(expected_identity, &expected_recipient.identity_id)?;
+        ensure_expected_identity(expected_identity, &expected_recipient.identity_id)
+            .map_err(PlatformWalletError::before_dispatch)?;
         // Held until this returns. An admission of another wallet would
         // leave this wallet's tips unguarded.
         if !Arc::ptr_eq(
@@ -601,38 +622,48 @@ impl PlatformWallet {
         ) {
             return Err(PlatformWalletError::InvalidParameter(
                 "the shielded tip admission was taken on another wallet".to_string(),
-            ));
+            )
+            .before_dispatch());
         }
         let _sending = admission;
         // Held through settlement, so a removal waits for the tip and a
         // Clear is refused instead of purging the store it reserves in and
         // settles against. Refused for a wallet removed, or not bound since
         // the last Clear.
-        let locks = self.lock_for_shielded_operation(false).await?;
+        let locks = self
+            .lock_for_shielded_operation(false)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let coordinator = &locks.coordinator;
-        coordinator.ensure_network(self.sdk.network)?;
-        let _admission = locks.admit_spend(self).await?;
-        // A bind that dropped the paying account would purge the notes the
-        // tip reserves, and its saved record with them.
-        let _config = self.shielded_config_lock.lock().await;
-        let account = self.tip_source_account(seed, source).await?;
-        // The name is looked up again, and its owner checked against the
-        // expected identity before its profile is read: a name that moved
-        // since the review is reported as that, whatever the new owner's
-        // profile holds.
-        let current = self
-            .resolve_tip_recipient(username, expected_identity)
-            .await?;
-        if current != *expected_recipient {
-            return Err(PlatformWalletError::InvalidIdentityData(
-                "The tip recipient changed; review and confirm the payment again".to_string(),
-            ));
+        coordinator
+            .ensure_network(self.sdk.network)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let _admission = locks
+            .admit_spend(self)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (_config, account, current) = async {
+            // A bind that dropped the paying account would purge the notes the
+            // tip reserves, and its saved record with them.
+            let config = self.shielded_config_lock.lock().await;
+            let account = self.tip_source_account(seed, source).await?;
+            // The name is looked up again, and its owner checked against the
+            // expected identity before its profile is read: a name that moved
+            // since the review is reported as that, whatever the new owner's
+            // profile holds.
+            let current = self
+                .resolve_tip_recipient(username, expected_identity)
+                .await?;
+            ensure_recipient_unchanged(&current, expected_recipient)?;
+            // The lookups above took network time, during which the wallet's
+            // identities can have changed. Refused here before the wait for the
+            // store; the check that counts runs once the notes are claimed.
+            self.ensure_tip_source_selects(seed, source, account)
+                .await?;
+            Ok((config, account, current))
         }
-        // The lookups above took network time, during which the wallet's
-        // identities can have changed. Refused here before the wait for the
-        // store; the check that counts runs once the notes are claimed.
-        self.ensure_tip_source_selects(seed, source, account)
-            .await?;
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         self.send_resolved_shielded_tip(
             seed,
             source,
@@ -671,46 +702,57 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
-        let coordinator = &self.shielded_coordinator().await?;
-        // Refused before the recipient is recorded as confirmed: the
-        // transfer would refuse it only afterwards.
-        if amount == 0 {
-            return Err(PlatformWalletError::InvalidParameter(
-                "A tip amount must be more than zero".to_string(),
-            ));
-        }
-        // The account must be bound and the seed must derive its key, or the
-        // transfer refuses the tip only after the recipient was recorded.
-        // Derived once: the transfer below spends with this keyset.
-        let keyset = self.derive_spend_keyset(seed, account).await?;
-        let keys = self.bound_shielded_keys().await?;
-        // Paid to the paying account itself, the payment is one more of the
-        // account's own outputs beside its change, and an unresolved one
-        // could not be told from change: it would not hold back a repeat.
-        if keys
-            .get(&account)
-            .is_some_and(|views| views.is_own_recipient(&recipient.address))
-        {
-            return Err(PlatformWalletError::InvalidParameter(
-                "A tip cannot pay the shielded account it is paid from; pay from another account"
-                    .to_string(),
-            ));
-        }
-        {
-            let mut store = coordinator.store().write().await;
-            let previous = confirmed_recipient(&store, self.wallet_id(), label)?;
-            let unresolved = unresolved_transfer_recipients(&store, self.wallet_id(), &keys)?;
-            if pays_unresolved(&unresolved, recipient, previous.as_ref()) {
-                return Err(PlatformWalletError::ShieldedTipPending);
+        let coordinator = &self
+            .shielded_coordinator()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        // Everything up to the transfer only checks and records what the
+        // user confirmed: nothing is built or sent, so each refusal here is
+        // proven before the dispatch. The transfer classes its own.
+        let keyset = async {
+            // Refused before the recipient is recorded as confirmed: the
+            // transfer would refuse it only afterwards.
+            if amount == 0 {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "A tip amount must be more than zero".to_string(),
+                ));
             }
-            // What the user confirmed becomes the recipient on file for the
-            // name, whatever happens to the payment.
-            store.confirm_tip_recipient(
-                self.wallet_id(),
-                label,
-                &(recipient.identity_id.to_buffer(), recipient.address),
-            )?;
+            // The account must be bound and the seed must derive its key, or the
+            // transfer refuses the tip only after the recipient was recorded.
+            // Derived once: the transfer below spends with this keyset.
+            let keyset = self.derive_spend_keyset(seed, account).await?;
+            let keys = self.bound_shielded_keys().await?;
+            // Paid to the paying account itself, the payment is one more of the
+            // account's own outputs beside its change, and an unresolved one
+            // could not be told from change: it would not hold back a repeat.
+            if keys
+                .get(&account)
+                .is_some_and(|views| views.is_own_recipient(&recipient.address))
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "A tip cannot pay the shielded account it is paid from; pay from another account"
+                        .to_string(),
+                ));
+            }
+            {
+                let mut store = coordinator.store().write().await;
+                let previous = confirmed_recipient(&store, self.wallet_id(), label)?;
+                let unresolved = unresolved_transfer_recipients(&store, self.wallet_id(), &keys)?;
+                if pays_unresolved(&unresolved, recipient, previous.as_ref()) {
+                    return Err(PlatformWalletError::ShieldedTipPending);
+                }
+                // What the user confirmed becomes the recipient on file for the
+                // name, whatever happens to the payment.
+                store.confirm_tip_recipient(
+                    self.wallet_id(),
+                    label,
+                    &(recipient.identity_id.to_buffer(), recipient.address),
+                )?;
+            }
+            Ok(keyset)
         }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         self.shielded_transfer_once_claimed(
             coordinator,
             &keyset,
