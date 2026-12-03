@@ -92,7 +92,8 @@ def is_freeze(pr, repo):
     """A fork can reuse the branch name; only the worker's own branches count."""
     head = pr["head"]
     return ((head.get("repo") or {}).get("full_name") == repo
-            and head["ref"].startswith(FREEZE_PREFIX))
+            # Without regard to case, as the workflow's `startsWith` queues it.
+            and head["ref"].lower().startswith(FREEZE_PREFIX))
 
 
 def scope(pr, action, repo):

@@ -123,6 +123,7 @@ class VerdictTests(Repository):
     def test_should_not_exempt_a_fork_branch_that_reuses_the_freeze_prefix(self):
         fork = pull(2, guard.FREEZE_PREFIX + "5.0.0", repo="someone/platform")
         self.assertFalse(guard.is_freeze(fork, REPO))
+        self.assertTrue(guard.is_freeze(pull(3, guard.FREEZE_PREFIX.upper() + "5.0.0"), REPO))
         state, _, _ = self.judge({MODEL_PATH: MODEL.replace("var payload: Payload?", "")}, pr=fork)
         self.assertEqual(state, "failure")
 
