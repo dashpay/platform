@@ -18,7 +18,7 @@
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
@@ -29,6 +29,24 @@ use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, derive_contact_info_keys, encode_private_data_bounded,
     ContactInfoPrivateData,
 };
+
+/// The HIGH or CRITICAL AUTHENTICATION key that signs a `contactInfo` write, chosen from
+/// [`WALLET_SIGNING_KEY_TYPES`] in [`usable_signing_key`]'s order. `Ok(None)` when no key is
+/// eligible; `Err` when eligible keys exist but `signer` can reach none of them.
+fn contact_info_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    dashpay_contract_id: Identifier,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    super::usable_authentication_key(
+        identity,
+        signer,
+        dashpay_contract_id,
+        "contactInfo",
+        &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+        &WALLET_SIGNING_KEY_TYPES,
+    )
+}
 
 /// One decrypted `contactInfo` document — the fields the sweep applies. (The
 /// publish path's update-vs-create needs `doc_id`/`revision`/`derivation_index`
@@ -597,22 +615,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return Ok(ContactInfoPublishOutcome::SkippedWatchOnly);
         };
-        let signing_key = super::usable_authentication_key(
-            &identity,
-            signer,
-            dashpay_contract.id(),
-            "contactInfo",
-            &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            &[KeyType::ECDSA_SECP256K1],
-        )?
-        .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(
-                "No HIGH or CRITICAL authentication key found on identity \
+        let signing_key = contact_info_signing_key(&identity, signer, dashpay_contract.id())?
+            .cloned()
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "No HIGH or CRITICAL authentication key found on identity \
                  (required for document state transitions)"
-                    .to_string(),
-            )
-        })?;
+                        .to_string(),
+                )
+            })?;
         let root_key_id = root_key_id.ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
                 "Identity has no ECDSA_SECP256K1 encryption key (required for contactInfo)"
@@ -793,5 +804,119 @@ mod pending_enqueue_tests {
         super::super::pending_crypto_tests::remove_owner(&iw, &owner).await;
         iw.dashpay().enqueue_contact_info_decrypt(&owner).await;
         assert_eq!(backend.writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod signing_key_tests {
+    use super::super::key_selection::tests::identity;
+    use super::super::signing_key::tests::{available, KeyFilter};
+    use super::*;
+    use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{KeyID, KeyType, Purpose};
+
+    const DASHPAY: [u8; 32] = [0xDA; 32];
+
+    fn typed_key(
+        id: KeyID,
+        purpose: Purpose,
+        key_type: KeyType,
+        security_level: SecurityLevel,
+    ) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level,
+            key_type,
+            data: vec![1; key_type.default_size()].into(),
+            ..Default::default()
+        }
+        .into()
+    }
+
+    fn auth_key(id: KeyID, key_type: KeyType, security_level: SecurityLevel) -> IdentityPublicKey {
+        typed_key(id, Purpose::AUTHENTICATION, key_type, security_level)
+    }
+
+    fn pick(identity: &Identity) -> Option<KeyID> {
+        contact_info_signing_key(identity, &KeyFilter(|_| true), Identifier::from(DASHPAY))
+            .unwrap()
+            .map(|key| key.id())
+    }
+
+    #[test]
+    fn should_select_high_and_critical_contact_info_keys_of_either_ecdsa_type() {
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160] {
+            for level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
+                let subject = identity(vec![auth_key(1, key_type, level)]);
+                assert_eq!(pick(&subject), Some(1), "{key_type:?}/{level:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_select_the_high_hash160_key_of_an_all_hash160_authentication_layout() {
+        let subject = identity(vec![
+            auth_key(0, KeyType::ECDSA_HASH160, SecurityLevel::MASTER),
+            auth_key(1, KeyType::ECDSA_HASH160, SecurityLevel::HIGH),
+            auth_key(2, KeyType::ECDSA_HASH160, SecurityLevel::CRITICAL),
+        ]);
+        assert_eq!(pick(&subject), Some(1));
+    }
+
+    #[test]
+    fn should_not_select_a_master_medium_or_non_authentication_key() {
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160] {
+            for level in [SecurityLevel::MASTER, SecurityLevel::MEDIUM] {
+                let subject = identity(vec![auth_key(1, key_type, level)]);
+                assert_eq!(pick(&subject), None, "{key_type:?}/{level:?}");
+            }
+            for purpose in [Purpose::TRANSFER, Purpose::ENCRYPTION] {
+                let subject = identity(vec![typed_key(
+                    1,
+                    purpose,
+                    key_type,
+                    SecurityLevel::CRITICAL,
+                )]);
+                assert_eq!(pick(&subject), None, "{key_type:?}/{purpose:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_not_select_a_bls_or_non_ecdsa_key_even_when_the_signer_holds_it() {
+        for key_type in [
+            KeyType::BLS12_381,
+            KeyType::BIP13_SCRIPT_HASH,
+            KeyType::EDDSA_25519_HASH160,
+        ] {
+            let subject = identity(vec![auth_key(1, key_type, SecurityLevel::HIGH)]);
+            assert_eq!(pick(&subject), None, "{key_type:?}");
+        }
+    }
+
+    #[test]
+    fn should_err_only_when_an_eligible_key_is_unavailable_to_the_signer() {
+        let pick_unavailable = |subject: &Identity| {
+            contact_info_signing_key(subject, &available(&[]), Identifier::from(DASHPAY))
+                .map(|key| key.map(|key| key.id()))
+        };
+        let hash160 = identity(vec![auth_key(
+            1,
+            KeyType::ECDSA_HASH160,
+            SecurityLevel::HIGH,
+        )]);
+        let err = pick_unavailable(&hash160).unwrap_err().to_string();
+        assert!(
+            err.contains(SIGNER_KEY_UNAVAILABLE_PREFIX),
+            "an eligible HASH160 key the signer cannot reach is a signer error: {err}"
+        );
+        let bls = identity(vec![auth_key(1, KeyType::BLS12_381, SecurityLevel::HIGH)]);
+        assert_eq!(
+            pick_unavailable(&bls).unwrap(),
+            None,
+            "an ineligible key the signer cannot reach is no eligible key, not a signer error"
+        );
     }
 }
