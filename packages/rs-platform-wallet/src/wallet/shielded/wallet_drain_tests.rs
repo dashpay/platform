@@ -1255,6 +1255,99 @@ async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending() {
     );
 }
 
+/// A resume of a chain-recovered lock refused there names no lock but is
+/// `MaybeSent`: its earlier payment may have landed on Platform.
+#[tokio::test]
+async fn should_class_a_refused_resume_of_a_recovered_lock_as_maybe_sent() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    coordinator
+        .clear(&FailingWipePersistence)
+        .await
+        .expect_err("the host wipe fails");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedClearIncomplete
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{error}"
+    );
+}
+
+/// A drain retried under a UUID whose lock is tracked, before any shielded
+/// coordinator is configured, names that lock as held, and the operation
+/// stays `Pending` on it.
+#[tokio::test]
+async fn should_hold_a_retried_drain_lock_refused_without_a_shielded_coordinator() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.status = AssetLockStatus::ChainLocked;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, signer) = unconfigured_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::DrainWalletBalance {
+                account_index: 0,
+                minimum_lock_duffs: None,
+                operation: operation.clone(),
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message)
+            if message.contains("not configured")),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+    assert_eq!(operation.snapshot().out_point, Some(lock.out_point));
+}
+
 /// The same resume before any shielded coordinator is configured names the
 /// lock as held too.
 #[tokio::test]

@@ -988,7 +988,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Every shielded operation on the network but a wallet's removal is
     /// refused with it, before anything is read, built or sent, across
     /// restarts, until a Clear completes: the host runs Clear again, then the
-    /// operation. `NotSent`, not retryable. 93: see `ERROR_CODE_REGISTRY.md`.
+    /// operation. Not retryable. Usually `NotSent`, but read
+    /// `payment_delivery`: a refused resume of a tracked asset lock is
+    /// `LockHeld` (keep `held_asset_lock`) or `MaybeSent`. 93: see
+    /// `ERROR_CODE_REGISTRY.md`.
     ErrorShieldedClearIncomplete = 93,
 
     /// The named thing does not exist.

@@ -380,10 +380,11 @@ impl PlatformWallet {
         // funding, or while a Clear's host wipe is pending, which refuses the
         // activity write a funding ends with. Not held: the broadcast and
         // ChainLock wait below must not hold a Clear back. Its epoch fences
-        // that write against a Clear completing in between. A resume refused
-        // here names its lock as held while it is resumable: the refusal
-        // proves only that this call submitted nothing, not that the lock's
-        // Core broadcast never happened.
+        // that write against a Clear completing in between. A resume of a
+        // tracked lock refused here is classed as a refusal after its lock
+        // existed (`funded_lock_error`): the refusal proves only that this
+        // call submitted nothing, not that the lock's earlier payment never
+        // landed. A resumable lock is named as held, any other is `MaybeSent`.
         let admitted = async {
             let coordinator = self.shielded_coordinator().await?;
             let admission = coordinator.admit().await?;
@@ -393,8 +394,17 @@ impl PlatformWallet {
         .await;
         let (funding_epoch, registered) = match (admitted, &funding) {
             (Ok(admitted), _) => admitted,
-            (Err(error), AssetLockFunding::FromExistingAssetLock { out_point, .. }) => {
-                return Err(self.asset_locks.resume_error(error, out_point).await);
+            (Err(error), AssetLockFunding::FromExistingAssetLock { out_point, .. })
+                if self
+                    .asset_locks
+                    .tracked_resume_metadata(out_point)
+                    .await
+                    .is_some() =>
+            {
+                return Err(self
+                    .asset_locks
+                    .funded_lock_error(error, Some(*out_point))
+                    .await);
             }
             (Err(error), _) => return Err(error),
         };

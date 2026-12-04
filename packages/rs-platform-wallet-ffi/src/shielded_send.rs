@@ -6209,9 +6209,9 @@ mod tests {
         );
     }
 
-    /// Before `configure_shielded`, resuming a tracked, resumable lock is
-    /// refused by the wallet, which names the lock as held: it may already be
-    /// broadcast.
+    /// Before `configure_shielded`, resuming a tracked lock is refused by the
+    /// wallet, which names a resumable lock as held (it may already be
+    /// broadcast) and a chain-recovered one as `MaybeSent`.
     #[test]
     fn should_hold_a_resumed_lock_refused_before_setup() {
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -6240,6 +6240,10 @@ mod tests {
             txid: dashcore::Txid::from_byte_array([5; 32]),
             vout: 2,
         };
+        let recovered = dashcore::OutPoint {
+            txid: dashcore::Txid::from_byte_array([6; 32]),
+            vout: 0,
+        };
         let manager = crate::test_fixtures::mock_manager();
         let wallet_id = runtime().block_on(async {
             let wallet = manager
@@ -6251,19 +6255,21 @@ mod tests {
                 )
                 .await
                 .expect("create wallet");
-            wallet
-                .wallet_manager()
-                .write()
-                .await
+            let mut manager = wallet.wallet_manager().write().await;
+            let locks = &mut manager
                 .get_wallet_info_mut(&wallet.wallet_id())
                 .expect("wallet info")
-                .tracked_asset_locks
-                .insert(
-                    out_point,
+                .tracked_asset_locks;
+            for (tracked, status) in [
+                (out_point, AssetLockStatus::ChainLocked),
+                (recovered, AssetLockStatus::RecoveredFromChain),
+            ] {
+                locks.insert(
+                    tracked,
                     TrackedAssetLock {
                         operation_id: None,
                         shielded_recipient: None,
-                        out_point,
+                        out_point: tracked,
                         transaction: dashcore::Transaction {
                             version: 3,
                             lock_time: 0,
@@ -6275,10 +6281,12 @@ mod tests {
                         funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
                         identity_index: 0,
                         amount: 1_000_000,
-                        status: AssetLockStatus::ChainLocked,
+                        status,
                         proof: None,
                     },
                 );
+            }
+            drop(manager);
             wallet.wallet_id()
         });
         let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
@@ -6291,20 +6299,22 @@ mod tests {
             )
         };
         let recipient = valid_orchard_recipient();
-        let out_point_ffi = OutPointFFI::from(&out_point);
-
-        let mut result = unsafe {
-            platform_wallet_manager_shielded_resume_fund_from_asset_lock(
-                handle,
-                wallet_id.as_ptr(),
-                &out_point_ffi,
-                recipient.as_ptr(),
-                std::ptr::null(),
-                0,
-                resolver,
-            )
+        let resume = |tracked: &dashcore::OutPoint| {
+            let out_point_ffi = OutPointFFI::from(tracked);
+            unsafe {
+                platform_wallet_manager_shielded_resume_fund_from_asset_lock(
+                    handle,
+                    wallet_id.as_ptr(),
+                    &out_point_ffi,
+                    recipient.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    resolver,
+                )
+            }
         };
 
+        let mut result = resume(&out_point);
         assert_eq!(
             result.payment_delivery,
             crate::error::PlatformWalletFFIPaymentDelivery::LockHeld,
@@ -6314,9 +6324,19 @@ mod tests {
         assert_eq!(result.held_asset_lock.txid, [5; 32]);
         assert_eq!(result.held_asset_lock.vout, 2);
         assert!(message_of(&result).contains("not configured"));
+        // A chain-recovered lock's earlier payment may have landed.
+        let mut recovered_result = resume(&recovered);
+        assert_eq!(
+            recovered_result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent,
+            "{}",
+            message_of(&recovered_result)
+        );
+        assert_eq!(recovered_result.held_asset_lock.txid, [0; 32]);
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         unsafe {
             crate::error::platform_wallet_ffi_result_free(&mut result);
+            crate::error::platform_wallet_ffi_result_free(&mut recovered_result);
             dash_sdk_mnemonic_resolver_destroy(resolver);
             platform_wallet_manager_destroy(handle);
         }
