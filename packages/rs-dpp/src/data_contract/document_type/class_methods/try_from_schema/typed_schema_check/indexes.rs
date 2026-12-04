@@ -29,14 +29,12 @@ pub(super) fn check_no_index_lists_too_many_properties(
     indices: &[Index],
 ) -> Checked {
     for (position, index) in indices.iter().enumerate() {
-        if let Some(properties) = &index.properties {
-            if properties.len() > MAX_INDEX_PROPERTIES {
-                place.at(position, |place| {
-                    place.at("properties", |place| {
-                        check_properties_count(place, properties.len())
-                    })
-                })?;
-            }
+        if index.lists_too_many_properties() {
+            place.at(position, |place| {
+                place.at("properties", |place| {
+                    check_properties_count(place, index.properties_count())
+                })
+            })?;
         }
     }
     Ok(())

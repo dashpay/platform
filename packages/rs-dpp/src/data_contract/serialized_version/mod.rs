@@ -1334,6 +1334,32 @@ impl DataContractInSerializationFormat {
         }
     }
 
+    /// [`Self::try_from_data_contract_for_client`] of a contract the caller gives up: a
+    /// contract held as JSON schemas gives them to the format, where the borrowing conversion
+    /// copies the contract to take them.
+    pub fn try_from_owned_data_contract_for_client(
+        contract: DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .contract_client_serialization_version
+        {
+            1 if contract.is_held_as_definitions() => {
+                Self::try_from_data_contract_for_client(&contract, platform_version)
+            }
+            0 | 1 => Self::try_from_platform_versioned(contract, platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method:
+                    "DataContractInSerializationFormat::try_from_owned_data_contract_for_client"
+                        .to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
     /// The contract a node stores as this format, in the format a query without a proof
     /// answers with at `platform_version`, without parsing it
     /// (`contract_client_serialization_version`): a contract stored as typed definitions

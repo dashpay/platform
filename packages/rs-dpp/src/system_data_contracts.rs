@@ -150,19 +150,33 @@ fn held_as_a_node_stores_it(
     contract: DataContract,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    if platform_version
+    match platform_version
         .dpp
         .contract_versions
         .contract_storage_serialization_version
-        != 3
     {
-        return Ok(contract);
+        // A contract is stored with its schemas
+        0..=2 => Ok(contract),
+        3 => {
+            let definitions =
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    &contract,
+                    platform_version,
+                )?;
+            DataContract::try_from_platform_versioned(
+                definitions,
+                false,
+                &mut vec![],
+                platform_version,
+            )
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "load_system_data_contract (contract_storage_serialization_version)"
+                .to_string(),
+            known_versions: vec![0, 1, 2, 3],
+            received: version,
+        }),
     }
-    let definitions = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-        &contract,
-        platform_version,
-    )?;
-    DataContract::try_from_platform_versioned(definitions, false, &mut vec![], platform_version)
 }
 
 pub fn load_system_data_contract(
@@ -290,6 +304,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The loader holds a system contract in the form the version stores a contract in, and
+    /// refuses a version whose stored format it does not know, where it would otherwise hand
+    /// back a contract held as a version before 16 holds it.
+    #[test]
+    fn should_refuse_to_load_a_system_contract_for_an_unknown_stored_format() {
+        let mut unknown = PlatformVersion::latest().clone();
+        unknown
+            .dpp
+            .contract_versions
+            .contract_storage_serialization_version = 4;
+        assert!(matches!(
+            load_system_data_contract(SystemDataContract::DPNS, &unknown),
+            Err(ProtocolError::UnknownVersionMismatch { known_versions, received: 4, .. })
+                if known_versions == vec![0, 1, 2, 3]
+        ));
     }
 
     /// An object's path, with its members' names and positions in map order.

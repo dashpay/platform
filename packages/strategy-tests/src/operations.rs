@@ -123,8 +123,8 @@ impl PlatformSerializableWithPlatformVersion for TokenOp {
         } = self;
         // In the form the contract is held in, so it is read back held the same way
         let data_contract_serialization_format =
-            DataContractInSerializationFormat::try_from_data_contract_for_client(
-                &contract,
+            DataContractInSerializationFormat::try_from_owned_data_contract_for_client(
+                contract,
                 platform_version,
             )?;
 
@@ -260,8 +260,8 @@ impl PlatformSerializableWithPlatformVersion for DocumentOp {
         } = self;
         // In the form the contract is held in, so it is read back held the same way
         let data_contract_serialization_format =
-            DataContractInSerializationFormat::try_from_data_contract_for_client(
-                &contract,
+            DataContractInSerializationFormat::try_from_owned_data_contract_for_client(
+                contract,
                 platform_version,
             )?;
 
@@ -471,8 +471,8 @@ impl PlatformSerializableWithPlatformVersion for DataContractUpdateOp {
         // Serialize contract and optionally document type
         // In the form the contract is held in, so it is read back held the same way
         let contract_in_serialization_format =
-            DataContractInSerializationFormat::try_from_data_contract_for_client(
-                &contract,
+            DataContractInSerializationFormat::try_from_owned_data_contract_for_client(
+                contract,
                 platform_version,
             )?;
 
@@ -595,8 +595,8 @@ impl TryFromPlatformVersioned<ContestedDocumentResourceVotePollWithContractInfo>
             index_values,
         } = value;
         Ok(ContestedDocumentResourceVotePollWithSerializableContract {
-            contract: DataContractInSerializationFormat::try_from_data_contract_for_client(
-                contract.as_ref(),
+            contract: DataContractInSerializationFormat::try_from_owned_data_contract_for_client(
+                contract.into_owned(),
                 platform_version,
             )?,
             document_type_name,

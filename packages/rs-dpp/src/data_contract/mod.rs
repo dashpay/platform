@@ -170,8 +170,8 @@ impl PlatformSerializableWithPlatformVersion for DataContract {
         platform_version: &PlatformVersion,
     ) -> Result<Vec<u8>, ProtocolError> {
         let serialization_format =
-            DataContractInSerializationFormat::try_from_data_contract_for_client(
-                &self,
+            DataContractInSerializationFormat::try_from_owned_data_contract_for_client(
+                self,
                 platform_version,
             )?;
         let config = PLATFORM_BINCODE_CONFIG;
@@ -391,9 +391,12 @@ fn decode_serialization_format_untrusted<C: Config>(
 
 /// The contract an untrusted entry point builds from `format`.
 ///
-/// Fully validated, it is built under the rules of registration, which bound what it builds
-/// to, a contract in the stored format from its schemas with its compiled types checked
-/// against what they compile to. Without validation nothing vouches for the bytes and no
+/// Fully validated, it is built under the rules of registration, a contract in the stored
+/// format from its schemas with its compiled types checked against what they compile to,
+/// and one of typed definitions stopped once its document types compile to more than a node
+/// stores, which is no rule of registration but a check of its own after the build
+/// ([`DataContract::try_from_untrusted_format_under_registration_rules`]). Without
+/// validation nothing vouches for the bytes and no
 /// rule is applied, so the build is the one for bytes nothing has authenticated
 /// ([`DataContract::try_from_unauthenticated_stored_format`]): a contract in the stored
 /// format is read from its schemas
@@ -422,19 +425,15 @@ fn build_untrusted(
              bytes, and a node stores a contract in at most {max_serialized_size}"
         )));
     }
-    if full_validation {
-        return DataContract::try_from_platform_versioned(
-            format,
-            true,
-            &mut vec![],
+    let built = if full_validation {
+        DataContract::try_from_untrusted_format_under_registration_rules(format, platform_version)
+    } else {
+        DataContract::try_from_unauthenticated_stored_format(
+            format.into_schema_form(),
             platform_version,
-        );
-    }
-    DataContract::try_from_unauthenticated_stored_format(
-        format.into_schema_form(),
-        platform_version,
-    )
-    .map_err(|error| match error {
+        )
+    };
+    built.map_err(|error| match error {
         UnauthenticatedContractError::Build(error)
         | UnauthenticatedContractError::DefinitionsWalk(error) => error,
         error @ (UnauthenticatedContractError::IndexListsTooManyProperties { .. }
@@ -674,6 +673,17 @@ impl DataContract {
             == data_contract_system_version)
     }
 
+    /// The double SHA-256 of the contract's bytes as a client is given them at
+    /// `platform_version`
+    /// ([`PlatformSerializableWithPlatformVersion::serialize_to_bytes_with_platform_version`]).
+    ///
+    /// It is a hash of those bytes, not an identifier of what the contract declares. From
+    /// protocol version 16 the bytes are those of the form the contract is held in, so the
+    /// same contract, at the same version, hashes otherwise held as typed definitions than
+    /// held as JSON schemas, and a contract a node rewrote to its definitions at the
+    /// activation of protocol version 16 hashes otherwise than it did before. To tell whether
+    /// two contracts are the same, compare their ids and versions, or what they declare
+    /// ([`Self::declares_the_same_as`]).
     pub fn hash(&self, platform_version: &PlatformVersion) -> Result<Vec<u8>, ProtocolError> {
         Ok(hash_double_to_vec(
             self.serialize_to_bytes_with_platform_version(platform_version)?,
@@ -717,6 +727,26 @@ mod tests {
         // client is given a contract in the form it is held in: format version 3
         assert!(data_contract.is_held_as_definitions());
         assert_eq!(serialized[0], 3);
+        // Giving the contract up gives the same bytes, in either form and at either side of
+        // protocol version 16
+        for protocol_version in [15, 16] {
+            let version = PlatformVersion::get(protocol_version).expect("expected the version");
+            for contract in [
+                data_contract.clone(),
+                data_contract.clone().into_schema_holding(),
+            ] {
+                assert_eq!(
+                    contract
+                        .clone()
+                        .serialize_consume_to_bytes_with_platform_version(version)
+                        .expect("expected to serialize the contract given up"),
+                    contract
+                        .serialize_to_bytes_with_platform_version(version)
+                        .expect("expected to serialize data contract"),
+                    "protocol version {protocol_version}"
+                );
+            }
+        }
 
         let unserialized =
             DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)

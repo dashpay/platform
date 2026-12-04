@@ -475,13 +475,14 @@ fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_ca
 }
 
 /// A client is given a contract held as definitions as them, by a query answered without a
-/// proof among others, and may read the bytes without validation. That read is the bounded
-/// one: bytes whose definitions build past what a node stores are refused once the document
-/// types built compile to more than the cap, not built whole. Fully validated, the rules of
-/// registration refuse the same contract.
+/// proof among others, and reads the bytes with or without validation. Either read is
+/// bounded: bytes whose definitions build past what a node stores are refused once the
+/// document types built compile to more than the cap, not built whole. The size a contract
+/// compiles to is no rule of registration, which holds a contract to it in a step of its own
+/// after the build, so the validated read is stopped by the same budget.
 #[cfg(feature = "json-conversion")]
 #[test]
-fn should_stop_building_a_contract_read_without_validation_past_the_compiled_size_cap() {
+fn should_stop_building_a_contract_read_untrusted_past_the_compiled_size_cap() {
     use crate::serialization::{
         PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
         PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
@@ -509,27 +510,36 @@ fn should_stop_building_a_contract_read_without_validation_past_the_compiled_siz
             .unwrap_or_else(|| panic!("expected the count of document types built: {message}"));
         assert!(built < 50, "{built} document types were built");
     };
-    stopped(
-        DataContract::versioned_deserialize_untrusted(&bytes, false, latest)
+    for full_validation in [false, true] {
+        stopped(
+            DataContract::versioned_deserialize_untrusted(&bytes, full_validation, latest)
+                .expect_err("expected the read to stop"),
+        );
+        stopped(
+            DataContract::versioned_deserialize_with_bytes_len_untrusted(
+                &bytes,
+                full_validation,
+                latest,
+            )
             .expect_err("expected the read to stop"),
-    );
-    stopped(
-        DataContract::versioned_deserialize_with_bytes_len_untrusted(&bytes, false, latest)
-            .expect_err("expected the read to stop"),
-    );
+        );
+    }
+    // The build that is not for untrusted bytes builds the same contract whole
+    DataContract::try_from_platform_versioned(as_definitions, true, &mut vec![], latest)
+        .expect("expected the rules of registration alone to build the contract");
 
     // Its definitions held to 20 document types build under the cap, and are read
     let (within, _) = expanding_contract_carried_both_ways(20, 8, 100);
     let bytes =
         bincode::encode_to_vec(&within, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
-    let read = DataContract::versioned_deserialize_untrusted(&bytes, false, latest)
-        .expect("expected a contract a node stores to be read");
-    assert!(read.is_held_as_definitions());
-    assert_eq!(
-        read,
-        DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
-            .expect("expected the contract to register")
-    );
+    let registered = DataContract::try_from_platform_versioned(within, true, &mut vec![], latest)
+        .expect("expected the contract to register");
+    for full_validation in [false, true] {
+        let read = DataContract::versioned_deserialize_untrusted(&bytes, full_validation, latest)
+            .expect("expected a contract a node stores to be read");
+        assert!(read.is_held_as_definitions());
+        assert_eq!(read, registered, "full validation: {full_validation}");
+    }
 }
 
 /// The untrusted decoders hold a contract of typed definitions to the size a node stores a
