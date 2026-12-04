@@ -208,6 +208,7 @@ mod tests {
                 .contract
                 .declares_the_same_as(&fixture, platform_version));
             assert_eq!(fetched.contract == fixture, !as_definitions);
+            // Nothing asked the contract read back for a schema it does not hold
             assert!(!fetched.contract.has_written_back_schema());
         }
     }
@@ -535,7 +536,12 @@ mod tests {
     /// loader of a node reads it back as that contract, held as definitions: the fetch from
     /// state, the contract cache filled from state and read again, the fetch of a range of
     /// contracts, and the fetch of a contract's history. Each builds the document types from
-    /// the definitions, and none writes a schema back.
+    /// the definitions, and the contract each gives holds no schema: no document type of it,
+    /// and not its `$defs`, was asked for the schema its definition writes back to, which is
+    /// what `has_written_back_schema` reads. That is the schema a holder keeps once asked
+    /// for it. It does not say that no schema was written while the contract was built: the
+    /// build of a document type from a definition writes the definition back once, to refuse
+    /// one that does not write, and drops what it wrote.
     #[test]
     fn should_read_a_contract_stored_as_definitions_back_as_it_was_built_in_every_loader() {
         let platform_version = PlatformVersion::latest();

@@ -20,6 +20,12 @@
 //! client from a proof, and what is built is at most a cache of the reader, never part of
 //! state. A contract held as JSON schemas keeps format version 2.
 //!
+//! A document type is built from a definition with the `json-conversion` feature only. A
+//! contract with no document type and no `$defs`, one of tokens alone, holds no schema, so it
+//! is stored in this format by every build of this crate, and every build reads it back: it
+//! has nothing to build from a definition. A build without the feature refuses a contract in
+//! this format that declares a document type or `$defs`.
+//!
 //! [`DataContractInSerializationFormat::try_from_data_contract_for_storage`]: super::DataContractInSerializationFormat::try_from_data_contract_for_storage
 //!
 //! # The build a stored contract is read with

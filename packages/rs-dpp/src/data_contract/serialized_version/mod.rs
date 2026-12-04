@@ -689,8 +689,10 @@ impl DataContractInSerializationFormat {
     /// this refuses nothing a node stored.
     ///
     /// The walk is compiled with the `json-conversion` feature, which is also what builds a
-    /// contract from typed definitions. Without it a contract in format version 3 is refused
-    /// here, as its build would refuse it.
+    /// document type from a typed definition. Without it a contract in format version 3 that
+    /// declares a document type or `$defs` is refused here, as its build would refuse it. One
+    /// that declares neither has nothing to walk, and passes in every build, as its build
+    /// builds it in every build.
     pub fn ensure_definitions_walk_before_unvalidated_build(
         &self,
         platform_version: &PlatformVersion,
@@ -706,14 +708,20 @@ impl DataContractInSerializationFormat {
         {
             let _ = platform_version;
             match self {
-                DataContractInSerializationFormat::V3(_) => Err(ProtocolError::NotSupported(
-                    "a contract in format version 3 is walked and built from its typed \
-                     definitions only with the `json-conversion` feature"
-                        .to_string(),
-                )),
+                DataContractInSerializationFormat::V3(v3)
+                    if !v3.document_definitions.is_empty() || v3.definitions.is_some() =>
+                {
+                    Err(ProtocolError::NotSupported(
+                        "a contract in format version 3 that declares a document type or \
+                         `$defs` is walked and built from its typed definitions only with the \
+                         `json-conversion` feature"
+                            .to_string(),
+                    ))
+                }
                 DataContractInSerializationFormat::V0(_)
                 | DataContractInSerializationFormat::V1(_)
-                | DataContractInSerializationFormat::V2(_) => Ok(()),
+                | DataContractInSerializationFormat::V2(_)
+                | DataContractInSerializationFormat::V3(_) => Ok(()),
             }
         }
     }

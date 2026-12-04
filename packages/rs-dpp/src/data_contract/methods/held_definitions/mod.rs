@@ -14,8 +14,6 @@ use crate::data_contract::v1::DataContractV1;
 use crate::data_contract::DataContract;
 #[cfg(feature = "json-conversion")]
 use platform_version::version::PlatformVersion;
-#[cfg(feature = "json-conversion")]
-use std::collections::BTreeMap;
 
 #[cfg(all(test, feature = "validation", feature = "json-conversion"))]
 mod tests;
@@ -152,7 +150,7 @@ impl DataContract {
                 that.schema_defs.as_ref(),
                 platform_version,
             )
-            && without_its_declarations(this) == without_its_declarations(that)
+            && beside_its_declarations(this) == beside_its_declarations(that)
     }
 
     /// This contract holding typed definitions and no JSON schema: itself when it holds
@@ -200,11 +198,12 @@ fn same_schema_defs(
     }
 }
 
-/// `contract` without what it declares: every field but its document types and its `$defs`,
-/// which [`DataContract::declares_the_same_as`] compares in the forms they are held in. Each
-/// field is named, so a field added to the contract is compared too or does not compile.
+/// What `contract` holds beside what it declares: every field but its document types and its
+/// `$defs`, which [`DataContract::declares_the_same_as`] compares in the forms they are held
+/// in. The fields are borrowed, so comparing two contracts copies neither. Each field is
+/// named, so a field added to the contract is compared too or does not compile.
 #[cfg(feature = "json-conversion")]
-fn without_its_declarations(contract: &DataContractV1) -> DataContractV1 {
+fn beside_its_declarations(contract: &DataContractV1) -> impl PartialEq + '_ {
     let DataContractV1 {
         id,
         version,
@@ -223,22 +222,17 @@ fn without_its_declarations(contract: &DataContractV1) -> DataContractV1 {
         keywords,
         description,
     } = contract;
-    DataContractV1 {
-        id: *id,
-        version: *version,
-        owner_id: *owner_id,
-        document_types: BTreeMap::new(),
-        config: config.clone(),
-        schema_defs: None,
-        created_at: *created_at,
-        updated_at: *updated_at,
-        created_at_block_height: *created_at_block_height,
-        updated_at_block_height: *updated_at_block_height,
-        created_at_epoch: *created_at_epoch,
-        updated_at_epoch: *updated_at_epoch,
-        groups: groups.clone(),
-        tokens: tokens.clone(),
-        keywords: keywords.clone(),
-        description: description.clone(),
-    }
+    // Three groups, as a tuple compares at most twelve fields
+    (
+        (id, version, owner_id, config),
+        (
+            created_at,
+            updated_at,
+            created_at_block_height,
+            updated_at_block_height,
+            created_at_epoch,
+            updated_at_epoch,
+        ),
+        (groups, tokens, keywords, description),
+    )
 }

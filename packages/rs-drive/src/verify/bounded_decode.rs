@@ -306,7 +306,7 @@ mod tests {
     /// held as schemas is stored from protocol version 16, and as its typed definitions alone,
     /// as a contract held as definitions is stored from protocol version 16. The second holds
     /// no compiled document type: each is built from its definition, and the contract decoded
-    /// is the one stored, held as definitions, with no schema written to read it.
+    /// is the one stored, held as definitions, and holds no schema written back for a reader.
     #[test]
     fn should_decode_a_proof_contract_in_each_form_a_node_stores_one_in() {
         let platform_version = PlatformVersion::latest();

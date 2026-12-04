@@ -1,4 +1,10 @@
-use crate::data_contract::document_type::class_methods::consensus_or_protocol_required_fields_error;
+use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
+use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
+use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::{
+    consensus_or_protocol_data_contract_error, consensus_or_protocol_required_fields_error,
+};
+use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::{
     CompiledSizeFloorBudget, DocumentTypeInSerializationFormat,
 };
@@ -8,7 +14,7 @@ use crate::data_contract::document_type::{
 };
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
-use crate::data_contract::{DataContract, DataContractV1, DocumentName};
+use crate::data_contract::{DataContract, DataContractV1, DocumentName, TokenContractPosition};
 use crate::version::{PlatformVersion, PlatformVersionCurrentVersion};
 use crate::ProtocolError;
 use std::collections::BTreeMap;
@@ -17,6 +23,7 @@ use crate::data_contract::serialized_version::v1::DataContractInSerializationFor
 use crate::data_contract::serialized_version::v2::DataContractInSerializationFormatV2;
 use crate::data_contract::serialized_version::v3::DataContractInSerializationFormatV3;
 use crate::validation::operations::ProtocolValidationOperation;
+use platform_value::Identifier;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 impl Serialize for DataContractV1 {
@@ -128,10 +135,16 @@ impl DataContractV1 {
     /// `platform_version`, the reading version, selects. The contract read is the one the
     /// create or update that stored it built, held as definitions.
     ///
+    /// A document type is built from a definition with the `json-conversion` feature only.
+    /// A contract that declares no document type and no `$defs` has nothing to build from
+    /// one, and is read by one function in every build of this crate
+    /// ([`document_types_of_a_contract_declaring_nothing`]): a contract of tokens alone is
+    /// stored in this format from protocol version 16 by a build without the feature too,
+    /// which must read back what it stored.
+    ///
     /// `unauthenticated` is the bound of a build from stored bytes nothing has authenticated
     /// yet, and `None` for every other build
     /// ([`DocumentType::create_document_types_from_definitions`]).
-    #[cfg(feature = "json-conversion")]
     pub(in crate::data_contract) fn try_from_platform_versioned_v3(
         data_contract_data: DataContractInSerializationFormatV3,
         full_validation: bool,
@@ -157,20 +170,26 @@ impl DataContractV1 {
             keywords,
             description,
         } = data_contract_data;
-        let document_types = DocumentType::create_document_types_from_definitions(
-            id,
-            1,
-            config.version(),
-            &document_definitions,
-            definitions.as_ref(),
-            &tokens,
-            &config,
-            full_validation,
-            !tokens.is_empty(),
-            unauthenticated,
-            validation_operations,
-            platform_version,
-        )?;
+        let document_types = if document_definitions.is_empty() && definitions.is_none() {
+            document_types_of_a_contract_declaring_nothing(
+                id,
+                !tokens.is_empty(),
+                full_validation,
+                platform_version,
+            )?
+        } else {
+            document_types_built_from_definitions(
+                id,
+                &config,
+                &document_definitions,
+                definitions.as_ref(),
+                &tokens,
+                full_validation,
+                unauthenticated,
+                validation_operations,
+                platform_version,
+            )?
+        };
 
         Self::with_document_types(
             DataContractInSerializationFormatV1 {
@@ -194,23 +213,6 @@ impl DataContractV1 {
             definitions.map(HeldSchemaDefs::of_definitions),
             document_types,
         )
-    }
-
-    /// A contract in format version 3 is built from typed definitions, which this crate reads
-    /// only with the `json-conversion` feature.
-    #[cfg(not(feature = "json-conversion"))]
-    pub(in crate::data_contract) fn try_from_platform_versioned_v3(
-        _data_contract_data: DataContractInSerializationFormatV3,
-        _full_validation: bool,
-        _unauthenticated: Option<&mut CompiledSizeFloorBudget>,
-        _validation_operations: &mut Vec<ProtocolValidationOperation>,
-        _platform_version: &PlatformVersion,
-    ) -> Result<Self, ProtocolError> {
-        Err(ProtocolError::NotSupported(
-            "a contract in format version 3 is built from its typed definitions only with the \
-             `json-conversion` feature"
-                .to_string(),
-        ))
     }
 
     pub(in crate::data_contract) fn try_from_platform_versioned_v0(
@@ -421,18 +423,320 @@ impl DataContractV1 {
     }
 }
 
+/// The document types of a contract in format version 3 that declares no document type and
+/// no `$defs`: none, or the refusal [`DocumentType::create_document_types_from_definitions`]
+/// gives such a contract, in the order it gives them. Nothing here is built from a
+/// definition, so this is the same function in every build of this crate, whatever its
+/// features, and the build with every feature reads such a contract through it too.
+///
+/// It refuses, in this order: a protocol version that builds no contract from typed
+/// definitions (before 16), a contract with no token either, which declares nothing at all,
+/// and the rules of registration asked of a build compiled without them. Every later step of
+/// the build from definitions reads a document type or a definition, and such a contract has
+/// neither. A test holds this function to that build, at every protocol version.
+fn document_types_of_a_contract_declaring_nothing(
+    data_contract_id: Identifier,
+    has_tokens: bool,
+    full_validation: bool,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<DocumentName, DocumentType>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .class_method_versions
+        .create_document_types_from_definitions
+    {
+        Some(0) => {}
+        Some(version) => {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::create_document_types_from_definitions".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })
+        }
+        None => {
+            return Err(ProtocolError::NotSupported(format!(
+                "the document types of a contract are not built from typed definitions at \
+                 protocol version {}",
+                platform_version.protocol_version
+            )))
+        }
+    }
+    if !has_tokens {
+        return Err(consensus_or_protocol_data_contract_error(
+            DocumentTypesAreMissingError::new(data_contract_id).into(),
+        ));
+    }
+    if full_validation && !cfg!(feature = "validation") {
+        return Err(ProtocolError::NotSupported(
+            "a contract is built from typed definitions under the rules of registration only \
+             with the `validation` feature"
+                .to_string(),
+        ));
+    }
+    Ok(BTreeMap::new())
+}
+
+/// The document types of a contract in format version 3 that declares a document type or
+/// `$defs`, built from its typed definitions
+/// ([`DocumentType::create_document_types_from_definitions`]).
+#[cfg(feature = "json-conversion")]
+#[allow(clippy::too_many_arguments)]
+fn document_types_built_from_definitions(
+    data_contract_id: Identifier,
+    config: &DataContractConfig,
+    document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
+    definitions: Option<&SchemaDefinitions>,
+    tokens: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+    full_validation: bool,
+    unauthenticated: Option<&mut CompiledSizeFloorBudget>,
+    validation_operations: &mut Vec<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<DocumentName, DocumentType>, ProtocolError> {
+    DocumentType::create_document_types_from_definitions(
+        data_contract_id,
+        1,
+        config.version(),
+        document_definitions,
+        definitions,
+        tokens,
+        config,
+        full_validation,
+        !tokens.is_empty(),
+        unauthenticated,
+        validation_operations,
+        platform_version,
+    )
+}
+
+/// A document type or a contract's `$defs` is built from a typed definition with the
+/// `json-conversion` feature only: without it a contract in format version 3 that declares
+/// either is refused.
+#[cfg(not(feature = "json-conversion"))]
+#[allow(clippy::too_many_arguments)]
+fn document_types_built_from_definitions(
+    _data_contract_id: Identifier,
+    _config: &DataContractConfig,
+    _document_definitions: &BTreeMap<DocumentName, DocumentTypeDefinition>,
+    _definitions: Option<&SchemaDefinitions>,
+    _tokens: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+    _full_validation: bool,
+    _unauthenticated: Option<&mut CompiledSizeFloorBudget>,
+    _validation_operations: &mut Vec<ProtocolValidationOperation>,
+    _platform_version: &PlatformVersion,
+) -> Result<BTreeMap<DocumentName, DocumentType>, ProtocolError> {
+    Err(ProtocolError::NotSupported(
+        "a contract in format version 3 that declares a document type or `$defs` is built \
+         from its typed definitions only with the `json-conversion` feature"
+            .to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::data_contract::DataContract;
+    #[cfg(feature = "random-identities")]
     use crate::identity::accessors::IdentityGettersV0;
+    #[cfg(feature = "random-identities")]
     use crate::identity::Identity;
+    #[cfg(feature = "random-identities")]
+    use crate::serialization::PlatformSerializableWithPlatformVersion;
     use crate::serialization::{
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
         PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
-        PlatformSerializableWithPlatformVersion,
     };
+    #[cfg(feature = "random-identities")]
     use crate::tests::fixtures::get_data_contract_fixture;
     use crate::version::PlatformVersion;
+    #[cfg(feature = "random-identities")]
     use platform_version::version::LATEST_PLATFORM_VERSION;
+
+    /// A contract of tokens alone, with no document type and no `$defs`, as protocol version
+    /// 15 registers it from a transition carrying schemas, none.
+    fn contract_of_tokens_alone() -> DataContract {
+        use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+        use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
+        use crate::data_contract::config::DataContractConfig;
+        use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
+        use platform_value::Identifier;
+        use std::collections::BTreeMap;
+
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let format = DataContractInSerializationFormatV1 {
+            id: Identifier::new([7; 32]),
+            config: DataContractConfig::default_for_version(version_15)
+                .expect("expected a default config"),
+            version: 1,
+            owner_id: Identifier::new([8; 32]),
+            schema_defs: None,
+            document_schemas: BTreeMap::new(),
+            created_at: Some(1_700_000_000_000),
+            updated_at: None,
+            created_at_block_height: Some(10),
+            updated_at_block_height: None,
+            created_at_epoch: Some(3),
+            updated_at_epoch: None,
+            groups: Default::default(),
+            tokens: [(
+                0,
+                TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+            )]
+            .into_iter()
+            .collect(),
+            keywords: vec!["token".to_string()],
+            description: Some("a contract of tokens alone".to_string()),
+        };
+        DataContract::try_from_platform_versioned(format.into(), false, &mut vec![], version_15)
+            .expect("expected the contract of tokens alone to build")
+    }
+
+    /// A contract with no document type and no `$defs` holds no schema, so it is held as
+    /// typed definitions, none, and stored from protocol version 16 in format version 3,
+    /// wherever it was read from: here from the format version 2 protocol version 15 stored it
+    /// in. Nothing in it is built from a definition, so every build of this crate reads it
+    /// back, whatever its features: this test runs in a build without `json-conversion`, which
+    /// builds no document type from a definition, as it runs with it. Each reader of a stored
+    /// contract gives the contract that was stored, which is stored again as the same bytes.
+    #[test]
+    fn should_read_back_a_contract_declaring_nothing_stored_as_definitions_in_every_build() {
+        use crate::data_contract::accessors::v0::DataContractV0Getters;
+        use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let latest = PlatformVersion::latest();
+        let registered = contract_of_tokens_alone();
+        assert!(registered.document_types().is_empty());
+
+        // Stored at protocol version 15, with the compiled document types it has none of
+        let stored_at_15 = registered
+            .serialize_to_storage_bytes(version_15)
+            .expect("expected the contract to be stored at protocol version 15");
+        assert_eq!(stored_at_15[0], 2);
+        let loaded = DataContract::versioned_deserialize_trusted(&stored_at_15, false, version_15)
+            .expect("expected the contract to load at protocol version 15");
+        assert_eq!(loaded, registered);
+
+        // Stored again at the latest version: it holds no schema, so as definitions, none
+        assert!(loaded.is_held_as_definitions());
+        let stored = loaded
+            .serialize_to_storage_bytes(latest)
+            .expect("expected the contract to be stored at the latest version");
+        assert_eq!(stored[0], 3);
+
+        // Read back as a node reads its state, as bytes nothing vouches for are read, and as
+        // a proof's item is: the contract stored
+        let from_state = DataContract::versioned_deserialize_trusted(&stored, false, latest)
+            .expect("expected the stored contract to be read back");
+        assert_eq!(from_state, loaded);
+        assert!(from_state.is_held_as_definitions());
+        assert_eq!(
+            DataContract::versioned_deserialize_untrusted(&stored, false, latest)
+                .expect("expected the stored contract to be read untrusted"),
+            loaded
+        );
+        let (format, consumed) =
+            bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+                &stored,
+                PLATFORM_BINCODE_CONFIG,
+            )
+            .expect("expected the stored contract to decode");
+        assert_eq!(consumed, stored.len());
+        assert_eq!(
+            DataContract::try_from_unauthenticated_stored_format(format, latest)
+                .expect("expected the stored contract to be built from a proof's bytes"),
+            loaded
+        );
+
+        // Stored again, the same bytes
+        assert_eq!(
+            from_state
+                .serialize_to_storage_bytes(latest)
+                .expect("expected the contract to be stored again"),
+            stored
+        );
+    }
+
+    /// A contract that declares no document type and no `$defs` is read by a function every
+    /// build of this crate has, in place of the build from typed definitions, which only a
+    /// build with `json-conversion` has. The two give the same answer for such a contract: at
+    /// every protocol version, with and without a token, under the rules of registration and
+    /// without them, the same empty set of document types or the same refusal, and neither
+    /// records a validation operation.
+    #[test]
+    #[cfg(feature = "json-conversion")]
+    fn should_read_a_contract_declaring_nothing_as_the_build_from_definitions_reads_it() {
+        use super::document_types_of_a_contract_declaring_nothing;
+        use crate::data_contract::accessors::v0::DataContractV0Getters;
+        use crate::data_contract::accessors::v1::DataContractV1Getters;
+        use crate::data_contract::document_type::DocumentType;
+        use platform_version::version::PLATFORM_VERSIONS;
+        use std::collections::BTreeMap;
+
+        let contract = contract_of_tokens_alone();
+        let mut built = 0;
+        let mut refused = 0;
+        for platform_version in PLATFORM_VERSIONS {
+            for has_tokens in [true, false] {
+                let tokens = if has_tokens {
+                    contract.tokens().clone()
+                } else {
+                    BTreeMap::new()
+                };
+                for full_validation in [false, true] {
+                    let mut operations = vec![];
+                    let from_definitions = DocumentType::create_document_types_from_definitions(
+                        contract.id(),
+                        1,
+                        contract.config().version(),
+                        &BTreeMap::new(),
+                        None,
+                        &tokens,
+                        contract.config(),
+                        full_validation,
+                        has_tokens,
+                        None,
+                        &mut operations,
+                        platform_version,
+                    );
+                    assert!(operations.is_empty());
+                    let declaring_nothing = document_types_of_a_contract_declaring_nothing(
+                        contract.id(),
+                        has_tokens,
+                        full_validation,
+                        platform_version,
+                    );
+                    let case = format!(
+                        "protocol version {}, tokens {has_tokens}, full validation \
+                         {full_validation}",
+                        platform_version.protocol_version
+                    );
+                    match (from_definitions, declaring_nothing) {
+                        (Ok(from_definitions), Ok(declaring_nothing)) => {
+                            assert!(from_definitions.is_empty(), "{case}");
+                            assert!(declaring_nothing.is_empty(), "{case}");
+                            assert!(has_tokens && platform_version.protocol_version >= 16);
+                            built += 1;
+                        }
+                        (Err(from_definitions), Err(declaring_nothing)) => {
+                            assert_eq!(
+                                from_definitions.to_string(),
+                                declaring_nothing.to_string(),
+                                "{case}"
+                            );
+                            refused += 1;
+                        }
+                        (from_definitions, declaring_nothing) => panic!(
+                            "{case}: the build from definitions gives {from_definitions:?}, \
+                             and the read of a contract declaring nothing {declaring_nothing:?}"
+                        ),
+                    }
+                }
+            }
+        }
+        assert!(built >= 2 && refused > built);
+    }
 
     #[test]
     #[cfg(feature = "random-identities")]
