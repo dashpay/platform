@@ -297,21 +297,31 @@ impl KeyType {
     /// charging it `verify_signature_ml_dsa_65_hash256`, the price of a SHA-256 over 1,952
     /// bytes and an ML-DSA-65 verification, would bill work that is never done. No key of that
     /// type exists before protocol version 16, so the versions before it never reach that arm.
+    ///
+    /// The rule is a generation of its own (`dpp.costs.proof_of_possession_verify`), so a
+    /// later protocol version changes what a proof of possession costs through its tables.
     pub fn proof_of_possession_verify_cost(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, ProtocolError> {
-        match self {
-            KeyType::ML_DSA_65_HASH256 => Ok(0),
-            KeyType::ECDSA_SECP256K1
-            | KeyType::BLS12_381
-            | KeyType::ECDSA_HASH160
-            | KeyType::BIP13_SCRIPT_HASH
-            | KeyType::EDDSA_25519_HASH160
-            | KeyType::ML_DSA_65
-            | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024
-            | KeyType::SLH_DSA_SHA2_128S => self.signature_verify_cost(platform_version),
+        match platform_version.dpp.costs.proof_of_possession_verify {
+            0 => match self {
+                KeyType::ML_DSA_65_HASH256 => Ok(0),
+                KeyType::ECDSA_SECP256K1
+                | KeyType::BLS12_381
+                | KeyType::ECDSA_HASH160
+                | KeyType::BIP13_SCRIPT_HASH
+                | KeyType::EDDSA_25519_HASH160
+                | KeyType::ML_DSA_65
+                | KeyType::ML_KEM_768
+                | KeyType::ML_KEM_1024
+                | KeyType::SLH_DSA_SHA2_128S => self.signature_verify_cost(platform_version),
+            },
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "KeyType::proof_of_possession_verify_cost".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
         }
     }
 
@@ -1378,6 +1388,24 @@ mod tests {
                 key_type
                     .signature_verify_cost(platform_version)
                     .expect("expected a cost"),
+                "{key_type}"
+            );
+        }
+    }
+
+    /// What a proof of possession costs is chosen by the version tables, for every key type:
+    /// a generation this build does not know is an error, not a charge of nothing, for the
+    /// ML_DSA_65_HASH256 key type as for the others.
+    #[test]
+    fn should_refuse_to_price_a_proof_of_possession_under_an_unknown_cost_generation() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.dpp.costs.proof_of_possession_verify = 1;
+        for key_type in KeyType::all_key_types() {
+            assert!(
+                matches!(
+                    key_type.proof_of_possession_verify_cost(&platform_version),
+                    Err(ProtocolError::UnknownVersionMismatch { received: 1, .. })
+                ),
                 "{key_type}"
             );
         }

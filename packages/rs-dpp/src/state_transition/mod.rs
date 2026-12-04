@@ -1340,7 +1340,8 @@ impl StateTransition {
         // A key set without such a key decodes as it did. Verified the same way, from a crate
         // outside the workspace on dpp's default features: an identity update adding a key of
         // each of the first four types refused at 15 and decoded at 16, one adding an ECDSA key
-        // decoded at 1. ML_DSA_65_HASH256 takes the same path and was not part of that run.
+        // decoded at 1. A later run of the same kind showed an identity update adding an
+        // ML_DSA_65_HASH256 key refused at 15 and decoded at 16 as well.
         #[cfg(not(all(feature = "state-transitions", feature = "validation")))]
         {
             let registers_a_later_key_type =
