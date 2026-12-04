@@ -23,6 +23,7 @@ use crate::data_contract::document_type::property::{
     DocumentPropertyType, DocumentPropertyTypeParsingOptions,
 };
 use crate::data_contract::document_type::property_names;
+use crate::data_contract::document_type::ContestedPatterns;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::serialized_version::property_names as contract_property_names;
 use crate::ProtocolError;
@@ -39,6 +40,12 @@ pub(in crate::data_contract::document_type::class_methods) struct TypedSource<'a
     /// The definitions of the contract, by name.
     pub(in crate::data_contract::document_type::class_methods) definitions:
         Option<&'a SortedMap<Property>>,
+    /// When the build compiles the patterns of the type's contested indexes. Read by the
+    /// build of the indexes alone: a reader of a type already built names
+    /// [`ContestedPatterns::CompiledOnBuild`], the choice of every build but that of bytes
+    /// nothing has authenticated, and nothing reads it there.
+    pub(in crate::data_contract::document_type::class_methods) contested_patterns:
+        ContestedPatterns,
 }
 
 /// A property of a definition as the walk of the properties carries it beside the schema

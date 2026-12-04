@@ -949,6 +949,43 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
     })
 }
 
+/// `core_wallet_default_fee_rate_sat_per_kb` — the fee rate, in duffs/kB,
+/// every new builder starts at and the wallet's own transactions pay.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreDefaultFeeRateSatPerKb(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let rate = platform_wallet_ffi::core_wallet_default_fee_rate_sat_per_kb();
+        match jlong::try_from(rate) {
+            Ok(rate) => rate,
+            Err(_) => {
+                throw_sdk_exception(env, 1, "default fee rate does not fit a jlong");
+                0
+            }
+        }
+    })
+}
+
+/// `core_wallet_default_fee_for_size` — the fee in duffs of a transaction of
+/// `size_bytes` bytes at the default rate. Rejects a negative size.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreDefaultFeeForSize(
+    mut env: JNIEnv,
+    _class: JClass,
+    size_bytes: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Ok(size_bytes) = u64::try_from(size_bytes) else {
+            throw_sdk_exception(env, 1, "sizeBytes must not be negative");
+            return 0;
+        };
+        let fee = platform_wallet_ffi::core_wallet_default_fee_for_size(size_bytes);
+        jlong::try_from(fee).unwrap_or(jlong::MAX)
+    })
+}
+
 /// `core_wallet_tx_builder_set_fee_rate` — set the fee rate in duffs/kB.
 /// Rejects a non-positive value at the boundary (a negative jlong would
 /// otherwise bit-cast to a huge u64).

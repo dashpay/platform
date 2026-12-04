@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder::new", reason = "start from `platform_wallet::core_transaction_builder`, so the transaction pays the wallet's Core fee rate" },
+]

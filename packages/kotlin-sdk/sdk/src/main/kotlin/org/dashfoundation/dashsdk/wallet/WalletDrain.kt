@@ -25,6 +25,12 @@ data class WalletDrainPreview(
     /** Null when nothing would arrive, or the estimate could not be sized. */
     val estimatedRecipientCredits: Long?,
     val status: Status,
+    /**
+     * The asset-lock value the drain would carry; pass it to
+     * [shieldedFundFromWalletDrain] as `minimumLockDuffs`. Null when the
+     * estimate could not be sized.
+     */
+    val estimatedLockDuffs: Long? = null,
 ) {
     enum class Status(val raw: Int) {
         Ready(0),
@@ -40,7 +46,7 @@ data class WalletDrainPreview(
 
     internal companion object {
         /** Number of longs [WalletDrainNative.preview] returns. */
-        const val PACKED_SIZE = 8
+        const val PACKED_SIZE = 10
 
         /** Decode [WalletDrainNative.preview]'s result. Throws on a malformed one. */
         fun decode(packed: LongArray): WalletDrainPreview {
@@ -67,6 +73,7 @@ data class WalletDrainPreview(
                 estimatedL1FeeDuffs = if (packed[4] != 0L) amount(5, "L1 fee") else null,
                 estimatedRecipientCredits =
                     if (packed[6] != 0L) amount(7, "recipient credits") else null,
+                estimatedLockDuffs = if (packed[8] != 0L) amount(9, "lock value") else null,
                 status = status,
             )
         }
@@ -138,7 +145,7 @@ class WalletDrainOutcome(
             WalletDrainOutcome(State.Pending, outpoint = null, error = error)
 
         /**
-         * Decode [WalletDrainNative.fundFromWalletDrainV2]'s (or
+         * Decode [WalletDrainNative.fundFromWalletDrainV3]'s (or
          * [WalletDrainNative.statusV2]'s) result. Never throws: whatever
          * cannot be decoded becomes a pending outcome with the reason as
          * its error, keeping any outpoint that was readable.

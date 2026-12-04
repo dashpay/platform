@@ -4034,12 +4034,22 @@ mod tests {
             );
         }
 
+        // As protocol version 15 stores every contract. A later version stores this one, which
+        // has no document type and so holds no schema, as its typed definitions, format version
+        // 3: a format transitions carry
         let stored = DataContractInSerializationFormat::try_from_data_contract_for_storage(
             &sample_data_contract(),
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
         )
         .expect("expected the contract to compile");
         assert!(matches!(stored, DataContractInSerializationFormat::V2(_)));
+        assert!(matches!(
+            DataContractInSerializationFormat::try_from_data_contract_for_storage(
+                &sample_data_contract(),
+                PlatformVersion::latest(),
+            ),
+            Ok(DataContractInSerializationFormat::V3(_))
+        ));
 
         let transitions = [
             StateTransition::DataContractCreate(DataContractCreateTransition::V0(
