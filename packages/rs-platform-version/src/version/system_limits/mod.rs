@@ -92,6 +92,13 @@ pub struct SystemLimits {
     /// it, and a token configuration update one it would take over it
     /// (`DataContractCompiledMaxSizeExceededError`); Drive refuses to store one, and proof
     /// verification refuses a compiled contract over it.
+    ///
+    /// From protocol version 16 a contract held as typed definitions is stored as them alone
+    /// (format version 3) and is held to the same cap, on its stored bytes plus the bytes its
+    /// compiled document types encode to, which are measured and stored nowhere
+    /// (`validate_compiled_size` 1, and Drive): a definition shared through `$defs` is stored
+    /// once and built into every document type that refers to it. Proof verification stops
+    /// building such a contract once its document types provably compile to more.
     pub max_compiled_contract_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 from `SYSTEM_LIMITS_V5`, `None` in the earlier tables, which admit no

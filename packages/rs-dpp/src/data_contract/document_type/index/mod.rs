@@ -373,6 +373,25 @@ impl From<ContestedIndexFieldMatchRepr> for ContestedIndexFieldMatch {
     }
 }
 
+/// When the build of a document type from its typed definition compiles the patterns its
+/// contested indexes match values against.
+///
+/// A build with the `validation` feature compiles each pattern as it reads the index and
+/// refuses one that does not compile, whether or not it applies the rules of registration:
+/// that is the build of a contract a transition carries, in a mempool and in a block, and of
+/// a contract a node reads from its state. A reader of stored bytes nothing has authenticated
+/// yet, a proof's item before the proof is checked against a signed root, must compile
+/// nothing they name, since no rule has bounded how many patterns such bytes hold or what
+/// each takes to compile. It leaves every pattern to its first match ([`LazyRegex`]), where
+/// one that does not compile matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContestedPatterns {
+    /// Compiled as the index is read, and refused where one does not compile.
+    CompiledOnBuild,
+    /// Left uncompiled until a value is first matched against one.
+    CompiledOnFirstMatch,
+}
+
 #[derive(Debug, Clone)]
 #[cfg_attr(
     feature = "serde-conversion",
@@ -2269,17 +2288,25 @@ impl Index {
     /// The index a typed definition declares, in the grammar `admissions` admits and with a
     /// contested index's `resolution` read as the platform version's tables say: what
     /// [`Self::try_from_value_map_for_platform_version`] makes of the index's schema.
+    /// `contested_patterns` says whether the patterns of a contested index are compiled, and
+    /// one that does not compile refused, as the index is read ([`ContestedPatterns`]).
     pub(crate) fn try_from_definition_for_platform_version(
         index: &DefinedIndex,
         admissions: IndexGrammarAdmissions,
+        contested_patterns: ContestedPatterns,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let read_contested_resolution =
             ContestedIndexResolution::schema_value_reader(platform_version)?;
         let range_countable_implies_countable = admissions.range_countable_implies_countable;
-        Self::declared_from_definition(index, admissions, read_contested_resolution)
-            .and_then(|declared| Self::from_declared(declared, range_countable_implies_countable))
-            .map_err(consensus_or_protocol_data_contract_error)
+        Self::declared_from_definition(
+            index,
+            admissions,
+            contested_patterns,
+            read_contested_resolution,
+        )
+        .and_then(|declared| Self::from_declared(declared, range_countable_implies_countable))
+        .map_err(consensus_or_protocol_data_contract_error)
     }
 
     /// The keywords of an index a typed definition declares, read in the order the definition
@@ -2287,9 +2314,11 @@ impl Index {
     /// as [`Self::parse_value_map`] reads it off that schema, held to the rules that reader
     /// holds a keyword to on its own. A keyword the grammar does not admit is refused as an
     /// unexpected one, as there.
+    #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
     fn declared_from_definition(
         index: &DefinedIndex,
         admissions: IndexGrammarAdmissions,
+        contested_patterns: ContestedPatterns,
         read_contested_resolution: ContestedResolutionReader,
     ) -> Result<DeclaredIndex, DataContractError> {
         let IndexGrammarAdmissions {
@@ -2388,9 +2417,12 @@ impl Index {
                 return Err(no_locking_resolution_not_admitted());
             }
             for field_match in contested.field_matches.iter().flatten() {
+                // A build of bytes nothing has authenticated compiles no pattern they name
                 #[cfg(feature = "validation")]
-                Regex::new(&field_match.regex_pattern)
-                    .map_err(|e| RegexError(format!("invalid field match regex: {}", e)))?;
+                if contested_patterns == ContestedPatterns::CompiledOnBuild {
+                    Regex::new(&field_match.regex_pattern)
+                        .map_err(|e| RegexError(format!("invalid field match regex: {}", e)))?;
+                }
                 contested_index_information.field_matches.insert(
                     field_match.field.clone(),
                     ContestedIndexFieldMatch::Regex(LazyRegex::new(

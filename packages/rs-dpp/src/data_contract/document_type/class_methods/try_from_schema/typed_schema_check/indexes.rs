@@ -6,10 +6,12 @@
 //! aggregate or a ranking needs beside it.
 
 use super::{Checked, Place, MAX_INDEXES, MAX_INDEX_NAME_CHARS, MAX_LISTED};
-use crate::data_contract::document_type::definition::v0::index::{Index, Ranked, SkipIfAbsent};
+use crate::data_contract::document_type::definition::v0::index::{
+    Index, Ranked, SkipIfAbsent, MAX_INDEX_PROPERTIES,
+};
 use crate::data_contract::document_type::definition::v0::support::OneOrMany;
 
-/// Checks a document type's `indices`: 1 to 10 of them, each an index.
+/// Checks a document type's `indices`: 1 to 10 of them, each an index of 1 to 10 properties.
 pub(super) fn check(place: &Place<'_>, indices: &[Index]) -> Checked {
     place.count(indices.len(), 1, Some(MAX_INDEXES))?;
     for (position, index) in indices.iter().enumerate() {
@@ -24,7 +26,7 @@ fn check_index(place: &Place<'_>, index: &Index) -> Checked {
     })?;
     if let Some(properties) = &index.properties {
         place.at("properties", |place| {
-            place.count(properties.len(), 1, Some(MAX_INDEXES))?;
+            place.count(properties.len(), 1, Some(MAX_INDEX_PROPERTIES))?;
             let maximum = place.max_index_property_name_bytes();
             for (position, property) in properties.iter().enumerate() {
                 place.at(position, |place| {

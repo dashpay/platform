@@ -56,7 +56,8 @@ const MAX_NAME_CHARS: usize = 64;
 const MAX_INDEX_NAME_CHARS: usize = 32;
 /// The most properties a document type, an object or the contract's definitions declare.
 const MAX_PROPERTIES: usize = 100;
-/// The most indexes a document type declares, and the most properties an index lists.
+/// The most indexes a document type declares. The most properties an index lists is
+/// `MAX_INDEX_PROPERTIES`, beside the typed index, which a reader without this check reads too.
 const MAX_INDEXES: usize = 10;
 /// The most names a ranking's `at`, a `terminal` or a `skipIfAbsent` lists, and the most
 /// entries of a `findBy`, a `where` and a `chooseFirst` ordering.

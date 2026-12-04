@@ -86,7 +86,9 @@ fraction = { version = "0.15", default-features = false, features = [
 ], optional = true }
 time = { version = "0.3", features = ["parsing", "macros"], optional = true }
 data-contracts = { path = "../data-contracts", optional = true, default-features = false }
-platform-value = { path = "../rs-platform-value" }
+# `json`: a contract held as typed definitions writes a schema back for a caller that asks
+# for one, in every build, through `serde_json` (a dependency of this crate in every build)
+platform-value = { path = "../rs-platform-value", features = ["json"] }
 platform-version = { path = "../rs-platform-version" }
 platform-versioning = { path = "../rs-platform-versioning" }
 platform-serialization = { path = "../rs-platform-serialization" }

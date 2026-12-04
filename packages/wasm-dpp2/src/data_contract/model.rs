@@ -1129,6 +1129,14 @@ impl DataContractWasm {
     /// and appointed moderators exist, that references into other contracts
     /// resolve, and the signature, nonce and fees.
     ///
+    /// From protocol version 16 the verdict depends on how this contract was
+    /// obtained. Call it on the contract fetched with a proof, which holds
+    /// the typed definitions the platform stores and is judged by the rules
+    /// the platform applies. A copy rebuilt with `fromJSON` or `fromBytes`,
+    /// or one fetched without a proof, holds JSON schemas and is judged by
+    /// the rules of protocol version 15, which can refuse an update the
+    /// platform accepts.
+    ///
     /// `blockInfo` is the block the update would be executed in; only its
     /// time is read. `undefined` lets the device clock stand in for it.
     #[cfg(feature = "validation")]

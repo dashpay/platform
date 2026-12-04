@@ -5,7 +5,7 @@ use crate::data_contract::document_type::class_methods::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
 };
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{DocumentType, HeldSchemaDefs};
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::{DataContractV1, DefinitionName, DocumentName};
 use crate::validation::operations::ProtocolValidationOperation;
@@ -54,7 +54,7 @@ impl DataContractSchemaMethodsV0 for DataContractV1 {
             self.config.version(),
             name,
             schema,
-            self.schema_defs.as_ref(),
+            self.schema_defs(),
             self.tokens(),
             &self.config,
             full_validation,
@@ -99,8 +99,11 @@ impl DataContractSchemaMethodsV0 for DataContractV1 {
             .collect()
     }
 
+    /// The contract's `$defs` as JSON schemas: those it was built from, or those its typed
+    /// definitions write back to, written on first use and kept. Nothing a node runs on a
+    /// contract held as definitions reads them.
     fn schema_defs(&self) -> Option<&BTreeMap<DefinitionName, Value>> {
-        self.schema_defs.as_ref()
+        self.schema_defs.as_ref().map(HeldSchemaDefs::schema_defs)
     }
 
     fn set_schema_defs(
@@ -124,7 +127,7 @@ impl DataContractSchemaMethodsV0 for DataContractV1 {
             platform_version,
         )?;
 
-        self.schema_defs = defs;
+        self.schema_defs = defs.map(HeldSchemaDefs::Schemas);
 
         Ok(())
     }

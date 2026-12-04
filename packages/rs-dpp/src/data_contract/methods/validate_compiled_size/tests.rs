@@ -4,6 +4,8 @@ use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::prelude::DataContract;
+#[cfg(feature = "json-conversion")]
+use crate::serialization::PlatformSerializableWithPlatformVersion;
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -115,12 +117,17 @@ fn contract_from_dense_definitions(
     (contract, wire_size)
 }
 
-/// From protocol version 16 a contract within the size of a transition can take more than
-/// `max_serialized_size` in the schema form Drive measures it in. Validation refuses it with
-/// the size Drive measures, so it never reaches Drive, and charges the one serialization.
+/// From protocol version 16 a contract held as typed definitions, as one registered from them
+/// is, is stored as them alone, and the size Drive holds to `max_serialized_size` is that of
+/// the definitions: the contract in format version 3, the bytes stored. Validation measures
+/// the same bytes and refuses with their size, so a contract over the cap never reaches
+/// Drive, and charges the measure of the contract with its compiled document types, which is
+/// what the compiled size cap holds. A contract whose schemas would be over the first cap, as
+/// keywords written out take about six times the bytes of a definition's, is admitted: no
+/// schema is stored.
 #[cfg(feature = "json-conversion")]
 #[test]
-fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
+fn should_hold_the_definitions_of_a_contract_to_the_size_drive_stores_at() {
     let platform_version = PlatformVersion::latest();
     let max_serialized_size = platform_version.dpp.contract_versions.max_serialized_size;
     let (contract, wire_size) = contract_from_dense_definitions(12, platform_version);
@@ -128,17 +135,61 @@ fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
         (wire_size as u64) < platform_version.system_limits.max_state_transition_size,
         "{wire_size} wire bytes"
     );
-    let (stored, carried_size) = contract
-        .serialize_to_storage_bytes_with_carried_size(platform_version)
+    let measured = contract
+        .serialize_to_storage_bytes_with_capped_sizes(platform_version)
         .expect("expected to measure the contract");
+    let carried_size = measured.carried_size;
+    // Stored as its definitions alone, and measured with its compiled document types
+    assert_eq!(measured.bytes[0], 3);
+    assert_eq!(carried_size, measured.bytes.len());
+    assert_eq!(
+        measured.compiled_size as u64,
+        measured.bytes.len() as u64 + compiled_document_types_size(&contract, platform_version)
+    );
+    // The size measured is that of the contract in format version 3
+    let format_version_3 =
+        DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the contract as definitions");
+    assert_eq!(
+        carried_size,
+        bincode::encode_to_vec(&format_version_3, PLATFORM_BINCODE_CONFIG)
+            .expect("expected to encode")
+            .len()
+    );
+    // Its schemas would be over the cap; its definitions are not, and it is admitted
+    let schema_form_size = contract
+        .serialize_to_bytes_with_platform_version(platform_version)
+        .expect("expected the contract in format version 1")
+        .len();
     assert!(
-        carried_size > max_serialized_size as usize,
+        schema_form_size > max_serialized_size as usize,
+        "{schema_form_size}"
+    );
+    assert!(
+        carried_size <= max_serialized_size as usize,
         "{carried_size}"
     );
+    let mut operations = vec![];
+    assert!(contract
+        .validate_compiled_size(&mut operations, platform_version)
+        .expect("expected to validate")
+        .is_valid());
+    assert_eq!(
+        operations,
+        vec![ProtocolValidationOperation::ContractCompiledSizeValidation(
+            measured.compiled_size as u64
+        )]
+    );
 
+    // With a cap its definitions are over, refused with the size Drive measures
+    let mut capped = platform_version.clone();
+    capped.dpp.contract_versions.max_serialized_size = carried_size as u32 - 1;
     let mut operations = vec![];
     let result = contract
-        .validate_compiled_size(&mut operations, platform_version)
+        .validate_compiled_size(&mut operations, &capped)
         .expect("expected to validate");
     assert!(
         matches!(
@@ -146,23 +197,16 @@ fn should_refuse_a_contract_from_definitions_over_the_size_drive_stores_at() {
             [ConsensusError::BasicError(
                 BasicError::DataContractMaxSerializedSizeExceededError(error)
             )] if error.serialized_size() == carried_size as u64
-                && error.max_serialized_size() == max_serialized_size
+                && error.max_serialized_size() == carried_size as u32 - 1
         ),
         "{result:?}"
     );
     assert_eq!(
         operations,
         vec![ProtocolValidationOperation::ContractCompiledSizeValidation(
-            stored.len() as u64
+            measured.compiled_size as u64
         )]
     );
-
-    // Under the cap, admitted
-    let (contract, _) = contract_from_dense_definitions(10, platform_version);
-    assert!(contract
-        .validate_compiled_size(&mut vec![], platform_version)
-        .expect("expected to validate")
-        .is_valid());
 }
 
 /// Protocol version 15 carries schemas, so the size of a transition bounds the schema form
@@ -185,6 +229,357 @@ fn should_not_check_the_schema_form_size_at_protocol_version_15() {
                 .expect("expected the contract to compile")
                 .len() as u64
         )]
+    );
+}
+
+/// The document schemas and `$defs` of a contract whose `types` document types each hold one
+/// property, a `$ref` to one shared definition: an object of `objects` objects of `integers`
+/// integers each. The definition is written once and built into every document type.
+#[cfg(feature = "json-conversion")]
+fn expanding_schemas(
+    types: usize,
+    objects: usize,
+    integers: usize,
+) -> (
+    std::collections::BTreeMap<String, platform_value::Value>,
+    std::collections::BTreeMap<String, platform_value::Value>,
+) {
+    use platform_value::{platform_value, Value};
+
+    let members = |count: usize, member: &dyn Fn(usize) -> Value| {
+        Value::Map(
+            (0..count)
+                .map(|position| (Value::Text(format!("m{position}")), member(position)))
+                .collect(),
+        )
+    };
+    let shared = platform_value!({
+        "type": "object",
+        "properties": members(objects, &|object| platform_value!({
+            "type": "object",
+            "properties": members(integers, &|integer| platform_value!({
+                "type": "integer",
+                "position": integer as u64,
+            })),
+            "additionalProperties": false,
+            "position": object as u64,
+        })),
+        "additionalProperties": false,
+    });
+    let document_schemas = (0..types)
+        .map(|index| {
+            (
+                format!("t{index}"),
+                platform_value!({
+                    "type": "object",
+                    "properties": { "p": { "$ref": "#/$defs/shared", "position": 0 } },
+                    "additionalProperties": false,
+                }),
+            )
+        })
+        .collect();
+    (
+        document_schemas,
+        [("shared".to_string(), shared)].into_iter().collect(),
+    )
+}
+
+/// The contract of [`expanding_schemas`] as a transition of the latest protocol version
+/// carries it, as typed definitions, and as one of protocol version 15 does, as schemas.
+#[cfg(feature = "json-conversion")]
+fn expanding_contract_carried_both_ways(
+    types: usize,
+    objects: usize,
+    integers: usize,
+) -> (
+    DataContractInSerializationFormat,
+    DataContractInSerializationFormat,
+) {
+    use crate::data_contract::document_type::definition::{
+        DocumentTypeDefinition, SchemaDefinitions,
+    };
+
+    let latest = PlatformVersion::latest();
+    let (document_schemas, schema_defs) = expanding_schemas(types, objects, integers);
+    let mut as_definitions =
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &fixture_contract(),
+            latest,
+        )
+        .expect("expected the fixture to convert");
+    let DataContractInSerializationFormat::V3(v3) = &mut as_definitions else {
+        panic!("expected the latest version to carry typed definitions");
+    };
+    v3.definitions = Some(
+        SchemaDefinitions::try_from_schema_defs(&schema_defs, latest)
+            .expect("expected the `$defs` to read as definitions"),
+    );
+    v3.document_definitions = document_schemas
+        .iter()
+        .map(|(name, schema)| {
+            (
+                name.clone(),
+                DocumentTypeDefinition::try_from_schema(schema, latest)
+                    .expect("expected the schema to read as a definition"),
+            )
+        })
+        .collect();
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let mut as_schemas = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &fixture_contract(),
+        version_15,
+    )
+    .expect("expected the fixture to convert");
+    let DataContractInSerializationFormat::V1(v1) = &mut as_schemas else {
+        panic!("expected protocol version 15 to carry schemas");
+    };
+    v1.schema_defs = Some(schema_defs);
+    v1.document_schemas = document_schemas;
+    (as_definitions, as_schemas)
+}
+
+/// The bytes the compiled document types of `contract` encode to, as the map of them a
+/// contract stored compiled holds beside its base.
+#[cfg(feature = "json-conversion")]
+fn compiled_document_types_size(
+    contract: &DataContract,
+    platform_version: &PlatformVersion,
+) -> u64 {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+    use std::collections::BTreeMap;
+
+    let compiled: BTreeMap<String, DocumentTypeInSerializationFormat> = contract
+        .document_types()
+        .iter()
+        .map(|(name, document_type)| {
+            (
+                name.clone(),
+                DocumentTypeInSerializationFormat::try_from_document_type(
+                    document_type.as_ref(),
+                    contract.contract_definitions(),
+                    platform_version,
+                )
+                .expect("expected the document type to compile"),
+            )
+        })
+        .collect();
+    bincode::encode_to_vec(&compiled, PLATFORM_BINCODE_CONFIG)
+        .expect("expected the compiled document types to encode")
+        .len() as u64
+}
+
+/// A definition shared through `$defs` is written once and built into every document type
+/// that refers to it, so a contract of few stored bytes can build to many. The compiled size
+/// cap is what bounds that: a contract held as typed definitions is stored as them alone, and
+/// is still held to `max_compiled_contract_size` on its stored bytes plus the bytes its
+/// compiled document types encode to, which are measured and stored nowhere. 200 document
+/// types each referring to an object of 8 objects of 100 integers register under the rules
+/// of registration and are refused by the size check, as protocol version 15 refuses the same
+/// contract built from its schemas, where the compiled types are stored.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_refuse_a_contract_of_definitions_that_builds_over_the_compiled_size_cap() {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use crate::data_contract::document_type::write_backs;
+
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let max_compiled_size = latest
+        .system_limits
+        .max_compiled_contract_size
+        .expect("expected the latest version to cap compiled contracts");
+    let (as_definitions, as_schemas) = expanding_contract_carried_both_ways(200, 8, 100);
+
+    // Registered from its definitions, under the rules of registration
+    let contract =
+        DataContract::try_from_platform_versioned(as_definitions, true, &mut vec![], latest)
+            .expect("expected the contract to register from its definitions");
+    assert!(contract.is_held_as_definitions());
+    assert_eq!(
+        contract
+            .document_types()
+            .values()
+            .map(|document_type| document_type.flattened_properties().len())
+            .sum::<usize>(),
+        200 * 8 * 100
+    );
+    let stored = contract
+        .serialize_to_storage_bytes(latest)
+        .expect("expected the contract to serialize for storage");
+    assert_eq!(stored[0], 3);
+    assert!(stored.len() <= latest.dpp.contract_versions.max_serialized_size as usize);
+
+    // The size check measures the stored bytes with the compiled document types, charges for
+    // that many bytes and refuses the contract. No held definition is asked for its schema to
+    // measure it: the count of schemas written back for a holder stays as it was
+    let before = write_backs();
+    let compiled_size = stored.len() as u64 + compiled_document_types_size(&contract, latest);
+    let mut operations = vec![];
+    let result = contract
+        .validate_compiled_size(&mut operations, latest)
+        .expect("expected to validate");
+    assert_eq!(
+        write_backs(),
+        before,
+        "a held definition was asked for its schema"
+    );
+    assert!(compiled_size > u64::from(max_compiled_size));
+    assert!(
+        matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::DataContractCompiledMaxSizeExceededError(error)
+            )] if error.compiled_size() == compiled_size
+                && error.max_compiled_size() == max_compiled_size
+        ),
+        "{:?}",
+        result.errors
+    );
+    assert_eq!(
+        operations,
+        vec![ProtocolValidationOperation::ContractCompiledSizeValidation(
+            compiled_size
+        )]
+    );
+
+    // The same contract built from its schemas at protocol version 15, where the compiled
+    // document types are stored, is refused by the same check
+    let contract =
+        DataContract::try_from_platform_versioned(as_schemas, true, &mut vec![], version_15)
+            .expect("expected the contract to register from its schemas");
+    assert!(!contract.is_held_as_definitions());
+    let stored_size = contract
+        .serialize_to_storage_bytes(version_15)
+        .expect("expected the contract to compile")
+        .len() as u64;
+    let result = contract
+        .validate_compiled_size(&mut vec![], version_15)
+        .expect("expected to validate");
+    assert!(
+        matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::DataContractCompiledMaxSizeExceededError(error)
+            )] if error.compiled_size() == stored_size
+                && error.max_compiled_size() == max_compiled_size
+        ),
+        "{:?}",
+        result.errors
+    );
+}
+
+/// The most document types, each referring to one shared object of 100 integers, whose
+/// contract the size check admits: with one more it is over the compiled size cap. A reader
+/// of its stored bytes that nothing has authenticated bounds the build by a floor of what the
+/// document types compile to; the floor of this contract, as dense in properties as a
+/// contract is, stays under what it compiles to, so the bounded build builds it, to the
+/// contract registered. With one more document type the size check refuses the contract.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_build_a_contract_just_under_the_compiled_size_cap_from_unauthenticated_bytes() {
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+
+    let platform_version = PlatformVersion::latest();
+    let max_compiled_size = platform_version
+        .system_limits
+        .max_compiled_contract_size
+        .expect("expected the latest version to cap compiled contracts")
+        as usize;
+    let carried = |types: usize| expanding_contract_carried_both_ways(types, 1, 100).0;
+    let registered = |types: usize| {
+        DataContract::try_from_platform_versioned(
+            carried(types),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("expected the contract to register")
+    };
+    let compiled_size = |contract: &DataContract| {
+        contract
+            .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+            .expect("expected to measure the contract")
+            .compiled_size
+    };
+    let one = compiled_size(&registered(1));
+    let per_type = compiled_size(&registered(2)) - one;
+    let mut types = 1 + (max_compiled_size - one) / per_type;
+    while compiled_size(&registered(types)) > max_compiled_size {
+        types -= 1;
+    }
+    while compiled_size(&registered(types + 1)) <= max_compiled_size {
+        types += 1;
+    }
+    let contract = registered(types);
+    let measured = contract
+        .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+        .expect("expected to measure the contract");
+    assert!(measured.compiled_size <= max_compiled_size);
+    assert!(measured.compiled_size + 2 * per_type > max_compiled_size);
+    assert!(contract
+        .validate_compiled_size(&mut vec![], platform_version)
+        .expect("expected to validate")
+        .is_valid());
+
+    // The floor of its document types is under what they compile to, though well over half
+    let floor: u64 = contract
+        .document_types()
+        .values()
+        .map(|document_type| {
+            DocumentTypeInSerializationFormat::compiled_size_floor(
+                document_type.as_ref(),
+                platform_version,
+            )
+            .expect("expected a floor")
+        })
+        .sum();
+    let compiled_types_size = compiled_document_types_size(&contract, platform_version);
+    assert!(
+        floor <= compiled_types_size,
+        "{floor} > {compiled_types_size}"
+    );
+    assert!(floor * 2 > compiled_types_size, "{floor}");
+    assert!(floor <= max_compiled_size as u64);
+
+    // So the bounded build of its stored bytes builds it
+    let (stored, _) = bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+        &measured.bytes,
+        PLATFORM_BINCODE_CONFIG,
+    )
+    .expect("expected the stored contract to decode");
+    assert_eq!(
+        DataContract::try_from_unauthenticated_stored_format(stored, platform_version)
+            .expect("expected the bounded build to build a contract a node stores"),
+        contract
+    );
+
+    // One more document type, and the size check refuses the contract for what it compiles
+    // to, with its carried bytes still within their own cap
+    let over = registered(types + 1);
+    let measured = over
+        .serialize_to_storage_bytes_with_capped_sizes(platform_version)
+        .expect("expected to measure the contract");
+    assert!(
+        measured.carried_size
+            <= platform_version.dpp.contract_versions.max_serialized_size as usize
+    );
+    assert!(measured.compiled_size > max_compiled_size);
+    let result = over
+        .validate_compiled_size(&mut vec![], platform_version)
+        .expect("expected to validate");
+    assert!(
+        matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::DataContractCompiledMaxSizeExceededError(_)
+            )]
+        ),
+        "{:?}",
+        result.errors
     );
 }
 
