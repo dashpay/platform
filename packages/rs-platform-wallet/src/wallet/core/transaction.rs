@@ -22,6 +22,7 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use key_wallet::wallet::Wallet;
 use key_wallet::{DerivationPath, ReservationToken, Utxo};
 
+use super::fee::core_fee_rate;
 use super::{CoreWallet, WalletGeneration};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::reservations::reservation_expired;
@@ -482,9 +483,10 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// lower the answer — so this is a true maximum, not a subtraction from the
     /// gross figure.
     ///
-    /// `fee_rate` defaults to [`FeeRate::normal()`], which is what
-    /// `TransactionBuilder::new` starts from; pass the host's rate if it sets
-    /// one, or the answer will not match the build.
+    /// `fee_rate` defaults to [`core_fee_rate`], which is what
+    /// [`core_transaction_builder`](super::fee::core_transaction_builder)
+    /// starts from; pass the host's rate if it sets another one, or the answer
+    /// will not match the build.
     ///
     /// A pool holding more than [`MAX_STANDARD_TX_INPUTS`] eligible UTXOs is
     /// capped at its largest that many: one transaction cannot carry the rest,
@@ -500,7 +502,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         source_index: u32,
         fee_rate: Option<FeeRate>,
     ) -> Result<u64, PlatformWalletError> {
-        let fee_rate = fee_rate.unwrap_or_else(FeeRate::normal);
+        let fee_rate = fee_rate.unwrap_or_else(core_fee_rate);
         // Per-input and per-output costs derived from key-wallet's estimator by
         // difference, so this crate never re-declares a size that could drift
         // from the one the build charges.
@@ -1014,6 +1016,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 mod tests {
     use std::sync::Arc;
 
+    use crate::wallet::core::{core_fee_rate, core_transaction_builder};
     use async_trait::async_trait;
     use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature};
     use dashcore::{Address as DashAddress, Network};
@@ -1292,7 +1295,7 @@ mod tests {
         );
 
         let spend = |amount: u64, tag: u8| {
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &DashAddress::dummy(Network::Testnet, usize::from(tag)),
                 amount,
             )
@@ -1410,7 +1413,7 @@ mod tests {
 
         let built = core
             .finalize_transaction(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .set_fee_rate(rate)
                     .add_output(&DashAddress::dummy(Network::Testnet, 81), max),
                 sources,
@@ -1442,8 +1445,8 @@ mod tests {
     #[tokio::test]
     async fn pooled_max_sendable_respects_the_input_cap() {
         // One more than a standard transaction can carry, each well above the
-        // ~296-duff cost of its own input so none is dropped as unprofitable.
-        let outputs = vec![10_000u64; MAX_STANDARD_TX_INPUTS + 1];
+        // cost of its own input so none is dropped as unprofitable.
+        let outputs = vec![1_000_000u64; MAX_STANDARD_TX_INPUTS + 1];
         let (manager, wallet_id, generation, signer) =
             crate::test_support::funded_wallet_manager_with_outputs(
                 StandardAccountType::BIP44Account,
@@ -1466,7 +1469,7 @@ mod tests {
             .expect("gross balance");
         assert_eq!(
             gross,
-            10_000 * (MAX_STANDARD_TX_INPUTS as u64 + 1),
+            1_000_000 * (MAX_STANDARD_TX_INPUTS as u64 + 1),
             "the gross figure counts every UTXO, cap or no cap"
         );
 
@@ -1476,14 +1479,14 @@ mod tests {
             .expect("max sendable");
 
         // The capped total, minus the fee for a transaction that full.
-        let capped_value = 10_000 * MAX_STANDARD_TX_INPUTS as u64;
+        let capped_value = 1_000_000 * MAX_STANDARD_TX_INPUTS as u64;
         assert!(
             max < capped_value,
             "the fee for {MAX_STANDARD_TX_INPUTS} inputs has to come off: max {max}"
         );
 
         let spend = |amount: u64, tag: u8| {
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &DashAddress::dummy(Network::Testnet, usize::from(tag)),
                 amount,
             )
@@ -1497,13 +1500,9 @@ mod tests {
         // little for the 501-input fee, fails on funds first, and would keep
         // passing if key-wallet dropped its cap entirely.
         let uncapped_max = gross
-            - FeeRate::normal().calculate_fee(estimate_tx_size(
-                MAX_STANDARD_TX_INPUTS + 1,
-                1,
-                false,
-            ));
-        // Note it is BELOW `capped_value`: the 501st input's fee costs more
-        // than the 10,000 duffs it brings. What makes it need that input is
+            - core_fee_rate().calculate_fee(estimate_tx_size(MAX_STANDARD_TX_INPUTS + 1, 1, false));
+        // Note it is BELOW `capped_value`: the fee of a 501-input build costs
+        // more than the 1,000,000 duffs the 501st input brings. What makes it need that input is
         // that it is beyond what a 500-input build can pay for — which is
         // exactly the reported maximum.
         assert!(
@@ -1589,7 +1588,7 @@ mod tests {
     /// it names a payment that cannot be made. Both sides of the boundary.
     #[tokio::test]
     async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust() {
-        let fee = FeeRate::normal().calculate_fee(estimate_tx_size(1, 1, false));
+        let fee = core_fee_rate().calculate_fee(estimate_tx_size(1, 1, false));
         let dust = modeled_output_script().dust_value().to_sat();
 
         let max_for = |funding: u64| async move {
@@ -1728,7 +1727,7 @@ mod tests {
     }
 
     fn payment_builder(tag: u8) -> TransactionBuilder {
-        TransactionBuilder::new().add_output(
+        core_transaction_builder().add_output(
             &DashAddress::dummy(Network::Testnet, usize::from(tag)),
             1_000_000,
         )
@@ -1759,7 +1758,7 @@ mod tests {
         .await;
         let destination = DashAddress::dummy(Network::Testnet, 7);
         let memo = b"=:MAYA.CACAO:maya1abc";
-        let builder = TransactionBuilder::new()
+        let builder = core_transaction_builder()
             .set_selection_strategy(SelectionStrategy::All)
             .add_output(&destination, 0)
             .add_op_return(memo)
@@ -1877,7 +1876,7 @@ mod tests {
         // the account's own change address still comes from its bookkeeping.
         let finalized = core
             .finalize_transaction_with_options(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .add_output(&DashAddress::dummy(Network::Testnet, 61), 500_000)
                     .add_inputs([seeded.clone()]),
                 &[preference(account_type)],
@@ -1988,7 +1987,7 @@ mod tests {
 
         let validation = core
             .finalize_transaction(
-                TransactionBuilder::new(),
+                core_transaction_builder(),
                 &[preference(account_type)],
                 0,
                 &signer,
@@ -2107,7 +2106,7 @@ mod tests {
     }
 
     fn largest_first_send(amount: u64) -> TransactionBuilder {
-        TransactionBuilder::new()
+        core_transaction_builder()
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_output(&DashAddress::dummy(Network::Testnet, 90), amount)
     }
@@ -2140,7 +2139,7 @@ mod tests {
 
         let drain = core
             .finalize_transaction(
-                TransactionBuilder::new()
+                core_transaction_builder()
                     .set_selection_strategy(SelectionStrategy::All)
                     .add_output(&DashAddress::dummy(Network::Testnet, 91), 0),
                 &crate::SEND_FUNDING_SOURCES,
@@ -2195,7 +2194,7 @@ mod tests {
                 .expect("pooled balance"),
             SPARE
         );
-        let fee = FeeRate::normal().calculate_fee(estimate_tx_size(1, 1, false));
+        let fee = core_fee_rate().calculate_fee(estimate_tx_size(1, 1, false));
         assert_eq!(
             core.pooled_max_sendable(&sources[..], 0, None)
                 .await

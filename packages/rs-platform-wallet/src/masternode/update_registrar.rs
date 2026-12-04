@@ -49,6 +49,7 @@ use super::update_service::{
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
+use crate::wallet::core::core_transaction_builder;
 use crate::wallet::core::{CoreWallet, SignedCoreTransaction, SEND_FUNDING_SOURCES};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
@@ -637,7 +638,7 @@ pub(crate) fn update_registrar_builder(
     placeholder: ProviderUpdateRegistrarPayload,
     owner: OwnerSecret,
 ) -> Result<TransactionBuilder, PlatformWalletError> {
-    Ok(TransactionBuilder::new()
+    Ok(core_transaction_builder()
         .add_op_return(&[])
         .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?
         .set_special_payload(TransactionPayload::ProviderUpdateRegistrarPayloadType(
@@ -1357,17 +1358,17 @@ mod tests {
         )
     }
 
-    /// A lone 600-duff UTXO covers the fee but leaves less than the dust
+    /// A lone 41,000-duff UTXO covers the fee but leaves less than the dust
     /// limit over, so no change output is added. The zero-value data output
     /// still gives the transaction an output.
     #[tokio::test]
     async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
-        let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
+        let (core, broadcaster, signer) = core_with_outputs(&[41_000]).await;
 
         let prepared =
             build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
                 .await
-                .expect("600 duffs pay the fee");
+                .expect("41,000 duffs pay the fee");
 
         let tx = prepared.transaction();
         assert_eq!(tx.input.len(), 1);
@@ -1456,16 +1457,16 @@ mod tests {
         );
     }
 
-    /// Without the data output a lone 600-duff UTXO assembles into a
+    /// Without the data output a lone 41,000-duff UTXO assembles into a
     /// transaction with no outputs. The finalizer refuses it before signing,
     /// and the refusal releases the reservation: the same UTXO funds the
     /// next build.
     #[tokio::test]
     async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
-        let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
+        let (core, broadcaster, signer) = core_with_outputs(&[41_000]).await;
 
         let secret = owner();
-        let without_output = TransactionBuilder::new()
+        let without_output = core_transaction_builder()
             .set_special_payload(TransactionPayload::ProviderUpdateRegistrarPayloadType(
                 registrar_placeholder(),
             ))

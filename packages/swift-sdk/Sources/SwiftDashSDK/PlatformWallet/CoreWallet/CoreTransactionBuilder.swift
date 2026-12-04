@@ -283,6 +283,13 @@ public final class CoreTransactionBuilder {
         return self
     }
 
+    /// The fee rate in duffs/kB a new builder starts at and the wallet's own
+    /// transactions (asset locks, DashPay payments) pay. Use it for fee
+    /// estimates so they match what a build charges.
+    public static var defaultFeeRateSatPerKb: UInt64 {
+        core_wallet_default_fee_rate_sat_per_kb()
+    }
+
     @discardableResult
     public func setFeeRate(satPerKb: UInt64) throws -> CoreTransactionBuilder {
         try core_wallet_tx_builder_set_fee_rate(handle, satPerKb).check()

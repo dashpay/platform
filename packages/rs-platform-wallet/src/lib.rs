@@ -69,8 +69,9 @@ pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{AssetLockBuiltObserver, AssetLockFunding};
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
-    decode_transaction, CoreWallet, DecodedTransaction, DecodedTxInput, DecodedTxOutput,
-    SignedCoreTransaction, ASSET_LOCK_FUNDING_SOURCES, SEND_FUNDING_SOURCES,
+    core_fee_rate, core_transaction_builder, decode_transaction, CoreWallet, DecodedTransaction,
+    DecodedTxInput, DecodedTxOutput, SignedCoreTransaction, ASSET_LOCK_FUNDING_SOURCES,
+    CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::signed_payment_registry::{
     RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,

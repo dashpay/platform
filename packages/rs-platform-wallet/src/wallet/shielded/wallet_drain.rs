@@ -8,19 +8,15 @@ use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{PubkeyHash, ScriptBuf, TxOut};
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use key_wallet::wallet::managed_wallet_info::coin_selection::{SelectionError, SelectionStrategy};
-use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::{
-    BuilderError, TransactionBuilder,
-};
+use key_wallet::wallet::managed_wallet_info::transaction_builder::BuilderError;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
 use crate::error::PlatformWalletError;
-use crate::wallet::asset_lock::manager::DEFAULT_FEE_PER_KB;
 use crate::wallet::asset_lock::{
     max_asset_lock_inputs, AssetLockOperationContext, AssetLockOperationRegistration,
     AssetLockOperationSnapshot,
 };
-use crate::wallet::core::resolved_funding_accounts;
+use crate::wallet::core::{core_transaction_builder, resolved_funding_accounts};
 use crate::wallet::PlatformWallet;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
@@ -131,8 +127,7 @@ impl PlatformWallet {
         // Only a P2PKH placeholder is needed for the payload size. No wallet
         // key or address is touched. With no add_funding calls this local
         // builder carries no live reservation sets.
-        let built = TransactionBuilder::new()
-            .set_fee_rate(FeeRate::new(DEFAULT_FEE_PER_KB))
+        let built = core_transaction_builder()
             .set_current_height(height)
             .set_selection_strategy(SelectionStrategy::All)
             .require_final_inputs()

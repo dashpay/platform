@@ -949,6 +949,25 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
     })
 }
 
+/// `core_wallet_default_fee_rate_sat_per_kb` — the fee rate, in duffs/kB,
+/// every new builder starts at and the wallet's own transactions pay.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreDefaultFeeRateSatPerKb(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let rate = platform_wallet_ffi::core_wallet_default_fee_rate_sat_per_kb();
+        match jlong::try_from(rate) {
+            Ok(rate) => rate,
+            Err(_) => {
+                throw_sdk_exception(env, 1, "default fee rate does not fit a jlong");
+                0
+            }
+        }
+    })
+}
+
 /// `core_wallet_tx_builder_set_fee_rate` — set the fee rate in duffs/kB.
 /// Rejects a non-positive value at the boundary (a negative jlong would
 /// otherwise bit-cast to a huge u64).

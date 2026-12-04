@@ -16,6 +16,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_builder::{
     TransactionBuilder, MAX_STANDARD_OP_RETURN_BYTES,
 };
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+use platform_wallet::{core_transaction_builder, CORE_FEE_RATE_DUFFS_PER_KB};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
@@ -555,7 +556,15 @@ impl FFITransactionBuilder {
     }
 }
 
-/// Create a new transaction builder for `network`. Free with
+/// Returns the fee rate, in duffs per kB, that `core_wallet_tx_builder_new`
+/// starts every builder at and that the wallet's own transactions pay.
+#[no_mangle]
+pub extern "C" fn core_wallet_default_fee_rate_sat_per_kb() -> u64 {
+    CORE_FEE_RATE_DUFFS_PER_KB
+}
+
+/// Create a new transaction builder for `network`, priced at
+/// `core_wallet_default_fee_rate_sat_per_kb`. Free with
 /// `core_wallet_tx_builder_destroy` (or the consuming finalizers
 /// `core_wallet_tx_builder_finalize` / `core_wallet_signed_payment_finalize`).
 ///
@@ -565,7 +574,7 @@ impl FFITransactionBuilder {
 pub unsafe extern "C" fn core_wallet_tx_builder_new(
     network: FFINetwork,
 ) -> *mut FFITransactionBuilder {
-    let inner = Box::into_raw(Box::new(TransactionBuilder::new())) as *mut c_void;
+    let inner = Box::into_raw(Box::new(core_transaction_builder())) as *mut c_void;
     Box::into_raw(Box::new(FFITransactionBuilder {
         inner,
         network,
