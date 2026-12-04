@@ -189,6 +189,29 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      new entry of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeSlhDsaSha2128s` (id 12, note 2), so
 ///      the evonodes can pause or turn off the scheme alone.
+///
+/// 7. **ML_DSA_65_HASH256 identity keys**: the hashed form of an ML_DSA_65 key, for a key that
+///    seldom signs, exists from this version
+///    (`ML_DSA_65_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no table of its
+///    own: the key type is refused while a transition is decoded before this version.
+///    - `KeyType::ML_DSA_65_HASH256` is 9. Its data is 32 bytes, the SHA-256 of the encoded
+///      public key with no domain tag. Like the other hash key types it is not unique to an
+///      identity and is registered without a proof of possession; one that carries a
+///      signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///      `RIPEMD160(SHA256(data))`, which is not the hash the ML_DSA_65 key of the same key
+///      pair is found by.
+///    - A transition signed with one carries the public key in front of the signature: a
+///      signature field of 5,261 bytes, 1,952 of key and 3,309 of signature. The key is
+///      hashed and compared with the stored hash, then the signature is verified as for an
+///      ML_DSA_65 key. Any other size, another key and a signature that does not verify are
+///      `InvalidStateTransitionSignatureError` (20002), unpaid.
+///    - A transition registering one is not active before this version, as in note 4. Key
+///      structure validation 1 refuses key data that is not 32 bytes
+///      (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///    - Checking one signature costs `verify_signature_ml_dsa_65_hash256`, 105,000 credits, a
+///      new entry of the signature fee table that no earlier version reads.
+///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)

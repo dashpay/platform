@@ -20,7 +20,10 @@ impl IdentityPublicKeyInCreation {
                 public_key_with_witness
                     .set_signature(signer.sign(&public_key, state_transition_bytes).await?);
             }
-            KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
+            KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_DSA_65_HASH256 => {
                 // don't sign (on purpose)
             }
             KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {

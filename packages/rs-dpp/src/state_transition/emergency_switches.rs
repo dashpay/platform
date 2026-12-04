@@ -491,6 +491,45 @@ mod tests {
         }
     }
 
+    /// An ML_DSA_65_HASH256 key has a switch of its own, apart from the one of the ML_DSA_65
+    /// key it is the hash of: each gates only its own key type.
+    #[test]
+    fn should_gate_an_ml_dsa_65_hash256_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65_HASH256)),
+            vec![EmergencySwitch::KeyTypeMlDsa65Hash256]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65_HASH256),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlDsa65Hash256
+            ]
+        );
+        assert!(!switches(
+            &update_adding(KeyType::ML_DSA_65),
+            Some(KeyType::ECDSA_SECP256K1)
+        )
+        .contains(&EmergencySwitch::KeyTypeMlDsa65Hash256));
+        assert_eq!(EmergencySwitch::KeyTypeMlDsa65Hash256.id(), 13);
+    }
+
     #[test]
     fn should_gate_a_spend_from_a_platform_address_and_not_a_transition_without_inputs() {
         let transfer = StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(

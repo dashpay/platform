@@ -254,6 +254,8 @@ public enum KeySizeValidator {
             return 64  // the seed the key pair expands from
         case .slhDsaSha2128s:
             return 32  // the seed the key pair is generated from
+        case .mlDsa65Hash256:
+            return 32  // the same seed as ML-DSA-65
         }
     }
 

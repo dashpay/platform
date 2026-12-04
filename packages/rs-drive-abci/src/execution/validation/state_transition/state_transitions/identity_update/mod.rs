@@ -3811,19 +3811,33 @@ mod tests {
         }
 
         /// Adds to the platform an identity at revision 0 whose only key is a master key of
-        /// `master_key_type`: ECDSA_SECP256K1, or ML_DSA_65 or SLH_DSA_SHA2_128S, whose key
-        /// pair is the one `MASTER_KEY_SEED` gives.
+        /// `master_key_type`: ECDSA_SECP256K1, or ML_DSA_65, SLH_DSA_SHA2_128S or
+        /// ML_DSA_65_HASH256, whose key pair is the one `MASTER_KEY_SEED` gives.
         pub(super) fn owner(
             platform: &TempPlatform<MockCoreRPCLike>,
             master_key_type: KeyType,
             platform_version: &PlatformVersion,
         ) -> Owner {
-            let mut rng = StdRng::seed_from_u64(1952);
+            owner_from_seed(platform, master_key_type, 1952, platform_version)
+        }
+
+        /// The same, with the identity's id and an ECDSA_SECP256K1 master key drawn from
+        /// `rng_seed`, so that two seeds give two identities.
+        fn owner_from_seed(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            master_key_type: KeyType,
+            rng_seed: u64,
+            platform_version: &PlatformVersion,
+        ) -> Owner {
+            let mut rng = StdRng::seed_from_u64(rng_seed);
             let mut signer = SimpleSigner::default();
             let seeded_master_key_data = match master_key_type {
                 KeyType::ML_DSA_65 => Some(ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED)),
                 KeyType::SLH_DSA_SHA2_128S => {
                     Some(slh_dsa_sha2_128s::public_key_from_seed(&MASTER_KEY_SEED))
+                }
+                KeyType::ML_DSA_65_HASH256 => {
+                    Some(ml_dsa_65::public_key_hash_from_seed(&MASTER_KEY_SEED).to_vec())
                 }
                 _ => None,
             };
@@ -4333,6 +4347,402 @@ mod tests {
                 stored_identity(&platform, &owner, platform_version),
                 identity_before
             );
+        }
+
+        /// The hashed form of the key type: the identity holds the SHA-256 of an ML-DSA-65
+        /// public key, and a transition signed with the key carries the key in front of its
+        /// signature.
+        mod hash256 {
+            use super::*;
+
+            /// An identity update adding an ML_DSA_65_HASH256 key that is the hash of the key
+            /// pair of `ADDED_KEY_SEED`, with no proof of possession.
+            async fn update_adding_an_ml_dsa_65_hash256_key(owner: &Owner) -> StateTransition {
+                update(
+                    owner,
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).to_vec(),
+                    |_| vec![],
+                )
+                .await
+            }
+
+            fn assert_refused_as_an_invalid_signature(
+                platform: &TempPlatform<MockCoreRPCLike>,
+                transition: &StateTransition,
+                label: &str,
+                platform_version: &PlatformVersion,
+            ) {
+                let errors = check_tx(platform, transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    )],
+                    "{label}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(platform, transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(
+                            SignatureError::InvalidStateTransitionSignatureError(_)
+                        )
+                    ),
+                    "{label}"
+                );
+            }
+
+            /// An identity adds an ML_DSA_65_HASH256 key the way it adds any hash key: the
+            /// update carries the 32 byte hash and no proof of possession. The hash is what is
+            /// stored, and like the other hash keys the key is not unique to the identity: it
+            /// is found among the keys several identities may share.
+            #[tokio::test]
+            async fn should_add_an_ml_dsa_65_hash256_key_without_a_proof_of_possession() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update_adding_an_ml_dsa_65_hash256_key(&owner).await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+
+                let identity = stored_identity(&platform, &owner, platform_version);
+                assert_eq!(identity.revision(), 1);
+                let added_key = identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored");
+                assert_eq!(added_key.key_type(), KeyType::ML_DSA_65_HASH256);
+                assert_eq!(
+                    added_key.data().as_slice(),
+                    ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).as_slice()
+                );
+                let key_hash = added_key
+                    .public_key_hash()
+                    .expect("expected the key's hash");
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_ids_by_non_unique_public_key_hash(
+                            key_hash,
+                            None,
+                            None,
+                            None,
+                            platform_version,
+                        )
+                        .expect("expected to look the key hash up"),
+                    vec![owner.identity.id().to_buffer()]
+                );
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_id_by_unique_public_key_hash(
+                            key_hash,
+                            None,
+                            platform_version
+                        )
+                        .expect("expected to look the key hash up"),
+                    None
+                );
+            }
+
+            /// An identity whose master key is an ML_DSA_65_HASH256 key signs its transitions
+            /// with it: the signature field is the 1,952 byte public key followed by the 3,309
+            /// byte signature, 5,261 bytes, which check_tx and a block take.
+            #[tokio::test]
+            async fn should_accept_an_identity_update_signed_by_an_ml_dsa_65_hash256_master_key() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, KeyType::ML_DSA_65_HASH256, platform_version);
+                let transition = update_adding_an_ecdsa_key(&owner).await;
+                let signature = transition.signature().expect("expected a signature");
+                assert_eq!(signature.len(), 5261);
+                assert_eq!(
+                    signature.as_slice()[..ml_dsa_65::PUBLIC_KEY_SIZE],
+                    ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED)
+                );
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+                let identity = stored_identity(&platform, &owner, platform_version);
+                assert_eq!(identity.revision(), 1);
+                assert!(identity.public_keys().contains_key(&ADDED_KEY_ID));
+            }
+
+            /// The signature field of a transition signed with an ML_DSA_65_HASH256 key must be
+            /// the hashed public key followed by its signature. Anything else is refused like a
+            /// bad signature of any other type: by check_tx, and unpaid by a block, which
+            /// leaves the identity as it was.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_identity_update_whose_ml_dsa_65_hash256_signature_does_not_verify(
+            ) {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, KeyType::ML_DSA_65_HASH256, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+
+                let signed = update_adding_an_ecdsa_key(&owner).await;
+                let signature = signed.signature().expect("expected a signature").to_vec();
+                let signable_bytes = signed.signable_bytes().expect("expected signable bytes");
+                let by_another_key = ml_dsa_65::sign_with_public_key(&signable_bytes, &[0x66; 32])
+                    .expect("expected to sign");
+
+                let mut altered_signature = signature.clone();
+                altered_signature[ml_dsa_65::PUBLIC_KEY_SIZE + 100] ^= 0x01;
+                let mut altered_key = signature.clone();
+                altered_key[100] ^= 0x01;
+                let mut another_keys_signature = signature[..ml_dsa_65::PUBLIC_KEY_SIZE].to_vec();
+                another_keys_signature
+                    .extend_from_slice(&by_another_key[ml_dsa_65::PUBLIC_KEY_SIZE..]);
+                let mut one_byte_more = signature.clone();
+                one_byte_more.push(0);
+                // As long as a signature field can be in a transition of the largest size
+                let oversized = vec![0x5a; 14_000];
+
+                for (bytes, label) in [
+                    (altered_signature, "an altered signature"),
+                    (altered_key, "an altered public key"),
+                    (by_another_key, "another key and its signature"),
+                    (another_keys_signature, "another key's signature"),
+                    (
+                        signature[ml_dsa_65::PUBLIC_KEY_SIZE..].to_vec(),
+                        "the signature without the public key",
+                    ),
+                    (
+                        signature[..ml_dsa_65::PUBLIC_KEY_SIZE].to_vec(),
+                        "the public key without a signature",
+                    ),
+                    (signature[1..].to_vec(), "one byte less"),
+                    (one_byte_more, "one byte more"),
+                    (oversized, "14,000 bytes"),
+                ] {
+                    let mut transition = signed.clone();
+                    transition.set_signature(bytes.into());
+                    assert_refused_as_an_invalid_signature(
+                        &platform,
+                        &transition,
+                        label,
+                        platform_version,
+                    );
+                }
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// A hash key carries no proof of possession: one that does is refused, by check_tx
+            /// and unpaid by a block, as it is for the other hash key types. The signature
+            /// would put the public key on the chain, which the hash is there to avoid.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_that_carries_a_proof_of_possession(
+            ) {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update(
+                    &owner,
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).to_vec(),
+                    |signable_bytes| {
+                        ml_dsa_65::sign_with_public_key(signable_bytes, &ADDED_KEY_SEED)
+                            .expect("expected to sign")
+                    },
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::SignatureShouldNotBePresentError(_)
+                    )],
+                    "{errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(
+                            SignatureError::SignatureShouldNotBePresentError(_)
+                        )
+                    )
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// The data of an ML_DSA_65_HASH256 key is 32 bytes. Key data of any other size,
+            /// the 20 bytes of the other hash keys and the 1,952 of the key itself among them,
+            /// fails basic structure validation.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_whose_data_is_not_32_bytes() {
+                let platform_version = PlatformVersion::latest();
+                for data_len in [20, 31, 33, 1952] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let transition = update(
+                        &owner,
+                        KeyType::ML_DSA_65_HASH256,
+                        vec![0x5a; data_len],
+                        |_| vec![],
+                    )
+                    .await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::InvalidIdentityPublicKeyDataError(error)
+                        )] if error.public_key_id() == ADDED_KEY_ID,
+                        "{data_len} bytes: {errors:?}"
+                    );
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::BasicError(
+                                BasicError::InvalidIdentityPublicKeyDataError(_)
+                            )
+                        ),
+                        "{data_len} bytes"
+                    );
+                }
+            }
+
+            /// The hash of a signing key is refused for ENCRYPTION and DECRYPTION, as the key
+            /// is: check_tx refuses it and a block refuses it unpaid.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_for_encryption_or_decryption() {
+                let platform_version = PlatformVersion::latest();
+                for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let identity_before = stored_identity(&platform, &owner, platform_version);
+                    let transition = update_for_purpose(
+                        &owner,
+                        KeyType::ML_DSA_65_HASH256,
+                        purpose,
+                        SecurityLevel::MEDIUM,
+                        ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).to_vec(),
+                        |_| vec![],
+                    )
+                    .await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                        )] if error.public_key_id() == ADDED_KEY_ID && error.purpose() == purpose,
+                        "{purpose:?}: {errors:?}"
+                    );
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::BasicError(
+                                BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                            )
+                        ),
+                        "{purpose:?}"
+                    );
+                    assert_eq!(
+                        stored_identity(&platform, &owner, platform_version),
+                        identity_before,
+                        "{purpose:?}"
+                    );
+                }
+            }
+
+            /// The key type exists from protocol version 16. Before it an identity update
+            /// adding an ML_DSA_65_HASH256 key is not active: check_tx refuses it and a block
+            /// refuses it unpaid, as software that cannot decode the key type does.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_before_protocol_version_16() {
+                let platform_version =
+                    PlatformVersion::get(15).expect("expected protocol version 15");
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update_adding_an_ml_dsa_65_hash256_key(&owner).await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::StateTransitionNotActiveError(_)
+                    )],
+                    "{errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                    )
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// The full key is unique to one identity and its hash is not, and the two are found
+            /// by different hashes. So one identity can hold a key pair as an ML_DSA_65 key
+            /// while another holds its hash, whichever of them registers first: registering the
+            /// hash of a key seen in someone else's transition does not keep that key out.
+            #[tokio::test]
+            async fn should_let_one_identity_hold_a_key_and_another_the_hash_of_the_same_key() {
+                let platform_version = PlatformVersion::latest();
+                for hash_first in [false, true] {
+                    let platform = new_platform(platform_version);
+                    let holder_of_the_key = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let holder_of_the_hash =
+                        owner_from_seed(&platform, ECDSA_SECP256K1, 3309, platform_version);
+                    let adding_the_key =
+                        update_adding_an_ml_dsa_65_key(&holder_of_the_key, ADDED_KEY_SEED).await;
+                    let adding_the_hash =
+                        update_adding_an_ml_dsa_65_hash256_key(&holder_of_the_hash).await;
+
+                    let in_order = if hash_first {
+                        [&adding_the_hash, &adding_the_key]
+                    } else {
+                        [&adding_the_key, &adding_the_hash]
+                    };
+                    for transition in in_order {
+                        let errors = check_tx(&platform, transition, platform_version);
+                        assert!(errors.is_empty(), "hash first {hash_first}: {errors:?}");
+                        assert_matches!(
+                            process_block(&platform, transition, platform_version),
+                            StateTransitionExecutionResult::SuccessfulExecution { .. },
+                            "hash first {hash_first}"
+                        );
+                    }
+
+                    assert_eq!(
+                        stored_identity(&platform, &holder_of_the_key, platform_version)
+                            .public_keys()
+                            .get(&ADDED_KEY_ID)
+                            .map(|key| key.key_type()),
+                        Some(KeyType::ML_DSA_65)
+                    );
+                    assert_eq!(
+                        stored_identity(&platform, &holder_of_the_hash, platform_version)
+                            .public_keys()
+                            .get(&ADDED_KEY_ID)
+                            .map(|key| key.key_type()),
+                        Some(KeyType::ML_DSA_65_HASH256)
+                    );
+                }
+            }
         }
     }
 

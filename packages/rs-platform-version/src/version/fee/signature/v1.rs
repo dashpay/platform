@@ -17,4 +17,8 @@ pub const FEE_SIGNATURE_VERSION1: FeeSignatureVersion = FeeSignatureVersion {
     // them, so the fee is the second figure, rounded up. Unread before protocol version 16,
     // where no SLH_DSA_SHA2_128S key exists.
     verify_signature_slh_dsa_sha2_128s: 300_000,
+    // The ML_DSA_65 check plus one SHA-256 over the 1,952 byte key the signature carries, which
+    // adds about 3.5% to it (4.4 against 125 microseconds on the machine that measured both),
+    // rounded up. Unread before protocol version 16, where no ML_DSA_65_HASH256 key exists.
+    verify_signature_ml_dsa_65_hash256: 105_000,
 };

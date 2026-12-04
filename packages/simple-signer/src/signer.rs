@@ -164,6 +164,10 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::sign(data, private_key)
                 .map(Into::into)
                 .map_err(|e| ProtocolError::Generic(e.to_string())),
+            // The public key in front of the signature: the identity holds only its hash.
+            KeyType::ML_DSA_65_HASH256 => ml_dsa_65::sign_with_public_key(data, private_key)
+                .map(Into::into)
+                .map_err(|e| ProtocolError::Generic(e.to_string())),
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
             // is to return the error for the BIP13_SCRIPT_HASH
@@ -212,7 +216,7 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
             }
-            KeyType::ML_DSA_65 => {
+            KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 => {
                 // ML-DSA-65 keys are not supported for address witnesses
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),

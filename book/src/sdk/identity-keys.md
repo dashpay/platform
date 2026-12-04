@@ -135,6 +135,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ML_KEM_768` | 6 | 1,184 bytes | No | ML-KEM-768 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
 | `ML_KEM_1024` | 7 | 1,568 bytes | No | ML-KEM-1024 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
 | `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
+| `ML_DSA_65_HASH256` | 9 | 32 bytes | No | SHA-256 of an ML-DSA-65 public key. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -195,6 +196,30 @@ the type, and one signed with an ECDSA key can add two; an identity create regis
 two. A transition past the limit is refused without a fee
 (`StateTransitionMaxSizeExceededError`, 10602), and the remaining keys go in a later update.
 
+An `ML_DSA_65_HASH256` key is the same key pair stored as a hash: the identity holds the 32
+byte SHA-256 of the encoded public key instead of its 1,952 bytes, which suits a key that
+seldom signs. The hash is the plain SHA-256 of the key, with no prefix or tag, so any SHA-256
+tool gives it. The hash is 32 bytes and not the 20 of the `HASH160` key types, which would
+leave about 80 bits against a collision.
+
+An ML-DSA public key cannot be recovered from a signature the way an ECDSA key can, so a
+transition signed with an `ML_DSA_65_HASH256` key carries the key: its signature field is the
+1,952 byte public key followed by the 3,309 byte signature, 5,261 bytes. Platform hashes the
+key, compares the hash with the stored one, and then verifies the signature exactly as it
+does for an `ML_DSA_65` key. A signature field of any other size, a key with another hash and
+a signature that does not verify are all refused with
+`InvalidStateTransitionSignatureError` (20002). The key is on the chain from its first
+signature on, so the hash saves space and keeps the key private only until then.
+
+Like the other hash key types it is not unique to an identity and is registered without a
+proof of possession: a key of the type that carries a signature when it is added is refused
+with `SignatureShouldNotBePresentError`. It is held to the purposes of the key it is the hash
+of, so it is refused for `ENCRYPTION` and `DECRYPTION` as well, and it has its own emergency
+switch, `KeyTypeMlDsa65Hash256`. A transition signed this way is 1,952 bytes larger than one
+signed with the full key, which counts against the 20,480 byte limit of a state transition:
+an identity update signed with an `ML_DSA_65_HASH256` key has room to add two `ML_DSA_65`
+keys, where one signed with an `ML_DSA_65` key has room for three.
+
 ### Unique vs Non-Unique Keys
 
 This distinction is critical for understanding how keys are stored and enforced:
@@ -204,8 +229,9 @@ This distinction is critical for understanding how keys are stored and enforced:
   checked in both the unique and non-unique hash tables during insertion. If identity A
   registers an ECDSA key, identity B cannot register the same key bytes.
 
-- **Non-unique key types** (ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160):
-  Only a 20-byte hash is stored. Multiple identities can share the same hash. This
+- **Non-unique key types** (ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160,
+  ML_DSA_65_HASH256):
+  Only a hash is stored, of 20 bytes, or of 32 for ML_DSA_65_HASH256. Multiple identities can share the same hash. This
   makes sense for address-based key types where the same Dash address might legitimately
   be associated with multiple identities (e.g., through asset lock transactions).
   `ML_KEM_768` and `ML_KEM_1024` are non-unique too, for another reason: the full key is
@@ -381,6 +407,10 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is
+- **ML_DSA_65_HASH256** (32 bytes): `RIPEMD160(SHA256(data))`, where the data is already
+  `SHA256(pubkey)`. This is not the hash the `ML_DSA_65` key of the same key pair is found
+  by, so the full key in the unique table and its hash in the non-unique table never share
+  an entry, and neither can keep the other from being registered.
 
 ## Key Lifecycle
 
