@@ -5036,6 +5036,63 @@ mod tests {
             }
         }
 
+        /// An ML-KEM key is found by the hash of its data, and the data of a hash key is its
+        /// hash. An update adding an ML-KEM key and a hash key that carries that key's hash
+        /// names one entry of the key hash index twice, under data that differs: it fails
+        /// basic structure validation.
+        #[tokio::test]
+        async fn should_refuse_unpaid_a_hash_key_carrying_the_hash_of_an_ml_kem_key_added_with_it()
+        {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, 7, vec![], platform_version);
+                let ml_kem_key: IdentityPublicKeyInCreation = key_to_add(
+                    1,
+                    key_type,
+                    Purpose::ENCRYPTION,
+                    encapsulation_key(key_type),
+                )
+                .into();
+                let key_hash = ml_kem_key.hash().expect("expected the key's hash");
+                let transition = update(
+                    &owner,
+                    1,
+                    vec![
+                        key_to_add(
+                            1,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            encapsulation_key(key_type),
+                        ),
+                        key_to_add(
+                            2,
+                            KeyType::ECDSA_HASH160,
+                            Purpose::DECRYPTION,
+                            key_hash.to_vec(),
+                        ),
+                    ],
+                    None,
+                )
+                .await;
+                assert_refused_unpaid(
+                    &platform,
+                    &owner,
+                    &transition,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::BasicError(
+                                BasicError::DuplicatedIdentityPublicKeyBasicError(e)
+                            ) if e.duplicated_public_keys_ids() == &vec![2]
+                        )
+                    },
+                    &key_type.to_string(),
+                    platform_version,
+                );
+            }
+        }
+
         /// The data of a hash key, a hash of nothing in particular.
         const HASH_KEY_DATA: [u8; 20] = [0x16; 20];
 
