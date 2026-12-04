@@ -1339,6 +1339,7 @@ mod tests {
     use crate::test_support::{
         funded_wallet_manager, funded_wallet_manager_with_outputs, WalletSigner,
     };
+    use crate::wallet::core::core_fee_rate;
     use dashcore::bls_sig_utils::BLSPublicKey;
     use dashcore::hash_types::{
         MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums,
@@ -1350,7 +1351,6 @@ mod tests {
     use dashcore::ProTxHash;
     use dpp::bls::{PublicKey as BlsPublicKey, Signature as BlsSignature};
     use key_wallet::account::StandardAccountType;
-    use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
     use std::sync::{Arc, Mutex};
 
     /// A fixed valid BLS12-381 secret scalar (big-endian, below the group
@@ -2215,7 +2215,7 @@ mod tests {
         assert_eq!(payload.size(), 220);
         let serialized_len = dashcore::consensus::encode::serialize(tx).len();
         assert!(
-            prepared.fee() >= FeeRate::normal().calculate_fee(serialized_len),
+            prepared.fee() >= core_fee_rate().calculate_fee(serialized_len),
             "fee {} pays for {serialized_len} bytes",
             prepared.fee()
         );
@@ -3232,7 +3232,7 @@ mod tests {
     /// fee; the transaction still carries an output.
     #[tokio::test]
     async fn should_carry_an_output_when_selection_prefers_the_small_utxo() {
-        let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 600]).await;
+        let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 35_500]).await;
 
         let prepared = build_sign_update_service(
             &core,
@@ -3254,6 +3254,15 @@ mod tests {
             panic!("the transaction must carry the ProUpServTx payload");
         };
         assert_eq!(payload.inputs_hash, tx.hash_inputs());
+        assert_eq!(tx.input.len(), 1);
+        assert_eq!(
+            prepared.fee(),
+            35_500,
+            "the small UTXO's surplus is the fee"
+        );
+        assert_eq!(tx.output.len(), 1, "no change output");
+        assert!(tx.output[0].script_pubkey.is_op_return());
+        assert_eq!(tx.output[0].value, 0);
     }
 
     /// A wallet that cannot cover the fee fails in coin selection, before
