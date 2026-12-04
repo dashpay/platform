@@ -1,4 +1,5 @@
 import Foundation
+import DashSDKFFI
 
 // MARK: - Key Format
 
@@ -253,9 +254,11 @@ public enum KeySizeValidator {
         case .mlKem768, .mlKem1024:
             return 64  // the seed the key pair expands from
         case .slhDsaSha2128s:
-            return 32  // the seed the key pair is generated from
+            // The size is dpp's: the seed the key pair is generated from.
+            return Int(dash_sdk_slh_dsa_sha2_128s_private_key_size())
         case .mlDsa65Hash256:
-            return 32  // the same seed as ML-DSA-65
+            // The size is dpp's: the seed of the ML-DSA-65 key pair whose public key the key's data is the hash of.
+            return Int(dash_sdk_ml_dsa_65_hash256_private_key_size())
         }
     }
 

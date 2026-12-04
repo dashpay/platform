@@ -3,7 +3,7 @@
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
 use dash_sdk::dpp::identity::KeyType;
-use dash_sdk::dpp::util::ml_kem;
+use dash_sdk::dpp::util::{ml_dsa_65, ml_kem, slh_dsa_sha2_128s};
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
 use zeroize::Zeroizing;
@@ -146,6 +146,36 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
             format!("Failed to create result string: {}", e),
         )),
     }
+}
+
+/// The size in bytes of an `SLH_DSA_SHA2_128S` private key: the seed the key pair is
+/// generated from.
+///
+/// This is `dpp::util::slh_dsa_sha2_128s::SEED_SIZE`, the size dpp's
+/// `slh_dsa_sha2_128s::seed_from_private_key` itself checks a private key against, so a
+/// Swift caller can size or check a key without keeping its own copy of the rule.
+///
+/// # Safety
+/// Takes no arguments and touches no pointers, so it is always safe to call. Declared
+/// `unsafe extern "C"` for a uniform FFI surface with its siblings in this module.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_slh_dsa_sha2_128s_private_key_size() -> usize {
+    slh_dsa_sha2_128s::SEED_SIZE
+}
+
+/// The size in bytes of the private key of an `ML_DSA_65_HASH256` key: the seed the ML-DSA-65
+/// key pair is expanded from, whose public key the key's data is the hash of.
+///
+/// This is `dpp::util::ml_dsa_65::SEED_SIZE`, the size dpp's `ml_dsa_65::seed_from_private_key`
+/// itself checks a private key against, so a Swift caller can size or check a key without
+/// keeping its own copy of the rule.
+///
+/// # Safety
+/// Takes no arguments and touches no pointers, so it is always safe to call. Declared
+/// `unsafe extern "C"` for a uniform FFI surface with its siblings in this module.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_ml_dsa_65_hash256_private_key_size() -> usize {
+    ml_dsa_65::SEED_SIZE
 }
 
 /// Convert private key to WIF format
@@ -534,6 +564,24 @@ mod tests {
             out.assume_init()
         };
         assert_eq!(out, secret);
+    }
+
+    #[test]
+    fn should_report_the_private_key_size_dpp_checks_for_an_slh_dsa_sha2_128s_key() {
+        let size = unsafe { dash_sdk_slh_dsa_sha2_128s_private_key_size() };
+        assert_eq!(size, slh_dsa_sha2_128s::SEED_SIZE);
+        assert!(slh_dsa_sha2_128s::seed_from_private_key(&vec![1u8; size]).is_ok());
+        assert!(slh_dsa_sha2_128s::seed_from_private_key(&vec![1u8; size + 1]).is_err());
+        assert!(slh_dsa_sha2_128s::seed_from_private_key(&vec![1u8; size - 1]).is_err());
+    }
+
+    #[test]
+    fn should_report_the_private_key_size_dpp_checks_for_an_ml_dsa_65_hash256_key() {
+        let size = unsafe { dash_sdk_ml_dsa_65_hash256_private_key_size() };
+        assert_eq!(size, ml_dsa_65::SEED_SIZE);
+        assert!(ml_dsa_65::seed_from_private_key(&vec![1u8; size]).is_ok());
+        assert!(ml_dsa_65::seed_from_private_key(&vec![1u8; size + 1]).is_err());
+        assert!(ml_dsa_65::seed_from_private_key(&vec![1u8; size - 1]).is_err());
     }
 
     #[test]
