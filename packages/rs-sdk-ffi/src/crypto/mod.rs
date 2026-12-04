@@ -3,7 +3,6 @@
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
 use dash_sdk::dpp::identity::KeyType;
-use dash_sdk::dpp::util::slh_dsa_sha2_128s;
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
 use zeroize::Zeroizing;
@@ -132,21 +131,6 @@ pub unsafe extern "C" fn dash_sdk_validate_private_key_for_public_key(
             format!("Failed to create result string: {}", e),
         )),
     }
-}
-
-/// The size in bytes of an `SLH_DSA_SHA2_128S` private key: the seed the key pair is
-/// generated from.
-///
-/// This is `dpp::util::slh_dsa_sha2_128s::SEED_SIZE`, the size dpp's
-/// `slh_dsa_sha2_128s::seed_from_private_key` itself checks a private key against, so a
-/// Swift caller can size or check a key without keeping its own copy of the rule.
-///
-/// # Safety
-/// Takes no arguments and touches no pointers, so it is always safe to call. Declared
-/// `unsafe extern "C"` for a uniform FFI surface with its siblings in this module.
-#[no_mangle]
-pub unsafe extern "C" fn dash_sdk_slh_dsa_sha2_128s_private_key_size() -> usize {
-    slh_dsa_sha2_128s::SEED_SIZE
 }
 
 /// Convert private key to WIF format
@@ -309,6 +293,28 @@ pub unsafe extern "C" fn dash_sdk_private_key_bytes_from_text(
     // A raw copy: the caller's buffer may be uninitialized, so no `&mut [u8]` is formed over it.
     std::ptr::copy_nonoverlapping(secret.as_ptr(), out_private_key, 32);
     DashSDKResult::success(std::ptr::null_mut())
+}
+
+/// The size in bytes of a private key of the given key type.
+///
+/// The size is dpp's `KeyType::private_key_size` (the 64 byte seed for the ML-KEM types,
+/// 32 bytes for every other type), so callers keep no copy of the rule.
+///
+/// # Parameters
+/// * `key_type` - The key type's byte.
+///
+/// # Returns
+/// The size in bytes, or 0 for a byte that names no key type (no key type has a private key
+/// of 0 bytes, so 0 only means "unknown").
+///
+/// # Safety
+/// This function takes no pointers and is safe to call with any byte.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_key_type_private_key_size(key_type: u8) -> usize {
+    match KeyType::try_from(key_type) {
+        Ok(key_type) => key_type.private_key_size(),
+        Err(_) => 0,
+    }
 }
 
 #[cfg(test)]
@@ -502,15 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn should_report_the_private_key_size_dpp_checks_for_an_slh_dsa_sha2_128s_key() {
-        let size = unsafe { dash_sdk_slh_dsa_sha2_128s_private_key_size() };
-        assert_eq!(size, slh_dsa_sha2_128s::SEED_SIZE);
-        assert!(slh_dsa_sha2_128s::seed_from_private_key(&vec![1u8; size]).is_ok());
-        assert!(slh_dsa_sha2_128s::seed_from_private_key(&vec![1u8; size + 1]).is_err());
-        assert!(slh_dsa_sha2_128s::seed_from_private_key(&vec![1u8; size - 1]).is_err());
-    }
-
-    #[test]
     fn should_refuse_null_pointers() {
         unsafe {
             let mut out = [0u8; 32];
@@ -523,6 +520,25 @@ mod tests {
             assert!(!result.error.is_null());
             assert_eq!((*result.error).code, DashSDKErrorCode::InvalidParameter);
             dash_sdk_error_free(result.error);
+        }
+    }
+
+    #[test]
+    fn should_return_dpp_private_key_size_for_every_key_type_and_zero_for_an_unknown_byte() {
+        for key_type in KeyType::all_key_types() {
+            let size = unsafe { dash_sdk_key_type_private_key_size(key_type as u8) };
+            assert_eq!(size, key_type.private_key_size(), "{key_type}");
+        }
+        for key_type in ML_KEM_KEY_TYPES {
+            let size = unsafe { dash_sdk_key_type_private_key_size(key_type as u8) };
+            assert_eq!(size, 64, "{key_type}");
+        }
+        let size = unsafe { dash_sdk_key_type_private_key_size(KeyType::ECDSA_SECP256K1 as u8) };
+        assert_eq!(size, 32);
+        for byte in [0xFEu8, 0xFF] {
+            assert!(KeyType::try_from(byte).is_err(), "{byte} names a key type");
+            let size = unsafe { dash_sdk_key_type_private_key_size(byte) };
+            assert_eq!(size, 0, "{byte}");
         }
     }
 }
