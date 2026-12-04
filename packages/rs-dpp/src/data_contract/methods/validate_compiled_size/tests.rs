@@ -486,6 +486,7 @@ fn should_stop_building_a_contract_read_untrusted_past_the_compiled_size_cap() {
     use crate::serialization::{
         PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
         PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
+        PlatformLimitDeserializableFromVersionedStructureUntrusted,
     };
 
     let latest = PlatformVersion::latest();
@@ -524,6 +525,28 @@ fn should_stop_building_a_contract_read_untrusted_past_the_compiled_size_cap() {
             .expect_err("expected the read to stop"),
         );
     }
+    // The decoder with a decoding limit of its own reads untrusted bytes too, always under
+    // validation, through the same build. Its limit admits only small contracts of
+    // definitions, none of which compiles near the cap, so the budget is shown at work under
+    // a cap lowered to what one document type of a small contract compiles past
+    let (small, _) = expanding_contract_carried_both_ways(5, 1, 10);
+    let small_bytes =
+        bincode::encode_to_vec(&small, PLATFORM_BINCODE_CONFIG).expect("expected to encode");
+    let registered = DataContract::try_from_platform_versioned(small, true, &mut vec![], latest)
+        .expect("expected the small contract to register");
+    assert_eq!(
+        DataContract::versioned_limit_deserialize_untrusted(&small_bytes, latest)
+            .expect("expected the small contract to be read"),
+        registered
+    );
+    let lowered = with_a_tiny_compiled_size_cap(latest);
+    let error = DataContract::versioned_limit_deserialize_untrusted(&small_bytes, &lowered)
+        .expect_err("expected the read to stop under the lowered cap")
+        .to_string();
+    assert!(
+        error.contains("its first 1 document types compile to at least"),
+        "{error}"
+    );
     // The build that is not for untrusted bytes builds the same contract whole
     DataContract::try_from_platform_versioned(as_definitions, true, &mut vec![], latest)
         .expect("expected the rules of registration alone to build the contract");

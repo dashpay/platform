@@ -569,16 +569,16 @@ impl PlatformLimitDeserializableFromVersionedStructureUntrusted for DataContract
     where
         Self: Sized,
     {
-        let (data_contract_in_serialization_format, _) = decode_serialization_format_untrusted(
+        let (data_contract_in_serialization_format, len) = decode_serialization_format_untrusted(
             data,
             contract_limit_config(),
             "DataContract with limit",
         )?;
         // we always want to validate when we have a limit, because limit means the data isn't coming from Drive
-        DataContract::try_from_platform_versioned(
+        build_untrusted(
             data_contract_in_serialization_format,
+            len,
             true,
-            &mut vec![],
             platform_version,
         )
     }
