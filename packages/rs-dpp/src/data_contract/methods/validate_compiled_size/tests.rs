@@ -571,16 +571,15 @@ fn should_build_a_contract_just_under_the_compiled_size_cap_from_unauthenticated
     let result = over
         .validate_compiled_size(&mut vec![], platform_version)
         .expect("expected to validate");
-    assert!(
-        matches!(
-            result.errors.as_slice(),
-            [ConsensusError::BasicError(
-                BasicError::DataContractCompiledMaxSizeExceededError(_)
-            )]
-        ),
-        "{:?}",
-        result.errors
-    );
+    // The error reports the size measured and the cap
+    match result.errors.as_slice() {
+        [ConsensusError::BasicError(BasicError::DataContractCompiledMaxSizeExceededError(error))] =>
+        {
+            assert_eq!(error.compiled_size(), measured.compiled_size as u64);
+            assert_eq!(error.max_compiled_size() as usize, max_compiled_size);
+        }
+        errors => panic!("expected the compiled size error alone, got {errors:?}"),
+    }
 }
 
 #[test]
