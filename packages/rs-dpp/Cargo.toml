@@ -24,6 +24,10 @@ ed25519-dalek = { version = "=2.2.0", features = ["rand_core"], optional = true 
 # signatures verify, and derives the key pair of a seed; see the pinned vectors in
 # src/util/ml_dsa_65.rs.
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
+# Consensus-critical exact pin: from protocol version 16 this crate decides which ML_KEM_768 and
+# ML_KEM_1024 key data is an encapsulation key (the FIPS 203 section 7.2 check), and derives the
+# key pair of a seed; see the pinned vectors in src/util/ml_kem.rs.
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
 anyhow = { version = "1.0.81" }
 async-trait = { version = "0.1.79" }
 base64 = "0.22.1"
@@ -86,7 +90,9 @@ fraction = { version = "0.15", default-features = false, features = [
 ], optional = true }
 time = { version = "0.3", features = ["parsing", "macros"], optional = true }
 data-contracts = { path = "../data-contracts", optional = true, default-features = false }
-platform-value = { path = "../rs-platform-value" }
+# `json`: a contract held as typed definitions writes a schema back for a caller that asks
+# for one, in every build, through `serde_json` (a dependency of this crate in every build)
+platform-value = { path = "../rs-platform-value", features = ["json"] }
 platform-version = { path = "../rs-platform-version" }
 platform-versioning = { path = "../rs-platform-versioning" }
 platform-serialization = { path = "../rs-platform-serialization" }

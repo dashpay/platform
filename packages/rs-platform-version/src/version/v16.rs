@@ -1,4 +1,5 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
+use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v12::DRIVE_ABCI_METHOD_VERSIONS_V12;
@@ -121,7 +122,48 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      of the signature fee table that no earlier version reads.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65` (note 2), so the evonodes
 ///      can pause or turn off the scheme alone.
-/// 5. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
+///
+/// 5. **ML_KEM_768 and ML_KEM_1024 identity keys**: two key types to encrypt to that stay
+///    secure against a quantum computer, the key encapsulation mechanisms ML-KEM-768 and
+///    ML-KEM-1024 of FIPS 203, exist from this version (`ML_KEM_KEY_INITIAL_PROTOCOL_VERSION`).
+///    Like ML_DSA_65 they name no table of their own: the key types are refused while a
+///    transition is decoded, so every method reads them only from this version on.
+///    - `KeyType::ML_KEM_768` is 6 and `KeyType::ML_KEM_1024` is 7. The data is the
+///      encapsulation key, 1,184 and 1,568 bytes, stored whole.
+///    - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///      `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///      this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///    - Key structure validation 1 refuses a key of either type registered for a purpose other
+///      than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///      10540), and key data that fails the encapsulation key check of FIPS 203 section 7.2:
+///      another size, or a coefficient that is not below the modulus
+///      (`InvalidIdentityPublicKeyDataError`, 10511). It also refuses two keys of types that
+///      are not unique with the same hash in one transition
+///      (`DuplicatedIdentityPublicKeyBasicError`, 10500): a hash key carrying the hash of an
+///      ML-KEM key added with it is the same entry of the key hash index under other data.
+///    - The keys sign nothing. They carry no proof of possession: a signature beside one is
+///      refused (`SignatureShouldNotBePresentError`, 20008), as beside a hash key. A transition
+///      that names one as its signing key is refused unpaid
+///      (`InvalidIdentityPublicKeyTypeError`, 20001): `validate_state_transition_identity_signed`
+///      does not list the types among those that sign.
+///    - Without a proof of possession a key says nothing of who holds its private key, so the
+///      types are not unique: any number of identities may register the same key, which is
+///      found by its hash among the non-unique key hashes. A unique type would let anyone
+///      register somebody else's public key first and keep its owner from registering it.
+///    - `KeyType::signature_verify_cost` is 0 for both: there is no signature to check. Adding
+///      a key is charged for the bytes it stores, like every key.
+///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
+///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
+///      refuses adding a key of the type. Keys already registered stay readable, and
+///      encrypting to one happens in clients, outside consensus.
+///    - Identity update state validation 2 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) refuses with
+///      a fee an added key of a type that is not unique whose data the identity already
+///      holds under another key id (`DuplicatedIdentityPublicKeyStateError`, 40206): an
+///      identity is listed once under such a key's hash. This holds for the hash key types
+///      too, where before this version such an update failed when its keys were written.
+///      Each lookup is charged, whether the update goes on or is refused.
+///
+/// 6. **Token listings**: three token transitions of a batch, `TokenPlaceAsk` (lists an amount
 ///    of a tradeable token at a price in credits per whole token and moves it into escrow),
 ///    `TokenFillAsk` (buys part or all of a listing, paying the seller the change in the
 ///    listing's rounded-up running total) and `TokenCancelOrder` (returns what an order holds to
@@ -153,12 +195,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `advanced_structure` 2, state validation 0 and the transformer 0) gain only their arms,
 ///      which nothing reaches below this version.
 ///
-/// 6. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
+/// 7. **Token offers**: `TokenPlaceBid` (offers credits per whole token for an amount of a
 ///    tradeable token, moving what the offer is worth, rounded up, from the buyer's balance into
 ///    the offer's escrow) and `TokenFillBid` (sells part or all of the amount still wanted, paid
 ///    the change in the offer's running total rounded down out of the escrow); a
 ///    `TokenCancelOrder` of the `bid` side returns the escrow. Refused below this version by the
-///    same `is_allowed` gate as the listings (note 5).
+///    same `is_allowed` gate as the listings (note 6).
 ///    - An offer's terms are checked as a listing's are, and like a listing it names no
 ///      decimals: it records the token's decimals when it is placed (v15 note 15), its escrow is
 ///      worked out at them (an offer worth more than an order holds bumps the nonce with
@@ -170,14 +212,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///    - A sale reads the token's minimum fill as the token has it then.
 ///    - Their validations and converters are 0 in every table.
 ///
-/// 7. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
+/// 8. **Token marketplace history**: `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects the token
 ///    history contract v3, v2 plus the `orderPlaced`, `orderFilled` and `orderCancelled` document
 ///    types. A chain born at this version stores it at genesis, and `transition_to_version_16`
 ///    applies it keeping the stored contract's storage ownership, as `transition_to_version_14`
 ///    did for v2. The marketplace transitions of a token that keeps transfer history write the
 ///    matching history document. Protocol v15 and earlier keep v2 (`token_history: 2`).
 ///
-/// 8. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
+/// 9. **A frozen identity's listings are destroyed with its balance**: a `TokenDestroyFrozenFunds`
 ///    also destroys what the frozen identity's open listings of the token hold in escrow, which
 ///    its balance no longer holds.
 ///    - The transformer reads up to `max_frozen_listings_destroyed_per_transition` (16,
@@ -197,18 +239,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      keeps history against the batch.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 8); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the token order escrow trees; the token methods of the marketplace and the deeper escrow layer estimates (note 1); fetch_frozen_listings Some(0), token_destroy_frozen_funds_transition 1 and lower_document_operation 1 (note 9); the emergency switches' storage, with register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         ..PLATFORM_V15.dpp
     },
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 8)
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 7)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_frozen_listings_destroyed_per_transition caps a destroy at 16 listings (note 9)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: the token market contract v1 (note 1); the token history contract v3 records the marketplace's events (note 8)
     ..PLATFORM_V15
 };

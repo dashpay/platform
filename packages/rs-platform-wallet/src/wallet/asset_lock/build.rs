@@ -29,12 +29,12 @@ use crate::changeset::{
     PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::core::InBroadcastPin;
+use crate::wallet::core::{InBroadcastPin, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
-use super::manager::{AssetLockManager, DEFAULT_FEE_PER_KB};
+use super::manager::AssetLockManager;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
 
@@ -327,7 +327,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 funding_sources,
                 source_index,
                 vec![funding],
-                DEFAULT_FEE_PER_KB,
+                CORE_FEE_RATE_DUFFS_PER_KB,
                 drain,
                 signer,
             )
@@ -1891,6 +1891,7 @@ mod tests {
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
+    use dashcore::consensus::serialize;
     use dashcore::OutPoint;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
@@ -1927,6 +1928,7 @@ mod tests {
     use crate::wallet::asset_lock::tracked::AssetLockStatus;
     use crate::wallet::asset_lock::tracked::TrackedAssetLock;
     use crate::wallet::asset_lock::AssetLockFunding;
+    use crate::wallet::core::core_fee_rate;
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::PlatformWalletInfo;
     use crate::wallet::platform_wallet::WalletId;
@@ -5662,7 +5664,7 @@ mod tests {
     #[tokio::test]
     async fn should_wallet_drain_include_dashpay_receiving_funds() {
         let (wallet_manager, wallet_id, _, signer, _) =
-            funded_wallet_manager_with_contact(&[700_000], &[800_000]).await;
+            funded_wallet_manager_with_contact(&[70_000_000], &[80_000_000]).await;
         let (manager, _) = asset_lock_manager_over(
             wallet_manager,
             wallet_id,
@@ -5691,7 +5693,13 @@ mod tests {
             .unwrap();
         assert_eq!(lock.transaction.input.len(), 2);
         assert_eq!(lock.transaction.output.len(), 1);
-        assert!(lock.amount > 1_490_000 && lock.amount < 1_500_000);
+        assert!(lock.amount > 149_000_000 && lock.amount < 150_000_000);
+        let fee = 150_000_000 - lock.amount;
+        let size = serialize(&lock.transaction).len();
+        assert!(
+            fee >= core_fee_rate().calculate_fee(size),
+            "the lock pays the wallet's Core fee rate: fee {fee} for {size} bytes"
+        );
     }
 
     #[tokio::test]
@@ -5700,7 +5708,7 @@ mod tests {
             let (wallet_manager, wallet_id, _, signer) =
                 crate::test_support::funded_wallet_manager_with_outputs(
                     StandardAccountType::BIP44Account,
-                    &vec![10_000; count],
+                    &vec![1_000_000; count],
                 )
                 .await;
             let (manager, _) = asset_lock_manager_over(
@@ -5752,14 +5760,14 @@ mod tests {
         }
     }
 
-    /// A wallet of `coins` coins of 10 000 duffs each, under an asset-lock
+    /// A wallet of `coins` coins of 1 000 000 duffs each, under an asset-lock
     /// manager whose broadcaster counts and accepts every transaction.
     async fn small_coin_asset_lock_manager(
         coins: usize,
     ) -> (Arc<AssetLockManager<CountingOkBroadcaster>>, WalletSigner) {
         let (wallet_manager, wallet_id, _, signer) = funded_wallet_manager_with_outputs(
             StandardAccountType::BIP44Account,
-            &vec![10_000; coins],
+            &vec![1_000_000; coins],
         )
         .await;
         let (manager, _) = asset_lock_manager_over(
@@ -5798,10 +5806,10 @@ mod tests {
     /// broadcast, as an oversized drain is, and its inputs stay spendable.
     #[tokio::test]
     async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
-        // 100 coins of 10 000 duffs cover 1 000 000 only before the fee.
+        // 100 coins of 1 000 000 duffs cover 100 000 000 only before the fee.
         let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
-        let result = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, 32).await;
+        let result = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, 32).await;
 
         assert!(
             matches!(
@@ -5817,7 +5825,7 @@ mod tests {
         assert_eq!(manager.broadcaster.calls(), 0);
         assert!(manager.list_tracked_locks().await.is_empty());
         // The refused build released its inputs: a smaller lock funds.
-        let retry = broadcast_exact_registration_lock(&manager, &signer, 500_000, 33).await;
+        let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 33).await;
         assert!(retry.is_ok(), "{retry:?}");
         assert_eq!(manager.broadcaster.calls(), 1);
     }
@@ -5831,7 +5839,8 @@ mod tests {
         let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
         for tag in 40..48 {
-            let result = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, tag).await;
+            let result =
+                broadcast_exact_registration_lock(&manager, &signer, 100_000_000, tag).await;
             assert!(
                 matches!(
                     result,
@@ -5841,7 +5850,7 @@ mod tests {
             );
         }
 
-        let retry = broadcast_exact_registration_lock(&manager, &signer, 500_000, 48).await;
+        let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 48).await;
         let (path, _) = retry.expect("a lock that fits funds after the refusals");
         assert_eq!(manager.broadcaster.calls(), 1);
         assert_eq!(
@@ -5859,11 +5868,11 @@ mod tests {
     async fn should_hand_back_only_the_refused_funding_index() {
         let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
-        let (published, _) = broadcast_exact_registration_lock(&manager, &signer, 100_000, 60)
+        let (published, _) = broadcast_exact_registration_lock(&manager, &signer, 10_000_000, 60)
             .await
             .expect("a small lock funds from a few coins");
-        // About 109 coins are left: 1 000 000 needs more than 100 of them.
-        let refused = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, 61).await;
+        // About 109 coins are left: 100 000 000 needs more than 100 of them.
+        let refused = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, 61).await;
         assert!(
             matches!(
                 refused,
@@ -5890,7 +5899,7 @@ mod tests {
             assert_eq!(pool.highest_used(), Some(0));
         }
 
-        let (next, _) = broadcast_exact_registration_lock(&manager, &signer, 300_000, 62)
+        let (next, _) = broadcast_exact_registration_lock(&manager, &signer, 30_000_000, 62)
             .await
             .expect("a lock that fits funds after the refusal");
         let index = |path: &DerivationPath| path.into_iter().last().copied();
@@ -5908,10 +5917,10 @@ mod tests {
     /// so it is built and broadcast.
     #[tokio::test]
     async fn should_broadcast_a_fixed_amount_lock_of_exactly_100_inputs() {
-        // 99 coins hold 990 000 duffs, short of 980 000 plus a 100-input fee.
+        // 99 coins hold 99 000 000 duffs, short of 98 000 000 plus a 100-input fee.
         let (manager, signer) = small_coin_asset_lock_manager(100).await;
 
-        let result = broadcast_exact_registration_lock(&manager, &signer, 980_000, 50).await;
+        let result = broadcast_exact_registration_lock(&manager, &signer, 98_000_000, 50).await;
 
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(manager.broadcaster.calls(), 1);

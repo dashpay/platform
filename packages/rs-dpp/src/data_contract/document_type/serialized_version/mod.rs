@@ -8,8 +8,9 @@
 
 pub mod v0;
 
-use crate::data_contract::document_type::{DocumentType, DocumentTypeRef};
-use crate::data_contract::DefinitionName;
+use crate::data_contract::document_type::{
+    ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
+};
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonSafeFields;
 use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
@@ -22,7 +23,6 @@ use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeMap;
 use std::fmt;
 pub use v0::DocumentTypeInSerializationFormatV0;
 
@@ -48,14 +48,16 @@ pub enum DocumentTypeInSerializationFormat {
 }
 
 impl DocumentTypeInSerializationFormat {
-    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled in the
-    /// generation of the stored form `platform_version` selects
+    /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled in
+    /// the generation of the stored form `platform_version` selects
     /// (`contract_storage_document_type_version`), with what its documents are checked against:
     /// the typed validation schema it was read back with, or the one the builder
-    /// `platform_version` selects builds.
+    /// `platform_version` selects builds, from the type's definition where it holds one, as
+    /// its documents are checked. No contract is stored with a type compiled from a
+    /// definition: a contract held as definitions is stored as them alone.
     pub fn try_from_document_type(
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         match platform_version
@@ -65,7 +67,7 @@ impl DocumentTypeInSerializationFormat {
         {
             0 => Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
                 document_type,
-                schema_defs,
+                contract_definitions,
                 platform_version,
             )?
             .into()),
@@ -77,18 +79,42 @@ impl DocumentTypeInSerializationFormat {
         }
     }
 
+    /// A lower bound of the bytes `document_type` compiles to in the generation of the stored
+    /// form `platform_version` selects (`contract_storage_document_type_version`), computed
+    /// from the type as built, without compiling it: compiling needs the `validation`
+    /// feature, and this is for a reader that has none of it. It never exceeds the bytes
+    /// [`Self::try_from_document_type`] encodes to for the same type, which the generation
+    /// says why (`DocumentTypeInSerializationFormatV0::compiled_size_floor`).
+    pub fn compiled_size_floor(
+        document_type: DocumentTypeRef,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .contract_storage_document_type_version
+        {
+            0 => DocumentTypeInSerializationFormatV0::compiled_size_floor(document_type),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentTypeInSerializationFormat::compiled_size_floor".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are
-    /// `schema_defs`, compiles to at `platform_version` in this form's own generation, what its
-    /// documents are checked against included.
+    /// `contract_definitions`, compiles to at `platform_version` in this form's own generation,
+    /// what its documents are checked against included.
     pub(crate) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
         match self {
             DocumentTypeInSerializationFormat::V0(v0) => {
-                v0.is_compiled_from(document_type, schema_defs, platform_version)
+                v0.is_compiled_from(document_type, contract_definitions, platform_version)
             }
         }
     }
@@ -106,6 +132,83 @@ impl DocumentTypeInSerializationFormat {
                 v0.into_document_type(name, data_contract_id, schema)
             }
         }
+    }
+}
+
+/// What a build of document types from typed definitions that nothing has authenticated is
+/// held to: the document types built so far may not compile to more than a registered
+/// contract does.
+///
+/// A definition shared through `$defs` is stored once and built into every document type
+/// that refers to it, so stored bytes within `max_serialized_size` can build to far more than
+/// they hold. Registration and Drive refuse a contract whose stored bytes plus compiled
+/// document types are over `max_compiled_contract_size`, so no contract in state builds past
+/// it. A reader of bytes nobody has authenticated yet, a proof's item before the proof is
+/// checked against a signed root, has no such assurance, and cannot compile the types to
+/// measure them: compiling needs the `validation` feature. It adds a lower bound of each
+/// type's compiled bytes ([`DocumentTypeInSerializationFormat::compiled_size_floor`]) as the
+/// type is built, and stops the build once the sum is over the cap. The sum never exceeds
+/// the compiled size of the types it covers, which is itself part of what the cap holds, so
+/// the bytes of a contract a node stored are never refused.
+///
+/// The floor is of the form the reading protocol version compiles and the cap is the reading
+/// version's: a protocol version that changes how a definition is built, how a type is
+/// compiled or the cap must keep every contract stored before it under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledSizeFloorBudget {
+    max_compiled_size: Option<u32>,
+    compiled_size_floor: u64,
+    document_types_built: usize,
+}
+
+impl CompiledSizeFloorBudget {
+    /// The budget of a build at `platform_version`, with nothing built: its cap is
+    /// `max_compiled_contract_size`, and a version without one bounds nothing.
+    pub fn new(platform_version: &PlatformVersion) -> Self {
+        Self {
+            max_compiled_size: platform_version.system_limits.max_compiled_contract_size,
+            compiled_size_floor: 0,
+            document_types_built: 0,
+        }
+    }
+
+    /// Counts `document_type`, just built, and refuses the build once the document types
+    /// counted compile to more than the cap: the bytes are no contract a node stored.
+    pub fn charge(
+        &mut self,
+        document_type: DocumentTypeRef,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        self.compiled_size_floor = self.compiled_size_floor.saturating_add(
+            DocumentTypeInSerializationFormat::compiled_size_floor(
+                document_type,
+                platform_version,
+            )?,
+        );
+        self.document_types_built += 1;
+        match self.exceeded_cap() {
+            Some(max_compiled_size) => Err(ProtocolError::CorruptedSerialization(format!(
+                "the first {} document types of a stored contract compile to at least {}                  bytes, over the {max_compiled_size} bytes a registered contract compiles to",
+                self.document_types_built, self.compiled_size_floor
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The cap the document types counted are over, `None` while they are within it.
+    pub fn exceeded_cap(&self) -> Option<u32> {
+        self.max_compiled_size
+            .filter(|max_compiled_size| self.compiled_size_floor > u64::from(*max_compiled_size))
+    }
+
+    /// The lower bound of the bytes the document types counted compile to.
+    pub fn compiled_size_floor(&self) -> u64 {
+        self.compiled_size_floor
+    }
+
+    /// How many document types were counted.
+    pub fn document_types_built(&self) -> usize {
+        self.document_types_built
     }
 }
 

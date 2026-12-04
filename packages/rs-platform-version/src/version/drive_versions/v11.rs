@@ -1,5 +1,6 @@
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractFeePotMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractFeePotMethodVersions,
+    DriveContractMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityCostEstimationMethodVersions, DriveIdentityMethodVersions,
@@ -33,11 +34,23 @@ use crate::version::drive_versions::{
 ///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
 ///   and both escrows sit deeper in the root tree than the identity and token balances, so
 ///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
-/// * **Frozen listings** (protocol v16 note 8): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
+/// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
+///   definitions is stored in format version 3, its typed definitions alone, with no compiled
+///   document type, and one held as JSON schemas in format version 2, as before.
+///   `apply_contract_with_serialization` 2 writes nothing for a contract applied again at its
+///   own version that is the stored contract in the form both are held in: two held as
+///   definitions when their typed definitions and other fields are the same, where
+///   generation 1 compared the two in format version 1, which writes every schema back, and
+///   two held as schemas when they are the same in format version 1, as in generation 1. A
+///   contract applied in the other form than the stored one is held in counts as changed, and
+///   goes through the rules of an update as any changed contract does: it is written in the
+///   form it is held in, unless the stored contract is read-only, which an update refuses to
+///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
+/// * **Frozen listings** (protocol v16 note 9): `DRIVE_TOKEN_METHOD_VERSIONS_V3` reads a frozen
 ///   identity's open listings (`order_escrow.fetch_frozen_listings`), and
 ///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` has `TokenDestroyFrozenFunds` destroy what they
 ///   hold with its balance (`token_destroy_frozen_funds_transition` 1).
-/// * **Document operations built against their batch** (protocol v16 note 8):
+/// * **Document operations built against their batch** (protocol v16 note 9):
 ///   `lower_document_operation` 1 builds every document insert, update and delete of a batch
 ///   against the batch's operations built before it, so the listings one destroy deletes, which
 ///   share their owner's index trees, empty and remove those trees together, and an insert into
@@ -63,6 +76,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             fee_pots: DriveContractFeePotMethodVersions {
                 add_estimation_costs_for_contract_fee_pot_update: 1, // changed in v11: keeps a deeper layer description
                 ..DRIVE_VERSION_V10.methods.contract.fee_pots
+            },
+            apply: DriveContractApplyMethodVersions {
+                apply_contract_with_serialization: 2, // changed in v11: an unchanged contract is told by its typed definitions
+                ..DRIVE_VERSION_V10.methods.contract.apply
             },
             ..DRIVE_VERSION_V10.methods.contract
         },

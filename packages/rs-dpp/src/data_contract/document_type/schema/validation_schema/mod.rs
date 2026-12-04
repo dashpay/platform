@@ -61,6 +61,7 @@ use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+use crate::data_contract::document_type::held_definition::DeclaredRef;
 use crate::data_contract::document_type::property::EncryptedFor;
 use crate::data_contract::document_type::property_names::{
     ITEMS, POSITION, PROPERTIES, REF, REQUIRED,
@@ -72,7 +73,6 @@ use crate::data_contract::document_type::validator::{
 };
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
-use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::util::json_schema::resolve_uri;
 use crate::ProtocolError;
@@ -418,7 +418,7 @@ impl DataContract {
     /// are checked against ([`native_validator_of`]): the one stored with it when it was read
     /// back from its stored form (refused when it was stored without one), otherwise the one
     /// the builder `platform_version` selects builds from the schema the document validator
-    /// compiles for it. Refuses a protocol version that selects none (`validation_schema`) for a
+    /// compiles for it, or from the type's typed definition where it holds one. Refuses a protocol version that selects none (`validation_schema`) for a
     /// type parsed from its schema.
     pub fn document_type_validation_schema(
         &self,
@@ -430,8 +430,7 @@ impl DataContract {
         {
             match native_validator_of(
                 document_type.json_schema_validator_ref(),
-                document_type.schema(),
-                self.schema_defs(),
+                document_type.declared_in(self.contract_definitions()),
                 platform_version,
             )? {
                 Ok(validator) => Ok(validator.schema().clone()),
@@ -440,9 +439,23 @@ impl DataContract {
         }
         #[cfg(not(feature = "validation"))]
         {
-            let root =
-                validated_schema(document_type.schema(), self.schema_defs(), platform_version)?;
-            ValidationSchema::build(&root, platform_version)
+            match document_type.declared_in(self.contract_definitions()) {
+                DeclaredRef::Schema {
+                    schema,
+                    schema_defs,
+                } => {
+                    let root = validated_schema(schema, schema_defs, platform_version)?;
+                    ValidationSchema::build(&root, platform_version)
+                }
+                DeclaredRef::Definition {
+                    definition,
+                    definitions,
+                } => ValidationSchema::build_from_definition(
+                    definition,
+                    definitions,
+                    platform_version,
+                ),
+            }
         }
     }
 }
@@ -451,8 +464,9 @@ impl DataContract {
 /// schema, built on first use and kept in `validators`, the type's own: built from the typed
 /// validation schema it was read back with from a stored form, by the generation that built
 /// it, or refused as it was stored; otherwise built by the builder `platform_version` selects
-/// from `schema`, the type's schema, in a contract whose `$defs` are `schema_defs`. Both are
-/// lent from `validators`. Any error other than the schema's refusal (a [`DataContractError`])
+/// from `declared`: the type's schema in a contract with its `$defs`, or the type's typed
+/// definition with the contract's definitions, from which it builds with no schema written.
+/// Both are lent from `validators`. Any error other than the schema's refusal (a [`DataContractError`])
 /// is returned as it is, and not kept. Refuses a protocol version that selects no builder for
 /// a type parsed from its schema.
 ///
@@ -462,8 +476,7 @@ impl DataContract {
 #[cfg(feature = "validation")]
 pub(crate) fn native_validator_of<'v>(
     validators: &'v StatelessJsonSchemaLazyValidator,
-    schema: &Value,
-    schema_defs: Option<&BTreeMap<String, Value>>,
+    declared: DeclaredRef<'_>,
     platform_version: &PlatformVersion,
 ) -> Result<Result<&'v DocumentSchemaValidator, &'v DataContractError>, ProtocolError> {
     // The generation that built the stored schema, or that this version selects
@@ -487,10 +500,25 @@ pub(crate) fn native_validator_of<'v>(
         Some(encoded) => {
             DocumentSchemaValidator::with_patterns(Arc::new(encoded.decode()?), generation)
         }
-        None => DocumentSchemaValidator::try_from_root(
-            &validated_schema(schema, schema_defs, platform_version)?,
-            platform_version,
-        ),
+        None => match declared {
+            DeclaredRef::Schema {
+                schema,
+                schema_defs,
+            } => DocumentSchemaValidator::try_from_root(
+                &validated_schema(schema, schema_defs, platform_version)?,
+                platform_version,
+            ),
+            // A type held as its definition, which only protocol version 16 builds: the
+            // validator registration builds of it, with no schema written back
+            DeclaredRef::Definition {
+                definition,
+                definitions,
+            } => DocumentSchemaValidator::try_from_definition(
+                definition,
+                definitions,
+                platform_version,
+            ),
+        },
     };
     let built = match built {
         Ok(validator) => Ok(validator),

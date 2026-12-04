@@ -8,7 +8,7 @@ const TS_TYPES: &str = r#"
 /**
  * Flexible input type for KeyType - accepts the enum, string name, or numeric value.
  */
-export type KeyTypeLike = KeyType | "ecdsa_secp256k1" | "bls12_381" | "ecdsa_hash160" | "bip13_script_hash" | "eddsa_25519_hash160" | "ml_dsa_65" | 0 | 1 | 2 | 3 | 4 | 5;
+export type KeyTypeLike = KeyType | "ecdsa_secp256k1" | "bls12_381" | "ecdsa_hash160" | "bip13_script_hash" | "eddsa_25519_hash160" | "ml_dsa_65" | "ml_kem_768" | "ml_kem_1024" | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 "#;
 
 #[wasm_bindgen]
@@ -44,6 +44,8 @@ pub enum KeyTypeWasm {
     BIP13_SCRIPT_HASH = 3,
     EDDSA_25519_HASH160 = 4,
     ML_DSA_65 = 5,
+    ML_KEM_768 = 6,
+    ML_KEM_1024 = 7,
 }
 
 impl TryFrom<&JsValue> for KeyTypeWasm {
@@ -62,6 +64,8 @@ impl TryFrom<&JsValue> for KeyTypeWasm {
                     "bip13_script_hash" => Ok(KeyTypeWasm::BIP13_SCRIPT_HASH),
                     "eddsa_25519_hash160" => Ok(KeyTypeWasm::EDDSA_25519_HASH160),
                     "ml_dsa_65" => Ok(KeyTypeWasm::ML_DSA_65),
+                    "ml_kem_768" => Ok(KeyTypeWasm::ML_KEM_768),
+                    "ml_kem_1024" => Ok(KeyTypeWasm::ML_KEM_1024),
                     _ => Err(WasmDppError::invalid_argument(format!(
                         "unsupported key type {}",
                         enum_val
@@ -110,6 +114,8 @@ impl From<KeyTypeWasm> for String {
             KeyTypeWasm::BIP13_SCRIPT_HASH => String::from("BIP13_SCRIPT_HASH"),
             KeyTypeWasm::EDDSA_25519_HASH160 => String::from("EDDSA_25519_HASH160"),
             KeyTypeWasm::ML_DSA_65 => String::from("ML_DSA_65"),
+            KeyTypeWasm::ML_KEM_768 => String::from("ML_KEM_768"),
+            KeyTypeWasm::ML_KEM_1024 => String::from("ML_KEM_1024"),
         }
     }
 }
@@ -123,6 +129,8 @@ impl From<KeyTypeWasm> for KeyType {
             KeyTypeWasm::BIP13_SCRIPT_HASH => KeyType::BIP13_SCRIPT_HASH,
             KeyTypeWasm::EDDSA_25519_HASH160 => KeyType::EDDSA_25519_HASH160,
             KeyTypeWasm::ML_DSA_65 => KeyType::ML_DSA_65,
+            KeyTypeWasm::ML_KEM_768 => KeyType::ML_KEM_768,
+            KeyTypeWasm::ML_KEM_1024 => KeyType::ML_KEM_1024,
         }
     }
 }
@@ -136,6 +144,8 @@ impl From<KeyType> for KeyTypeWasm {
             KeyType::BIP13_SCRIPT_HASH => KeyTypeWasm::BIP13_SCRIPT_HASH,
             KeyType::EDDSA_25519_HASH160 => KeyTypeWasm::EDDSA_25519_HASH160,
             KeyType::ML_DSA_65 => KeyTypeWasm::ML_DSA_65,
+            KeyType::ML_KEM_768 => KeyTypeWasm::ML_KEM_768,
+            KeyType::ML_KEM_1024 => KeyTypeWasm::ML_KEM_1024,
         }
     }
 }
@@ -149,6 +159,8 @@ impl From<KeyTypeWasm> for u8 {
             KeyTypeWasm::BIP13_SCRIPT_HASH => 3,
             KeyTypeWasm::EDDSA_25519_HASH160 => 4,
             KeyTypeWasm::ML_DSA_65 => 5,
+            KeyTypeWasm::ML_KEM_768 => 6,
+            KeyTypeWasm::ML_KEM_1024 => 7,
         }
     }
 }

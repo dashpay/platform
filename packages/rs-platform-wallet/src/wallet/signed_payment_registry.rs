@@ -668,6 +668,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use crate::wallet::core::core_transaction_builder;
     use async_trait::async_trait;
     use dashcore::{Address as DashAddress, Network, Transaction, Txid};
     use key_wallet::account::account_type::StandardAccountType;
@@ -853,7 +854,7 @@ mod tests {
                     .expect("bip32 account"),
             ),
         };
-        let mut builder = TransactionBuilder::new()
+        let mut builder = core_transaction_builder()
             .set_current_height(current_height)
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_funding(managed_account, account);
@@ -980,7 +981,7 @@ mod tests {
     async fn coinjoin_funded_release_frees_the_reservation_immediately() {
         // A CoinJoin sweep of the funded account to a single recipient.
         fn sweep_builder(recipient: &DashAddress) -> TransactionBuilder {
-            TransactionBuilder::new()
+            core_transaction_builder()
                 .set_selection_strategy(SelectionStrategy::All)
                 .add_output(recipient, 1_000_000)
         }
@@ -1863,7 +1864,7 @@ mod tests {
     /// like the production send path.
     fn payment_builder(outputs: &[(DashAddress, u64)]) -> TransactionBuilder {
         let mut builder =
-            TransactionBuilder::new().set_selection_strategy(SelectionStrategy::LargestFirst);
+            core_transaction_builder().set_selection_strategy(SelectionStrategy::LargestFirst);
         for (addr, amount) in outputs {
             builder = builder.add_output(addr, *amount);
         }

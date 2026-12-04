@@ -8,7 +8,9 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
 use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-use dpp::data_contract::document_type::DocumentType;
+use dpp::data_contract::document_type::{
+    ContestedPatterns, ContractSchemaDefinitions, DocumentType,
+};
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
@@ -152,6 +154,11 @@ fn should_reload_every_corpus_contract_reserialized_at_the_latest_protocol_versi
 
 #[test]
 fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
+    // From protocol version 16 a contract is stored in the form it is held in. A contract of
+    // the corpus read from its schemas holds them, and is stored with them and its compiled
+    // document types (format version 2), as protocol version 15 stores every contract. One
+    // with no document type and no `$defs` holds no schema at all: it is held as definitions,
+    // none, and stored as them (format version 3)
     let platform_version = PlatformVersion::latest();
     let mut document_types = 0;
     for contract in contracts() {
@@ -160,7 +167,19 @@ fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
         let stored = loaded
             .serialize_to_storage_bytes(platform_version)
             .unwrap_or_else(|error| panic!("{origin} failed to compile: {error}"));
-        assert_eq!(stored[0], 2, "{origin} is not stored in format version 2");
+        let format = if loaded.is_held_as_definitions() {
+            assert!(
+                loaded.document_types().is_empty() && loaded.schema_defs().is_none(),
+                "{origin} holds a schema and is held as definitions"
+            );
+            3
+        } else {
+            2
+        };
+        assert_eq!(
+            stored[0], format,
+            "{origin} is not stored in format version {format}"
+        );
 
         // Fully validated, the stored form reads as its format version 1 does: its schemas
         // parsed and checked by today's rules, which a contract registered earlier may break
@@ -527,7 +546,7 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
             let compiled = |contract: &DataContract, document_type: &DocumentType| {
                 DocumentTypeInSerializationFormat::try_from_document_type(
                     document_type.as_ref(),
-                    contract.schema_defs(),
+                    contract.contract_definitions(),
                     platform_version,
                 )
                 .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
@@ -582,6 +601,28 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
             SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
                 .unwrap_or_else(|error| panic!("{origin} `$defs` do not read: {error}"))
         });
+        // The contract held as the definitions its schemas read as, built from its format
+        // version 3 as a node builds the contract a transition carries. A type built from its
+        // definition is compiled with the definitions this contract holds, and one built from
+        // its schema with the `$defs` of the loaded contract, so neither is compiled from the
+        // other's form
+        let held_as_definitions = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &loaded,
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{origin} does not read as definitions: {error}")),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .unwrap_or_else(|error| panic!("{origin} does not build from its definitions: {error}"));
+        assert!(held_as_definitions.is_held_as_definitions(), "{origin}");
+        assert_eq!(
+            held_as_definitions.definitions(),
+            definitions.as_ref(),
+            "{origin}"
+        );
 
         for (name, schema) in format.document_schemas() {
             let definition = DocumentTypeDefinition::try_from_schema(schema, platform_version)
@@ -610,22 +651,25 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
                     loaded.tokens(),
                     loaded.config(),
                     full_validation,
+                    ContestedPatterns::CompiledOnBuild,
                     &mut vec![],
                     platform_version,
                 );
-                let compiled = |document_type: &DocumentType| {
-                    DocumentTypeInSerializationFormat::try_from_document_type(
-                        document_type.as_ref(),
-                        loaded.schema_defs(),
-                        platform_version,
-                    )
-                    .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
-                };
+                let compiled =
+                    |document_type: &DocumentType,
+                     contract_definitions: ContractSchemaDefinitions| {
+                        DocumentTypeInSerializationFormat::try_from_document_type(
+                            document_type.as_ref(),
+                            contract_definitions,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
+                    };
                 match (from_schema, from_definition) {
                     (Ok(from_schema), Ok(from_definition)) => {
                         assert_eq!(
-                            compiled(&from_definition),
-                            compiled(&from_schema),
+                            compiled(&from_definition, held_as_definitions.contract_definitions()),
+                            compiled(&from_schema, loaded.contract_definitions()),
                             "{origin} {name} is another document type from its definition \
                              (full validation: {full_validation})"
                         );

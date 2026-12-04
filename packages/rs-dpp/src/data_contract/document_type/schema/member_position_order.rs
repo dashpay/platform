@@ -622,27 +622,46 @@ fn not_kept_or_appended(
     new_members: &[(Value, Value)],
     path: &str,
 ) -> Option<MemberPositionOrderError> {
-    let refused =
-        |detail: String| Some(MemberPositionOrderError::AddedBeforeExistingMembers(detail));
     let old_order: Vec<&str> = old_members
         .iter()
         .filter_map(|(name, _)| name.as_text())
         .collect();
-    let existing: BTreeSet<&str> = old_order.iter().copied().collect();
-    let new_names: BTreeSet<&str> = new_members
+    let stored_positions: Option<Vec<u64>> = old_members
         .iter()
-        .filter_map(|(name, _)| name.as_text())
+        .map(|(_, member)| stored_position(member))
         .collect();
+    members_not_kept_or_appended(
+        old_order,
+        stored_positions,
+        new_members
+            .iter()
+            .filter_map(|(name, member)| Some((name.as_text()?, position(member))))
+            .collect(),
+        path,
+    )
+}
+
+/// [`not_kept_or_appended`] for the members of the two objects as their names and positions:
+/// `old_order` the names of the old object's members in the order it lists them,
+/// `stored_positions` their positions (`None` when one reads as no integer), and `new_members`
+/// the new object's members in the order it lists them, each with its position (`None`
+/// without an integer one).
+fn members_not_kept_or_appended(
+    old_order: Vec<&str>,
+    stored_positions: Option<Vec<u64>>,
+    new_members: Vec<(&str, Option<u64>)>,
+    path: &str,
+) -> Option<MemberPositionOrderError> {
+    let refused =
+        |detail: String| Some(MemberPositionOrderError::AddedBeforeExistingMembers(detail));
+    let existing: BTreeSet<&str> = old_order.iter().copied().collect();
+    let new_names: BTreeSet<&str> = new_members.iter().map(|(name, _)| *name).collect();
     let mut kept_in_old_order = old_order.iter().filter(|name| new_names.contains(*name));
     // The next free position is one above the highest stored one (none when the highest is the
     // last integer). A stored position may read as no integer (a float past every integer,
     // which registration before protocol version 15 accepted): the members are stored in map
     // order whatever their positions, so the first member added to such an object takes any
     // position, and the members added after it follow it
-    let stored_positions: Option<Vec<u64>> = old_members
-        .iter()
-        .map(|(_, member)| stored_position(member))
-        .collect();
     let mut any_position = stored_positions.is_none();
     let mut next_position = stored_positions.and_then(|positions| {
         positions
@@ -651,10 +670,7 @@ fn not_kept_or_appended(
             .map_or(Some(0), |highest| highest.checked_add(1))
     });
     let mut first_added: Option<&str> = None;
-    for (name, member) in new_members {
-        let Some(name) = name.as_text() else {
-            continue;
-        };
+    for (name, member_position) in new_members {
         if existing.contains(name) {
             if let Some(added) = first_added {
                 return refused(format!(
@@ -672,7 +688,7 @@ fn not_kept_or_appended(
             continue;
         }
         first_added.get_or_insert(name);
-        let Some(member_position) = position(member) else {
+        let Some(member_position) = member_position else {
             return refused(format!(
                 "the member '{name}' an update adds to the object '{path}' needs a position, an \
                  integer from 0"

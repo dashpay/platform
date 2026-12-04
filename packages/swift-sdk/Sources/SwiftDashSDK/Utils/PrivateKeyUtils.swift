@@ -1,4 +1,5 @@
 import Foundation
+import DashSDKFFI
 
 // MARK: - Key Format
 
@@ -179,7 +180,8 @@ public enum KeyValidator {
 
     /// Validates a private key against an identity's public keys.
     /// - Parameters:
-    ///   - privateKey: The private key data (32 bytes).
+    ///   - privateKey: The private key data. Rust decides the size for each
+    ///     public key's type; a key of the wrong size matches nothing.
     ///   - publicKeys: List of public keys to match against.
     ///   - network: Which network the keys belong to (default: testnet).
     /// - Returns: ValidationResult with the matched key or error.
@@ -188,10 +190,6 @@ public enum KeyValidator {
         against publicKeys: [IdentityPublicKey],
         network: Network = .testnet
     ) -> ValidationResult {
-        guard privateKey.count == 32 else {
-            return .invalid("Private key must be 32 bytes, got \(privateKey.count)")
-        }
-
         guard !publicKeys.isEmpty else {
             return .invalid("No public keys to validate against")
         }
@@ -209,7 +207,10 @@ public enum KeyValidator {
 
     /// Validates a private key string against an identity's public keys.
     /// - Parameters:
-    ///   - privateKeyInput: The private key string (hex or WIF).
+    ///   - privateKeyInput: The private key as text: WIF, or hex of any even
+    ///     length (64 characters for a 32-byte key, 128 for a 64-byte ML-KEM
+    ///     seed). The text is only decoded here; Rust decides the size for
+    ///     each public key's type, as in `validatePrivateKey`.
     ///   - publicKeys: List of public keys to match against.
     ///   - network: Which network the keys belong to (default: testnet).
     /// - Returns: ValidationResult with the matched key or error.
@@ -220,11 +221,26 @@ public enum KeyValidator {
     ) -> ValidationResult {
         let parseResult = PrivateKeyParser.parse(privateKeyInput)
 
-        guard let privateKey = parseResult.data else {
-            return .invalid(parseResult.error ?? "Failed to parse private key")
+        if let privateKey = parseResult.data {
+            return validatePrivateKey(privateKey, against: publicKeys, network: network)
         }
 
-        return validatePrivateKey(privateKey, against: publicKeys, network: network)
+        // The parser only takes 32-byte keys. Other hex is decoded and
+        // forwarded so Rust can judge its size.
+        let trimmed = privateKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if KeyFormatDetector.isHex(trimmed),
+           let privateKey = AddressTransformer.hexToData(trimmed) {
+            return validatePrivateKey(privateKey, against: publicKeys, network: network)
+        }
+
+        // Text that looks like neither WIF nor 64-character hex gets this
+        // validator's formats, not the parser's 64-character message. Empty
+        // input and WIF failures keep the parser's error.
+        if !trimmed.isEmpty, KeyFormatDetector.detectFormat(trimmed) == .unknown {
+            return .invalid("Invalid private key format. Expected even-length hex or WIF format.")
+        }
+
+        return .invalid(parseResult.error ?? "Failed to parse private key")
     }
 }
 
@@ -250,6 +266,9 @@ public enum KeySizeValidator {
             return 32  // 256 bits
         case .mlDsa65:
             return 32  // the seed the key pair expands from
+        case .mlKem768, .mlKem1024:
+            // The size is dpp's KeyType::private_key_size (the seed the key pair expands from).
+            return Int(dash_sdk_key_type_private_key_size(keyType.rawValue))
         }
     }
 

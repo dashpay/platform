@@ -11,6 +11,7 @@ use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::accessors::v1::DataContractV1Getters;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::class_methods::written_back_decoy;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
@@ -137,7 +138,7 @@ fn compiled(contract: &DataContract) -> BTreeMap<String, DocumentTypeInSerializa
         .map(|(name, document_type)| {
             let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
                 document_type.as_ref(),
-                contract.schema_defs(),
+                contract.contract_definitions(),
                 PlatformVersion::latest(),
             )
             .unwrap_or_else(|error| panic!("{name} does not compile: {error}"));
@@ -333,6 +334,96 @@ fn should_build_every_contract_from_its_definitions_as_from_its_schemas() {
     );
 }
 
+/// Every contract built from its definitions is built alike, with the same contract or the same
+/// refusal and the same operations, when decoys (`written_back_decoy`) stand in for the schema
+/// and `$defs` each document type's build is handed and for the `$defs` the checks across the
+/// types are handed. Those checks still see the written-back schema each built document type
+/// keeps, so this does not show that they leave it unread: the cases of
+/// `definition_reader_tests` hold each of their readers to the definitions. Under the rules of
+/// registration and as Drive holds a contract.
+#[test]
+fn should_build_every_contract_from_its_definitions_alike_whatever_its_core_parses_are_handed() {
+    let decoys: Vec<written_back_decoy::Decoy> = vec![
+        (
+            Value::from(serde_json::json!({
+                "type": "object",
+                "properties": { "decoy": { "type": "integer", "position": 0 } },
+                "required": ["decoy"],
+                "additionalProperties": false,
+            })),
+            Some(BTreeMap::from([(
+                "decoy".to_string(),
+                Value::from(serde_json::json!({ "type": "string", "maxLength": 3 })),
+            )])),
+        ),
+        (Value::Text("no schema".to_string()), None),
+    ];
+    let mut differences = Vec::new();
+    let (mut built_alike, mut refused_alike) = (0, 0);
+    for (origin, contract) in every_contract() {
+        let definitions = with_definitions(&origin, &contract);
+        for full_validation in [false, true] {
+            let at = format!("{origin} (full validation: {full_validation})");
+            let (without, operations) = built(definitions.clone(), full_validation);
+            for decoy in &decoys {
+                let (with, decoy_operations) =
+                    written_back_decoy::with_decoy(decoy.clone(), || {
+                        built(definitions.clone(), full_validation)
+                    });
+                match (&without, &with) {
+                    (Ok(without), Ok(with)) => {
+                        if let Some(difference) = contract_difference(without, with) {
+                            differences.push(format!("{at}: with a decoy {difference}"));
+                        }
+                        // What the contract keeps of the schemas written back is the same too:
+                        // a decoy reaches neither its `$defs` nor a document type's schema
+                        if without.schema_defs() != with.schema_defs() {
+                            differences.push(format!("{at}: with a decoy keeps other `$defs`"));
+                        }
+                        for (name, document_type) in without.document_types() {
+                            let kept = with.document_types().get(name).map(|with| with.schema());
+                            if kept != Some(document_type.schema()) {
+                                differences.push(format!(
+                                    "{at}: with a decoy `{name}` keeps another schema"
+                                ));
+                            }
+                        }
+                        built_alike += 1;
+                    }
+                    (Err(without), Err(with)) if without.to_string() == with.to_string() => {
+                        refused_alike += 1;
+                    }
+                    (without, with) => differences.push(format!(
+                        "{at}: {:?} without a decoy, {:?} with one",
+                        without
+                            .as_ref()
+                            .map(|_| "built")
+                            .map_err(ToString::to_string),
+                        with.as_ref().map(|_| "built").map_err(ToString::to_string),
+                    )),
+                }
+                if operations != decoy_operations {
+                    differences.push(format!(
+                        "{at}: records {operations:?} without a decoy and {decoy_operations:?} \
+                         with one"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    assert!(
+        built_alike > 2 * CORPUS_CONTRACTS,
+        "{built_alike} built alike"
+    );
+    assert!(refused_alike > 0, "{refused_alike} refused alike");
+}
+
 /// A format version 3 contract reads back from its bytes, decoded as anyone's are, and from its
 /// JSON and its value; and a contract built from it writes the same format version 3 again,
 /// which proof verification relies on to compare what a client sent with what state holds.
@@ -444,9 +535,8 @@ fn should_read_back_every_contract_in_format_version_3_from_its_bytes_and_its_js
     );
 }
 
-/// A contract built from format version 3 is stored as any contract is, its document types
-/// compiled from the schemas their definitions write back to, and reads back from its stored
-/// form as the same contract.
+/// A contract built from format version 3 is stored as its definitions alone, in format
+/// version 3, and reads back from its stored form as the same contract.
 #[test]
 fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
     let platform_version = PlatformVersion::latest();
@@ -461,8 +551,8 @@ fn should_store_every_contract_built_from_its_definitions_and_read_it_back() {
         )
         .unwrap_or_else(|error| panic!("{origin} does not compile: {error}"));
         assert!(
-            matches!(storage_format, DataContractInSerializationFormat::V2(_)),
-            "{origin} is not stored compiled"
+            matches!(storage_format, DataContractInSerializationFormat::V3(_)),
+            "{origin} is not stored as its definitions"
         );
         let (read_back, _) = built(storage_format, false);
         assert_eq!(

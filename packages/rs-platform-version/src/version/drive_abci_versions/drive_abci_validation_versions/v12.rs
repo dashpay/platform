@@ -15,9 +15,19 @@ use super::{
 ///   that is not banned, the switch exists and is not off, the flip changes, the change limit
 ///   is not passed, and a flip is not withdrawn during a pause). A vote of either other kind
 ///   transforms through version 1, unchanged.
+/// - the identity update `state`, 2 rather than 1: an added key of a type that is not unique
+///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
+///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
+///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
+            identity_update_state_transition: DriveAbciStateTransitionValidationVersion {
+                state: 2,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .identity_update_state_transition
+            },
             masternode_vote_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 2,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11

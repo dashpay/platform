@@ -2722,12 +2722,13 @@ mod tests {
         use dpp::identity::identity_public_key::accessors::v0::{
             IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
         };
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use dpp::identity::state_transition::asset_lock_proof::{
             AssetLockProof, InstantAssetLockProof,
         };
         use dpp::identity::KeyType::{ECDSA_HASH160, ML_DSA_65};
-        use dpp::identity::{Purpose, SecurityLevel};
+        use dpp::identity::{KeyType, Purpose, SecurityLevel};
         use dpp::platform_value::Bytes36;
         use dpp::prelude::UserFeeIncrease;
         use dpp::serialization::Signable;
@@ -2857,6 +2858,9 @@ mod tests {
             /// The valid keys, except that the master key and the critical key are ML_DSA_65
             /// keys
             MlDsa65,
+            /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
+            /// ML-KEM key type
+            MlKem(KeyType),
         }
 
         /// How an identity create proves its asset lock.
@@ -2912,13 +2916,14 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(567);
 
             let (first_key, first_private_key) = match keys {
-                Keys::Valid | Keys::WithAHashKeyOfSize(_) | Keys::WithAKeyBoundToContract(_) => {
-                    IdentityPublicKey::random_ecdsa_master_authentication_key(
-                        0,
-                        Some(58),
-                        platform_version,
-                    )
-                }
+                Keys::Valid
+                | Keys::WithAHashKeyOfSize(_)
+                | Keys::WithAKeyBoundToContract(_)
+                | Keys::MlKem(_) => IdentityPublicKey::random_ecdsa_master_authentication_key(
+                    0,
+                    Some(58),
+                    platform_version,
+                ),
                 Keys::WithoutAMasterKey => {
                     IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                         0,
@@ -2943,7 +2948,8 @@ mod tests {
                 Keys::Valid
                 | Keys::WithoutAMasterKey
                 | Keys::WithAHashKeyOfSize(_)
-                | Keys::WithAKeyBoundToContract(_) => {
+                | Keys::WithAKeyBoundToContract(_)
+                | Keys::MlKem(_) => {
                     IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                         1,
                         Some(999),
@@ -3023,11 +3029,36 @@ mod tests {
                 }
             };
 
+            let mut public_keys = BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]);
+            if let Keys::MlKem(key_type) = keys {
+                // An ML-KEM key cannot sign, so it is added without a proof of possession and
+                // the signer holds nothing for it.
+                for (id, purpose) in [(3, Purpose::ENCRYPTION), (4, Purpose::DECRYPTION)] {
+                    public_keys.insert(
+                        id,
+                        IdentityPublicKeyV0 {
+                            id,
+                            purpose,
+                            security_level: SecurityLevel::MEDIUM,
+                            contract_bounds: None,
+                            key_type,
+                            read_only: false,
+                            data: key_type
+                                .random_public_key_data(&mut rng, platform_version)
+                                .expect("expected an encapsulation key")
+                                .into(),
+                            disabled_at: None,
+                        }
+                        .into(),
+                    );
+                }
+            }
+
             let identity: Identity = IdentityV0 {
                 id: asset_lock_proof
                     .create_identifier()
                     .expect("expected an identifier"),
-                public_keys: BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]),
+                public_keys,
                 balance: 0,
                 revision: 0,
             }
@@ -3603,6 +3634,97 @@ mod tests {
                     identity_balance(&platform, &registration, platform_version),
                     None,
                     "{size} bytes"
+                );
+            }
+        }
+
+        /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
+        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// creates the identity with both keys.
+        #[tokio::test]
+        async fn should_create_an_identity_with_ml_kem_keys() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+                let platform = new_platform(platform_version.protocol_version);
+                let registration = registration(Keys::MlKem(key_type), platform_version).await;
+
+                assert_eq!(
+                    check_tx(
+                        &platform,
+                        &registration.transition,
+                        CheckTxLevel::FirstTimeCheck
+                    ),
+                    vec![],
+                    "{key_type}"
+                );
+                let created = process_block(&platform, &[&registration.transition]);
+                assert_matches!(
+                    created.as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                    "{key_type}: {created:?}"
+                );
+
+                let identity = platform
+                    .drive
+                    .fetch_full_identity(
+                        registration.identity_id.into_buffer(),
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to fetch the identity")
+                    .expect("expected the identity to exist");
+                for (key_id, purpose) in [(3, Purpose::ENCRYPTION), (4, Purpose::DECRYPTION)] {
+                    let key = identity
+                        .public_keys()
+                        .get(&key_id)
+                        .expect("expected the key to be stored");
+                    assert_eq!(key.key_type(), key_type);
+                    assert_eq!(key.purpose(), purpose);
+                    assert_eq!(key.data().len(), key_type.default_size());
+                }
+            }
+        }
+
+        /// Before protocol version 16 the ML-KEM key types do not exist: check_tx refuses the
+        /// same identity create as not active, and a block refuses it without spending the
+        /// asset lock, as software that cannot decode the key types does.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+                let platform = new_platform(platform_version.protocol_version);
+                let registration = registration(Keys::MlKem(key_type), platform_version).await;
+
+                let errors = check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck,
+                );
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::StateTransitionNotActiveError(_)
+                    )],
+                    "{key_type}: {errors:?}"
+                );
+
+                let refused = process_block(&platform, &[&registration.transition]);
+                assert_matches!(
+                    refused.as_slice(),
+                    [StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                    )],
+                    "{key_type}: {refused:?}"
+                );
+                assert_eq!(
+                    asset_lock_info(&platform, &registration, platform_version),
+                    StoredAssetLockInfo::NotPresent
+                );
+                assert_eq!(
+                    identity_balance(&platform, &registration, platform_version),
+                    None
                 );
             }
         }
