@@ -1080,7 +1080,7 @@ mod tests {
             security_level: SecurityLevel::HIGH,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(ml_dsa_65::public_key_hash(&public_key).to_vec()),
+            data: BinaryData::new(ml_dsa_65::public_key_hash_from_seed(&[7; 32]).to_vec()),
             signature: BinaryData::default(),
         }
         .into();

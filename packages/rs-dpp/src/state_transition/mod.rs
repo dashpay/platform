@@ -3917,7 +3917,9 @@ mod tests {
             purpose: Purpose::TRANSFER,
             security_level: SecurityLevel::CRITICAL,
             key_type: KeyType::ML_DSA_65_HASH256,
-            data: ml_dsa_65::public_key_hash(&public_key).to_vec().into(),
+            data: ml_dsa_65::public_key_hash_from_seed(&private_key)
+                .to_vec()
+                .into(),
             ..Default::default()
         }
         .into();
@@ -3932,7 +3934,8 @@ mod tests {
         assert_eq!(signature[..ml_dsa_65::PUBLIC_KEY_SIZE], public_key);
         assert_eq!(signed.signature_public_key_id(), Some(11));
 
-        // The part after the key is the signature the ML_DSA_65 key of the same seed makes.
+        // The part after the key is not the signature the ML_DSA_65 key of the same seed makes:
+        // the hashed key signs under its own context string.
         let mut signed_by_the_full_key = sample_transfer_st();
         signed_by_the_full_key
             .sign_by_private_key(&private_key, KeyType::ML_DSA_65, &bls)
@@ -3941,7 +3944,10 @@ mod tests {
             .signature()
             .expect("a signed transfer")
             .to_vec();
-        assert_eq!(signature[ml_dsa_65::PUBLIC_KEY_SIZE..], signature_alone);
+        assert_eq!(signature_alone.len(), ml_dsa_65::SIGNATURE_SIZE);
+        assert_ne!(signature[ml_dsa_65::PUBLIC_KEY_SIZE..], signature_alone);
+        let mut full_key_signature_behind_the_key = public_key.clone();
+        full_key_signature_behind_the_key.extend_from_slice(&signature_alone);
 
         let platform_version = PlatformVersion::latest();
         signed
@@ -3980,7 +3986,15 @@ mod tests {
             (with_signature(altered_key), "an altered public key"),
             (
                 with_signature(signature_alone),
-                "the signature without the public key",
+                "the full key's signature without the public key",
+            ),
+            (
+                with_signature(full_key_signature_behind_the_key),
+                "the full key's signature behind the public key",
+            ),
+            (
+                with_signature(signature[ml_dsa_65::PUBLIC_KEY_SIZE..].to_vec()),
+                "its own signature without the public key",
             ),
             (
                 with_signature(public_key.clone()),
@@ -4014,6 +4028,34 @@ mod tests {
                 "{label}: {error:?}"
             );
         }
+
+        // The other way round: the same key pair registered as an ML_DSA_65 key under the same
+        // id does not take the hashed key's signature with the public key taken off. The id of
+        // the signing key is not part of what is signed, so only the context string keeps a
+        // signature with the key it was made for.
+        let full_key: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 11,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_65,
+            data: public_key.clone().into(),
+            ..Default::default()
+        }
+        .into();
+        signed_by_the_full_key.set_signature_public_key_id(11);
+        signed_by_the_full_key
+            .verify_identity_signed_signature(&full_key, &bls, platform_version)
+            .expect("the full key's own signature verifies");
+        let error = with_signature(signature[ml_dsa_65::PUBLIC_KEY_SIZE..].to_vec())
+            .verify_identity_signed_signature(&full_key, &bls, platform_version)
+            .expect_err("the hashed key's signature under the full key");
+        assert!(
+            matches!(&error, ProtocolError::ConsensusError(consensus_error)
+            if matches!(&**consensus_error, ConsensusError::SignatureError(
+                SignatureError::InvalidStateTransitionSignatureError(_)
+            ))),
+            "{error:?}"
+        );
 
         // A private key that is not the hashed key's own is refused before anything is signed.
         let mut unsigned = sample_transfer_st();

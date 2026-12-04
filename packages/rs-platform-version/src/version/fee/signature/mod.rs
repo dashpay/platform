@@ -23,7 +23,9 @@ pub struct FeeSignatureVersion {
     /// it.
     pub verify_signature_slh_dsa_sha2_128s: u64,
     /// Hashing the ML-DSA-65 public key a signature carries, comparing the hash with an
-    /// ML_DSA_65_HASH256 key, and verifying the signature with the carried key. Read by
+    /// ML_DSA_65_HASH256 key, and verifying the signature with the carried key. Charged for a
+    /// signature made with such a key, and not for adding one, which carries no signature
+    /// (`KeyType::proof_of_possession_verify_cost`). Read by
     /// `KeyType::signature_verify_cost` 0 from protocol version 16: no key of the type exists
     /// before it, so no earlier version reads the field. Like `verify_signature_ml_dsa_65` it
     /// touches no stored format, and `FeeSignatureVersionFieldsBeforeVersion4` must not gain

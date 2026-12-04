@@ -514,7 +514,9 @@ mod tests {
     #[test]
     fn should_hash_the_data_of_an_ml_dsa_65_hash256_key_and_not_share_the_hash_of_the_full_key() {
         let public_key = ml_dsa_65::public_key_from_seed(&[7u8; 32]);
-        let data = ml_dsa_65::public_key_hash(&public_key).to_vec();
+        let data = ml_dsa_65::public_key_hash(&public_key)
+            .expect("expected the hash of a 1,952 byte key")
+            .to_vec();
         let hash = ml_dsa_65_hash256_key(data.clone())
             .public_key_hash()
             .expect("expected the hash of a 32 byte key hash");

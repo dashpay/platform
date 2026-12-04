@@ -4695,6 +4695,225 @@ mod tests {
                 );
             }
 
+            /// An identity holding one key pair in both forms: master key 0 is the ML_DSA_65 key
+            /// and master key 2 the ML_DSA_65_HASH256 key of `MASTER_KEY_SEED`. The owner signs
+            /// with whichever of the two `signing_key_id` names.
+            fn owner_holding_a_key_in_both_forms(
+                platform: &TempPlatform<MockCoreRPCLike>,
+                signing_key_id: KeyID,
+                platform_version: &PlatformVersion,
+            ) -> Owner {
+                let master_key =
+                    |id: KeyID, key_type: KeyType, data: Vec<u8>| -> IdentityPublicKey {
+                        IdentityPublicKeyV0 {
+                            id,
+                            purpose: Purpose::AUTHENTICATION,
+                            security_level: SecurityLevel::MASTER,
+                            contract_bounds: None,
+                            key_type,
+                            read_only: false,
+                            data: data.into(),
+                            disabled_at: None,
+                        }
+                        .into()
+                    };
+                let full_key = master_key(
+                    0,
+                    KeyType::ML_DSA_65,
+                    ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED),
+                );
+                let hashed_key = master_key(
+                    2,
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::public_key_hash_from_seed(&MASTER_KEY_SEED).to_vec(),
+                );
+                let mut signer = SimpleSigner::default();
+                signer.add_identity_public_key(full_key.clone(), MASTER_KEY_SEED);
+                signer.add_identity_public_key(hashed_key.clone(), MASTER_KEY_SEED);
+                let identity: Identity = IdentityV0 {
+                    id: Identifier::random_with_rng(&mut StdRng::seed_from_u64(5261)),
+                    public_keys: BTreeMap::from([
+                        (full_key.id(), full_key.clone()),
+                        (hashed_key.id(), hashed_key.clone()),
+                    ]),
+                    balance: dash_to_credits!(0.1),
+                    revision: 0,
+                }
+                .into();
+                platform
+                    .drive
+                    .add_new_identity(
+                        identity.clone(),
+                        false,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to add a new identity");
+                Owner {
+                    identity,
+                    master_key: if signing_key_id == full_key.id() {
+                        full_key
+                    } else {
+                        hashed_key
+                    },
+                    signer,
+                }
+            }
+
+            /// One identity can hold a key pair as an ML_DSA_65 key and as its hash, each with
+            /// its own security level, budget and expiry, and a transition does not sign the id
+            /// of the key that signed it. A signature made with one of the two must not be
+            /// accepted under the other: not the full key's signature put behind the public
+            /// key and handed in as the hashed key's, and not the hashed key's signature with
+            /// the public key taken off and handed in as the full key's. Each is refused by
+            /// check_tx and unpaid by a block, while the transition as its owner signed it is
+            /// admitted.
+            #[tokio::test]
+            async fn should_refuse_unpaid_a_signature_made_for_one_form_of_a_key_under_the_other() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let public_key = ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED);
+
+                let signing_with_the_full_key =
+                    owner_holding_a_key_in_both_forms(&platform, 0, platform_version);
+                let identity_before =
+                    stored_identity(&platform, &signing_with_the_full_key, platform_version);
+                let by_the_full_key = update_adding_an_ecdsa_key(&signing_with_the_full_key).await;
+                assert_eq!(by_the_full_key.signature_public_key_id(), Some(0));
+                let errors = check_tx(&platform, &by_the_full_key, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+
+                let mut handed_in_as_the_hashed_key = by_the_full_key.clone();
+                let mut behind_the_public_key = public_key.clone();
+                behind_the_public_key.extend_from_slice(
+                    by_the_full_key
+                        .signature()
+                        .expect("expected a signature")
+                        .as_slice(),
+                );
+                handed_in_as_the_hashed_key.set_signature(behind_the_public_key.into());
+                handed_in_as_the_hashed_key.set_signature_public_key_id(2);
+                assert_eq!(
+                    handed_in_as_the_hashed_key
+                        .signable_bytes()
+                        .expect("expected signable bytes"),
+                    by_the_full_key
+                        .signable_bytes()
+                        .expect("expected signable bytes"),
+                    "the id of the signing key is not signed"
+                );
+                assert_refused_as_an_invalid_signature(
+                    &platform,
+                    &handed_in_as_the_hashed_key,
+                    "the full key's signature under the hashed key",
+                    platform_version,
+                );
+
+                // The other way round, signed with the hashed key of the same identity.
+                let signing_with_the_hashed_key = Owner {
+                    identity: signing_with_the_full_key.identity.clone(),
+                    master_key: signing_with_the_full_key
+                        .identity
+                        .public_keys()
+                        .get(&2)
+                        .expect("expected the hashed key")
+                        .clone(),
+                    signer: signing_with_the_full_key.signer.clone(),
+                };
+                let by_the_hashed_key =
+                    update_adding_an_ecdsa_key(&signing_with_the_hashed_key).await;
+                assert_eq!(by_the_hashed_key.signature_public_key_id(), Some(2));
+                let errors = check_tx(&platform, &by_the_hashed_key, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+
+                let mut handed_in_as_the_full_key = by_the_hashed_key.clone();
+                handed_in_as_the_full_key.set_signature(
+                    by_the_hashed_key
+                        .signature()
+                        .expect("expected a signature")
+                        .as_slice()[ml_dsa_65::PUBLIC_KEY_SIZE..]
+                        .to_vec()
+                        .into(),
+                );
+                handed_in_as_the_full_key.set_signature_public_key_id(0);
+                assert_refused_as_an_invalid_signature(
+                    &platform,
+                    &handed_in_as_the_full_key,
+                    "the hashed key's signature under the full key",
+                    platform_version,
+                );
+
+                assert_eq!(
+                    stored_identity(&platform, &signing_with_the_full_key, platform_version),
+                    identity_before
+                );
+            }
+
+            /// Adding an ML_DSA_65_HASH256 key checks no signature, so the update is not charged
+            /// the verification of one: the operation recorded for the added key costs nothing,
+            /// where the one recorded for an added ML_DSA_65 key costs a signature check.
+            #[tokio::test]
+            async fn should_not_charge_a_signature_check_for_adding_an_ml_dsa_65_hash256_key() {
+                use crate::execution::types::execution_operation::{
+                    OperationLike, ValidationOperation,
+                };
+                use crate::execution::types::state_transition_execution_context::{
+                    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+                };
+                use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
+                use dpp::identity::PartialIdentity;
+                use dpp::version::DefaultForPlatformVersion;
+                use std::collections::BTreeSet;
+
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                for (transition, expected_cost) in [
+                    (update_adding_an_ml_dsa_65_hash256_key(&owner).await, 0),
+                    (
+                        update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await,
+                        100_000,
+                    ),
+                ] {
+                    let identity = PartialIdentity {
+                        id: owner.identity.id(),
+                        loaded_public_keys: BTreeMap::new(),
+                        balance: None,
+                        revision: Some(0),
+                        not_found_public_keys: BTreeSet::new(),
+                    };
+                    let mut execution_context =
+                        StateTransitionExecutionContext::default_for_platform_version(
+                            platform_version,
+                        )
+                        .expect("expected an execution context");
+                    let result = transition
+                        .validate_advanced_structure(
+                            &identity,
+                            &mut execution_context,
+                            platform_version,
+                        )
+                        .expect("expected to validate the advanced structure");
+                    assert!(result.is_valid(), "{:?}", result.errors);
+
+                    let costs: Vec<_> = execution_context
+                        .operations_slice()
+                        .iter()
+                        .map(|operation| match operation {
+                            ValidationOperation::SignatureVerification(verification) => {
+                                verification
+                                    .processing_cost(platform_version)
+                                    .expect("expected a cost")
+                            }
+                            other => panic!("unexpected operation {other:?}"),
+                        })
+                        .collect();
+                    assert_eq!(costs, vec![expected_cost]);
+                }
+            }
+
             /// The full key is unique to one identity and its hash is not, and the two are found
             /// by different hashes. So one identity can hold a key pair as an ML_DSA_65 key
             /// while another holds its hash, whichever of them registers first: registering the
@@ -6662,10 +6881,14 @@ mod tests {
                     execution_context.operations_slice(),
                     [
                         ValidationOperation::SignatureVerification(
-                            SignatureVerificationOperation::new(ECDSA_SECP256K1)
+                            SignatureVerificationOperation::for_proof_of_possession(
+                                ECDSA_SECP256K1
+                            )
                         ),
                         ValidationOperation::SignatureVerification(
-                            SignatureVerificationOperation::new(KeyType::ECDSA_HASH160)
+                            SignatureVerificationOperation::for_proof_of_possession(
+                                KeyType::ECDSA_HASH160
+                            )
                         ),
                     ],
                     "at protocol version {protocol_version}"

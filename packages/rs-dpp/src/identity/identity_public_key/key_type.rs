@@ -290,6 +290,31 @@ impl KeyType {
         }
     }
 
+    /// The cost of checking what a key of this type carries as its proof of possession when it
+    /// is added to an identity. For every key type but one this is the cost of checking a
+    /// signature by the key, as it was before the two were told apart. An ML_DSA_65_HASH256
+    /// key is added without a signature, so there is nothing to hash and nothing to verify:
+    /// charging it `verify_signature_ml_dsa_65_hash256`, the price of a SHA-256 over 1,952
+    /// bytes and an ML-DSA-65 verification, would bill work that is never done. No key of that
+    /// type exists before protocol version 16, so the versions before it never reach that arm.
+    pub fn proof_of_possession_verify_cost(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        match self {
+            KeyType::ML_DSA_65_HASH256 => Ok(0),
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_DSA_65
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::SLH_DSA_SHA2_128S => self.signature_verify_cost(platform_version),
+        }
+    }
+
     #[cfg(feature = "random-public-keys")]
     /// Gets the default size of the public key
     fn random_public_key_data_v0(&self, rng: &mut StdRng) -> Vec<u8> {
@@ -1218,6 +1243,41 @@ mod tests {
         );
     }
 
+    /// Adding an ML_DSA_65_HASH256 key checks no signature, so its proof of possession costs
+    /// nothing, while a signature made with the key costs its table entry. Every other key
+    /// type is charged for its proof of possession what it was charged before: the cost of one
+    /// of its signature checks.
+    #[test]
+    fn should_charge_nothing_for_the_proof_of_possession_an_ml_dsa_65_hash256_key_does_not_carry() {
+        let platform_version = PlatformVersion::latest();
+        assert_eq!(
+            KeyType::ML_DSA_65_HASH256
+                .proof_of_possession_verify_cost(platform_version)
+                .expect("expected a cost"),
+            0
+        );
+        assert_eq!(
+            KeyType::ML_DSA_65_HASH256
+                .signature_verify_cost(platform_version)
+                .expect("expected a cost"),
+            105_000
+        );
+        for key_type in KeyType::all_key_types() {
+            if key_type == KeyType::ML_DSA_65_HASH256 {
+                continue;
+            }
+            assert_eq!(
+                key_type
+                    .proof_of_possession_verify_cost(platform_version)
+                    .expect("expected a cost"),
+                key_type
+                    .signature_verify_cost(platform_version)
+                    .expect("expected a cost"),
+                "{key_type}"
+            );
+        }
+    }
+
     /// The private key of an ML_DSA_65_HASH256 key is the seed of an ML_DSA_65 key, and its
     /// data is the SHA-256 of the public key that seed expands into.
     #[test]
@@ -1230,6 +1290,7 @@ mod tests {
         assert_eq!(
             key_data,
             ml_dsa_65::public_key_hash(&ml_dsa_65::public_key_from_seed(&private_key))
+                .expect("expected the hash of a 1,952 byte key")
         );
     }
 }

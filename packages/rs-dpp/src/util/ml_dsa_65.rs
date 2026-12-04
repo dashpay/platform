@@ -13,7 +13,14 @@
 //! A signature cannot give the public key back, as an ECDSA signature does, so a signature by
 //! such a key carries it: the encoded public key followed by the signature. Verifying one hashes
 //! the key it carries, compares the hash with the stored one, and then verifies the signature
-//! exactly as it is verified for an ML_DSA_65 key.
+//! with the same scheme an ML_DSA_65 key uses.
+//!
+//! That signature is made under a context string of its own, [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`],
+//! where an ML_DSA_65 key signs under the empty one. One identity may hold a key pair in both
+//! forms, and a transition does not sign the id of the key that signed it, so without the
+//! context a signature made for one form could be handed in under the other, with that key's
+//! purpose, security level, budget and expiry. With it, a signature verifies for the form it
+//! was made for and for no other.
 
 use crate::util::hash::hash_single;
 use crate::ProtocolError;
@@ -35,6 +42,11 @@ pub const PUBLIC_KEY_HASH_SIZE: usize = 32;
 /// The size of a signature that carries its public key, the form an ML_DSA_65_HASH256 identity
 /// key signs in: the encoded public key followed by the encoded signature.
 pub const SIGNATURE_WITH_PUBLIC_KEY_SIZE: usize = PUBLIC_KEY_SIZE + SIGNATURE_SIZE;
+
+/// The context string (FIPS 204, `ctx`) a signature by an ML_DSA_65_HASH256 key is made and
+/// verified under: the name of the key type. A signature by an ML_DSA_65 key is made under the
+/// empty context string, so neither verifies as the other.
+pub const PUBLIC_KEY_HASH_SIGNING_CONTEXT: &[u8] = b"ML_DSA_65_HASH256";
 
 /// Why an ML-DSA-65 signature was not made or did not verify.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,24 +112,37 @@ pub fn sign(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error
         .map_err(|_| MlDsa65Error::SigningFailed)
 }
 
-/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`.
-pub fn verify_data_signature(
-    data: &[u8],
-    signature: &[u8],
+/// Reads an encoded public key and an encoded signature: the sizes of both, and that the
+/// signature is one `sigDecode` accepts. Every verification starts here.
+fn decode_public_key_and_signature(
     public_key: &[u8],
-) -> Result<(), MlDsa65Error> {
+    signature: &[u8],
+) -> Result<(VerifyingKey<MlDsa65>, Signature<MlDsa65>), MlDsa65Error> {
     let public_key = EncodedVerifyingKey::<MlDsa65>::try_from(public_key)
         .map_err(|_| MlDsa65Error::InvalidPublicKeySize(public_key.len()))?;
     let signature = EncodedSignature::<MlDsa65>::try_from(signature)
         .map_err(|_| MlDsa65Error::InvalidSignatureSize(signature.len()))?;
     let signature =
         Signature::<MlDsa65>::decode(&signature).ok_or(MlDsa65Error::MalformedSignature)?;
-    VerifyingKey::<MlDsa65>::decode(&public_key)
+    Ok((VerifyingKey::<MlDsa65>::decode(&public_key), signature))
+}
+
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`.
+pub fn verify_data_signature(
+    data: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+) -> Result<(), MlDsa65Error> {
+    let (public_key, signature) = decode_public_key_and_signature(public_key, signature)?;
+    public_key
         .verify(data, &signature)
         .map_err(|_| MlDsa65Error::VerifyFailed)
 }
 
-/// The hash an ML_DSA_65_HASH256 identity key stores for `public_key`: its SHA-256.
+/// The hash an ML_DSA_65_HASH256 identity key stores for `public_key`, the 1,952 bytes of an
+/// encoded public key: its SHA-256. Bytes of any other size are not an encoded public key (a
+/// key still in a DER or PEM wrapper, or a truncated one), and their digest would register as
+/// a key nobody can sign for, so they are refused here.
 ///
 /// The hash takes no domain tag. What it is a hash of is settled by where it is stored, the
 /// data of a key of that type, and a signature only verifies against it with a 1,952 byte
@@ -125,21 +150,26 @@ pub fn verify_data_signature(
 /// the 32 bytes for a tag to rule out. Left plain, it is the digest any SHA-256 tool gives for
 /// the encoded key, which a wallet, a hardware signer and Dash Core can compute without knowing
 /// a Platform constant.
-pub fn public_key_hash(public_key: &[u8]) -> [u8; PUBLIC_KEY_HASH_SIZE] {
-    hash_single(public_key)
+pub fn public_key_hash(public_key: &[u8]) -> Result<[u8; PUBLIC_KEY_HASH_SIZE], MlDsa65Error> {
+    if public_key.len() != PUBLIC_KEY_SIZE {
+        return Err(MlDsa65Error::InvalidPublicKeySize(public_key.len()));
+    }
+    Ok(hash_single(public_key))
 }
 
 /// The hash of the public key of the key pair `seed` expands into.
 pub fn public_key_hash_from_seed(seed: &[u8; SEED_SIZE]) -> [u8; PUBLIC_KEY_HASH_SIZE] {
-    public_key_hash(&public_key_from_seed(seed))
+    hash_single(public_key_from_seed(seed))
 }
 
-/// Signs `data` with the key pair `seed` expands into and puts the public key in front of the
-/// signature, the form an ML_DSA_65_HASH256 key signs in.
+/// Signs `data` with the key pair `seed` expands into, under
+/// [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`], and puts the public key in front of the signature: the
+/// form an ML_DSA_65_HASH256 key signs in.
 pub fn sign_with_public_key(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u8>, MlDsa65Error> {
     let signing_key = SigningKey::<MlDsa65>::from_seed(&Seed::from(*seed));
     let signature = signing_key
-        .try_sign(data)
+        .expanded_key()
+        .sign_deterministic(data, PUBLIC_KEY_HASH_SIGNING_CONTEXT)
         .map_err(|_| MlDsa65Error::SigningFailed)?;
     let mut signature_with_public_key = Vec::with_capacity(SIGNATURE_WITH_PUBLIC_KEY_SIZE);
     signature_with_public_key.extend_from_slice(&signing_key.verifying_key().encode());
@@ -148,7 +178,8 @@ pub fn sign_with_public_key(data: &[u8], seed: &[u8; SEED_SIZE]) -> Result<Vec<u
 }
 
 /// Verifies that `signature_with_public_key` is a public key whose hash is
-/// `expected_public_key_hash`, followed by a signature over `data` made by the owner of that key.
+/// `expected_public_key_hash`, followed by a signature over `data` made by the owner of that key
+/// under [`PUBLIC_KEY_HASH_SIGNING_CONTEXT`].
 ///
 /// The sizes are checked first and the hash before the signature, so bytes of the wrong size
 /// cost nothing and a key that is not the hashed one costs one SHA-256.
@@ -173,10 +204,15 @@ pub fn verify_data_signature_with_public_key(
             signature_with_public_key.len(),
         ));
     };
-    if public_key_hash(public_key).as_slice() != expected_public_key_hash {
+    if hash_single(public_key).as_slice() != expected_public_key_hash {
         return Err(MlDsa65Error::PublicKeyHashMismatch);
     }
-    verify_data_signature(data, signature, public_key)
+    let (public_key, signature) = decode_public_key_and_signature(public_key, signature)?;
+    if public_key.verify_with_context(data, PUBLIC_KEY_HASH_SIGNING_CONTEXT, &signature) {
+        Ok(())
+    } else {
+        Err(MlDsa65Error::VerifyFailed)
+    }
 }
 
 #[cfg(test)]
@@ -301,19 +337,36 @@ mod tests {
     #[test]
     fn should_hash_a_public_key_to_32_bytes_and_the_same_key_to_the_same_hash() {
         let public_key = public_key_from_seed(&SEED);
-        assert_eq!(public_key_hash(&public_key).len(), PUBLIC_KEY_HASH_SIZE);
-        assert_eq!(
-            public_key_hash_from_seed(&SEED),
-            public_key_hash(&public_key)
-        );
+        let hash = public_key_hash(&public_key).expect("expected the hash of a 1,952 byte key");
+        assert_eq!(hash.len(), PUBLIC_KEY_HASH_SIZE);
+        assert_eq!(public_key_hash_from_seed(&SEED), hash);
         assert_ne!(
             public_key_hash_from_seed(&SEED),
             public_key_hash_from_seed(&[8; 32])
         );
     }
 
-    /// A signature by a hashed key is the public key followed by the signature the same seed
-    /// makes for an ML_DSA_65 key: nothing else is signed and nothing is signed differently.
+    /// Bytes that are not the 1,952 of an encoded public key have no hash to register: a key
+    /// in a wrapper, a truncated key and a seed are refused, where their digest would be a key
+    /// nobody can sign for.
+    #[test]
+    fn should_not_hash_bytes_that_are_not_an_encoded_public_key() {
+        let public_key = public_key_from_seed(&SEED);
+        let mut wrapped = vec![0x30, 0x82, 0x07, 0xb2];
+        wrapped.extend_from_slice(&public_key);
+        for bytes in [&[][..], &SEED[..], &public_key[1..], &wrapped[..]] {
+            assert_eq!(
+                public_key_hash(bytes),
+                Err(MlDsa65Error::InvalidPublicKeySize(bytes.len())),
+                "{} bytes",
+                bytes.len()
+            );
+        }
+    }
+
+    /// A signature by a hashed key is the public key followed by a signature of the size the
+    /// same seed makes for an ML_DSA_65 key, and not that signature: it is made under the
+    /// context string of the hashed key type.
     #[test]
     fn should_sign_with_the_public_key_in_front_of_the_signature() {
         let signature_with_public_key =
@@ -328,8 +381,53 @@ mod tests {
             public_key_from_seed(&SEED)
         );
         assert_eq!(
+            signature_with_public_key[PUBLIC_KEY_SIZE..].len(),
+            SIGNATURE_SIZE
+        );
+        assert_ne!(
             signature_with_public_key[PUBLIC_KEY_SIZE..],
             sign(b"message", &SEED).expect("expected to sign")
+        );
+    }
+
+    /// One key pair can be an ML_DSA_65 key and an ML_DSA_65_HASH256 key of the same identity,
+    /// and a transition does not sign which of its keys signed it. A signature made for one
+    /// form must therefore not verify for the other: not the full key's signature behind the
+    /// public key, and not the hashed key's signature with the public key taken off.
+    #[test]
+    fn should_not_verify_a_signature_made_for_one_form_of_a_key_as_the_other() {
+        let public_key = public_key_from_seed(&SEED);
+        let hash = public_key_hash_from_seed(&SEED);
+        let for_the_full_key = sign(b"message", &SEED).expect("expected to sign");
+        let for_the_hashed_key = sign_with_public_key(b"message", &SEED).expect("expected to sign");
+
+        let mut full_key_signature_behind_the_key = public_key.clone();
+        full_key_signature_behind_the_key.extend_from_slice(&for_the_full_key);
+        assert_eq!(
+            verify_data_signature_with_public_key(
+                b"message",
+                &full_key_signature_behind_the_key,
+                &hash
+            ),
+            Err(MlDsa65Error::VerifyFailed)
+        );
+        assert_eq!(
+            verify_data_signature(
+                b"message",
+                &for_the_hashed_key[PUBLIC_KEY_SIZE..],
+                &public_key
+            ),
+            Err(MlDsa65Error::VerifyFailed)
+        );
+
+        // Each verifies for the form it was made for.
+        assert_eq!(
+            verify_data_signature(b"message", &for_the_full_key, &public_key),
+            Ok(())
+        );
+        assert_eq!(
+            verify_data_signature_with_public_key(b"message", &for_the_hashed_key, &hash),
+            Ok(())
         );
     }
 
@@ -455,8 +553,9 @@ mod tests {
 
     /// Pins the hash of the public key of a seed to the SHA-256 OpenSSL 4.1.0 gives for it
     /// (`openssl genpkey -algorithm ML-DSA-65 -pkeyopt hexseed:0707…07`, the raw public key
-    /// through `openssl dgst -sha256`), and the key followed by the signature over `message` to
-    /// its double SHA-256. The hash is what an identity stores, so a change of what is hashed
+    /// through `openssl dgst -sha256`), and the key followed by the signature over `message`
+    /// (`openssl pkeyutl -sign -rawin -pkeyopt deterministic:1 -pkeyopt
+    /// context-string:ML_DSA_65_HASH256`) to its double SHA-256. The hash is what an identity stores, so a change of what is hashed
     /// would leave every such key unable to sign.
     #[test]
     fn should_keep_the_public_key_hash_openssl_gives_for_a_seed() {
@@ -470,7 +569,7 @@ mod tests {
             sign_with_public_key(b"message", &SEED).expect("expected to sign");
         assert_eq!(
             hex::encode(hash_double(&signature_with_public_key)),
-            "fc7a0406679cae232d5a81b580b7a6f8bd888870e2e2d6c08451b0563bb5e515"
+            "9cc28f2922349c385e0443d4feb09737961d8a00f2845efc70e90b71204b1638"
         );
     }
 }

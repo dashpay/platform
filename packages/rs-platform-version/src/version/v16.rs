@@ -202,15 +202,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      pair is found by.
 ///    - A transition signed with one carries the public key in front of the signature: a
 ///      signature field of 5,261 bytes, 1,952 of key and 3,309 of signature. The key is
-///      hashed and compared with the stored hash, then the signature is verified as for an
-///      ML_DSA_65 key. Any other size, another key and a signature that does not verify are
-///      `InvalidStateTransitionSignatureError` (20002), unpaid.
+///      hashed and compared with the stored hash, then the signature is verified with the
+///      scheme of ML_DSA_65 under the context string `ML_DSA_65_HASH256`, where an ML_DSA_65
+///      key signs under the empty one: an identity may hold one key pair in both forms, and a
+///      transition does not sign the id of its signing key, so the context is what keeps a
+///      signature from being handed in under the other form. Any other size, another key and
+///      a signature that does not verify are `InvalidStateTransitionSignatureError` (20002),
+///      unpaid.
 ///    - A transition registering one is not active before this version, as in note 4. Key
 ///      structure validation 1 refuses key data that is not 32 bytes
 ///      (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
 ///      ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
 ///    - Checking one signature costs `verify_signature_ml_dsa_65_hash256`, 105,000 credits, a
-///      new entry of the signature fee table that no earlier version reads.
+///      new entry of the signature fee table that no earlier version reads. Adding a key of
+///      the type checks no signature and is charged none
+///      (`KeyType::proof_of_possession_verify_cost`); the proof of possession of every other
+///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,

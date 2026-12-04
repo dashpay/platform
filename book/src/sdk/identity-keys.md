@@ -209,17 +209,26 @@ leave about 80 bits against a collision.
 An ML-DSA public key cannot be recovered from a signature the way an ECDSA key can, so a
 transition signed with an `ML_DSA_65_HASH256` key carries the key: its signature field is the
 1,952 byte public key followed by the 3,309 byte signature, 5,261 bytes. Platform hashes the
-key, compares the hash with the stored one, and then verifies the signature exactly as it
-does for an `ML_DSA_65` key. A signature field of any other size, a key with another hash and
+key, compares the hash with the stored one, and then verifies the signature with the scheme
+an `ML_DSA_65` key uses. A signature field of any other size, a key with another hash and
 a signature that does not verify are all refused with
 `InvalidStateTransitionSignatureError` (20002). The key is on the chain from its first
 signature on, so the hash saves space and keeps the key private only until then.
 
+The signature is made under a context string of its own (the `ctx` of FIPS 204), the bytes of
+`ML_DSA_65_HASH256`, where an `ML_DSA_65` key signs under the empty one. An identity may hold
+the same key pair in both forms, each with its own security level, budget and expiry, and a
+transition does not sign the id of the key that signed it. The context string is what keeps a
+signature with the form it was made for: the full key's signature behind the public key is
+not a signature of the hashed key, and the hashed key's signature without the public key is
+not one of the full key. A signer for this key type has to pass that context string.
+
 Like the other hash key types it is not unique to an identity and is registered without a
 proof of possession: a key of the type that carries a signature when it is added is refused
-with `SignatureShouldNotBePresentError`. It is held to the purposes of the key it is the hash
-of, so it is refused for `ENCRYPTION` and `DECRYPTION` as well, and it has its own emergency
-switch, `KeyTypeMlDsa65Hash256`. A transition signed this way is 1,952 bytes larger than one
+with `SignatureShouldNotBePresentError`. Adding one therefore checks no signature and is not
+charged for one, while a signature made with the key is charged 105,000 credits. It is held
+to the purposes of the key it is the hash of, so it is refused for `ENCRYPTION` and
+`DECRYPTION` as well, and it has its own emergency switch, `KeyTypeMlDsa65Hash256`. A transition signed this way is 1,952 bytes larger than one
 signed with the full key, which counts against the 20,480 byte limit of a state transition:
 an identity update signed with an `ML_DSA_65_HASH256` key has room to add two `ML_DSA_65`
 keys, where one signed with an `ML_DSA_65` key has room for three.
