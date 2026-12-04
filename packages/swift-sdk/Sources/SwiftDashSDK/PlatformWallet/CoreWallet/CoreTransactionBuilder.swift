@@ -291,6 +291,13 @@ public final class CoreTransactionBuilder {
         core_wallet_default_fee_rate_sat_per_kb()
     }
 
+    /// The fee in duffs of a transaction of `sizeBytes` bytes at
+    /// `defaultFeeRateSatPerKb`, rounded as the builder rounds it. `UInt64.max`
+    /// when it does not fit.
+    public static func defaultFee(forSizeBytes sizeBytes: UInt64) -> UInt64 {
+        core_wallet_default_fee_for_size(sizeBytes)
+    }
+
     @discardableResult
     public func setFeeRate(satPerKb: UInt64) throws -> CoreTransactionBuilder {
         try core_wallet_tx_builder_set_fee_rate(handle, satPerKb).check()

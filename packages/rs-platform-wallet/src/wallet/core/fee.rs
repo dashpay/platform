@@ -12,6 +12,14 @@ pub fn core_fee_rate() -> FeeRate {
     FeeRate::new(CORE_FEE_RATE_DUFFS_PER_KB)
 }
 
+/// Returns the fee of a `size_bytes`-byte transaction at [`core_fee_rate`],
+/// rounded up as key-wallet's builder rounds it, or `None` if it overflows.
+pub fn core_fee_for_size(size_bytes: u64) -> Option<u64> {
+    CORE_FEE_RATE_DUFFS_PER_KB
+        .checked_mul(size_bytes)
+        .map(|product| product.div_ceil(1000))
+}
+
 /// Returns an empty builder priced at [`core_fee_rate`].
 ///
 /// Every Core transaction the wallet builds starts here, so none falls back to
@@ -28,6 +36,17 @@ pub fn core_transaction_builder() -> TransactionBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_price_a_size_as_the_builder_does() {
+        for size in [0, 1, 226, 1_558, 37_078] {
+            assert_eq!(
+                core_fee_for_size(size as u64),
+                Some(core_fee_rate().calculate_fee(size))
+            );
+        }
+        assert_eq!(core_fee_for_size(u64::MAX), None);
+    }
 
     #[test]
     fn should_charge_100_duffs_per_byte() {
