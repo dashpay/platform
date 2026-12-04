@@ -410,6 +410,23 @@ pub trait PlatformWalletPersistence: Send + Sync {
         PersistenceCapabilities::NONE
     }
 
+    /// Whether this backend stores tracked asset-lock rows at all: it takes
+    /// the rows Core sync reconstructs, enriches or sweeps, in the same round
+    /// as the Core records they mirror. Distinct from
+    /// [`PersistenceCapabilities::TRACKED_ASSET_LOCKS`], which a payment path
+    /// requires: a backend can store rows without declaring that capability
+    /// (an FFI host created with no declared capabilities still wires its row
+    /// writer). Such a backend gets every sync row, so a lock found by a seed
+    /// scan survives a restart and a swept one does not come back, but no
+    /// payment path is opened to it.
+    ///
+    /// The default follows the capability, so a backend that declares it
+    /// stores the rows and one that does not is spared rows it would refuse.
+    fn stores_tracked_asset_lock_rows(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::TRACKED_ASSET_LOCKS)
+    }
+
     /// Whether a [`store`](Self::store) that failed with
     /// [`PersistenceErrorKind::Transient`] leaves the caller free to re-issue
     /// the identical changeset.
