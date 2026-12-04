@@ -56,7 +56,7 @@ struct TokenSetPriceActionView: View {
             }
 
             Section {
-                Text("Set the per-token price for direct purchase. Buyers pay credits at this price; enter 0 to disable direct purchase.")
+                Text(introText)
                     .font(.subheadline)
                 Picker("Pricing", selection: $pricingMode) {
                     Text("Flat price").tag(PricingMode.flat)
@@ -169,7 +169,9 @@ struct TokenSetPriceActionView: View {
             .accessibilityIdentifier("tokenSetPrice.addTierButton")
             Text(
                 "Each tier sets the price per token for purchases of at least its amount "
-                + "(raw token units). The smallest amount is the minimum purchase."
+                + "(raw token units). The smallest amount is the minimum purchase. "
+                + "A price of 0 is sent as zero credits per token; it does not disable "
+                + "direct purchase."
             )
             .font(.caption)
             .foregroundColor(.secondary)
@@ -177,6 +179,17 @@ struct TokenSetPriceActionView: View {
     }
 
     // MARK: - Derived state
+
+    /// The "enter 0 to disable" instruction holds only for the flat
+    /// price: a tier priced 0 is a schedule entry, not a cleared schedule.
+    private var introText: String {
+        switch pricingMode {
+        case .flat:
+            return "Set the per-token price for direct purchase. Buyers pay credits at this price; enter 0 to disable direct purchase."
+        case .tiers:
+            return "Set the per-token price for direct purchase by purchase size. To disable direct purchase, switch to Flat price and enter 0."
+        }
+    }
 
     private var managedWallet: ManagedPlatformWallet? {
         guard let walletId = identity.wallet?.walletId else { return nil }

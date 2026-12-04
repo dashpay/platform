@@ -18,7 +18,7 @@ use super::group_info::decode_group_info;
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -148,6 +148,11 @@ unsafe fn decode_price_tiers(
 /// with 10461). To clear the schedule or set one flat price, call
 /// [`platform_wallet_token_set_price`].
 ///
+/// The call blocks until the broadcast settles. Made from inside a Tokio
+/// runtime context (a callback the wallet invokes) it returns
+/// `ErrorWalletOperation` and sends nothing: call it from a thread outside
+/// any Tokio runtime.
+///
 /// # Safety
 /// - `identity_id` and `token_contract_id` must each point at 32 readable
 ///   bytes.
@@ -177,6 +182,11 @@ pub unsafe extern "C" fn platform_wallet_token_set_price_tiers(
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
+    // Blocking on the runtime panics inside a Tokio context (a callback the
+    // wallet invokes runs there): refused before anything is read.
+    if let Err(result) = ensure_not_on_runtime("token set price tiers") {
+        return result;
+    }
 
     let id = unwrap_result_or_return!(read_identifier(identity_id));
     let contract_id = unwrap_result_or_return!(read_identifier(token_contract_id));
@@ -202,24 +212,26 @@ pub unsafe extern "C" fn platform_wallet_token_set_price_tiers(
 
     let signer_addr = signer_handle as usize;
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            identity_wallet
-                .token_set_price_schedule_with_external_signer(
-                    id,
-                    contract_id,
-                    token_position,
-                    Some(TokenPricingSchedule::SetPrices(prices)),
-                    public_note_str,
-                    group_info,
-                    signer,
-                )
-                .await
-        })
+    // Clone the identity wallet under the registry guard and wait for the
+    // broadcast outside it, so a signer callback that touches the wallet
+    // registry does not meet a held lock.
+    let option =
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
+    let identity_wallet = unwrap_option_or_return!(option);
+    let result = block_on_worker(async move {
+        let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        identity_wallet
+            .token_set_price_schedule_with_external_signer(
+                id,
+                contract_id,
+                token_position,
+                Some(TokenPricingSchedule::SetPrices(prices)),
+                public_note_str,
+                group_info,
+                signer,
+            )
+            .await
     });
-    let result = unwrap_option_or_return!(option);
     unwrap_result_or_return!(result);
     PlatformWalletFFIResult::ok()
 }
@@ -312,5 +324,37 @@ mod tests {
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+
+    #[test]
+    fn should_refuse_a_call_from_inside_a_tokio_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("build a runtime");
+        // Never read: the refusal comes before any pointer but the null
+        // check on the signer.
+        let signer = ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let result = runtime.block_on(async {
+            unsafe {
+                platform_wallet_token_set_price_tiers(
+                    NULL_HANDLE,
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    1,
+                    ptr::null(),
+                    0,
+                    0,
+                    ptr::null(),
+                    false,
+                    signer,
+                )
+            }
+        });
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
     }
 }

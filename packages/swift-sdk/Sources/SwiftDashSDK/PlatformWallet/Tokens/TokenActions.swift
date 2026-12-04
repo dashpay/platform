@@ -887,32 +887,36 @@ extension ManagedPlatformWallet {
         let groupTuple = groupAction.toFFITuple()
         let rows = TokenPriceTier.ffiRows(tiers)
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try rows.withUnsafeBufferPointer { rowsBp in
-                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                            try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                try platform_wallet_token_set_price_tiers(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    contractBp.baseAddress!,
-                                    tokenPosition,
-                                    rowsBp.baseAddress,
-                                    UInt(rowsBp.count),
-                                    notePtr,
-                                    groupTuple.kind,
-                                    groupTuple.position,
-                                    actionIdPtr,
-                                    groupTuple.actionIsProposer,
-                                    signerHandle
-                                ).check()
+        try await Task.detached(priority: .userInitiated) { [self] in
+            // Pin the wallet and `signer` for the whole FFI call (see
+            // `claimContractFees`).
+            let result = withExtendedLifetime((self, signer)) {
+                identityBytes.withUnsafeBufferPointer { idBp in
+                    contractBytes.withUnsafeBufferPointer { contractBp in
+                        rows.withUnsafeBufferPointer { rowsBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_set_price_tiers(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        rowsBp.baseAddress,
+                                        UInt(rowsBp.count),
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signerHandle
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+            try result.check()
         }.value
     }
 
