@@ -3,16 +3,17 @@
 use crate::types::{FFINetwork, Network};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
 use dash_sdk::dpp::identity::KeyType;
+use dash_sdk::dpp::ProtocolError;
 use simple_signer::private_key_from_text;
 use std::ffi::{c_char, CStr};
 use zeroize::Zeroizing;
 
 /// The public key data DPP derives from the private key in `private_key_hex` for `key_type`.
 ///
-/// DPP owns which size a key type's private key has (`KeyType::private_key_size`: 32 bytes,
-/// or the 64 byte seed of an ML-KEM key) and the derivation
-/// (`KeyType::public_key_data_from_private_key_slice`); this only decodes the hex and names
-/// the error. A private key of the wrong size for its key type is `InvalidParameter`.
+/// DPP decides which size a key type's private key has (32 bytes, or the 64 byte seed of an
+/// ML-KEM key) and derives the key (`KeyType::public_key_data_from_private_key_slice`); this
+/// only decodes the hex and gives dpp's error a code. A private key dpp refuses for its size
+/// is `InvalidParameter` with dpp's message, any other failure to derive is `CryptoError`.
 fn derive_public_key_data(
     private_key_hex: &str,
     key_type: u8,
@@ -32,24 +33,20 @@ fn derive_public_key_data(
         )
     })?;
 
-    if private_key_bytes.len() != key_type.private_key_size() {
-        return Err(DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            format!(
-                "Private key must be exactly {} bytes",
-                key_type.private_key_size()
-            ),
-        ));
-    }
-
     let network: Network = network.into();
     key_type
         .public_key_data_from_private_key_slice(&private_key_bytes, network)
-        .map_err(|e| {
-            DashSDKError::new(
+        .map_err(|e| match e {
+            // A private key of the wrong size is dpp's verdict, in dpp's words; here it only
+            // gets the code of a bad argument.
+            ProtocolError::PrivateKeySizeError { .. }
+            | ProtocolError::PrivateKeyWrongSizeError { .. } => {
+                DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string())
+            }
+            e => DashSDKError::new(
                 DashSDKErrorCode::CryptoError,
                 format!("Failed to derive public key: {}", e),
-            )
+            ),
         })
 }
 
@@ -426,7 +423,7 @@ mod tests {
                     validate(&vec![7; size], &encapsulation_key(key_type), key_type)
                         .expect_err("expected a size error");
                 assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{key_type}");
-                assert!(message.contains("64 bytes"), "{key_type}: {message}");
+                assert!(message.contains("expected 64"), "{key_type}: {message}");
             }
         }
     }
@@ -473,7 +470,7 @@ mod tests {
             validate(&[2u8; 64], &public_key, KeyType::ECDSA_SECP256K1),
             Err((
                 DashSDKErrorCode::InvalidParameter,
-                "Private key must be exactly 32 bytes".to_string()
+                "Private key wrong size: expected 32, got 64".to_string()
             ))
         );
     }
