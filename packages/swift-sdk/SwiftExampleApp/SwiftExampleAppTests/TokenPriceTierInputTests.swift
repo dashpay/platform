@@ -7,8 +7,30 @@ import SwiftDashSDK
 /// judges nothing else about the schedule.
 final class TokenPriceTierInputTests: XCTestCase {
 
-    private func row(_ amount: String, _ price: String) -> TokenPriceTierInput {
-        TokenPriceTierInput(amountText: amount, priceText: price)
+    private func row(_ amount: String, _ price: String, id: Int = 0) -> TokenPriceTierInput {
+        TokenPriceTierInput(id: id, amountText: amount, priceText: price)
+    }
+
+    /// The form's `@State` default: a value that differed between two
+    /// reads froze the app (see `TokenSetPriceActionViewTests`).
+    func testShouldStartEveryFormWithTheSameSingleEmptyRow() {
+        XCTAssertEqual(TokenPriceTierInput.initialRows, TokenPriceTierInput.initialRows)
+        XCTAssertEqual(TokenPriceTierInput.initialRows, [row("", "")])
+    }
+
+    func testShouldAppendAnEmptyRowWithAnIdNoOtherRowUses() {
+        var rows = TokenPriceTierInput.initialRows
+        rows = TokenPriceTierInput.appendingEmptyRow(to: rows)
+        rows = TokenPriceTierInput.appendingEmptyRow(to: rows)
+        XCTAssertEqual(rows.map(\.id), [0, 1, 2])
+        XCTAssertEqual(rows.last, row("", "", id: 2))
+
+        // After a row in the middle is removed the new id is still unused.
+        rows.remove(at: 1)
+        rows = TokenPriceTierInput.appendingEmptyRow(to: rows)
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+
+        XCTAssertEqual(TokenPriceTierInput.appendingEmptyRow(to: []), [row("", "")])
     }
 
     func testShouldReadEachRowAsATierInTheOrderShown() {

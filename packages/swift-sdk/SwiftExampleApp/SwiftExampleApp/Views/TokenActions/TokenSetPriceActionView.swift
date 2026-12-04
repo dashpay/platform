@@ -30,7 +30,9 @@ struct TokenSetPriceActionView: View {
 
     @State private var pricingMode: PricingMode = .flat
     @State private var priceText: String = ""
-    @State private var tierRows: [TokenPriceTierInput] = [TokenPriceTierInput()]
+    /// Every `@State` default here must be the same value on each
+    /// creation of this struct; see `TokenPriceTierInput.initialRows`.
+    @State private var tierRows: [TokenPriceTierInput] = TokenPriceTierInput.initialRows
     @State private var publicNote: String = ""
     @State private var isSubmitting: Bool = false
     @State private var submitError: AlertMessage?
@@ -162,7 +164,7 @@ struct TokenSetPriceActionView: View {
                 }
             }
             Button {
-                tierRows.append(TokenPriceTierInput())
+                tierRows = TokenPriceTierInput.appendingEmptyRow(to: tierRows)
             } label: {
                 Label("Add tier", systemImage: "plus.circle")
             }
