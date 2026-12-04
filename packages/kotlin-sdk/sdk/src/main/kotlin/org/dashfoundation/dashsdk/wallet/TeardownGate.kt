@@ -1,8 +1,8 @@
 package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -39,12 +39,6 @@ class TeardownGate {
     private val state = AtomicInteger(0)
 
     /**
-     * Completed when the gate is closing and no operation is in flight.
-     * Built with the gate, so releasing a slot allocates nothing.
-     */
-    private val idle = CompletableDeferred<Unit>()
-
-    /**
      * Run one borrowing operation on [Dispatchers.IO], counted against
      * teardown. Throws [IllegalStateException] once [closeAndAwait] has
      * begun — matching the "closed wrapper fails fast" convention of
@@ -64,15 +58,15 @@ class TeardownGate {
     }
 
     /**
-     * Give back one slot. Not suspending, so it runs even when the
-     * operation's coroutine is cancelled (a skipped decrement would hang
-     * [closeAndAwait] forever), and allocation-free: it runs after a paid
-     * native call returned, and an OutOfMemoryError here would replace the
-     * classed result on its way to the caller. The idle signal is sent only
-     * by the last operation of a gate that is closing.
+     * Give back one slot: one atomic decrement. Not suspending, so it runs
+     * even when the operation's coroutine is cancelled (a skipped decrement
+     * would hang [closeAndAwait] forever), and allocation-free: it runs after
+     * a paid native call returned, and an OutOfMemoryError here would replace
+     * the classed result on its way to the caller. It signals no one, so
+     * there is no signal to fail: [closeAndAwait] watches the count.
      */
     private fun release() {
-        if (state.decrementAndGet() == CLOSING) idle.complete(Unit)
+        state.decrementAndGet()
     }
 
     internal companion object {
@@ -81,23 +75,24 @@ class TeardownGate {
 
         /** [state]'s closing flag; the bits below it count operations. */
         private const val CLOSING = 1 shl 30
+
+        /** How often [closeAndAwait] looks at the count while operations run. */
+        private const val IDLE_POLL_MS = 20L
     }
 
     /**
      * Reject new operations and suspend until all in-flight ones finish.
      * Idempotent; safe to call from any dispatcher (suspends, never
-     * blocks a thread).
+     * blocks a thread). Polls the count every [IDLE_POLL_MS] rather than
+     * waiting for a signal, so releasing a slot never has to wake anyone.
      */
     suspend fun closeAndAwait() {
         while (true) {
             val current = state.get()
             if (current and CLOSING != 0) break
-            if (state.compareAndSet(current, current or CLOSING)) {
-                if (current == 0) idle.complete(Unit)
-                break
-            }
+            if (state.compareAndSet(current, current or CLOSING)) break
         }
-        idle.await()
+        while (state.get() != CLOSING) delay(IDLE_POLL_MS)
     }
 }
 

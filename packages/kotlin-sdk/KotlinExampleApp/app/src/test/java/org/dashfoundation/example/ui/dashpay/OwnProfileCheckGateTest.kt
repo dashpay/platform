@@ -149,4 +149,24 @@ class OwnProfileCheckGateTest {
         assertTrue("reported as unreadable, not as a pending sync", answers.all { it.unreadable })
         job.cancel()
     }
+
+    @Test
+    fun shouldNotLetAnOlderReadReplaceANewerAnswer() = runTest {
+        var readable = false
+        val checker = OwnProfileChecker(
+            readProfile = { if (readable) "{\"displayName\":\"Alice\"}" else error("unreadable") },
+            readLastSync = { 1_000L },
+        )
+        // The older read fails; a later one, after a republish, succeeds.
+        val older = checker.read()
+        readable = true
+        val newer = checker.read()
+
+        // The newer answer arrives first and is taken; the older one, ending
+        // last, is not.
+        assertTrue(checker.take(newer))
+        assertFalse(checker.take(older))
+        // A read started after both is taken again.
+        assertTrue(checker.take(checker.read()))
+    }
 }

@@ -57,6 +57,7 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.generateQrBitmap
 import org.dashfoundation.example.util.hexToBytes
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Own DashPay profile — port of `DashPayProfileView.swift` plus its companion
@@ -168,7 +169,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // checker that issued it is still this one.
     val currentChecker by rememberUpdatedState(checker)
 
-    fun applyAnswer(answer: OwnProfileChecker.Answer) {
+    /** Show [answer] of [from]'s read, unless a read started later already answered. */
+    fun applyAnswer(from: OwnProfileChecker, answer: OwnProfileChecker.Answer) {
+        if (!from.take(answer)) return
         profileChecked = answer.checked
         profileUnreadable = answer.unreadable
         isCheckingProfile = !answer.checked && !answer.unreadable
@@ -196,7 +199,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
             return
         }
         val answer = c.read()
-        if (applyIf()) applyAnswer(answer)
+        if (applyIf()) applyAnswer(c, answer)
     }
 
     LaunchedEffect(wallet, dashPaySyncing, persistedOwnProfile?.lastUpdated?.time) {
@@ -207,7 +210,8 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // that finds no profile writes nothing to Room and can run between the
     // one-second samples of the sync status, so neither key above changes.
     LaunchedEffect(checker) {
-        checker?.pollUntilChecked { answer -> if (!isEditing) applyAnswer(answer) }
+        val c = checker ?: return@LaunchedEffect
+        c.pollUntilChecked { answer -> if (!isEditing) applyAnswer(c, answer) }
     }
 
     // What the screen shows: the wallet's profile, or the last known one
@@ -592,9 +596,31 @@ internal class OwnProfileChecker(
      * profile it cannot read, which a sync does not change while the
      * published profile stays as it is.
      */
-    data class Answer(val raw: String?, val checked: Boolean, val unreadable: Boolean = false)
+    data class Answer(
+        val raw: String?,
+        val checked: Boolean,
+        val unreadable: Boolean = false,
+        /** When its read started among this checker's reads; see [take]. */
+        val readOrder: Long = 0,
+    )
 
     private val gate = OwnProfileCheckGate()
+    private val readsStarted = AtomicLong(0)
+    private var newestTaken = 0L
+
+    /**
+     * Whether [answer] may be shown: true, and recorded, unless an answer of
+     * a read that started later was already taken. Reads overlap (the poll,
+     * a sync-driven read, a reload), and an older one that ends last must
+     * not replace a newer answer, such as a readable profile with an
+     * unreadable one.
+     */
+    @Synchronized
+    fun take(answer: Answer): Boolean {
+        if (answer.readOrder <= newestTaken) return false
+        newestTaken = answer.readOrder
+        return true
+    }
 
     /**
      * A cached profile the wallet cannot read (a field holding a NUL, say)
@@ -603,15 +629,16 @@ internal class OwnProfileChecker(
      * profile is published again in a form the wallet can read.
      */
     suspend fun read(): Answer {
+        val order = readsStarted.incrementAndGet()
         val raw = try {
             readProfile()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return Answer(null, checked = false, unreadable = true)
+            return Answer(null, checked = false, unreadable = true, readOrder = order)
         }
         val passed = gate.observe(readLastSync())
-        return Answer(raw, raw != null || passed)
+        return Answer(raw, raw != null || passed, readOrder = order)
     }
 
     /** Read now and every [intervalMs] until an answer is checked, handing each to [onAnswer]. */
