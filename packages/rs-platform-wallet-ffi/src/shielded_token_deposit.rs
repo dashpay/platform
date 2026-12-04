@@ -58,8 +58,9 @@ const TOKEN_PURCHASE_TO_POOL_OPERATION: &str = "shielded token purchase to pool 
 /// - `wallet_id_bytes`, `identity_id` and `data_contract_id` must each point to
 ///   32 readable bytes.
 /// - `signer_identity_handle` must be a valid, non-destroyed `*const SignerHandle`
-///   that outlives this call and points at a `VTableSigner` with the callback
-///   variant.
+///   that outlives this call. Both variants of `VTableSigner` sign for an
+///   identity: a native one, or a callback one, whose callbacks are invoked
+///   from a Rust worker thread.
 /// - `out_new_token_balance` must be null or point to writable `u64` storage.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -183,8 +184,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_shield_from_iden
 /// - `wallet_id_bytes`, `identity_id` and `data_contract_id` must each point to
 ///   32 readable bytes.
 /// - `signer_identity_handle` must be a valid, non-destroyed `*const SignerHandle`
-///   that outlives this call and points at a `VTableSigner` with the callback
-///   variant.
+///   that outlives this call. Both variants of `VTableSigner` sign for an
+///   identity: a native one, or a callback one, whose callbacks are invoked
+///   from a Rust worker thread.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_token_purchase_to_pool_from_identity(
